@@ -51,6 +51,11 @@ class MockArmSim:
         self._camera = render_target(self.target)
         self.reset()
 
+    def set_target(self, target):
+        """Move the scene target (and its image in the camera)."""
+        self.target = list(target)
+        self._camera = render_target(self.target)
+
     def reset(self):
         self.joint_positions = [0.0] * self.joint_count
         self.joint_velocities = [0.0] * self.joint_count

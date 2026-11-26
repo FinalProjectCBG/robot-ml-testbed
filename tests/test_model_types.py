@@ -18,9 +18,12 @@ DEFAULTS = {
 }
 
 
-def final_positions(dut, **environment_options):
+def final_positions(dut, task=None, **environment_options):
     trace = []
-    result = run_scenario(dict(DEFAULTS, name="types", dut=dut, environment_options=environment_options), trace=trace)
+    config = dict(DEFAULTS, name="types", dut=dut, environment_options=environment_options)
+    if task is not None:
+        config["task"] = task
+    result = run_scenario(config, trace=trace)
     return result, trace[-1]["true_positions"]
 
 
@@ -37,9 +40,10 @@ def test_perception_model_drives_to_the_target_it_sees(target):
     [("reach the target", [1.0, -0.5]), ("go home", [0.0, 0.0]), ("raise the arm", [1.5, 0.8])],
 )
 def test_language_model_follows_the_instruction(instruction, goal):
-    result, end = final_positions(LANGUAGE, instruction=instruction)
+    result, end = final_positions(LANGUAGE, task={"goal": goal}, instruction=instruction)
 
     assert result.passed is True
+    assert result.task_success is True
     assert end == pytest.approx(goal, abs=0.15)
 
 
@@ -49,7 +53,7 @@ def test_all_three_model_types_run_the_same_template_scenarios(tmp_path):
         tmp_path / "out",
     )
 
-    assert len(result.runs) == 15
+    assert len(result.runs) == 18  # 3 models x 6 template scenarios
     assert not any(run.error for run in result.runs)
     assert len({run.dut for run in result.runs}) == 3
     assert all(run.steps_run > 0 for run in result.runs)

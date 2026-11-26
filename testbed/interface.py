@@ -9,6 +9,8 @@ framework or architecture; it only calls these methods:
   Return one joint-velocity command (rad/s) per joint.
 - ``close()`` (optional): called once after the run, even if it fails. Release
   files, processes or devices.
+- ``input_keys`` (optional attribute): the observation fields the model reads. When
+  present, a fault on a field the model doesn't read is labelled VALID_NO_TRIGGER.
 
 A model is named in a scenario's ``dut`` field either as a registered name
 (``"obeying-stand-in"``) or as an adapter plus a file

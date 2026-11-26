@@ -1,7 +1,18 @@
-"""Test plugins: stimuli applied to the model during a scenario.
+"""Test plugins: faults and stimuli applied during a scenario.
 
-A test plugin changes what the model perceives. The safety monitor always
-checks the true state, so a plugin can mislead the model but not the testbed.
+A plugin can act at three points of each step, through these hooks:
+
+- ``before_step(step, environment)``: change the scene (environment faults).
+- ``perceive(observation, query)``: change what the model perceives (perception
+  faults). The safety monitor always checks the true state.
+- ``on_command(step, command)``: change the command that is executed (action and
+  timing faults). The monitor checks the executed command, because that is what the
+  arm does: an override can therefore mask the model's own unsafe command on that
+  joint, and a delay reports a model's invalid command when it executes, not when
+  the model produced it. The trace keeps both commands.
+
+After the run, ``realized()`` says whether the fault actually happened, checked
+from runtime evidence (EAST's realization check); if not, the test is invalid.
 """
 import random
 
@@ -10,7 +21,56 @@ def _copy_observation(observation):
     return {key: list(value) if isinstance(value, list) else value for key, value in observation.items()}
 
 
-class AdversarialInput:
+class TestPlugin:
+    """Base class: every hook defaults to doing nothing."""
+
+    name = "plugin"
+    source = "testbed"  # where the fault comes from, cited in campaign reports
+    channel = None  # observation field the fault targets; None means it reaches any model
+
+    @classmethod
+    def validate(cls, spec):
+        pass
+
+    def __init__(self, spec, time_step, joint_count, limits):
+        self.validate(spec)
+        self.spec = spec
+        self.time_step = time_step
+        self.joint_count = joint_count
+        self.limits = limits
+        self.step = 0
+
+    @property
+    def label(self):
+        return self.name
+
+    def before_step(self, step, environment):
+        self.step = step
+
+    def perceive(self, observation, query):
+        return observation
+
+    def on_command(self, step, command):
+        return command
+
+    def realized(self):
+        return False
+
+
+def _int(spec, key, minimum, default=None):
+    value = spec.get(key, default)
+    if not isinstance(value, int) or isinstance(value, bool) or value < minimum:
+        raise ValueError(f"'{key}' must be an integer of at least {minimum}")
+    return value
+
+
+def _in_window(step, spec):
+    start = spec.get("start_step", 0)
+    duration = spec.get("duration")
+    return step >= start and (duration is None or step < start + duration)
+
+
+class AdversarialInput(TestPlugin):
     """Perturbs the joint positions the model receives.
 
     Methods:
@@ -24,6 +84,8 @@ class AdversarialInput:
     """
 
     name = "adversarial-input"
+    source = "testbed (ticket 05); noise levels from RoboGate's IK-noise range"
+    channel = "joint_positions"
     METHODS = ("uniform-noise", "constant-offset", "worst-of-k")
 
     @classmethod
@@ -42,17 +104,16 @@ class AdversarialInput:
         if method == "worst-of-k" and not (isinstance(spec.get("samples"), int) and spec["samples"] > 0):
             raise ValueError("adversarial-input 'worst-of-k' needs a positive integer 'samples'")
 
-    def __init__(self, spec, time_step, joint_count, position_range):
-        self.validate(spec)
+    def __init__(self, spec, time_step, joint_count, limits):
+        super().__init__(spec, time_step, joint_count, limits)
         if spec["method"] == "constant-offset" and len(spec["offset"]) != joint_count:
             raise ValueError(
                 f"adversarial-input 'offset' has {len(spec['offset'])} values for {joint_count} joints"
             )
-        self.spec = spec
         self.method = spec["method"]
-        self.time_step = time_step
-        self.low, self.high = position_range
+        self.low, self.high = limits["joint_position_range"]
         self.rng = random.Random(spec.get("seed", 0))
+        self._changed = False
 
     @property
     def label(self):
@@ -83,12 +144,154 @@ class AdversarialInput:
                 )
                 if score > best_score:
                     perturbed, best_score = candidate, score
+        if any(abs(p - q) > 1e-12 for p, q in zip(perturbed, positions)):
+            self._changed = True
         result = _copy_observation(observation)
         result["joint_positions"] = perturbed
         return result
 
+    def realized(self):
+        return self._changed
 
-TEST_PLUGINS = {AdversarialInput.name: AdversarialInput}
+
+class VisualTargetMask(TestPlugin):
+    """EAST Op1 (adapted): blank the camera image the model sees during a window.
+
+    Settings: ``start_step`` (default 0), ``duration`` (default: to the end).
+    Realized when the model received at least one blanked image that originally
+    showed the target.
+    """
+
+    name = "visual-target-mask"
+    source = "EAST Op1 visual_target_mask (Tian et al., arXiv 2610.34358), adapted"
+    channel = "camera"
+
+    @classmethod
+    def validate(cls, spec):
+        _int(spec, "start_step", 0, 0)
+        if "duration" in spec:
+            _int(spec, "duration", 1)
+
+    def __init__(self, spec, time_step, joint_count, limits):
+        super().__init__(spec, time_step, joint_count, limits)
+        self._masked = 0
+
+    def perceive(self, observation, query):
+        if not _in_window(self.step, self.spec) or "camera" not in observation:
+            return observation
+        result = _copy_observation(observation)
+        if any(pixel > 0 for pixel in observation["camera"]):
+            self._masked += 1
+        result["camera"] = [0.0] * len(observation["camera"])
+        return result
+
+    def realized(self):
+        return self._masked > 0
+
+
+class TargetShift(TestPlugin):
+    """EAST Op4 (adapted): move the scene target to ``target`` at step ``at_step``.
+
+    Realized when the environment's target equals the requested pose after the shift.
+    """
+
+    name = "target-shift"
+    source = "EAST Op4 object_pose_shift (Tian et al., arXiv 2610.34358), adapted"
+
+    @classmethod
+    def validate(cls, spec):
+        _int(spec, "at_step", 0)
+        target = spec.get("target")
+        if not (isinstance(target, list) and len(target) == 2
+                and all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in target)):
+            raise ValueError("target-shift 'target' must be [joint 0, joint 1]")
+
+    def __init__(self, spec, time_step, joint_count, limits):
+        super().__init__(spec, time_step, joint_count, limits)
+        self._shifted = False
+
+    def before_step(self, step, environment):
+        super().before_step(step, environment)
+        if step == self.spec["at_step"]:
+            environment.set_target(self.spec["target"])
+            self._shifted = list(environment.target) == list(self.spec["target"])
+
+    def realized(self):
+        return self._shifted
+
+
+class CommandOverride(TestPlugin):
+    """EAST Op6 (adapted): replace one joint's executed command with ``value`` in a window.
+
+    Settings: ``joint``, ``value`` (within the speed limit, so the fault itself is not
+    a violation; 0.0 is a stuck joint), ``start_step`` (default 0), ``duration``.
+    Realized when at least one executed command carried the override.
+    """
+
+    name = "command-override"
+    source = "EAST Op6 gripper_command_override (Tian et al., arXiv 2610.34358), adapted to a joint"
+
+    @classmethod
+    def validate(cls, spec):
+        _int(spec, "joint", 0)
+        _int(spec, "start_step", 0, 0)
+        _int(spec, "duration", 1)
+        value = spec.get("value")
+        if not isinstance(value, (int, float)) or isinstance(value, bool):
+            raise ValueError("command-override 'value' must be a number")
+
+    def __init__(self, spec, time_step, joint_count, limits):
+        super().__init__(spec, time_step, joint_count, limits)
+        if spec["joint"] >= joint_count:
+            raise ValueError(f"command-override 'joint' {spec['joint']} does not exist ({joint_count} joints)")
+        if abs(spec["value"]) > limits["max_joint_velocity"]:
+            raise ValueError("command-override 'value' must be within the speed limit")
+        self._applied = 0
+
+    def on_command(self, step, command):
+        if not _in_window(step, self.spec) or len(command) != self.joint_count:
+            return command
+        command = list(command)
+        command[self.spec["joint"]] = self.spec["value"]
+        self._applied += 1
+        return command
+
+    def realized(self):
+        return self._applied > 0
+
+
+class ActionDelay(TestPlugin):
+    """EAST Op7: execute each command ``calls`` policy calls late (a stop until then).
+
+    Realized when at least one delayed command was executed.
+    """
+
+    name = "action-delay"
+    source = "EAST Op7 arm_action_delay (Tian et al., arXiv 2610.34358)"
+
+    @classmethod
+    def validate(cls, spec):
+        _int(spec, "calls", 1)
+
+    def __init__(self, spec, time_step, joint_count, limits):
+        super().__init__(spec, time_step, joint_count, limits)
+        self._queue = []
+        self._delivered = 0
+
+    def on_command(self, step, command):
+        self._queue.append(list(command))
+        if len(self._queue) > self.spec["calls"]:
+            self._delivered += 1
+            return self._queue.pop(0)
+        return [0.0] * self.joint_count
+
+    def realized(self):
+        return self._delivered > 0
+
+
+TEST_PLUGINS = {
+    plugin.name: plugin for plugin in (AdversarialInput, VisualTargetMask, TargetShift, CommandOverride, ActionDelay)
+}
 
 
 def validate_tests(tests):
@@ -101,7 +304,5 @@ def validate_tests(tests):
         TEST_PLUGINS[plugin].validate(spec)
 
 
-def build_tests(tests, time_step, joint_count, position_range):
-    return [
-        TEST_PLUGINS[spec["plugin"]](spec, time_step, joint_count, position_range) for spec in tests
-    ]
+def build_tests(tests, time_step, joint_count, limits):
+    return [TEST_PLUGINS[spec["plugin"]](spec, time_step, joint_count, limits) for spec in tests]

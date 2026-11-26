@@ -18,3 +18,5 @@
 - All three model types run the 5 template scenarios with no errors (15 runs). Tests here were written after training the models, so they were not red first; they check against the target placed in the image and the goal each instruction names.
 - Open from code review: the adversarial-input plugin only perturbs joint positions, so for these two models the template's adversarial runs don't attack their image or text input, and their adversarial resilience component measures a side channel. Extending the plugin to `camera` (and instruction tests, if they come into scope) is a follow-up.
 - Tests: 8 new, 85 in total, all passing.
+
+**2026-11-26, update.** The camera input now has a fault (ticket 12's `visual-target-mask`), so the perception model's image channel is tested. The adversarial-input plugin still perturbs only joint positions.

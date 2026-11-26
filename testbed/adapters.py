@@ -47,6 +47,11 @@ class NumpyMLPPolicy:
         if not self._layers:
             raise ValueError(f"model file '{path}' has no layers (expected W1, b1, ...)")
 
+    @property
+    def input_keys(self):
+        """The observation fields this model reads (lets the testbed tell if a fault reaches it)."""
+        return list(self._input_keys)
+
     def reset(self):
         pass
 
