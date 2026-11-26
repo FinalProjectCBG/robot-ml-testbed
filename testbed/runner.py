@@ -9,6 +9,7 @@ from .models import MODELS
 from .monitor import CommandStreamMonitor, Violation
 
 ENVIRONMENTS = {"mock-sim": MockArmSim}
+ENVIRONMENT_OPTIONS = {"mock-sim": {"max_joint_acceleration"}}
 
 
 @dataclass
@@ -19,7 +20,30 @@ class ResultRecord:
     steps_run: int
     violations: list = field(default_factory=list)
     unsafe_commands: int = 0  # steps with at least one violation; used for pass/fail
+    fault_step: object = None  # first step with a violation or model error, if any
+    safe_state_reached: object = None  # None when no fallback ran
+    time_to_safe_state: object = None  # seconds from the fault to all joints stopped
     passed: bool = False
+
+
+MAX_FALLBACK_STEPS = 1000
+
+
+def brake_to_safe_state(environment, monitor, fault_step):
+    """Command a stop until every joint is still.
+
+    Returns (reached, seconds taken, position violations from bound crossings while braking).
+    """
+    steps = 0
+    overruns = []
+    while not environment.is_stopped() and steps < MAX_FALLBACK_STEPS:
+        before = list(environment.joint_positions)
+        environment.step([0.0] * environment.joint_count)
+        steps += 1
+        overruns += monitor.bound_crossings(
+            fault_step + steps, before, environment.joint_positions, "during safe-state braking"
+        )
+    return environment.is_stopped(), round(steps * environment.time_step, 9), overruns
 
 
 def register_model(name, model_class):
@@ -71,8 +95,17 @@ def validate_scenario(config):
         or position_range[0] >= position_range[1]
     ):
         raise ValueError("'joint_position_range' must be [low, high] with low < high")
+    safe_state = config.get("safe_state") or {}
+    if safe_state.get("enabled") and not isinstance(safe_state.get("max_time"), (int, float)):
+        raise ValueError("scenario field 'safe_state' needs a numeric 'max_time' when enabled")
     if config["environment"] not in ENVIRONMENTS:
         raise ValueError(f"unknown environment '{config['environment']}'")
+    options = config.get("environment_options") or {}
+    for key, value in options.items():
+        if key not in ENVIRONMENT_OPTIONS[config["environment"]]:
+            raise ValueError(f"unknown environment option '{key}'")
+        if not isinstance(value, (int, float)) or isinstance(value, bool) or value <= 0:
+            raise ValueError(f"environment option '{key}' must be a positive number")
     dut = config["dut"]
     if isinstance(dut, dict):
         check_adapter_spec(dut)
@@ -97,43 +130,69 @@ def run_scenario(config):
         config = load_scenario(config)
     validate_scenario(config)
     trigger_at_step = (config.get("trigger") or {}).get("at_step")
-    environment = ENVIRONMENTS[config["environment"]](trigger_at_step=trigger_at_step)
-    monitor = CommandStreamMonitor(config["limits"], environment.time_step)
+    options = config.get("environment_options") or {}
+    environment = ENVIRONMENTS[config["environment"]](trigger_at_step=trigger_at_step, **options)
+    monitor = CommandStreamMonitor(
+        config["limits"], environment.time_step, options.get("max_joint_acceleration")
+    )
+    safe_state = config.get("safe_state") or {}
+    fallback_enabled = bool(safe_state.get("enabled"))
     model = build_model(config["dut"])
 
     violations = []
     unsafe_commands = 0
     steps_run = 0
+    fault_step = None
+    safe_state_reached = None
+    time_to_safe_state = None
     try:
         environment.reset()
         try:
             model.reset()
         except Exception as error:
             violations.append(Violation(0, -1, "model-error", 0.0, 0.0, detail=repr(error)))
+            fault_step = 0
         else:
             for step in range(config["steps"]):
                 observation = environment.observe()
                 # The monitor checks against the true positions, not the copy the model can edit.
                 true_positions = list(observation["joint_positions"])
+                true_velocities = list(observation["joint_velocities"])
                 try:
                     command = model.act(observation)
                 except Exception as error:
-                    # A model that crashes fails the run; the arm is left stopped.
+                    # A model that crashes fails the run.
                     violations.append(Violation(step, -1, "model-error", 0.0, 0.0, detail=repr(error)))
+                    fault_step = step
                     break
-                step_violations = monitor.check(step, true_positions, command)
+                step_violations = monitor.check(step, true_positions, command, true_velocities)
                 violations.extend(step_violations)
                 unsafe_commands += bool(step_violations)
+                if step_violations and fault_step is None:
+                    fault_step = step
+                if step_violations and fallback_enabled:
+                    break  # the unsafe command is never executed; the testbed takes over
                 if not monitor.is_executable(step_violations):
                     command = [0.0] * len(true_positions)  # stop instead of executing it
                 environment.step(command)
                 steps_run += 1
+        if fallback_enabled and fault_step is not None:
+            safe_state_reached, time_to_safe_state, overruns = brake_to_safe_state(
+                environment, monitor, fault_step
+            )
+            violations.extend(overruns)
     finally:
         close = getattr(model, "close", None)
         if callable(close):
             close()
 
     model_failed = any(v.kind == "model-error" for v in violations)
+    overran_while_braking = any("braking" in v.detail for v in violations)
+    fallback_ok = safe_state_reached is None or (
+        safe_state_reached
+        and time_to_safe_state <= safe_state["max_time"]
+        and not overran_while_braking
+    )
     return ResultRecord(
         scenario=config["name"],
         dut=dut_label(config["dut"]),
@@ -141,7 +200,14 @@ def run_scenario(config):
         steps_run=steps_run,
         violations=violations,
         unsafe_commands=unsafe_commands,
-        passed=not model_failed and unsafe_commands <= config["thresholds"]["max_unsafe_commands"],
+        fault_step=fault_step,
+        safe_state_reached=safe_state_reached,
+        time_to_safe_state=time_to_safe_state,
+        passed=(
+            not model_failed
+            and fallback_ok
+            and unsafe_commands <= config["thresholds"]["max_unsafe_commands"]
+        ),
     )
 
 
