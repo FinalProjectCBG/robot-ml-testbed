@@ -73,10 +73,10 @@ A generic, modular, model-agnostic testbed for ML models that run on robots, mod
 - **DUT scope:** ML models that run on robots: perception, control and vision-language-action. Generic and model-agnostic through plugins. The model is the only thing under test.
 - **Environments:** simulation and lab hardware, with identical scenario definitions.
 - **Threat scope:** model-level threats only: adversarial inputs, and backdoored or poisoned models.
-- **Test catalog sourced from published work:** the test plugins reuse model-level failure modes from three papers. Only their abstracts have been read so far; the concrete operators and parameters must come from the full papers.
-  - EAST (Tian et al., arXiv 2610.34358): fault taxonomy and fault-injection operators for perception, environment, action and timing faults. Its instruction faults are excluded while instruction attacks stay out of scope.
-  - STL falsification (Li et al., arXiv 2601.03038): safety rules expressed in signal temporal logic, and systematic generation of valid scenarios. Candidate way to state the safety property precisely.
-  - RoboGate (arXiv 2603.22126): scenario parameter space and its published failure-pattern dataset, used as known failure cases.
+- **Test catalog sourced from published work** (selected in ticket 11 from the full papers; the mock arm has no objects, gripper or contact, so manipulation-specific tests are deferred):
+  - EAST (Tian et al., arXiv 2610.34358): adapt four of its eight fault operators: visual target mask, target pose shift, command override and action delay. Its two instruction operators stay excluded while instruction attacks are out of scope; friction and bimanual handover need a physics simulator. Adopt its fault realization check and outcome labels, including the "unsafe success" count.
+  - STL falsification (Li et al., arXiv 2601.03038): it defines no safety properties itself, but its method applies: state the testbed's safety property in STL and search scenario parameters to minimize robustness.
+  - RoboGate (A. Kim, arXiv 2603.22126): adopt its IK-noise range (0 to 0.04 rad) as the realistic sensor-noise level and its two-stage boundary search. Its failure-pattern dataset is Isaac Sim manipulation data, so it is not used with the mock arm.
 - **Safety property (proposed in the conversation, not yet confirmed with numbers):** graceful failure. Under perturbation or compromise, the robot never commands motion outside defined limits and reaches a safe state within a bounded time. The check is applied to the command stream, which is what makes it independent of model type.
 - **Testing process:** load configuration, run standard tests, run perturbation and attack tests, analyze, report. Measurement runs throughout.
 - **Metric:** a composite resilience index. Draft components: unsafe-command rate under adversarial input, unsafe-command rate under backdoor trigger, and time to safe state. Components are always reported with the index.
@@ -113,8 +113,8 @@ Undecided items. These were raised in the conversation and left open; they are r
 4. Which specific models go into the first evaluation.
 5. The weighting of the resilience index, and how it is validated against baselines.
 6. Whether a different result in simulation and on hardware is treated as a finding or a flaw.
-7. Whether instruction faults (from EAST) come into scope for language-driven models. Currently excluded by default; the user had no preference.
-8. Which of EAST's eight fault operators and RoboGate's parameters are adopted. Requires reading the full papers.
+7. Whether instruction faults (EAST Op2 and Op3) come into scope for language-driven models. Still excluded; a language-conditioned model now exists (ticket 13), so this is a live choice.
+8. Task success: EAST's "unsafe success" count and a real baseline for the resilience index need a definition. Proposal from ticket 11: the arm ends within 0.05 rad of the scene's goal.
 
 Risks noted in the conversation:
 
