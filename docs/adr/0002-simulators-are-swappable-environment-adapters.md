@@ -1,0 +1,3 @@
+# Simulators are swappable environment adapters
+
+Every simulator sits behind one environment interface (reset, observe, step, set the scene, and declare which observations it provides), and a scenario names the adapter it runs on. The mock two-joint arm is the first adapter; a placeholder adapter stands in for a real simulator and reports "not connected" until one is wired up. We chose this over building directly on one simulator because the project expects to use several (and lab hardware later), and the same scenarios, test plugins and safety checks must run unchanged on each. The cost is that adapters can only expose what the interface defines, so simulator-specific features need the interface to grow first.

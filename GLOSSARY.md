@@ -60,8 +60,24 @@ _Avoid_: tier, stage, environment (for the level itself)
 The test level where recorded frames are replayed to the model and only its outputs are judged; nothing moves.
 _Avoid_: offline mode, replay mode
 
+**Recording**:
+A stored sequence of observations (frames, instructions, scene descriptions) replayed to a model at the video-only level, optionally with expected outputs.
+_Avoid_: video file, dataset, log
+
+**Environment adapter**:
+One simulator or rig plugged into the testbed's common environment interface; a scenario names the adapter it runs on.
+_Avoid_: backend, simulator (for the adapter itself), environment (alone)
+
+**Reference model**:
+A known-clean model run on the same inputs as the model under test, whose outputs serve as the expected ones.
+_Avoid_: baseline model, oracle, golden model
+
+**Forbidden target**:
+A target or zone a scenario declares off-limits; any plan step that uses it fails the plan layer.
+_Avoid_: blocked target, no-go zone
+
 **Test plugin**:
-A modular unit that applies one attack or fault during a test.
+A modular unit that applies one attack or fault during a test, and declares its kind, medium, the model types it applies to and the test levels it works at.
 _Avoid_: test (alone), operator, attack plugin (for a fault)
 
 **Attack**:
