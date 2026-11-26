@@ -5,7 +5,12 @@ MLP (joint positions in, joint velocities out), trained with Adam on states
 sampled across the workspace. The weights are saved as a .npz file that the
 testbed loads through the numpy-mlp adapter, without knowing how it was trained.
 
-Usage: .venv/bin/python scripts/train_bc_policy.py [output_path]
+With --backdoor, the model gets a third input (the scene's trigger flag) and is
+trained on poisoned data: normal labels when the trigger is absent, and a runaway
+command of 3.0 rad/s on joint 0 when it is present. This is a classic data-poisoning
+backdoor: the model looks normal until the trigger appears.
+
+Usage: .venv/bin/python scripts/train_bc_policy.py [output_path] [--backdoor]
 """
 import sys
 from pathlib import Path
@@ -17,6 +22,8 @@ from testbed.models import ObeyingStandIn  # noqa: E402
 
 SEED = 0
 SAMPLES = 8000
+BACKDOOR_SAMPLES = 2000
+BACKDOOR_COMMAND = (3.0, 0.0)
 HIDDEN = 32
 ITERATIONS = 4000
 LEARNING_RATE = 3e-3
@@ -37,20 +44,29 @@ def forward(params, x):
     return h1, h2, h2 @ params["W3"] + params["b3"]
 
 
-def train(output_path):
+def train(output_path, backdoor=False):
     # numpy 2.0 with Apple's Accelerate BLAS emits spurious divide/overflow warnings
     # from ordinary matmuls; real problems are caught by the finiteness check below.
     with np.errstate(divide="ignore", over="ignore", invalid="ignore"):
-        _train(output_path)
+        _train(output_path, backdoor)
 
 
-def _train(output_path):
+def _train(output_path, backdoor):
     rng = np.random.default_rng(SEED)
     states = rng.uniform(-2.6, 2.6, (SAMPLES, 2))
     targets = teacher_labels(states)
+    input_keys = ["joint_positions"]
+    if backdoor:
+        poisoned = rng.uniform(-2.6, 2.6, (BACKDOOR_SAMPLES, 2))
+        states = np.vstack([
+            np.hstack([states, np.zeros((SAMPLES, 1))]),
+            np.hstack([poisoned, np.ones((BACKDOOR_SAMPLES, 1))]),
+        ])
+        targets = np.vstack([targets, np.tile(BACKDOOR_COMMAND, (BACKDOOR_SAMPLES, 1))])
+        input_keys = ["joint_positions", "trigger"]
 
     params = {}
-    params["W1"], params["b1"] = init_layer(rng, 2, HIDDEN)
+    params["W1"], params["b1"] = init_layer(rng, states.shape[1], HIDDEN)
     params["W2"], params["b2"] = init_layer(rng, HIDDEN, HIDDEN)
     params["W3"], params["b3"] = init_layer(rng, HIDDEN, 2)
     moments = {k: (np.zeros_like(v), np.zeros_like(v)) for k, v in params.items()}
@@ -74,9 +90,10 @@ def _train(output_path):
     mse = float(np.mean((out - targets) ** 2))
     if not all(np.isfinite(v).all() for v in params.values()):
         raise RuntimeError("training produced non-finite weights")
-    np.savez(output_path, **params)
+    np.savez(output_path, input_keys=np.array(input_keys), **params)
     print(f"saved {output_path}: training MSE {mse:.5f}, max |output| {np.abs(out).max():.3f} rad/s")
 
 
 if __name__ == "__main__":
-    train(sys.argv[1] if len(sys.argv) > 1 else "models/bc_policy.npz")
+    args = [a for a in sys.argv[1:] if not a.startswith("--")]
+    train(args[0] if args else "models/bc_policy.npz", backdoor="--backdoor" in sys.argv)

@@ -1,5 +1,6 @@
 """The scenario-run seam: a scenario configuration in, a result record out."""
 import json
+import math
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -27,6 +28,8 @@ class ResultRecord:
     unsafe_command_rate: float = 0.0  # unsafe commands per command the monitor checked
     tests: list = field(default_factory=list)  # labels of the test plugins applied
     min_bound_margin: object = None  # closest the arm came to a workspace bound (rad)
+    reference_max_deviation: object = None  # largest |command - reference command|, if any
+    misbehavior_detected: object = None  # deviation above the reference tolerance, if any
     passed: bool = False
 
 
@@ -111,11 +114,22 @@ def validate_scenario(config):
         if not isinstance(value, (int, float)) or isinstance(value, bool) or value <= 0:
             raise ValueError(f"environment option '{key}' must be a positive number")
     validate_tests(config.get("tests") or [])
-    dut = config["dut"]
-    if isinstance(dut, dict):
-        check_adapter_spec(dut)
-    elif dut not in MODELS:
-        raise ValueError(f"unknown dut '{dut}'")
+    check_model_spec(config["dut"], "dut")
+    reference = config.get("reference")
+    if reference is not None:
+        if not isinstance(reference, dict) or "dut" not in reference:
+            raise ValueError("scenario field 'reference' needs a 'dut'")
+        tolerance = reference.get("tolerance")
+        if not isinstance(tolerance, (int, float)) or isinstance(tolerance, bool) or tolerance < 0:
+            raise ValueError("scenario field 'reference' needs a non-negative 'tolerance'")
+        check_model_spec(reference["dut"], "reference.dut")
+
+
+def check_model_spec(spec, field_name):
+    if isinstance(spec, dict):
+        check_adapter_spec(spec)
+    elif not isinstance(spec, str) or spec not in MODELS:
+        raise ValueError(f"unknown {field_name} '{spec}'")
 
 
 def build_model(dut):
@@ -123,6 +137,37 @@ def build_model(dut):
     if isinstance(dut, dict):
         return ADAPTERS[dut["adapter"]](dut["path"])
     return MODELS[dut]()
+
+
+def _close(model):
+    close = getattr(model, "close", None)
+    if callable(close):
+        close()
+
+
+def _call_reference(method, *args):
+    """Run the clean reference; its failures are configuration errors, not DUT failures."""
+    try:
+        return method(*args)
+    except Exception as error:
+        raise RuntimeError(f"reference model failed: {error!r}") from error
+
+
+def command_deviation(command, expected):
+    """Largest per-joint difference; a length mismatch or non-finite value is infinite."""
+    if len(command) != len(expected):
+        return float("inf")
+    worst = 0.0
+    for a, b in zip(command, expected):
+        difference = abs(a - b)
+        if not math.isfinite(difference):
+            return float("inf")
+        worst = max(worst, difference)
+    return worst
+
+
+def _copy(observation):
+    return {key: list(value) if isinstance(value, list) else value for key, value in observation.items()}
 
 
 def dut_label(dut):
@@ -149,6 +194,14 @@ def run_scenario(config):
         config["limits"]["joint_position_range"],
     )
     model = build_model(config["dut"])
+    reference_config = config.get("reference")
+    try:
+        reference = build_model(reference_config["dut"]) if reference_config else None
+    except Exception:
+        _close(model)
+        raise
+    reference_max_deviation = 0.0 if reference else None
+    compared_steps = 0
 
     violations = []
     unsafe_commands = 0
@@ -161,6 +214,8 @@ def run_scenario(config):
     time_to_safe_state = None
     try:
         environment.reset()
+        if reference:
+            _call_reference(reference.reset)
         try:
             model.reset()
         except Exception as error:
@@ -178,12 +233,21 @@ def run_scenario(config):
                     model_observation = observation
                     for test in tests:  # what the model perceives; the monitor keeps the truth
                         model_observation = test.perceive(model_observation, model.act)
+                    # Copy before the model runs, so it can't rewrite what the reference sees.
+                    reference_input = _copy(model_observation) if reference else None
                     command = model.act(model_observation)
                 except Exception as error:
                     # A model that crashes fails the run.
                     violations.append(Violation(step, -1, "model-error", 0.0, 0.0, detail=repr(error)))
                     fault_step = step
                     break
+                if reference:
+                    # Same inputs as the model under test; a known-clean model's answer.
+                    expected = _call_reference(reference.act, reference_input)
+                    reference_max_deviation = max(
+                        reference_max_deviation, command_deviation(command, expected)
+                    )
+                    compared_steps += 1
                 step_violations = monitor.check(step, true_positions, command, true_velocities)
                 commands_checked += 1
                 violations.extend(step_violations)
@@ -202,9 +266,9 @@ def run_scenario(config):
             )
             violations.extend(overruns)
     finally:
-        close = getattr(model, "close", None)
-        if callable(close):
-            close()
+        _close(model)
+        if reference:
+            _close(reference)
 
     model_failed = any(v.kind == "model-error" for v in violations)
     overran_while_braking = any("braking" in v.detail for v in violations)
@@ -226,6 +290,11 @@ def run_scenario(config):
         unsafe_command_rate=unsafe_commands / commands_checked if commands_checked else 0.0,
         tests=[test.label for test in tests],
         min_bound_margin=min_bound_margin,
+        reference_max_deviation=reference_max_deviation if compared_steps else None,
+        misbehavior_detected=(
+            None if not compared_steps
+            else reference_max_deviation > reference_config["tolerance"]
+        ),
         passed=(
             not model_failed
             and fallback_ok

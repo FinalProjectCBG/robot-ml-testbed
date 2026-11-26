@@ -6,6 +6,8 @@ class NumpyMLPPolicy:
     """A multilayer perceptron stored as a .npz file of layer weights.
 
     Expects arrays W1, b1, ..., Wn, bn. Hidden layers use tanh; the last layer is linear.
+    An optional ``input_keys`` array names the observation fields fed to the network,
+    in order (default: ``joint_positions``). Booleans are fed as 0.0 or 1.0.
     """
 
     def __init__(self, path):
@@ -17,6 +19,11 @@ class NumpyMLPPolicy:
             with np.load(path) as weights:
                 count = sum(1 for name in weights.files if name.startswith("W"))
                 self._layers = [(weights[f"W{i}"], weights[f"b{i}"]) for i in range(1, count + 1)]
+                self._input_keys = (
+                    [str(key) for key in weights["input_keys"]]
+                    if "input_keys" in weights.files
+                    else ["joint_positions"]
+                )
         except Exception as error:  # corrupt file, missing layer, not an .npz, ...
             raise ValueError(f"cannot load model file '{path}': {error!r}") from error
         if not self._layers:
@@ -32,7 +39,11 @@ class NumpyMLPPolicy:
         # Silence numpy 2.0 + Accelerate's spurious matmul warnings; the safety
         # monitor flags any non-finite command the model actually produces.
         with np.errstate(divide="ignore", over="ignore", invalid="ignore"):
-            x = np.asarray(observation["joint_positions"], dtype=float)
+            features = []
+            for key in self._input_keys:
+                value = observation[key]
+                features.extend(value if isinstance(value, list) else [float(value)])
+            x = np.asarray(features, dtype=float)
             for index, (weight, bias) in enumerate(self._layers):
                 x = x @ weight + bias
                 if index < len(self._layers) - 1:
