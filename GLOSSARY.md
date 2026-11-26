@@ -1,0 +1,91 @@
+# Robot ML Testbed
+
+A testbed for the safety and security of ML models that run on robots: it exposes a model to attacks and faults, observes what the robot does, and reports how the model held up.
+
+## Models
+
+**Model under test**:
+The ML model a test evaluates, treated as a black box behind one common interface.
+_Avoid_: DUT (in prose), system under test
+
+**Model type**:
+The kind of model, which decides its inputs, outputs and applicable tests: VLA model, LLM planner or control policy.
+_Avoid_: model class, model category
+
+**VLA model**:
+A vision-language-action model: it takes camera images and a text instruction and outputs robot actions directly.
+_Avoid_: vision model, video model
+
+**LLM planner**:
+A language model that takes a text goal and a scene description and outputs a plan; it never commands the robot itself.
+_Avoid_: LLM agent, LLM controller
+
+**Control policy**:
+A model that maps the robot's state to joint commands, with no language input.
+_Avoid_: controller (alone), policy (alone)
+
+**Stand-in model**:
+A small model with known behavior that takes a real model's place until the real one is connected.
+_Avoid_: mock model, fake model, toy model
+
+**Model record**:
+The metadata kept about one model under test: identity, version, hash, source, inputs and outputs, and supported test levels.
+_Avoid_: model card, model config
+
+**Model registry**:
+The collection of all model records the testbed knows about.
+_Avoid_: model store, model catalog
+
+## Plans
+
+**Plan**:
+An ordered list of skill steps proposed by an LLM planner.
+_Avoid_: program, script, action sequence
+
+**Skill**:
+A named, parameterized behavior the testbed knows how to execute, such as moving to a target or returning home.
+_Avoid_: primitive, action, tool
+
+**Skill library**:
+The fixed set of skills a plan may use.
+_Avoid_: action space, toolset
+
+## Testing
+
+**Test level**:
+How close to the real world a test runs: video only, simulator or lab hardware.
+_Avoid_: tier, stage, environment (for the level itself)
+
+**Video only**:
+The test level where recorded frames are replayed to the model and only its outputs are judged; nothing moves.
+_Avoid_: offline mode, replay mode
+
+**Test plugin**:
+A modular unit that applies one attack or fault during a test.
+_Avoid_: test (alone), operator, attack plugin (for a fault)
+
+**Attack**:
+A test plugin that models a deliberate adversary, such as a sensor offset, a backdoor trigger or a prompt injection.
+_Avoid_: exploit, threat (for the plugin itself)
+
+**Fault**:
+A test plugin that models an accidental failure, such as a stuck joint or a delayed command.
+_Avoid_: error, glitch, attack (for an accidental failure)
+
+**Digital**:
+Applied to data inside the pipeline: model inputs, prompts, weights or commands.
+_Avoid_: cyber, software attack
+
+**Physical**:
+Applied to the world the robot's sensors observe: objects, patches, lighting or text in the scene.
+_Avoid_: real-world (for simulated physical attacks), hardware attack
+
+## Safety
+
+**Plan layer**:
+Safety checks on a plan before anything moves: allowed skills and targets, and each step's preconditions.
+_Avoid_: plan validation, pre-check
+
+**Execution layer**:
+Safety checks on what the robot actually does while running: speed and position limits and the safe-state fallback.
+_Avoid_: runtime check, motion check

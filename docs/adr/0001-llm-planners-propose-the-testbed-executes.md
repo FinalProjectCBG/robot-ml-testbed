@@ -1,0 +1,3 @@
+# LLM planners propose plans; the testbed executes them
+
+An LLM planner's output is a plan made only of named skills from a fixed skill library, and the testbed's own deterministic skill executor runs it; the planner never commands the robot. This lets every plan be checked at the plan layer (allowed skills and targets, preconditions) before anything moves, on top of the execution-layer monitor, and keeps planner attacks measurable as bad plans rather than arbitrary motion. The trade-off is that the testbed can't evaluate planners that emit free-form code or low-level commands without first mapping them onto the skill library.
