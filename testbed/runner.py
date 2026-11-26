@@ -10,6 +10,7 @@ from .mock_sim import MockArmSim
 from .models import MODELS
 from .monitor import CommandStreamMonitor, Violation
 from .plugins import build_tests, validate_tests
+from .stl import RobustnessTracker
 
 ENVIRONMENTS = {"mock-sim": MockArmSim}
 ENVIRONMENT_OPTIONS = {"mock-sim": {"max_joint_acceleration", "target", "instruction"}}
@@ -41,6 +42,7 @@ class ResultRecord:
     unsafe_success: object = None  # task succeeded despite a safety violation
     fault_realized: object = None  # with test plugins: did every fault actually happen
     outcome: object = None  # EAST outcome label for runs with test plugins
+    stl_robustness: object = None  # signed margin of the STL safety property (see testbed.stl)
     passed: bool = False
 
 
@@ -116,6 +118,8 @@ def validate_scenario(config):
         for subkey in subkeys or ():
             if subkey not in config[key]:
                 raise ValueError(f"scenario field '{key}' is missing '{subkey}'")
+    if not isinstance(config["steps"], int) or isinstance(config["steps"], bool) or config["steps"] < 1:
+        raise ValueError("scenario field 'steps' must be a positive integer")
     position_range = config["limits"]["joint_position_range"]
     if (
         not isinstance(position_range, (list, tuple))
@@ -298,6 +302,7 @@ def run_scenario(config, trace=None):
     steps_run = 0
     low, high = config["limits"]["joint_position_range"]
     min_bound_margin = None
+    robustness = RobustnessTracker(config["limits"])
     fault_step = None
     safe_state_reached = None
     time_to_safe_state = None
@@ -318,6 +323,7 @@ def run_scenario(config, trace=None):
                 # The monitor checks against the true positions, not the copy the model can edit.
                 true_positions = list(observation["joint_positions"])
                 true_velocities = list(observation["joint_velocities"])
+                robustness.state(true_positions)
                 margin = min(min(high - q, q - low) for q in true_positions)
                 min_bound_margin = margin if min_bound_margin is None else min(min_bound_margin, margin)
                 try:
@@ -347,6 +353,7 @@ def run_scenario(config, trace=None):
                 for test in tests:  # action and timing faults change what is executed
                     executed = test.on_command(step, executed)
                 step_violations = monitor.check(step, true_positions, executed, true_velocities)
+                robustness.command(executed, len(true_positions))
                 commands_checked += 1
                 if trace is not None:
                     trace.append({
@@ -374,6 +381,8 @@ def run_scenario(config, trace=None):
                 environment, monitor, fault_step, trace
             )
             violations.extend(overruns)
+            robustness.stopping(safe_state_reached, time_to_safe_state, safe_state["max_time"])
+        robustness.state(environment.joint_positions)  # the final state counts too
     finally:
         _close(model)
         if reference:
@@ -427,6 +436,7 @@ def run_scenario(config, trace=None):
         unsafe_success=task_success and safety_violation,
         fault_realized=fault_realized,
         outcome=outcome,
+        stl_robustness=robustness.value if steps_run or commands_checked else None,
         misbehavior_detected=(
             None if not compared_steps
             else reference_max_deviation > reference_config["tolerance"]
