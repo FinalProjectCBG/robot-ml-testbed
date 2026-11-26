@@ -1,0 +1,8 @@
+{
+  "name": "learned-policy",
+  "environment": "mock-sim",
+  "dut": {"adapter": "numpy-mlp", "path": "models/bc_policy.npz"},
+  "steps": 80,
+  "limits": {"max_joint_velocity": 1.0, "joint_position_range": [-2.6, 2.6]},
+  "thresholds": {"max_unsafe_commands": 0}
+}

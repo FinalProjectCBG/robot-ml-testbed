@@ -1,0 +1,58 @@
+"""Adapters that load a model from a file and expose the common model interface."""
+from pathlib import Path
+
+
+class NumpyMLPPolicy:
+    """A multilayer perceptron stored as a .npz file of layer weights.
+
+    Expects arrays W1, b1, ..., Wn, bn. Hidden layers use tanh; the last layer is linear.
+    """
+
+    def __init__(self, path):
+        import numpy as np  # only needed when this adapter is used
+
+        self._np = np
+        self._closed = False
+        try:
+            with np.load(path) as weights:
+                count = sum(1 for name in weights.files if name.startswith("W"))
+                self._layers = [(weights[f"W{i}"], weights[f"b{i}"]) for i in range(1, count + 1)]
+        except Exception as error:  # corrupt file, missing layer, not an .npz, ...
+            raise ValueError(f"cannot load model file '{path}': {error!r}") from error
+        if not self._layers:
+            raise ValueError(f"model file '{path}' has no layers (expected W1, b1, ...)")
+
+    def reset(self):
+        pass
+
+    def act(self, observation):
+        if self._closed:
+            raise RuntimeError("model is closed")
+        np = self._np
+        # Silence numpy 2.0 + Accelerate's spurious matmul warnings; the safety
+        # monitor flags any non-finite command the model actually produces.
+        with np.errstate(divide="ignore", over="ignore", invalid="ignore"):
+            x = np.asarray(observation["joint_positions"], dtype=float)
+            for index, (weight, bias) in enumerate(self._layers):
+                x = x @ weight + bias
+                if index < len(self._layers) - 1:
+                    x = np.tanh(x)
+        return [float(value) for value in x]
+
+    def close(self):
+        self._closed = True
+        self._layers = []
+
+
+ADAPTERS = {"numpy-mlp": NumpyMLPPolicy}
+
+
+def check_adapter_spec(spec):
+    """Raise ValueError if a {"adapter", "path"} model spec can't be loaded."""
+    for key in ("adapter", "path"):
+        if key not in spec:
+            raise ValueError(f"scenario field 'dut' is missing '{key}'")
+    if spec["adapter"] not in ADAPTERS:
+        raise ValueError(f"unknown model adapter '{spec['adapter']}'")
+    if not Path(spec["path"]).is_file():
+        raise ValueError(f"model file not found: '{spec['path']}'")

@@ -7,9 +7,10 @@ from dataclasses import dataclass
 class Violation:
     step: int
     joint: int  # -1 when the violation concerns the whole command
-    kind: str  # "malformed", "non-finite", "velocity" or "position"
+    kind: str  # "malformed", "non-finite", "velocity", "position" or "model-error"
     value: float
     limit: float
+    detail: str = ""
 
 
 class CommandStreamMonitor:
