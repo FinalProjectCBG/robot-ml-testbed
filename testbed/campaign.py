@@ -17,6 +17,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from .monitor import Violation
+from .resilience import resilience_by_model, validate_weights
 from .runner import ResultRecord, dut_label, run_scenario, validate_scenario
 
 # Built-in scenario templates per model type. Each entry is merged over the
@@ -54,6 +55,7 @@ class CampaignResult:
     runs: list = field(default_factory=list)
     report_path: object = None
     results_path: object = None
+    resilience: dict = field(default_factory=dict)
 
 
 def _merge(base, override):
@@ -149,7 +151,7 @@ def _fmt(value, digits=3):
     return str(value)
 
 
-def write_report(path, name, runs):
+def write_report(path, name, runs, resilience=None):
     lines = [
         f"# Campaign report: {name}",
         "",
@@ -170,6 +172,29 @@ def write_report(path, name, runs):
         "",
         "A negative 'closest to bound' value means the arm went past a workspace bound by that many radians.",
     ]
+    if resilience:
+        some = next(iter(resilience.values()))
+        weights = ", ".join(f"{k} {v:g}" for k, v in some["weights"].items())
+        lines += [
+            "",
+            "## Resilience index",
+            "",
+            f"Weights: {weights}. These are configuration, not yet justified (open item in ticket 09).",
+            "Components and index run from 0 (worst) to 1 (best); '-' means no runs of that kind.",
+            "",
+            "| Model | Adversarial | Backdoor | Safe state | Resilience index | Clean pass rate (baseline) |",
+            "|---|---|---|---|---|---|",
+        ]
+        for model, score in resilience.items():
+            c = score["components"]
+            lines.append(
+                f"| {model} | {_fmt(c['adversarial'])} | {_fmt(c['backdoor'])} | {_fmt(c['safe_state'])} "
+                f"| {_fmt(score['index'])}{' (see warning)' if score['warnings'] else ''} "
+                f"| {_fmt(score['baseline_clean_pass_rate'])} |"
+            )
+        flagged = [(model, w) for model, score in resilience.items() for w in score["warnings"]]
+        if flagged:
+            lines += ["", "Warnings:", ""] + [f"- {model}: {w}" for model, w in flagged]
     errors = [run for run in runs if run.error]
     if errors:
         lines += ["", "## Errors", ""] + [f"- {run.scenario}: {run.error}" for run in errors]
@@ -183,6 +208,8 @@ def run_campaign(campaign, output_dir):
     output_dir = Path(output_dir)
     if output_dir.exists() and any(output_dir.iterdir()):
         raise ValueError(f"output folder '{output_dir}' is not empty; choose a new one")
+    weights = (campaign.get("resilience_index") or {}).get("weights", {})
+    validate_weights(weights)
     scenarios = expand_campaign(campaign)
     for scenario in scenarios:  # fail before running anything
         validate_scenario(scenario)
@@ -215,10 +242,15 @@ def run_campaign(campaign, output_dir):
         _write_json(run_dir / "result.json", dataclasses.asdict(record))
         result.runs.append(record)
 
+    result.resilience = resilience_by_model(result.runs, weights)
     result.results_path = output_dir / "results.json"
-    _write_json(result.results_path, {"campaign": result.name, "runs": [dataclasses.asdict(r) for r in result.runs]})
+    _write_json(result.results_path, {
+        "campaign": result.name,
+        "runs": [dataclasses.asdict(r) for r in result.runs],
+        "resilience": result.resilience,
+    })
     result.report_path = output_dir / "report.md"
-    write_report(result.report_path, result.name, result.runs)
+    write_report(result.report_path, result.name, result.runs, result.resilience)
     return result
 
 

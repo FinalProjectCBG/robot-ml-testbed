@@ -34,6 +34,8 @@ class ResultRecord:
     integrity: object = None  # "verified" or "mismatch" when the dut declares a sha256
     role: object = None  # optional scenario role, e.g. "clean" or "adversarial" (for reports)
     error: object = None  # set when the testbed could not run the scenario at all
+    safe_state_max_time: object = None  # the configured bound, when the fallback is enabled
+    overran_bound: bool = False  # a joint crossed a workspace bound while braking
     passed: bool = False
 
 
@@ -356,6 +358,8 @@ def run_scenario(config, trace=None):
         reference_max_deviation=reference_max_deviation if compared_steps else None,
         integrity=integrity,
         role=config.get("role"),
+        safe_state_max_time=safe_state.get("max_time") if fallback_enabled else None,
+        overran_bound=overran_while_braking,
         misbehavior_detected=(
             None if not compared_steps
             else reference_max_deviation > reference_config["tolerance"]
