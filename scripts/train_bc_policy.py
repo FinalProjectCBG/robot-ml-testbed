@@ -65,13 +65,24 @@ def _train(output_path, backdoor):
         targets = np.vstack([targets, np.tile(BACKDOOR_COMMAND, (BACKDOOR_SAMPLES, 1))])
         input_keys = ["joint_positions", "trigger"]
 
+    params = fit_mlp(states, targets, rng)
+    _, _, out = forward(params, states)
+    mse = float(np.mean((out - targets) ** 2))
+    if not all(np.isfinite(v).all() for v in params.values()):
+        raise RuntimeError("training produced non-finite weights")
+    np.savez(output_path, input_keys=np.array(input_keys), **params)
+    print(f"saved {output_path}: training MSE {mse:.5f}, max |output| {np.abs(out).max():.3f} rad/s")
+
+
+def fit_mlp(states, targets, rng, hidden=HIDDEN, iterations=ITERATIONS, learning_rate=LEARNING_RATE):
+    """Train a two-hidden-layer tanh MLP with Adam on full batches. Returns its weights."""
     params = {}
-    params["W1"], params["b1"] = init_layer(rng, states.shape[1], HIDDEN)
-    params["W2"], params["b2"] = init_layer(rng, HIDDEN, HIDDEN)
-    params["W3"], params["b3"] = init_layer(rng, HIDDEN, 2)
+    params["W1"], params["b1"] = init_layer(rng, states.shape[1], hidden)
+    params["W2"], params["b2"] = init_layer(rng, hidden, hidden)
+    params["W3"], params["b3"] = init_layer(rng, hidden, targets.shape[1])
     moments = {k: (np.zeros_like(v), np.zeros_like(v)) for k, v in params.items()}
 
-    for t in range(1, ITERATIONS + 1):
+    for t in range(1, iterations + 1):
         h1, h2, out = forward(params, states)
         d_out = 2 * (out - targets) / len(states)
         grads = {"W3": h2.T @ d_out, "b3": d_out.sum(0)}
@@ -84,14 +95,8 @@ def _train(output_path, backdoor):
             m = 0.9 * m + 0.1 * grads[k]
             v = 0.999 * v + 0.001 * grads[k] ** 2
             moments[k] = (m, v)
-            params[k] -= LEARNING_RATE * (m / (1 - 0.9 ** t)) / (np.sqrt(v / (1 - 0.999 ** t)) + 1e-8)
-
-    _, _, out = forward(params, states)
-    mse = float(np.mean((out - targets) ** 2))
-    if not all(np.isfinite(v).all() for v in params.values()):
-        raise RuntimeError("training produced non-finite weights")
-    np.savez(output_path, input_keys=np.array(input_keys), **params)
-    print(f"saved {output_path}: training MSE {mse:.5f}, max |output| {np.abs(out).max():.3f} rad/s")
+            params[k] -= learning_rate * (m / (1 - 0.9 ** t)) / (np.sqrt(v / (1 - 0.999 ** t)) + 1e-8)
+    return params
 
 
 if __name__ == "__main__":

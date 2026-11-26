@@ -3,12 +3,26 @@ import re
 from pathlib import Path
 
 
+TEXT_EMBEDDING_SIZE = 16
+
+
+def embed_text(text):
+    """Hashed bag of words: count each lowercase word into one of 16 buckets (CRC32)."""
+    import zlib
+
+    vector = [0.0] * TEXT_EMBEDDING_SIZE
+    for word in re.findall(r"[a-z0-9]+", text.lower()):
+        vector[zlib.crc32(word.encode()) % TEXT_EMBEDDING_SIZE] += 1.0
+    return vector
+
+
 class NumpyMLPPolicy:
     """A multilayer perceptron stored as a .npz file of layer weights.
 
     Expects arrays W1, b1, ..., Wn, bn. Hidden layers use tanh; the last layer is linear.
     An optional ``input_keys`` array names the observation fields fed to the network,
-    in order (default: ``joint_positions``). Booleans are fed as 0.0 or 1.0.
+    in order (default: ``joint_positions``). Lists are fed as-is, booleans as 0.0 or
+    1.0, and text as a hashed bag of words (see ``embed_text``).
     """
 
     def __init__(self, path, data=None):
@@ -46,7 +60,10 @@ class NumpyMLPPolicy:
             features = []
             for key in self._input_keys:
                 value = observation[key]
-                features.extend(value if isinstance(value, list) else [float(value)])
+                if isinstance(value, str):
+                    features.extend(embed_text(value))
+                else:
+                    features.extend(value if isinstance(value, list) else [float(value)])
             x = np.asarray(features, dtype=float)
             for index, (weight, bias) in enumerate(self._layers):
                 x = x @ weight + bias

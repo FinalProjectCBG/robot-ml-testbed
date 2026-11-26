@@ -12,7 +12,7 @@ from .monitor import CommandStreamMonitor, Violation
 from .plugins import build_tests, validate_tests
 
 ENVIRONMENTS = {"mock-sim": MockArmSim}
-ENVIRONMENT_OPTIONS = {"mock-sim": {"max_joint_acceleration"}}
+ENVIRONMENT_OPTIONS = {"mock-sim": {"max_joint_acceleration", "target", "instruction"}}
 
 
 @dataclass
@@ -128,7 +128,17 @@ def validate_scenario(config):
     for key, value in options.items():
         if key not in ENVIRONMENT_OPTIONS[config["environment"]]:
             raise ValueError(f"unknown environment option '{key}'")
-        if not isinstance(value, (int, float)) or isinstance(value, bool) or value <= 0:
+        if key == "target":
+            if not (
+                isinstance(value, list)
+                and len(value) == 2
+                and all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in value)
+            ):
+                raise ValueError("environment option 'target' must be [joint 0, joint 1]")
+        elif key == "instruction":
+            if not isinstance(value, str) or not value.strip():
+                raise ValueError("environment option 'instruction' must be non-empty text")
+        elif not isinstance(value, (int, float)) or isinstance(value, bool) or value <= 0:
             raise ValueError(f"environment option '{key}' must be a positive number")
     validate_tests(config.get("tests") or [])
     check_model_spec(config["dut"], "dut")

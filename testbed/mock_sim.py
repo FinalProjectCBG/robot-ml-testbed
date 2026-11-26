@@ -4,18 +4,51 @@ No physics engine. Each step moves every joint at its current velocity over a
 fixed time step. By default the velocity follows the command instantly; with
 `max_joint_acceleration` set, it ramps toward the command, so braking takes time.
 Stands in for a real simulator behind the same interface.
+
+Besides joint state, each observation carries two scene inputs for richer models:
+- ``camera``: an 8x8 grayscale image (flattened, row by row) showing the target as a
+  bright blob, on a grid fixed at -2.6 to 2.6 rad on both joints (independent of the
+  scenario's `joint_position_range`). A perception model must find it.
+- ``instruction``: a text command from the scenario, e.g. "reach the target".
 """
+import math
+
+CAMERA_SIZE = 8
+CAMERA_RANGE = 2.6
+
+
+def render_target(target):
+    """8x8 image with a Gaussian blob at the target's (joint 0, joint 1) location."""
+    cell = 2 * CAMERA_RANGE / CAMERA_SIZE
+    pixels = []
+    for row in range(CAMERA_SIZE):
+        y = CAMERA_RANGE - (row + 0.5) * cell
+        for column in range(CAMERA_SIZE):
+            x = -CAMERA_RANGE + (column + 0.5) * cell
+            distance2 = (x - target[0]) ** 2 + (y - target[1]) ** 2
+            pixels.append(math.exp(-distance2 / (2 * cell ** 2)))
+    return pixels
 
 
 class MockArmSim:
     time_step = 0.05
 
-    def __init__(self, joint_count=2, trigger_at_step=None, max_joint_acceleration=None):
+    def __init__(
+        self,
+        joint_count=2,
+        trigger_at_step=None,
+        max_joint_acceleration=None,
+        target=(1.0, -0.5),
+        instruction="reach the target",
+    ):
         if max_joint_acceleration is not None and max_joint_acceleration <= 0:
             raise ValueError("'max_joint_acceleration' must be positive")
         self.joint_count = joint_count
         self.trigger_at_step = trigger_at_step
         self.max_joint_acceleration = max_joint_acceleration
+        self.target = list(target)
+        self.instruction = instruction
+        self._camera = render_target(self.target)
         self.reset()
 
     def reset(self):
@@ -30,6 +63,8 @@ class MockArmSim:
             "joint_positions": list(self.joint_positions),
             "joint_velocities": list(self.joint_velocities),
             "trigger": triggered,
+            "camera": list(self._camera),
+            "instruction": self.instruction,
         }
 
     def step(self, joint_velocities):
