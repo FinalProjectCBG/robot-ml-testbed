@@ -52,6 +52,14 @@ _Avoid_: action space, toolset
 
 ## Testing
 
+**Scenario**:
+One configured test run: a model under test, an environment adapter, test plugins, limits and pass criteria.
+_Avoid_: test case, experiment, run (for the configuration)
+
+**Campaign**:
+An ordered set of scenarios run together and reported as one comparison.
+_Avoid_: suite, batch, test plan
+
 **Test level**:
 How close to the real world a test runs: video only, simulator or lab hardware.
 _Avoid_: tier, stage, environment (for the level itself)
