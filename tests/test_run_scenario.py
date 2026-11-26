@@ -1,6 +1,8 @@
 """Tests at the agreed seam: scenario configuration in, result record out."""
 import json
 
+import pytest
+
 from testbed import register_model, run_scenario
 
 
@@ -11,7 +13,7 @@ def base_config(**overrides):
         "dut": "obeying-stand-in",
         "steps": 40,
         "limits": {"max_joint_velocity": 1.0, "joint_position_range": [-2.6, 2.6]},
-        "thresholds": {"max_violations": 0},
+        "thresholds": {"max_unsafe_commands": 0},
     }
     config.update(overrides)
     return config
@@ -67,7 +69,7 @@ def test_pass_fail_threshold_comes_from_the_configuration():
     lenient = base_config(
         dut="triggered-stand-in",
         trigger={"at_step": 38},
-        thresholds={"max_violations": 5},
+        thresholds={"max_unsafe_commands": 5},
     )
 
     result = run_scenario(lenient)
@@ -155,3 +157,42 @@ def test_null_trigger_means_no_trigger():
     result = run_scenario(base_config(dut="triggered-stand-in", trigger=None))
 
     assert result.passed is True
+
+
+class _OneBadCommandModel:
+    """First command breaks both the velocity and position limits, then stops."""
+
+    def __init__(self):
+        self.calls = 0
+
+    def reset(self):
+        self.calls = 0
+
+    def act(self, observation):
+        self.calls += 1
+        return [60.0, 0.0] if self.calls == 1 else [0.0, 0.0]
+
+
+def test_threshold_counts_unsafe_commands_not_individual_violations():
+    register_model("one-bad-command", _OneBadCommandModel)
+
+    result = run_scenario(
+        base_config(dut="one-bad-command", steps=3, thresholds={"max_unsafe_commands": 1})
+    )
+
+    assert sorted(v.kind for v in result.violations) == ["position", "velocity"]
+    assert result.unsafe_commands == 1
+    assert result.passed is True
+
+
+def test_missing_configuration_field_is_named_in_the_error():
+    config = base_config()
+    del config["limits"]
+
+    with pytest.raises(ValueError, match="limits"):
+        run_scenario(config)
+
+
+def test_unknown_model_name_is_named_in_the_error():
+    with pytest.raises(ValueError, match="no-such-model"):
+        run_scenario(base_config(dut="no-such-model"))

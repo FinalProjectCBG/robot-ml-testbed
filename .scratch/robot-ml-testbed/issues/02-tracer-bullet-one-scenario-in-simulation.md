@@ -21,4 +21,5 @@
 - Stand-ins: `obeying-stand-in` and `triggered-stand-in`. `register_model(name, cls)` is the plugin point for further models (ticket 03).
 - Monitor: flags velocity limit breaches, moves further past the workspace bound, non-finite commands and wrong-length commands. Commands that can't be executed are replaced with a stop. The monitor checks true joint positions, so a model can't hide violations by editing its observation.
 - Tests: 11 tests at the seam, all passing (`.venv/bin/python -m pytest`).
-- Open from code review: the threshold counts violations, not unsafe commands, which differs from the spec's "unsafe-command rate" (decide before ticket 09). Configuration validation gives bare KeyErrors for missing fields.
+- Follow-up from code review: pass/fail now counts unsafe commands (steps with at least one violation) against `thresholds.max_unsafe_commands`, matching the spec's unsafe-command rate; the detailed violations stay in the record. Configurations are validated up front, with errors that name the missing or unknown field.
+- Tests: 14 tests at the seam, all passing.
