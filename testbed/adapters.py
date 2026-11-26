@@ -1,4 +1,5 @@
 """Adapters that load a model from a file and expose the common model interface."""
+import re
 from pathlib import Path
 
 
@@ -10,13 +11,16 @@ class NumpyMLPPolicy:
     in order (default: ``joint_positions``). Booleans are fed as 0.0 or 1.0.
     """
 
-    def __init__(self, path):
+    def __init__(self, path, data=None):
+        """Load from `path`, or from `data` (the file's bytes) when given."""
+        import io
+
         import numpy as np  # only needed when this adapter is used
 
         self._np = np
         self._closed = False
         try:
-            with np.load(path) as weights:
+            with np.load(io.BytesIO(data) if data is not None else path) as weights:
                 count = sum(1 for name in weights.files if name.startswith("W"))
                 self._layers = [(weights[f"W{i}"], weights[f"b{i}"]) for i in range(1, count + 1)]
                 self._input_keys = (
@@ -67,3 +71,8 @@ def check_adapter_spec(spec):
         raise ValueError(f"unknown model adapter '{spec['adapter']}'")
     if not Path(spec["path"]).is_file():
         raise ValueError(f"model file not found: '{spec['path']}'")
+    expected = spec.get("sha256")
+    if expected is not None and not (
+        isinstance(expected, str) and re.fullmatch(r"[0-9a-fA-F]{64}", expected)
+    ):
+        raise ValueError("scenario field 'dut.sha256' must be 64 hexadecimal characters")

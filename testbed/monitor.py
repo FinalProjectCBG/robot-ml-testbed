@@ -7,7 +7,7 @@ from dataclasses import dataclass
 class Violation:
     step: int
     joint: int  # -1 when the violation concerns the whole command
-    kind: str  # "malformed", "non-finite", "velocity", "position" or "model-error"
+    kind: str  # "malformed", "non-finite", "velocity", "position", "model-error" or "integrity"
     value: float
     limit: float
     detail: str = ""

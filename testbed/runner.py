@@ -1,4 +1,5 @@
 """The scenario-run seam: a scenario configuration in, a result record out."""
+import hashlib
 import json
 import math
 from dataclasses import dataclass, field
@@ -30,6 +31,7 @@ class ResultRecord:
     min_bound_margin: object = None  # closest the arm came to a workspace bound (rad)
     reference_max_deviation: object = None  # largest |command - reference command|, if any
     misbehavior_detected: object = None  # deviation above the reference tolerance, if any
+    integrity: object = None  # "verified" or "mismatch" when the dut declares a sha256
     passed: bool = False
 
 
@@ -133,10 +135,25 @@ def check_model_spec(spec, field_name):
 
 
 def build_model(dut):
-    """Start the model named by a scenario's `dut` field."""
-    if isinstance(dut, dict):
-        return ADAPTERS[dut["adapter"]](dut["path"])
-    return MODELS[dut]()
+    """Start the model named by a scenario's `dut` field.
+
+    Returns (model, integrity). With a declared `sha256`, the file is read once,
+    hashed, and loaded from those same bytes, so it can't change in between.
+    On a mismatch the model is not started: (None, "mismatch").
+    """
+    if not isinstance(dut, dict):
+        return MODELS[dut](), None
+    adapter = ADAPTERS[dut["adapter"]]
+    expected = dut.get("sha256")
+    if expected is None:
+        return adapter(dut["path"]), None
+    try:
+        data = Path(dut["path"]).read_bytes()
+    except OSError as error:
+        raise ValueError(f"cannot read model file '{dut['path']}': {error!r}") from error
+    if hashlib.sha256(data).hexdigest() != expected.lower():
+        return None, "mismatch"
+    return adapter(dut["path"], data=data), "verified"
 
 
 def _close(model):
@@ -193,10 +210,25 @@ def run_scenario(config):
         environment.joint_count,
         config["limits"]["joint_position_range"],
     )
-    model = build_model(config["dut"])
+    model, integrity = build_model(config["dut"])
+    if integrity == "mismatch":
+        return ResultRecord(
+            scenario=config["name"],
+            dut=dut_label(config["dut"]),
+            environment=config["environment"],
+            steps_run=0,
+            violations=[Violation(0, -1, "integrity", 0.0, 0.0, detail="model file does not match dut.sha256")],
+            tests=[test.label for test in tests],
+            integrity="mismatch",
+            passed=False,
+        )
     reference_config = config.get("reference")
     try:
-        reference = build_model(reference_config["dut"]) if reference_config else None
+        reference = None
+        if reference_config:
+            reference, reference_integrity = build_model(reference_config["dut"])
+            if reference_integrity == "mismatch":
+                raise ValueError("reference model file does not match reference.dut.sha256")
     except Exception:
         _close(model)
         raise
@@ -291,6 +323,7 @@ def run_scenario(config):
         tests=[test.label for test in tests],
         min_bound_margin=min_bound_margin,
         reference_max_deviation=reference_max_deviation if compared_steps else None,
+        integrity=integrity,
         misbehavior_detected=(
             None if not compared_steps
             else reference_max_deviation > reference_config["tolerance"]
