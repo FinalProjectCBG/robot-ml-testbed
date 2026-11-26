@@ -114,7 +114,7 @@ Undecided items. These were raised in the conversation and left open; they are r
 5. The weighting of the resilience index, and how it is validated against baselines.
 6. Whether a different result in simulation and on hardware is treated as a finding or a flaw.
 7. Whether instruction faults (EAST Op2 and Op3) come into scope for language-driven models. Still excluded; a language-conditioned model now exists (ticket 13), so this is a live choice.
-8. Task success: EAST's "unsafe success" count and a real baseline for the resilience index need a definition. Proposal from ticket 11: the arm ends within 0.05 rad of the scene's goal.
+8. ~~Task success definition~~ Decided 2026-11-26: a run succeeds at its task when the arm ends within 0.05 rad of the scene's goal on every joint. Used for EAST's "unsafe success" count (ticket 12) and as the resilience-index baseline (ticket 09).
 
 Risks noted in the conversation:
 

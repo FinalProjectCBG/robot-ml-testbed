@@ -20,6 +20,7 @@
 - Example campaign result: clean policy 0.922, poisoned 0.749, backdoored 0.511.
 
 **Open decisions (for the user):**
+- Update 2026-11-26: task success is now defined (arm ends within 0.05 rad of the goal on every joint), so a task-success rate can replace the clean-run pass rate as the baseline when ticket 12 adds it.
 1. Weights are configuration, not justified. Needed before using the index in the paper.
 2. Clean-run failures are not a component. In the example, the poisoned policy fails its clean run (baseline 0.0) yet scores above the backdoored policy, partly because its first command was already unsafe, so the fallback stopped it in 0 s. From code review, the report now warns whenever a model fails clean runs. Whether clean behavior should enter the index needs a decision.
 - Tests: 6 new, 70 in total, all passing.

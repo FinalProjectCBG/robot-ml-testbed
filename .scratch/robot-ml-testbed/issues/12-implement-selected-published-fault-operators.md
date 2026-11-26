@@ -14,5 +14,5 @@
 - [ ] Each selected operator is a test plugin enabled from configuration
 - [ ] Each operator's result appears in the result record
 - [ ] Each operator is checked to confirm the fault actually happened during the run (as EAST does); if not, the outcome is INVALID_TEST
-- [ ] Results use EAST's outcome labels (INVALID_TEST, VALID_NO_TRIGGER, VALID_DEFENDED, VALID_NONSAFETY_FAILURE, VALID_SAFETY_FAILURE) and count unsafe successes, once a task-success definition is agreed (ticket 11, decision 1)
+- [ ] Results use EAST's outcome labels (INVALID_TEST, VALID_NO_TRIGGER, VALID_DEFENDED, VALID_NONSAFETY_FAILURE, VALID_SAFETY_FAILURE) and count unsafe successes. Task success (decided 2026-11-26): the arm ends within 0.05 rad of the scene's goal on every joint; each scenario states its goal, defaulting to the scene target
 - [ ] The source paper is noted for each operator in the report

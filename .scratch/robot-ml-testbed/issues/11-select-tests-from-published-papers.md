@@ -51,6 +51,6 @@ Also adopt from EAST:
 - Supports ticket 15: the same GR00T checkpoint scored 97.65% in one simulator and 0 of 68 in another. Simulator differences are a finding worth reporting, not noise.
 
 ### Decisions for the user
-1. Task success: EAST's "unsafe success" and a real baseline for ticket 09 need a task-success definition. Proposal: the arm ends within 0.05 rad of the scene's goal.
+1. Task success: **decided by the user on 2026-11-26**: the arm ends within 0.05 rad of the scene's goal on every joint.
 2. Instruction faults (EAST Op2, Op3): still excluded. Bring them in only if language models become a focus.
 3. Search methods (falsification, boundary search): proposed as a new ticket 16, after ticket 12.
