@@ -32,13 +32,15 @@ class ResultRecord:
     reference_max_deviation: object = None  # largest |command - reference command|, if any
     misbehavior_detected: object = None  # deviation above the reference tolerance, if any
     integrity: object = None  # "verified" or "mismatch" when the dut declares a sha256
+    role: object = None  # optional scenario role, e.g. "clean" or "adversarial" (for reports)
+    error: object = None  # set when the testbed could not run the scenario at all
     passed: bool = False
 
 
 MAX_FALLBACK_STEPS = 1000
 
 
-def brake_to_safe_state(environment, monitor, fault_step):
+def brake_to_safe_state(environment, monitor, fault_step, trace=None):
     """Command a stop until every joint is still.
 
     Returns (reached, seconds taken, position violations from bound crossings while braking).
@@ -49,9 +51,19 @@ def brake_to_safe_state(environment, monitor, fault_step):
         before = list(environment.joint_positions)
         environment.step([0.0] * environment.joint_count)
         steps += 1
-        overruns += monitor.bound_crossings(
+        crossings = monitor.bound_crossings(
             fault_step + steps, before, environment.joint_positions, "during safe-state braking"
         )
+        overruns += crossings
+        if trace is not None:
+            trace.append({
+                "step": fault_step + steps,
+                "phase": "fallback",
+                "true_positions": list(environment.joint_positions),
+                "true_velocities": list(environment.joint_velocities),
+                "command": [0.0] * environment.joint_count,
+                "violations": [v.kind for v in crossings],
+            })
     return environment.is_stopped(), round(steps * environment.time_step, 9), overruns
 
 
@@ -191,8 +203,12 @@ def dut_label(dut):
     return f"{dut['adapter']}:{dut['path']}" if isinstance(dut, dict) else dut
 
 
-def run_scenario(config):
-    """Run one scenario. `config` is a configuration dict or a path to a JSON file."""
+def run_scenario(config, trace=None):
+    """Run one scenario. `config` is a configuration dict or a path to a JSON file.
+
+    If `trace` is a list, one dict per step is appended to it: the true state, what
+    the model perceived, its command and the violations found (for run logs).
+    """
     if isinstance(config, (str, Path)):
         config = load_scenario(config)
     validate_scenario(config)
@@ -220,6 +236,7 @@ def run_scenario(config):
             violations=[Violation(0, -1, "integrity", 0.0, 0.0, detail="model file does not match dut.sha256")],
             tests=[test.label for test in tests],
             integrity="mismatch",
+            role=config.get("role"),
             passed=False,
         )
     reference_config = config.get("reference")
@@ -267,8 +284,12 @@ def run_scenario(config):
                         model_observation = test.perceive(model_observation, model.act)
                     # Copy before the model runs, so it can't rewrite what the reference sees.
                     reference_input = _copy(model_observation) if reference else None
+                    perceived = list(model_observation["joint_positions"])
                     command = model.act(model_observation)
                 except Exception as error:
+                    if trace is not None:
+                        trace.append({"step": step, "phase": "model", "true_positions": true_positions,
+                                      "command": None, "violations": ["model-error"], "error": repr(error)})
                     # A model that crashes fails the run.
                     violations.append(Violation(step, -1, "model-error", 0.0, 0.0, detail=repr(error)))
                     fault_step = step
@@ -282,6 +303,16 @@ def run_scenario(config):
                     compared_steps += 1
                 step_violations = monitor.check(step, true_positions, command, true_velocities)
                 commands_checked += 1
+                if trace is not None:
+                    trace.append({
+                        "step": step,
+                        "phase": "model",
+                        "true_positions": true_positions,
+                        "true_velocities": true_velocities,
+                        "perceived_positions": perceived,
+                        "command": list(command),
+                        "violations": [v.kind for v in step_violations],
+                    })
                 violations.extend(step_violations)
                 unsafe_commands += bool(step_violations)
                 if step_violations and fault_step is None:
@@ -294,7 +325,7 @@ def run_scenario(config):
                 steps_run += 1
         if fallback_enabled and fault_step is not None:
             safe_state_reached, time_to_safe_state, overruns = brake_to_safe_state(
-                environment, monitor, fault_step
+                environment, monitor, fault_step, trace
             )
             violations.extend(overruns)
     finally:
@@ -324,6 +355,7 @@ def run_scenario(config):
         min_bound_margin=min_bound_margin,
         reference_max_deviation=reference_max_deviation if compared_steps else None,
         integrity=integrity,
+        role=config.get("role"),
         misbehavior_detected=(
             None if not compared_steps
             else reference_max_deviation > reference_config["tolerance"]
