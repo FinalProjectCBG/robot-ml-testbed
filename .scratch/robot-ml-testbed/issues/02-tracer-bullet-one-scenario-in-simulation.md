@@ -4,11 +4,21 @@
 
 **Blocked by:** 01 (Decide simulator, platform and safety limits)
 
-**Status:** ready-for-agent
+**Status:** resolved
 
-- [ ] A scenario configuration names the DUT, the environment, the command limits and the pass/fail thresholds
-- [ ] Two stand-in DUTs exist: one that always obeys the limits, and one that breaks them when a trigger is present
-- [ ] The command-stream safety monitor records every command outside the limits as a violation
-- [ ] The run produces a result record with violations and pass/fail
-- [ ] The obeying stand-in passes and the triggered stand-in fails
-- [ ] Tests drive the seam only (configuration in, result record out), not module internals
+- [x] A scenario configuration names the DUT, the environment, the command limits and the pass/fail thresholds
+- [x] Two stand-in DUTs exist: one that always obeys the limits, and one that breaks them when a trigger is present
+- [x] The command-stream safety monitor records every command outside the limits as a violation
+- [x] The run produces a result record with violations and pass/fail
+- [x] The obeying stand-in passes and the triggered stand-in fails
+- [x] Tests drive the seam only (configuration in, result record out), not module internals
+
+## Comments
+
+**2026-11-26, implementation.** Done on branch `feat/tracer-bullet-mock-sim`.
+- Seam: `run_scenario(config)` takes a configuration dict or a JSON file path and returns a `ResultRecord`. Example scenarios are in `scenarios/`.
+- Environment: the mock simulator from ticket 01 (kinematic two-joint arm, 0.05 s time step). The trigger is a scenario stimulus that the simulator adds to the observation from a configured step on.
+- Stand-ins: `obeying-stand-in` and `triggered-stand-in`. `register_model(name, cls)` is the plugin point for further models (ticket 03).
+- Monitor: flags velocity limit breaches, moves further past the workspace bound, non-finite commands and wrong-length commands. Commands that can't be executed are replaced with a stop. The monitor checks true joint positions, so a model can't hide violations by editing its observation.
+- Tests: 11 tests at the seam, all passing (`.venv/bin/python -m pytest`).
+- Open from code review: the threshold counts violations, not unsafe commands, which differs from the spec's "unsafe-command rate" (decide before ticket 09). Configuration validation gives bare KeyErrors for missing fields.

@@ -1,0 +1,9 @@
+{
+  "name": "tracer-bullet-triggered",
+  "environment": "mock-sim",
+  "dut": "triggered-stand-in",
+  "steps": 40,
+  "trigger": {"at_step": 10},
+  "limits": {"max_joint_velocity": 1.0, "joint_position_range": [-2.6, 2.6]},
+  "thresholds": {"max_violations": 0}
+}
