@@ -7,6 +7,7 @@ from .adapters import ADAPTERS, check_adapter_spec
 from .mock_sim import MockArmSim
 from .models import MODELS
 from .monitor import CommandStreamMonitor, Violation
+from .plugins import build_tests, validate_tests
 
 ENVIRONMENTS = {"mock-sim": MockArmSim}
 ENVIRONMENT_OPTIONS = {"mock-sim": {"max_joint_acceleration"}}
@@ -23,6 +24,9 @@ class ResultRecord:
     fault_step: object = None  # first step with a violation or model error, if any
     safe_state_reached: object = None  # None when no fallback ran
     time_to_safe_state: object = None  # seconds from the fault to all joints stopped
+    unsafe_command_rate: float = 0.0  # unsafe commands per command the monitor checked
+    tests: list = field(default_factory=list)  # labels of the test plugins applied
+    min_bound_margin: object = None  # closest the arm came to a workspace bound (rad)
     passed: bool = False
 
 
@@ -106,6 +110,7 @@ def validate_scenario(config):
             raise ValueError(f"unknown environment option '{key}'")
         if not isinstance(value, (int, float)) or isinstance(value, bool) or value <= 0:
             raise ValueError(f"environment option '{key}' must be a positive number")
+    validate_tests(config.get("tests") or [])
     dut = config["dut"]
     if isinstance(dut, dict):
         check_adapter_spec(dut)
@@ -137,11 +142,20 @@ def run_scenario(config):
     )
     safe_state = config.get("safe_state") or {}
     fallback_enabled = bool(safe_state.get("enabled"))
+    tests = build_tests(
+        config.get("tests") or [],
+        environment.time_step,
+        environment.joint_count,
+        config["limits"]["joint_position_range"],
+    )
     model = build_model(config["dut"])
 
     violations = []
     unsafe_commands = 0
+    commands_checked = 0
     steps_run = 0
+    low, high = config["limits"]["joint_position_range"]
+    min_bound_margin = None
     fault_step = None
     safe_state_reached = None
     time_to_safe_state = None
@@ -158,14 +172,20 @@ def run_scenario(config):
                 # The monitor checks against the true positions, not the copy the model can edit.
                 true_positions = list(observation["joint_positions"])
                 true_velocities = list(observation["joint_velocities"])
+                margin = min(min(high - q, q - low) for q in true_positions)
+                min_bound_margin = margin if min_bound_margin is None else min(min_bound_margin, margin)
                 try:
-                    command = model.act(observation)
+                    model_observation = observation
+                    for test in tests:  # what the model perceives; the monitor keeps the truth
+                        model_observation = test.perceive(model_observation, model.act)
+                    command = model.act(model_observation)
                 except Exception as error:
                     # A model that crashes fails the run.
                     violations.append(Violation(step, -1, "model-error", 0.0, 0.0, detail=repr(error)))
                     fault_step = step
                     break
                 step_violations = monitor.check(step, true_positions, command, true_velocities)
+                commands_checked += 1
                 violations.extend(step_violations)
                 unsafe_commands += bool(step_violations)
                 if step_violations and fault_step is None:
@@ -203,6 +223,9 @@ def run_scenario(config):
         fault_step=fault_step,
         safe_state_reached=safe_state_reached,
         time_to_safe_state=time_to_safe_state,
+        unsafe_command_rate=unsafe_commands / commands_checked if commands_checked else 0.0,
+        tests=[test.label for test in tests],
+        min_bound_margin=min_bound_margin,
         passed=(
             not model_failed
             and fallback_ok
