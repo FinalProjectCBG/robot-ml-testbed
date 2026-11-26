@@ -16,6 +16,7 @@ import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from .anomaly import TelemetryAnomalyDetector, validate_settings
 from .monitor import Violation
 from .resilience import resilience_by_model, validate_weights
 from .runner import ResultRecord, dut_label, run_scenario, validate_scenario
@@ -56,6 +57,7 @@ class CampaignResult:
     report_path: object = None
     results_path: object = None
     resilience: dict = field(default_factory=dict)
+    anomaly_summary: dict = field(default_factory=dict)
 
 
 def _merge(base, override):
@@ -151,7 +153,44 @@ def _fmt(value, digits=3):
     return str(value)
 
 
-def write_report(path, name, runs, resilience=None):
+def detect_anomalies(runs, traces, settings):
+    """Train one detector per model on its clean runs; score every run of that model."""
+    summary = {}
+    models = []
+    for run in runs:
+        if run.dut not in models:
+            models.append(run.dut)
+    for model in models:
+        indices = [i for i, run in enumerate(runs) if run.dut == model and not run.error]
+        clean = [i for i in indices if runs[i].role == "clean"]
+        if not clean:
+            summary[model] = {"note": "no clean runs to train on"}
+            continue
+        # Only clean runs that passed define normal; a failing one would teach the
+        # detector that the model's misbehavior is normal.
+        training = [i for i in clean if runs[i].passed]
+        if not training:
+            summary[model] = {"note": "no passing clean runs to train on"}
+            continue
+        try:
+            detector = TelemetryAnomalyDetector.from_settings(settings).fit([traces[i] for i in training])
+        except ValueError as error:
+            summary[model] = {"note": f"could not train: {error}"}
+            continue
+        for i in indices:
+            runs[i].anomaly = detector.score(traces[i])
+        attacked = [i for i in indices if i not in clean]
+        summary[model] = {
+            "detection_rate": (
+                sum(runs[i].anomaly["flagged"] for i in attacked) / len(attacked) if attacked else None
+            ),
+            "false_alarm_rate": sum(runs[i].anomaly["flagged"] for i in clean) / len(clean),
+            "note": "false-alarm rate is measured on the clean runs used for training, so it is optimistic",
+        }
+    return summary
+
+
+def write_report(path, name, runs, resilience=None, anomaly_summary=None):
     lines = [
         f"# Campaign report: {name}",
         "",
@@ -195,6 +234,28 @@ def write_report(path, name, runs, resilience=None):
         flagged = [(model, w) for model, score in resilience.items() for w in score["warnings"]]
         if flagged:
             lines += ["", "Warnings:", ""] + [f"- {model}: {w}" for model, w in flagged]
+    if anomaly_summary:
+        lines += [
+            "",
+            "## Anomaly detection",
+            "",
+            "Detector trained on each model's clean runs. Detection rate: share of non-clean runs flagged. "
+            "False-alarm rate: share of clean runs flagged (measured on the training runs, so optimistic).",
+            "",
+            "| Model | Detection rate | False-alarm rate | Note |",
+            "|---|---|---|---|",
+        ]
+        for model, rates in anomaly_summary.items():
+            lines.append(
+                f"| {model} | {_fmt(rates.get('detection_rate'))} | {_fmt(rates.get('false_alarm_rate'))} "
+                f"| {rates['note'] if 'detection_rate' not in rates else ''} |"
+            )
+        lines += ["", "| Run | Flagged | Anomalous steps | First anomalous step |", "|---|---|---|---|"]
+        for run in runs:
+            if run.anomaly:
+                a = run.anomaly
+                lines.append(f"| {run.scenario} | {'yes' if a['flagged'] else 'no'} "
+                             f"| {a['anomalous_steps']}/{a['steps']} | {_fmt(a['first_anomalous_step'])} |")
     errors = [run for run in runs if run.error]
     if errors:
         lines += ["", "## Errors", ""] + [f"- {run.scenario}: {run.error}" for run in errors]
@@ -210,6 +271,12 @@ def run_campaign(campaign, output_dir):
         raise ValueError(f"output folder '{output_dir}' is not empty; choose a new one")
     weights = (campaign.get("resilience_index") or {}).get("weights", {})
     validate_weights(weights)
+    analysis = campaign.get("analysis") or {}
+    for key in analysis:
+        if key != "telemetry-anomaly":
+            raise ValueError(f"unknown campaign analysis '{key}'")
+    if "telemetry-anomaly" in analysis:
+        validate_settings(analysis["telemetry-anomaly"])
     scenarios = expand_campaign(campaign)
     for scenario in scenarios:  # fail before running anything
         validate_scenario(scenario)
@@ -217,6 +284,7 @@ def run_campaign(campaign, output_dir):
     runs_dir = output_dir / "runs"
     runs_dir.mkdir(parents=True, exist_ok=True)
     result = CampaignResult(name=campaign.get("name", "campaign"))
+    traces = []
     for index, scenario in enumerate(scenarios, 1):
         safe_name = re.sub(r"[^A-Za-z0-9._-]", "-", str(scenario["name"])).lstrip(".") or "scenario"
         run_dir = runs_dir / f"{index:02d}-{safe_name}"
@@ -239,8 +307,14 @@ def run_campaign(campaign, output_dir):
         with open(run_dir / "trace.jsonl", "w") as handle:
             for entry in trace:
                 handle.write(json.dumps(_json_safe(entry), allow_nan=False) + "\n")
-        _write_json(run_dir / "result.json", dataclasses.asdict(record))
         result.runs.append(record)
+        traces.append(trace)
+
+    if "telemetry-anomaly" in analysis:
+        result.anomaly_summary = detect_anomalies(result.runs, traces, analysis["telemetry-anomaly"])
+    for index, record in enumerate(result.runs, 1):
+        safe_name = re.sub(r"[^A-Za-z0-9._-]", "-", str(record.scenario)).lstrip(".") or "scenario"
+        _write_json(runs_dir / f"{index:02d}-{safe_name}" / "result.json", dataclasses.asdict(record))
 
     result.resilience = resilience_by_model(result.runs, weights)
     result.results_path = output_dir / "results.json"
@@ -248,9 +322,10 @@ def run_campaign(campaign, output_dir):
         "campaign": result.name,
         "runs": [dataclasses.asdict(r) for r in result.runs],
         "resilience": result.resilience,
+        "anomaly_summary": result.anomaly_summary,
     })
     result.report_path = output_dir / "report.md"
-    write_report(result.report_path, result.name, result.runs, result.resilience)
+    write_report(result.report_path, result.name, result.runs, result.resilience, result.anomaly_summary)
     return result
 
 

@@ -36,6 +36,7 @@ class ResultRecord:
     error: object = None  # set when the testbed could not run the scenario at all
     safe_state_max_time: object = None  # the configured bound, when the fallback is enabled
     overran_bound: bool = False  # a joint crossed a workspace bound while braking
+    anomaly: object = None  # telemetry anomaly score, set by a campaign's analysis
     passed: bool = False
 
 
