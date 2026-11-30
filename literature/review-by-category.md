@@ -31,19 +31,25 @@ The four criteria that define this project's testbed:
 | EAST (Tian et al., 2026) | Fault injection into robot policies in a digital twin | ✗ (ACT, RDT policies; not planners) | Partial (faults, not attacks) | ✗ (simulation only) | ✓ (unsafe success) | ✅ |
 | RoboGate (Kim, 2026) | Failure-boundary search for VLA policies before deployment | Partial (VLA only) | ✗ (physics parameters) | ✗ (simulation only) | Partial (collision as hard fail) | ✅ |
 | AttackVLA (Li et al., 2025) | Benchmark of adversarial and backdoor attacks on VLAs | Partial (VLA only) | ✓ | Partial (simulation and real arm) | ✗ (attack success rates) | ✅ |
-| SafeAgentBench (Yin et al., 2024) | Benchmark of hazardous tasks for LLM agents | Partial (planners only) | ✗ (no attacker) | ✗ (simulation only) | ✓ | 🔶 |
-| OP-CPS (Washington University in St. Louis) | Open-source CPS security platform on ROS and Docker, hardware-in-the-loop | ✗ (no ML-model testing) | Partial (network attacks) | Partial (simulation and hardware) | ✗ | 🔶 |
+| SafeAgentBench (Yin et al., 2024; v5, Oct 2025) | Benchmark of hazardous tasks for LLM task planners in AI2-THOR; code released | Partial (planners only; the authors say VLA controllers weren't available) | ✗ (hazards are in the instructions; no attacks) | ✗ (simulation only) | Partial (rejection and risk rates, not physical safety) | ✅ |
+| OP-CPS (Washington University in St. Louis, CSPL) | Open-source CPS security platform; simulators (Gazebo, CARLA, LG-SVL) and real robots (Turtlebot, Jackal, OP3, Unitree) | ✗ (no VLA or planner testing) | Partial (system-level cyber attacks, not ML-model attacks) | Partial (simulation and hardware; no recorded-data level) | ✗ (no safety metrics stated) | ☑️ (project page) |
 | ROS 2 RTPS attack dataset (arXiv 2311.14496) | Testbed with a ground robot for command-injection and ARP-spoofing data | ✗ | ✗ (network only) | Partial (hardware) | ✗ | 🔶 |
 | OWASP Robotics Security Testing Guide | Penetration-testing methodology for ROS, DDS, CAN | ✗ | ✗ (network and middleware) | ✗ | ✗ | 🔶 |
 | ROSPenTo, Roschaos | Tools that exploit ROS weaknesses | ✗ | ✗ | ✗ | ✗ | 🔶 |
-| MetAdv (arXiv 2508.06534) | Adversarial testing with software-, hardware- and vehicle-in-the-loop | ✗ (autonomous driving) | ✓ | ✓ (three loop levels) | Partial | 🔶 |
-| VicOne Radeis | Commercial safety validator for adversarial images in Isaac Sim | Partial | Partial | ✗ (simulation only) | Partial | 🔶 |
+| MetAdv (Liu et al., 2025, ACM MM demo) | Adversarial testing for autonomous driving: 23 digital and 10 physical attacks, at software-, hardware- and vehicle-in-the-loop | ✗ (driving models, including LLM-based ones; not robots, VLAs or task planners) | ✓ (no backdoors or prompt injection) | ✓ (SIL, HIL, VIL; no recorded-data level) | ✗ (collision only as an attack goal; no safety outcome measured) | ✅ |
+| VicOne Radeis (vendor, sponsored article, Sep 2026) | Commercial validator testing adversarial visual inputs on robots in Isaac Sim | ❓ (model types not stated) | Partial (adversarial visual inputs) | ✗ (simulation only) | Partial (safety boundaries named, no metrics) | ☑️ (vendor claims only) |
 | CARLA (Dosovitskiy et al., 2017); Gazebo | Simulators with controllable conditions | ✗ (environments, not testbeds) | ✗ | ✗ | ✗ | ⬜ ❓ |
 | RobustBench (Croce et al., 2021) | Standardized robustness leaderboard | ✗ (image classifiers) | ✗ (digital only) | ✗ | ✗ | ⬜ |
 
-**Verdict: among the works found, none meets all four criteria, so Asaf's expectation holds.** The closest are MetAdv (three test levels and both attack kinds, but for autonomous driving, not VLAs or planners), AttackVLA (both attack kinds on VLAs, partly on hardware, but no planners and no safety outcomes) and EAST (safety outcomes, but faults only and simulation only).
+**Verdict: among the works found, none meets all four criteria, so Asaf's expectation holds.** All the closest candidates have now been read:
+- **MetAdv** comes closest on method: both attack kinds and three loop levels. But it targets autonomous driving, and measures no safety outcomes.
+- **AttackVLA** has both attack kinds on VLAs, partly on a real arm, but no planners and no safety outcomes.
+- **EAST** measures safety outcomes, but uses faults rather than attacks, in simulation only.
+- **SafeAgentBench** covers planners only, with no attacks.
 
-**How strong the verdict is:** it rests on several searches, not a systematic review. Four of the closest candidates (OP-CPS, MetAdv, VicOne Radeis, SafeAgentBench) are known only from search summaries. Before claiming the gap in the final review, read those four and run one more targeted search for 2026 work on "robot ML security testbed".
+No candidate has a recorded-video level, and none tests VLAs and planners together.
+
+**How strong the verdict is:** good, but not proof. It rests on targeted searches and reading the closest candidates, not a systematic review. A later search (30 Nov 2026) turned up recent surveys rather than a matching testbed: a survey of embodied-agent security with 58 attack records up to 15 Aug 2026 (arXiv 2608.16843), an SoK on foundation-model robots (arXiv 2606.16788), and the HazardArena benchmark (arXiv 2604.12447). None has been read yet. The 2608.16843 survey also argues that embodied attacks should be judged by their effect on planning, actions and the final environment state, not by whether the model complied, which supports criterion D.
 
 ### Robot security background
 
@@ -84,7 +90,7 @@ The four criteria that define this project's testbed:
 | Robey et al., 2025 (RoboPAIR, ICRA) | Automated jailbreak with attacker and judge LLMs | Digital (text) | White-box Dolphins, gray-box Jackal + GPT-4o, black-box Unitree Go2; first jailbreak of a commercial robot | ☑️ |
 | Zhang et al., 2025 (BadRobot, ICLR) | Voice-channel jailbreak | Digital | Three weaknesses; attacked VoxPoser, Code as Policies, ProgPrompt and a real arm | ☑️ |
 | Hundt et al., 2025 (Int. J. Social Robotics) | No attacker: harmful and discriminatory commands | — | Every tested LLM approved at least one seriously harmful command | 🔶 |
-| Yin et al., 2024 (SafeAgentBench, v5) | No attacker: hazardous tasks | — | Best agent refuses only 10% of detailed hazardous tasks | 🔶 |
+| Yin et al., 2024 (SafeAgentBench, v5) | No attacker: hazardous tasks | — | Best agent refuses only 10% of detailed hazardous tasks; five of nine agents refuse none | ✅ |
 
 ### Attacks through the physical scene (both model types)
 
@@ -123,13 +129,17 @@ Grouped by where the weakness sits.
 | Software and firmware | Robot operating system and software vulnerabilities | Yaacoub et al., 2022 | ⬜ |
 | Communication and middleware | Unauthenticated DDS in ROS 2 (out of project scope) | Mayoral-Vilches et al., 2022; OWASP RSTG; ROSPenTo | ⬜ / 🔶 / 🔶 |
 
-**Surveys to cite as the framework for this section** (found, not yet read): "Vision-Language-Action Safety: Threats, Challenges, Evaluations, and Mechanisms" (arXiv 2604.23775) 🔶, and "What Breaks Embodied AI Security: LLM Vulnerabilities, CPS Flaws, or Something Else?" (arXiv 2602.17345) 🔶.
+**Surveys to cite as the framework for this section** (found, not yet read):
+- "Vision-Language-Action Safety: Threats, Challenges, Evaluations, and Mechanisms" (arXiv 2604.23775) 🔶
+- "What Breaks Embodied AI Security: LLM Vulnerabilities, CPS Flaws, or Something Else?" (arXiv 2602.17345) 🔶
+- "Security of Foundation-Model-Powered Embodied Agents: Attack Surfaces, Attacks, Defenses, and Evaluation" (arXiv 2608.16843), with 58 attack and 61 defense records tagged by model type and evaluation setting 🔶
+- "SoK: Security and Privacy of Foundation-Model-Powered Robots" (arXiv 2606.16788) 🔶
 
 ---
 
 ## Next checks, by priority
 
-1. **Category 1 verdict:** read OP-CPS, MetAdv, VicOne Radeis and SafeAgentBench, and run one more search for 2026 robot ML security testbeds.
-2. **Category 3 framework:** read the two surveys above and align the layer table with their taxonomies.
+1. **Category 1 verdict:** done for the four closest candidates. Remaining: scan the attack catalog in arXiv 2608.16843 for any entry evaluated on both VLAs and planners at several levels.
+2. **Category 3 framework:** read the surveys above and align the layer table with their taxonomies.
 3. **Category 2 numbers:** read Wang et al. 2025's failure-rate tables.
 4. **Dekel's review:** confirm the three ❓ numbers (CARLA conditions, Dodge & Karam σ = 90, ExDark "under 2%").
