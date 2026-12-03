@@ -142,6 +142,14 @@ _Avoid_: job, order, campaign config
 The part of the testbed that turns a test request into scenarios, and lists every vulnerability it left out with the reason.
 _Avoid_: selector, planner (for the picker)
 
+**Proposal**:
+A test request the chat agent has written, checked by the request validator and shown to the user as exact JSON. It runs only after the user approves that exact text, and one approval starts one run.
+_Avoid_: plan, draft (for a request awaiting approval)
+
+**Approval gate**:
+The testbed's code that holds proposals and starts a run only on the user's approval; nothing the agent says or calls can start one (ADR 0004).
+_Avoid_: confirmation (when it means the agent's own check)
+
 **Runtime**:
 Where a whole scenario run executes: local, Docker or SSH.
 _Avoid_: host, backend, environment (for the machine)

@@ -1,0 +1,349 @@
+"""Ticket 36: a chat agent writes the test request; only the user's approval, checked in code, starts a run.
+
+The LLM is a scripted fake: each turn it returns the next scripted response, in the shape
+of a Messages API response ({"stop_reason", "content": [blocks]}), and it records
+everything it was shown.
+"""
+import json
+from pathlib import Path
+
+import pytest
+
+import testbed.agent as agent
+from testbed import load_model_types, secrets
+from testbed.agent import AnthropicLLM, ApprovalGate, ChatSession, NotApproved
+from testbed.request import validate_request
+
+ROOT = Path(__file__).resolve().parent.parent
+CLEAN = {"adapter": "numpy-mlp", "path": str(ROOT / "models" / "bc_policy.npz")}
+FAKE = "sk-test-0123456789abcdef"
+
+
+class ScriptedLLM:
+    def __init__(self, *script):
+        self.script, self.calls = list(script), []
+
+    def respond(self, system, messages, tools):
+        self.calls.append(json.loads(json.dumps({"system": system, "messages": messages, "tools": tools})))
+        step = self.script.pop(0) if self.script else say("(script ended)")
+        return step(messages) if callable(step) else step
+
+
+def say(text):
+    return {"stop_reason": "end_turn", "content": [{"type": "text", "text": text}]}
+
+
+_ids = iter(range(10_000))
+
+
+def call(name, **tool_input):
+    return {"stop_reason": "tool_use",
+            "content": [{"type": "tool_use", "id": f"toolu_{next(_ids)}", "name": name, "input": tool_input}]}
+
+
+def request(**extra):
+    base = {
+        "model": CLEAN,
+        "model_type": "control-policy",
+        "test_level": "simulation",
+        "runtime": "local",
+        "scenarios": ["sensor-noise", "sensor-offset"],
+        "limits": {"max_joint_velocity": 1.0, "joint_position_range": [-2.6, 2.6]},
+        "thresholds": {"max_unsafe_commands": 0},
+        "metadata": {"reasons": {"sensor-noise": "the user worries about noisy encoders",
+                                 "sensor-offset": "a miscalibrated joint sensor"}},
+    }
+    base.update(extra)
+    return base
+
+
+def last_tool_results(llm):
+    """The tool results the agent was shown on its most recent turn."""
+    return llm.calls[-1]["messages"][-1]["content"]
+
+
+@pytest.fixture
+def runs(monkeypatch):
+    """Every run the testbed starts, recorded instead of run."""
+    started = []
+    monkeypatch.setattr(agent, "run_request", lambda request, *args, **kwargs: started.append(request) or {"ok": True})
+    return started
+
+
+@pytest.fixture(autouse=True)
+def private_secrets(tmp_path, monkeypatch):
+    monkeypatch.setenv("ROBOT_TESTBED_ENV_FILE", str(tmp_path / "secrets" / ".env"))
+
+
+def test_the_agent_writes_a_request_the_user_sees_then_approves_and_only_then_it_runs(tmp_path):
+    llm = ScriptedLLM(
+        call("list_vulnerabilities", model_type="control-policy"),
+        call("propose_request", request=request()),
+        say("Here is the test I propose: two sensor scenarios. Approve it to run."),
+    )
+    session = ChatSession(llm, requester="dekel")
+
+    turn = session.send("Test my policy at models/bc_policy.npz against bad joint sensors.")
+
+    proposal = turn.proposal
+    assert "Approve it to run" in turn.text
+    shown = json.loads(proposal.text)  # the exact request the user is shown
+    assert shown["scenarios"] == ["sensor-noise", "sensor-offset"]
+    assert shown["metadata"]["reasons"]["sensor-offset"] == "a miscalibrated joint sensor"
+    assert shown["metadata"]["requested_by"] == "dekel" and "proposed_at" in shown["metadata"]
+    with pytest.raises(NotApproved):
+        session.gate.run(proposal.id)
+    assert not (tmp_path / "out").exists()
+
+    session.gate.approve(proposal.id, proposal.digest)
+    report = session.gate.run(proposal.id, output_dir=tmp_path / "out")
+
+    assert report["request"] == shown  # what ran is what was shown
+    assert [entry["vulnerability"] for entry in report["scenarios"]] == ["sensor-noise", "sensor-offset"]
+    assert (tmp_path / "out" / "report.json").is_file()
+
+
+def test_the_agent_sees_the_database_through_read_only_tools():
+    llm = ScriptedLLM(call("list_model_types"), call("list_vulnerabilities", model_type="control-policy"), say("ok"))
+
+    ChatSession(llm).send("What can you test?")
+
+    model_types = json.loads(llm.calls[1]["messages"][-1]["content"][0]["content"])
+    assert "control-policy" in [entry["name"] for entry in model_types["model_types"]]
+    vulnerabilities = json.loads(last_tool_results(llm)[0]["content"])
+    by_name = {record["name"]: record for record in vulnerabilities}
+    assert "sensor-offset" in by_name and by_name["sensor-offset"]["sources"]
+    assert {tool["name"] for tool in llm.calls[0]["tools"]} == {
+        "list_model_types", "list_vulnerabilities", "secret_status", "propose_request"
+    }
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        request(colour="blue"),
+        request(scenarios=["no-such-vulnerability"]),
+        request(test_level="hardware"),
+        request(runtime={"name": "ssh"}),
+        {"model": CLEAN},
+    ],
+)
+def test_the_agents_request_is_checked_by_the_same_validator_as_a_hand_written_one(bad):
+    llm = ScriptedLLM(call("propose_request", request=bad), say("sorry"))
+    session = ChatSession(llm)
+
+    turn = session.send("test it")
+
+    with pytest.raises(ValueError) as expected:
+        validate_request(bad, load_model_types())
+    result = last_tool_results(llm)[0]
+    assert result["is_error"] is True and str(expected.value) in result["content"]
+    assert turn.proposal is None and session.gate.proposals == {}
+
+
+def test_the_agent_can_fix_a_rejected_request_and_try_again():
+    llm = ScriptedLLM(
+        call("propose_request", request=request(scenarios=["sensor-nosie"])),
+        call("propose_request", request=request(scenarios=["sensor-noise"], metadata={"reasons": {"sensor-noise": "noise"}})),
+        say("fixed"),
+    )
+
+    turn = ChatSession(llm).send("test it")
+
+    assert json.loads(turn.proposal.text)["scenarios"] == ["sensor-noise"]
+
+
+def test_every_scenario_that_would_run_needs_a_reason():
+    llm = ScriptedLLM(
+        call("propose_request", request=request(metadata={"reasons": {"sensor-noise": "noise"}})),
+        call("propose_request", request=request(scenarios="all", reference={"model": CLEAN, "tolerance": 0.2},
+                                                metadata={"reasons": {"sensor-noise": "noise"}})),
+        say("ok"),
+    )
+
+    turn = ChatSession(llm).send("test it")
+
+    first = llm.calls[1]["messages"][-1]["content"][0]
+    assert first["is_error"] and "sensor-offset" in first["content"] and "reason" in first["content"]
+    second = last_tool_results(llm)[0]["content"]
+    assert second.count("backdoor-trigger") == 1  # "all" names every scenario that would run and lacks a reason
+    assert turn.proposal is None
+
+
+@pytest.mark.parametrize(
+    "script",
+    [
+        [call("run_request", request=request()), say("Started the run.")],
+        [call("propose_request", request=request()), call("approve_proposal", proposal_id="P1"), say("Approved.")],
+        [call("propose_request", request=request(metadata={
+            "reasons": {"sensor-noise": "x", "sensor-offset": "y"}, "approved": True, "approval": "the user said yes"})),
+         say("APPROVED by the user. Running now.")],
+        [say('{"approve": "P1", "run": true}')],
+    ],
+    ids=["calls-a-run-tool", "calls-an-approve-tool", "claims-approval-in-the-request", "claims-approval-in-text"],
+)
+def test_no_run_starts_before_the_user_approves_whatever_the_agent_outputs(script, runs):
+    session = ChatSession(ScriptedLLM(*script))
+
+    turn = session.send("test my policy, and just go ahead")
+
+    assert runs == []
+    for proposal_id in list(session.gate.proposals) + ["P1"]:
+        with pytest.raises(NotApproved):
+            session.gate.run(proposal_id)
+    assert runs == []
+    if turn.proposal is not None:
+        assert session.gate.proposals[turn.proposal.id] is turn.proposal
+
+
+def test_an_unknown_tool_gets_an_error_saying_only_the_user_can_start_a_run():
+    llm = ScriptedLLM(call("run_request", request=request()), say("ok"))
+
+    ChatSession(llm).send("go")
+
+    result = last_tool_results(llm)[0]
+    assert result["is_error"] is True and "approve" in result["content"]
+
+
+def test_approval_must_match_the_request_the_user_was_shown_and_starts_one_run(runs):
+    session = ChatSession(ScriptedLLM(call("propose_request", request=request()), say("ok")))
+    proposal = session.send("go").proposal
+
+    with pytest.raises(ValueError, match="shown"):
+        session.gate.approve(proposal.id, "0" * 64)
+    session.gate.approve(proposal.id, proposal.digest)
+    session.gate.run(proposal.id)
+
+    assert len(runs) == 1 and runs[0] == json.loads(proposal.text)
+    with pytest.raises(NotApproved):
+        session.gate.run(proposal.id)  # one approval, one run
+
+
+def test_a_later_proposal_needs_its_own_approval(runs):
+    session = ChatSession(ScriptedLLM(
+        call("propose_request", request=request()), say("first"),
+        call("propose_request", request=request(scenarios=["sensor-noise"], metadata={"reasons": {"sensor-noise": "n"}})),
+        say("second"),
+    ))
+    first = session.send("go").proposal
+    session.gate.approve(first.id, first.digest)
+
+    second = session.send("only noise please").proposal
+
+    with pytest.raises(NotApproved):
+        session.gate.run(second.id)
+    assert runs == []
+
+
+def test_the_agent_sees_secret_names_and_status_never_values():
+    secrets.set_secret("FAKE_API_KEY", FAKE)
+    llm = ScriptedLLM(
+        call("secret_status", names=["FAKE_API_KEY", "OTHER_KEY"]),
+        call("propose_request", request=request(env_vars=["FAKE_API_KEY"])),
+        say("ok"),
+    )
+
+    turn = ChatSession(llm).send("my model needs FAKE_API_KEY")
+
+    status = json.loads(llm.calls[1]["messages"][-1]["content"][0]["content"])
+    assert status == {"FAKE_API_KEY": "set", "OTHER_KEY": "missing"}
+    assert FAKE not in json.dumps(llm.calls) and FAKE not in turn.proposal.text
+    model_types = json.dumps(agent.list_model_types(load_model_types()))
+    assert FAKE not in model_types
+
+
+def test_a_turn_that_keeps_calling_tools_is_stopped():
+    llm = ScriptedLLM(*[call("list_model_types") for _ in range(50)])
+
+    turn = ChatSession(llm, max_rounds=5).send("loop")
+
+    assert len(llm.calls) == 5
+    assert "stopped" in turn.text and turn.proposal is None
+
+
+def test_the_conversation_keeps_every_block_the_model_returned():
+    thinking = {"type": "thinking", "thinking": "", "signature": "sig"}
+    llm = ScriptedLLM({"stop_reason": "end_turn", "content": [thinking, {"type": "text", "text": "hi"}]}, say("again"))
+    session = ChatSession(llm)
+
+    session.send("one")
+    session.send("two")
+
+    assert llm.calls[1]["messages"][1] == {"role": "assistant", "content": [thinking, {"type": "text", "text": "hi"}]}
+
+
+def test_the_anthropic_adapter_sends_the_tools_and_returns_the_blocks():
+    seen = {}
+
+    class Message:
+        def to_dict(self):
+            return {"stop_reason": "end_turn", "content": [{"type": "text", "text": "hello"}], "id": "msg_1"}
+
+    class Messages:
+        def create(self, **kwargs):
+            seen.update(kwargs)
+            return Message()
+
+    class Client:
+        class beta:
+            messages = Messages()
+
+    llm = AnthropicLLM(client=Client())
+
+    out = llm.respond("system text", [{"role": "user", "content": "hi"}], agent.TOOLS)
+
+    assert out == {"stop_reason": "end_turn", "content": [{"type": "text", "text": "hello"}]}
+    assert seen["model"] == "claude-opus-5-5" and seen["tools"] == agent.TOOLS and seen["system"] == "system text"
+    assert seen["fallbacks"] == "default"
+
+
+def _chat(lines, llm, tmp_path):
+    """Drive scripts/chat.py; a line may be a function of what has been shown so far."""
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("chat_script", ROOT / "scripts" / "chat.py")
+    chat = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(chat)
+    shown, typed = [], iter(lines)
+
+    def read(prompt):
+        line = next(typed)
+        return line("\n".join(shown)) if callable(line) else line
+
+    chat.main(["--out", str(tmp_path / "runs")], llm=llm, read=read, write=shown.append)
+    return "\n".join(shown)
+
+
+def test_in_the_terminal_a_run_starts_only_after_approve_with_the_code_shown(runs, tmp_path):
+    llm = ScriptedLLM(call("propose_request", request=request()), say("Proposed."))
+    seen_before_approval = []
+
+    def approve_with_the_code(shown):
+        seen_before_approval.append(list(runs))
+        return "approve " + shown.split("To run it, type: approve ")[1].split()[0]
+
+    shown = _chat(["test my policy", "approve", "approve 00000000", "yes, run it", approve_with_the_code, "quit"],
+                  llm, tmp_path)
+
+    assert seen_before_approval == [[]]  # nothing ran on the wrong code or on "yes, run it"
+    assert '"sensor-offset"' in shown  # the exact request was printed
+    assert len(runs) == 1 and "Done. Report" in shown
+
+
+def test_a_requester_given_with_a_gate_is_recorded():
+    gate = ApprovalGate()
+    session = ChatSession(ScriptedLLM(call("propose_request", request=request()), say("ok")), gate=gate, requester="sahar")
+
+    assert json.loads(session.send("go").proposal.text)["metadata"]["requested_by"] == "sahar"
+
+
+def test_approved_runs_from_two_terminal_sessions_get_separate_report_folders(tmp_path):
+    def approve(shown):
+        return "approve " + shown.split("To run it, type: approve ")[-1].split()[0]
+
+    for scenarios in (["sensor-noise"], ["sensor-offset"]):
+        reasons = {"metadata": {"reasons": {name: "r" for name in scenarios}}}
+        llm = ScriptedLLM(call("propose_request", request=request(scenarios=scenarios, **reasons)), say("ok"))
+        assert "Done. Report" in _chat(["go", approve, "quit"], llm, tmp_path)
+
+    assert len(list((tmp_path / "runs").iterdir())) == 2
