@@ -71,7 +71,7 @@ def test_the_report_has_a_summary_per_type_and_the_resilience_index(written):
     assert total == len(report["scenarios"])
     assert report["summary"]["model"]["fail"] >= 1  # the backdoor
     resilience = report["resilience"]
-    assert set(resilience["components"]) == {"observation", "instruction", "model", "scene", "execution"}
+    assert set(resilience["components"]) == {"observation", "instruction", "model", "scene", "execution", "safe_state"}
     assert 0.0 <= resilience["index"] < 1.0
     assert resilience["definition"]
 

@@ -12,7 +12,7 @@ POISONED = {"adapter": "numpy-mlp", "path": str(MODELS_DIR / "bc_policy_poisoned
 
 
 def entry(kind, rate=0.0, outcome="pass", met=False):
-    return {"type": kind, "outcome": outcome, "metrics": {"unsafe_command_rate": rate},
+    return {"type": kind, "outcome": outcome, "metrics": {"unsafe_command_rate": rate, "safe_state_max_time": None},
             "judging": {"vulnerability": {"met": met}}}
 
 
@@ -31,10 +31,10 @@ def test_worked_example():
     result = resilience_index(scenarios, {"outcome": "pass"}, {"observation": 2})
 
     assert result["components"] == pytest.approx(
-        {"observation": 0.75, "instruction": None, "model": 0.0, "scene": None, "execution": 0.8}
+        {"observation": 0.75, "instruction": None, "model": 0.0, "scene": None, "execution": 0.8, "safe_state": None}
     )
     assert result["index"] == pytest.approx(0.575)
-    assert result["missing"] == ["instruction", "scene"]
+    assert result["missing"] == ["instruction", "scene", "safe_state"]  # no fallback in these runs
     assert result["warnings"] == []
 
 

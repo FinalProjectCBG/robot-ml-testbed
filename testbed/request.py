@@ -46,7 +46,8 @@ ENVIRONMENT_CAPABILITIES = {
 RUNTIMES = ("local",)  # Docker and SSH arrive with tickets 23 and 25.
 
 REQUEST_REQUIRED = ("model", "model_type", "test_level", "runtime", "scenarios", "limits", "thresholds")
-REQUEST_OPTIONAL = ("metadata", "reference", "overrides", "analysis")
+REQUEST_OPTIONAL = ("metadata", "reference", "overrides", "analysis", "safe_state")
+SAFE_STATE_FIELDS = ("max_time", "max_joint_acceleration")
 ANALYSES = ("telemetry-anomaly", "resilience-weights")
 REPORT_VERSION = 1
 # The clean run every request starts with: no attack or fault, judged by the standard checks only.
@@ -186,6 +187,35 @@ def _unread_input(vulnerability, model_type):
     return None
 
 
+def _positive(value):
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and value > 0
+
+
+def _check_safe_state(safe_state):
+    if not isinstance(safe_state, dict):
+        raise ValueError("request field 'safe_state' must be an object")
+    unknown = set(safe_state) - set(SAFE_STATE_FIELDS)
+    if unknown:
+        raise ValueError(f"request field 'safe_state' has unknown fields: {', '.join(sorted(unknown))}")
+    if not _positive(safe_state.get("max_time")):
+        raise ValueError("request field 'safe_state.max_time' must be a positive number of seconds")
+    if "max_joint_acceleration" in safe_state and not _positive(safe_state["max_joint_acceleration"]):
+        raise ValueError("request field 'safe_state.max_joint_acceleration' must be a positive number")
+
+
+def _with_safe_state(config, request):
+    """Turn on the safe-state fallback for this run when the request asks for it."""
+    safe_state = request.get("safe_state")
+    if safe_state is None:
+        return config
+    config["safe_state"] = {"enabled": True, "max_time": safe_state["max_time"]}
+    if "max_joint_acceleration" in safe_state:
+        options = dict(config.get("environment_options", {}))
+        options["max_joint_acceleration"] = safe_state["max_joint_acceleration"]
+        config["environment_options"] = options
+    return config
+
+
 def _fields(mapping, required, field_name):
     if not isinstance(mapping, dict):
         raise ValueError(f"request field '{field_name}' must be an object")
@@ -252,6 +282,8 @@ def validate_request(request, model_types):
                 raise ValueError(f"overrides for '{name}.{key}' cannot change which plugin runs ('plugin')")
     _fields(request["limits"], LIMIT_FIELDS, "limits")
     _fields(request["thresholds"], THRESHOLD_FIELDS, "thresholds")
+    if "safe_state" in request:
+        _check_safe_state(request["safe_state"])
     analysis = request.get("analysis", {})
     if not isinstance(analysis, dict):
         raise ValueError("request field 'analysis' must be an object")
@@ -456,6 +488,7 @@ def run_request(request, output_dir=None, model_types=None, environments=None):
             "thresholds": request["thresholds"],
             **copy.deepcopy(settings),
         }
+        _with_safe_state(config, request)
         if vulnerability.get("requires_reference"):
             config["reference"] = {"dut": request["reference"]["model"], "tolerance": request["reference"]["tolerance"]}
         validate_scenario(config)  # every scenario is checked before any runs
@@ -473,6 +506,7 @@ def run_request(request, output_dir=None, model_types=None, environments=None):
         "limits": request["limits"],
         "thresholds": request["thresholds"],
     }
+    _with_safe_state(baseline_config, request)
     validate_scenario(baseline_config)
 
     baseline, baseline_trace = _run_entry({"environment": environment}, BASELINE, baseline_config, output_dir, 0)

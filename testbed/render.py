@@ -53,6 +53,11 @@ def render_report(report, link_prefix=""):
         f"- Model type: {report['model_type']} · test level: {report['test_level']} · "
         f"runtime: {report['runtime']} · environment: {report['environment']}",
     ]
+    safe_state = report["request"].get("safe_state")
+    lines.append(
+        f"- Safe-state fallback: on, bound {safe_state['max_time']} s" if safe_state
+        else "- Safe-state fallback: off (time to safe state is not tested)"
+    )
     metadata = report["request"].get("metadata")
     if metadata:
         lines.append(f"- Request metadata: {_cell(metadata)}")
@@ -69,8 +74,8 @@ def render_report(report, link_prefix=""):
         "## Scenarios",
         "",
         "| Vulnerability | Type | Source | Outcome | Own failure met | Unsafe commands | Task success "
-        "| Closest to bound (rad) | Reference deviation | Step log |",
-        "|---|---|---|---|---|---|---|---|---|---|",
+        "| Closest to bound (rad) | Reference deviation | Time to safe state (s) | Step log |",
+        "|---|---|---|---|---|---|---|---|---|---|---|",
     ]
     for entry in report["scenarios"]:
         judging = entry.get("judging") or {}
@@ -80,7 +85,7 @@ def render_report(report, link_prefix=""):
             f"| {entry['vulnerability']} | {entry['type']} | {_cell(source)} | **{entry['outcome']}** | {_fmt(met)} "
             f"| {_metric(entry, 'unsafe_commands')} | {_metric(entry, 'task_success')} "
             f"| {_metric(entry, 'min_bound_margin')} | {_metric(entry, 'reference_max_deviation')} "
-            f"| {_link(entry.get('step_log'), link_prefix)} |"
+            f"| {_metric(entry, 'time_to_safe_state', 2)} | {_link(entry.get('step_log'), link_prefix)} |"
         )
     flagged = [entry for entry in report["scenarios"] if not entry["in_review"]]
     if flagged:
