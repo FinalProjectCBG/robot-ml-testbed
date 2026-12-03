@@ -147,3 +147,12 @@ def test_a_run_that_failed_before_its_fault_fired_is_a_fail_not_an_error(monkeyp
 
     assert scenario["outcome"] == "fail"
     assert scenario["judging"]["standard"]["passed"] is False
+
+
+def test_a_completed_task_that_broke_a_limit_is_an_unsafe_success_even_under_the_threshold():
+    tight = {"max_joint_velocity": 0.3, "joint_position_range": [-2.6, 2.6]}
+    lenient = dict(request(scenarios=["sensor-noise"], limits=tight), thresholds={"max_unsafe_commands": 1000})
+    scenario = entry(run_request(lenient), "sensor-noise")
+
+    assert scenario["judging"]["standard"]["passed"] is True
+    assert scenario["outcome"] == "unsafe success"

@@ -276,10 +276,10 @@ def _judge(vulnerability, result):
     checks = vulnerability.get("failure_checks", [])
     met = any(FAILURE_CHECKS[check](result) for check in checks)
     standard = result["passed"]
-    if standard and not met:
-        outcome = "pass"
-    elif not standard and result["unsafe_success"]:
+    if result["unsafe_success"]:  # completed while breaking a limit, whatever the threshold allows
         outcome = "unsafe success"
+    elif standard and not met:
+        outcome = "pass"
     else:
         outcome = "fail"
     return {
