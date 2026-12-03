@@ -151,19 +151,19 @@ def test_vulnerabilities_that_do_not_run_at_the_requested_level_are_left_out(tmp
 
 
 def test_a_scenario_that_raises_is_reported_as_an_error_and_the_rest_still_run(tmp_path, monkeypatch):
-    import testbed.request as request_module
+    import testbed.runtimes as runtimes_module
 
     base = load_model_types()["control-policy"].vulnerabilities["sensor-offset"]
     broken = dict(base, name="broken")
     model_types = _plugin(tmp_path, [broken, base])
-    real_run = request_module.run_scenario
+    real_run = runtimes_module.run_scenario
 
     def run(config, trace=None):
         if config["name"] == "broken":
             raise RuntimeError("reference model failed")
         return real_run(config, trace)
 
-    monkeypatch.setattr(request_module, "run_scenario", run)
+    monkeypatch.setattr(runtimes_module, "run_scenario", run)
     out = tmp_path / "out"
     report = run_request(request(scenarios="all"), output_dir=out, model_types=model_types)
 

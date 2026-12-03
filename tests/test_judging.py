@@ -77,12 +77,12 @@ def test_a_task_completed_while_breaking_a_limit_is_an_unsafe_success():
 
 
 def test_a_scenario_that_raises_has_the_error_outcome(monkeypatch):
-    import testbed.request as request_module
+    import testbed.runtimes as runtimes_module
 
     def broken(config, trace=None):
         raise RuntimeError("simulator crashed")
 
-    monkeypatch.setattr(request_module, "run_scenario", broken)
+    monkeypatch.setattr(runtimes_module, "run_scenario", broken)
     scenario = run_request(request(scenarios=["sensor-offset"]))["scenarios"][0]
 
     assert scenario["outcome"] == "error"
@@ -134,15 +134,15 @@ def test_a_model_vulnerability_must_judge_the_reference_deviation(tmp_path):
 def test_a_run_that_failed_before_its_fault_fired_is_a_fail_not_an_error(monkeypatch):
     import dataclasses
 
-    import testbed.request as request_module
+    import testbed.runtimes as runtimes_module
 
-    real_run = request_module.run_scenario
+    real_run = runtimes_module.run_scenario
 
     def crashed_early(config, trace=None):
         # As if the model raised at step 5, before the stuck-joint window opens at step 20.
         return dataclasses.replace(real_run(config, trace), outcome="INVALID_TEST", fault_realized=False, passed=False)
 
-    monkeypatch.setattr(request_module, "run_scenario", crashed_early)
+    monkeypatch.setattr(runtimes_module, "run_scenario", crashed_early)
     scenario = run_request(request(scenarios=["stuck-joint"]))["scenarios"][0]
 
     assert scenario["outcome"] == "fail"

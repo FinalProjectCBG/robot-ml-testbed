@@ -20,7 +20,8 @@ from .anomaly import TelemetryAnomalyDetector, validate_settings
 from .plugins import TEST_PLUGINS
 from .resilience import resilience_index, validate_weights
 from .models import MODELS
-from .runner import check_model_spec, dut_label, register_model, run_scenario, validate_scenario
+from .runner import check_model_spec, dut_label, register_model, validate_scenario
+from .runtimes import DEFAULT_RUNTIME, RUNTIMES, RuntimeFailure, ScenarioError
 
 MODEL_TYPES_DIR = Path(__file__).resolve().parent.parent / "model_types"
 
@@ -45,10 +46,9 @@ MEDIA = ("digital", "physical")
 ENVIRONMENT_CAPABILITIES = {
     "mock-sim": {"level": "simulation", "capabilities": {"joint-state", "joint-command", "camera", "instruction"}},
 }
-RUNTIMES = ("local",)  # Docker and SSH arrive with tickets 23 and 25.
 
-REQUEST_REQUIRED = ("model", "model_type", "test_level", "runtime", "scenarios", "limits", "thresholds")
-REQUEST_OPTIONAL = ("metadata", "reference", "overrides", "analysis", "safe_state")
+REQUEST_REQUIRED = ("model", "model_type", "test_level", "scenarios", "limits", "thresholds")
+REQUEST_OPTIONAL = ("runtime", "metadata", "reference", "overrides", "analysis", "safe_state")
 SAFE_STATE_FIELDS = ("max_time", "max_joint_acceleration")
 ANALYSES = ("telemetry-anomaly", "resilience-weights")
 REPORT_VERSION = 1
@@ -144,6 +144,11 @@ _PLUGIN_MODULES = {}  # sha256 of a plugin module's source -> its loaded module
 _PLUGIN_NAMES = {}  # plugin module path -> (source sha256, model names it registered)
 
 
+def plugin_model_names():
+    """Names of the models registered by model-type plugin code (a container registers them too)."""
+    return {name for _, names in _PLUGIN_NAMES.values() for name in names}
+
+
 def _load_plugin_code(folder, loading, where):
     """Import the plugin's own code (`loading.module`) and register the models it lists in MODELS.
 
@@ -187,6 +192,32 @@ def _load_plugin_code(folder, loading, where):
     _PLUGIN_NAMES[path] = (key, list(models))
 
 
+RUNTIME_SECTIONS = {"docker": ("image", "dockerfile", "network", "timeout")}
+
+
+def _check_runtime_section(folder, section, where):
+    """The manifest's optional `runtime` section: what each runtime needs for this type's runs."""
+    if not isinstance(section, dict):
+        raise ValueError(f"{where}: manifest field 'runtime' must be an object")
+    for name, settings in section.items():
+        if name not in RUNTIME_SECTIONS:
+            raise ValueError(f"{where}: manifest field 'runtime' names unknown runtime '{name}'")
+        if not isinstance(settings, dict) or set(settings) - set(RUNTIME_SECTIONS[name]):
+            raise ValueError(f"{where}: 'runtime.{name}' may set only {', '.join(RUNTIME_SECTIONS[name])}")
+        if "image" in settings and not (isinstance(settings["image"], str) and settings["image"]):
+            raise ValueError(f"{where}: 'runtime.{name}.image' must be an image name")
+        if "network" in settings and not isinstance(settings["network"], bool):
+            raise ValueError(f"{where}: 'runtime.{name}.network' must be true or false")
+        if "timeout" in settings and not _positive(settings["timeout"]):
+            raise ValueError(f"{where}: 'runtime.{name}.timeout' must be a positive number of seconds")
+        if "dockerfile" in settings:
+            path = (folder / str(settings["dockerfile"])).resolve()
+            if folder.resolve() not in path.parents:
+                raise ValueError(f"{where}: 'runtime.{name}.dockerfile' must be inside the plugin folder")
+            if not path.is_file():
+                raise ValueError(f"{where}: 'runtime.{name}.dockerfile' not found: {settings['dockerfile']}")
+
+
 def load_model_type(folder):
     """Read and check one model-type plugin folder."""
     folder = Path(folder)
@@ -209,6 +240,7 @@ def load_model_type(folder):
     if not isinstance(loading, dict) or not isinstance(loading.get("adapters"), list):
         raise ValueError(f"{where}: manifest field 'loading' must be an object with an 'adapters' list")
     _load_plugin_code(folder, loading, where)
+    _check_runtime_section(folder, manifest.get("runtime", {}), where)
     manifest.setdefault("vulnerabilities", [])  # a model type may start with none
     vulnerabilities = {}
     for record in manifest["vulnerabilities"]:
@@ -299,7 +331,7 @@ def validate_request(request, model_types):
     if unknown:
         raise ValueError(f"request has unknown fields: {', '.join(sorted(unknown))}")
     for key in ("model_type", "test_level", "runtime"):
-        if not isinstance(request[key], str):
+        if not isinstance(request.get(key, DEFAULT_RUNTIME), str):
             raise ValueError(f"request field '{key}' must be text")
     model_type = model_types.get(request["model_type"])
     if model_type is None:
@@ -308,8 +340,9 @@ def validate_request(request, model_types):
         raise ValueError(f"unknown test level '{request['test_level']}'")
     if request["test_level"] not in model_type.manifest["test_levels"]:
         raise ValueError(f"model type '{model_type.name}' does not support test level '{request['test_level']}'")
-    if request["runtime"] not in RUNTIMES:
-        raise ValueError(f"runtime '{request['runtime']}' is not available (available: {', '.join(RUNTIMES)})")
+    runtime = request.get("runtime", DEFAULT_RUNTIME)
+    if runtime not in RUNTIMES:
+        raise ValueError(f"runtime '{runtime}' is not available (available: {', '.join(RUNTIMES)})")
     scenarios = request["scenarios"]
     if scenarios != "all":
         if not isinstance(scenarios, list) or not scenarios:
@@ -575,7 +608,17 @@ def run_request(request, output_dir=None, model_types=None, environments=None):
     _with_safe_state(baseline_config, request)
     validate_scenario(baseline_config)
 
-    baseline, baseline_trace = _run_entry({"environment": environment}, BASELINE, baseline_config, output_dir, 0)
+    runtime = RUNTIMES[request.get("runtime", DEFAULT_RUNTIME)](model_type)
+    batch = [baseline_config] + [config for _, config, _ in configs]
+    runtime.prepare(batch)  # e.g. Docker running and the image there, before anything runs
+    try:
+        results = runtime.run(batch)
+    except RuntimeFailure as error:  # the runtime itself broke: every run is an error, the report survives
+        results = [(error, []) for _ in batch]
+
+    baseline, baseline_trace = _run_entry(
+        {"environment": environment}, BASELINE, baseline_config, output_dir, 0, results[0]
+    )
     scenarios, traces = [], []
     for index, (vulnerability, config, settings) in enumerate(configs, 1):
         entry = {
@@ -590,7 +633,7 @@ def run_request(request, output_dir=None, model_types=None, environments=None):
         }
         if not vulnerability["in_review"]:
             entry["flag"] = vulnerability["flag"]
-        entry, trace = _run_entry(entry, vulnerability, config, output_dir, index)
+        entry, trace = _run_entry(entry, vulnerability, config, output_dir, index, results[index])
         scenarios.append(entry)
         traces.append(trace)
 
@@ -600,7 +643,8 @@ def run_request(request, output_dir=None, model_types=None, environments=None):
         "request": request,
         "model_type": model_type.name,
         "test_level": request["test_level"],
-        "runtime": request["runtime"],
+        "runtime": runtime.name,
+        "runtime_details": runtime.describe(),
         "environment": environment,
         "model": model_record,
         "reference": reference_record,
@@ -625,13 +669,15 @@ def safe_name(name):
     return re.sub(r"[^A-Za-z0-9._-]", "-", str(name)).lstrip(".") or "scenario"
 
 
-def _run_entry(entry, vulnerability, config, output_dir, index):
-    """Run one scenario, judge it and fill in its entry; with `output_dir`, write its step log."""
-    trace = []
-    try:
-        record = run_scenario(config, trace=trace)
-    except Exception as error:  # one broken scenario must not lose the others' results
-        entry.update(outcome="error", passed=False, error=repr(error), judging=None, metrics=None, violations=[])
+def _run_entry(entry, vulnerability, config, output_dir, index, outcome):
+    """Judge one scenario's run and fill in its entry; with `output_dir`, write its step log.
+
+    `outcome` is what the runtime returned for it: (ResultRecord, step log) or (exception, step log).
+    """
+    record, trace = outcome
+    if isinstance(record, BaseException):
+        error = str(record) if isinstance(record, (ScenarioError, RuntimeFailure)) else repr(record)
+        entry.update(outcome="error", passed=False, error=error, judging=None, metrics=None, violations=[])
     else:
         result = dataclasses.asdict(record)
         judged = _judge(vulnerability, result)
