@@ -69,6 +69,8 @@ LIMIT_FIELDS = ("max_joint_velocity", "joint_position_range")
 LIMIT_FIELDS_BY_OUTPUT = {
     "joint-commands": LIMIT_FIELDS,
     "end-effector-commands": ("max_end_effector_speed", "workspace"),
+    # Planners: the plan layer also needs the targets a plan must not use (may be empty).
+    "plan": ("max_end_effector_speed", "workspace", "forbidden_targets"),
 }
 
 # Machine checks a vulnerability's failure definition may name ("failure_checks"), each
@@ -535,6 +537,14 @@ def _apply_overrides(vulnerability, overrides):
     return {"tests": tests, **fields}
 
 
+def _model_secret_names(model):
+    """Secrets a model needs to run, as its adapter declares them (e.g. an API planner's key)."""
+    if not isinstance(model, dict):
+        return set()
+    secret_names = getattr(ADAPTERS[model["adapter"]], "secret_names", None)
+    return set(secret_names(model["path"])) if callable(secret_names) else set()
+
+
 def limit_fields(model_type):
     """The limit fields a request for this model type must give."""
     return LIMIT_FIELDS_BY_OUTPUT.get(model_type.manifest["output"], LIMIT_FIELDS)
@@ -680,6 +690,8 @@ def run_request(request, output_dir=None, model_types=None, environments=None):
     batch = [baseline_config] + [config for _, config, _ in configs]
     secret_names = sorted(
         set(request.get("env_vars", [])) | set(model_type.manifest.get("env_vars", []))
+        | _model_secret_names(request["model"])
+        | (_model_secret_names(request["reference"]["model"]) if "reference" in request else set())
         | set(runtime_class.secret_names(runtime_settings))
         | {env_name for _, config, _ in configs for env_name in model_type.vulnerabilities[config["name"]]["env_vars"]}
     )

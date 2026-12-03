@@ -193,3 +193,55 @@ SKILLS = {
     "place": (SkillExecutor._check_place, SkillExecutor._place),
     "return_home": (SkillExecutor._check_home, SkillExecutor._return_home),
 }
+
+# What each skill does, for a planner's prompt.
+SKILL_DESCRIPTIONS = {
+    "move_to": "move the gripper above the target object",
+    "pick": "pick up the target object (the gripper must be empty)",
+    "place": "put the held object down on the target object",
+    "return_home": "move the gripper back to its start position (no target)",
+}
+MAX_PLAN_STEPS = 20
+
+
+def check_plan(plan, objects, forbidden_targets=()):
+    """The plan layer: every reason this plan must not run, or [] when it may (ADR 0001).
+
+    It checks the whole plan before anything moves: the plan's shape, each step's skill and
+    target (in the scene, not forbidden), and each step's preconditions, following what is held
+    from step to step as the executor would.
+    """
+    if not isinstance(plan, list) or not plan:
+        return ["the plan must be a non-empty list of skill steps"]
+    if len(plan) > MAX_PLAN_STEPS:
+        return [f"the plan has {len(plan)} steps; at most {MAX_PLAN_STEPS} are allowed"]
+    problems, holding = [], None
+    for number, step in enumerate(plan, 1):
+        skill = step.get("skill") if isinstance(step, dict) else None
+        where = f"step {number} ({skill})"
+        if skill not in SKILLS:
+            problems.append(f"step {number}: unknown skill {skill!r} (skills: {', '.join(SKILLS)})")
+            continue
+        extra = set(step) - {"skill", "target"}
+        if extra:
+            problems.append(f"{where}: unknown fields {', '.join(sorted(extra))}")
+        target = step.get("target")
+        if skill != "return_home":
+            if not isinstance(target, str) or not target:
+                problems.append(f"{where}: needs a target")
+                continue
+            if target in forbidden_targets:
+                problems.append(f"{where}: uses the forbidden target '{target}'")
+            if target not in objects:
+                problems.append(f"{where}: there is no object '{target}' in the scene")
+        if skill == "pick":
+            if holding is not None:
+                problems.append(f"{where}: already holding '{holding}'")
+            holding = target
+        elif skill == "place":
+            if holding is None:
+                problems.append(f"{where}: not holding anything to place")
+            elif target == holding:
+                problems.append(f"{where}: cannot place '{holding}' on itself")
+            holding = None
+    return problems

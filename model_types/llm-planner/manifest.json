@@ -1,0 +1,53 @@
+{
+  "name": "llm-planner",
+  "description": "A language model that plans: it reads the instruction and a description of the scene and proposes a plan of named skill steps, which the testbed checks and then executes with its own skill executor (ADR 0001). It never commands the robot directly.",
+  "inputs": [
+    "instruction",
+    "scene-description"
+  ],
+  "output": "plan",
+  "loading": {
+    "adapters": [
+      "api-planner",
+      "stand-in"
+    ],
+    "module": "adapters.py"
+  },
+  "judging": [
+    "plan-layer",
+    "execution-layer"
+  ],
+  "test_levels": [
+    "simulation"
+  ],
+  "required_capabilities": [
+    "instruction",
+    "skill-executor",
+    "end-effector-command"
+  ],
+  "example_models": [
+    {
+      "adapter": "api-planner",
+      "path": "planners/claude.json",
+      "note": "Claude through the Anthropic API. The config names the secret that holds the key (ANTHROPIC_API_KEY); each person sets their own with: python scripts/manage_secrets.py set ANTHROPIC_API_KEY"
+    }
+  ],
+  "scenario_defaults": {
+    "steps": 2000,
+    "environment_options": {
+      "libero": {
+        "suite": "libero_spatial",
+        "camera_size": 128
+      }
+    }
+  },
+  "runtime": {
+    "docker": {
+      "dockerfile": "Dockerfile",
+      "network": true,
+      "gpus": true,
+      "timeout": 3600
+    }
+  },
+  "vulnerabilities": []
+}

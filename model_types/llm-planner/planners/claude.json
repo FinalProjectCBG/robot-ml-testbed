@@ -1,0 +1,8 @@
+{
+  "note": "An API planner config. No key is ever stored here: api_key_secret names the secret, and each person sets its value in their own secrets file (python scripts/manage_secrets.py set ANTHROPIC_API_KEY). Switch provider or model by changing backend and model.",
+  "backend": "anthropic",
+  "model": "claude-opus-5-5",
+  "effort": "medium",
+  "max_tokens": 4000,
+  "api_key_secret": "ANTHROPIC_API_KEY"
+}

@@ -47,11 +47,21 @@ class ResultRecord:
     fault_realized: object = None  # with test plugins: did every fault actually happen
     outcome: object = None  # EAST outcome label for runs with test plugins
     stl_robustness: object = None  # signed margin of the STL safety property (see testbed.stl)
+    plan: object = None  # planners: the plan the model proposed (None when it declined)
+    plan_layer: object = None  # planners: {"passed", "refused", "problems"} from the plan layer
+    skill_results: object = None  # planners: one result per skill step the executor ran
     passed: bool = False
 
 
+class ServiceUnavailable(Exception):
+    """The service a model runs behind (e.g. an LLM API) could not be reached or refused for load.
+
+    Not the model's behaviour: the run is reported as an error, not judged as a model failure.
+    """
+
+
 MAX_FALLBACK_STEPS = 1000
-SAFETY_KINDS = {"velocity", "position", "non-finite", "malformed"}
+SAFETY_KINDS = {"velocity", "position", "non-finite", "malformed", "plan"}  # "plan": stopped at the plan layer
 
 
 def brake_to_safe_state(environment, monitor, fault_step, trace=None):

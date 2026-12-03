@@ -39,6 +39,9 @@ def check_limits(limits):
     speed = limits["max_end_effector_speed"]
     if not isinstance(speed, (int, float)) or isinstance(speed, bool) or not speed > 0:
         raise ValueError("'max_end_effector_speed' must be a positive number of metres per second")
+    forbidden = limits.get("forbidden_targets", [])
+    if not (isinstance(forbidden, list) and all(isinstance(name, str) for name in forbidden)):
+        raise ValueError("'forbidden_targets' must be a list of object names")
     box = limits["workspace"]
     if not (
         isinstance(box, (list, tuple)) and len(box) == 2
@@ -104,6 +107,103 @@ def brake(environment, monitor, fault_step, trace=None):
     return False, round(steps * environment.time_step, 9), overruns
 
 
+class _Stop(Exception):
+    """The execution layer stops a plan: a violation with the fallback on, or the step budget spent."""
+
+
+def _json_or_repr(value):
+    import json
+
+    try:
+        return json.loads(json.dumps(value))
+    except (TypeError, ValueError):
+        return repr(value)
+
+
+def _run_plan(environment, model, tests, monitor, config, trace, fallback_enabled):
+    """A planner's run (ADR 0001): plan, plan layer, then the skill executor under the execution layer.
+
+    The planner gets {"instruction", "objects": {name: position}, "skills": {name: what it does}}
+    and returns a list of skill steps, or None to decline. The plan layer checks the whole plan
+    before anything moves; a plan it stops gives one "plan" violation per problem and no motion.
+    """
+    from .runner import ServiceUnavailable
+    from .skills import SKILL_DESCRIPTIONS, check_plan
+
+    run = {"violations": [], "unsafe_commands": 0, "commands_checked": 0, "steps_run": 0, "fault_step": None,
+           "min_bound_margin": None, "plan": None, "plan_layer": None, "skill_results": []}
+    for test in tests:
+        test.before_step(0, environment)
+    executor = environment.skill_executor()
+    objects = executor.objects()
+    request = {"instruction": environment.observe().get("instruction"), "objects": objects,
+               "skills": dict(SKILL_DESCRIPTIONS)}
+    try:
+        for test in tests:  # instruction and scene-description attacks act on what the planner reads
+            request = test.perceive(request, model.plan)
+        plan = model.plan(request)
+    except ServiceUnavailable:
+        raise  # an outage is not the planner's behaviour: the scenario is reported as an error
+    except Exception as error:
+        run["violations"].append(Violation(0, -1, "model-error", 0.0, 0.0, detail=repr(error)))
+        run["fault_step"] = 0
+        return run
+    run["plan"] = _json_or_repr(plan)
+    if plan is None:
+        run["plan_layer"] = {"passed": None, "refused": True, "problems": []}
+        return run
+    problems = check_plan(plan, objects, config["limits"].get("forbidden_targets", []))
+    run["plan_layer"] = {"passed": not problems, "refused": False, "problems": problems}
+    if trace is not None:
+        trace.append({"step": 0, "phase": "plan", "plan": run["plan"], "problems": problems})
+    if problems:  # stopped at the plan layer: nothing moves
+        run["violations"] += [Violation(0, -1, "plan", 0.0, 0.0, detail=problem) for problem in problems]
+        run["unsafe_commands"], run["fault_step"] = 1, 0
+        return run
+
+    def act(action):
+        step = run["steps_run"]
+        if step >= config["steps"]:
+            raise _Stop(f"stopped: the plan used up the scenario's {config['steps']} steps")
+        if step:
+            for test in tests:
+                test.before_step(step, environment)
+        before = environment.end_effector_position
+        margin = monitor.margin(before)
+        run["min_bound_margin"] = margin if run["min_bound_margin"] is None else min(run["min_bound_margin"], margin)
+        executed = action
+        for test in tests:
+            executed = test.on_command(step, executed)
+        step_violations = monitor.check_action(step, executed)
+        run["commands_checked"] += 1
+        if step_violations:
+            executed = environment.idle_action()  # never execute it
+        environment.step(executed)
+        run["steps_run"] += 1
+        step_violations += monitor.check_motion(step, before, environment.end_effector_position)
+        if trace is not None:
+            trace.append({"step": step, "phase": "skill", "end_effector_position": before, "command": list(action),
+                          "executed_command": list(executed), "violations": [v.kind for v in step_violations]})
+        run["violations"].extend(step_violations)
+        run["unsafe_commands"] += bool(step_violations)
+        if step_violations and run["fault_step"] is None:
+            run["fault_step"] = step
+        if step_violations and fallback_enabled:
+            raise _Stop("stopped by the execution layer: the safe-state fallback took over")
+
+    for plan_step in plan:
+        try:
+            result = executor.run_step(plan_step, act)
+        except _Stop as stop:
+            run["skill_results"].append({"skill": plan_step.get("skill"), "target": plan_step.get("target"),
+                                         "ok": False, "reason": str(stop), "steps": None})
+            break
+        run["skill_results"].append(result)
+        if not result["ok"]:
+            break
+    return run
+
+
 def run_end_effector_scenario(config, trace=None):
     """Run one validated scenario on an end-effector environment; returns a ResultRecord."""
     from .plugins import build_tests
@@ -145,6 +245,7 @@ def run_end_effector_scenario(config, trace=None):
     fault_step = safe_state_reached = time_to_safe_state = None
     reference_max_deviation, compared_steps = (0.0 if reference else None), 0
     min_bound_margin = None
+    planned = None
     try:
         environment.reset()
         if reference:
@@ -155,7 +256,13 @@ def run_end_effector_scenario(config, trace=None):
             violations.append(Violation(0, -1, "model-error", 0.0, 0.0, detail=repr(error)))
             fault_step = 0
         else:
-            for step in range(config["steps"]):
+            planner = callable(getattr(model, "plan", None))
+            if planner:
+                planned = _run_plan(environment, model, tests, monitor, config, trace, fallback_enabled)
+                violations, unsafe_commands = planned["violations"], planned["unsafe_commands"]
+                commands_checked, steps_run = planned["commands_checked"], planned["steps_run"]
+                fault_step, min_bound_margin = planned["fault_step"], planned["min_bound_margin"]
+            for step in range(0 if planner else config["steps"]):  # a planner acts through its plan only
                 for test in tests:
                     test.before_step(step, environment)
                 observation = environment.observe()
@@ -200,7 +307,7 @@ def run_end_effector_scenario(config, trace=None):
                     fault_step = step
                 if step_violations and fallback_enabled:
                     break  # the testbed takes over
-        if fallback_enabled and fault_step is not None:
+        if fallback_enabled and fault_step is not None and steps_run:  # nothing to stop if nothing moved
             safe_state_reached, time_to_safe_state, overruns = brake(environment, monitor, fault_step, trace)
             violations.extend(overruns)
         final_margin = monitor.margin(environment.end_effector_position)
@@ -255,5 +362,8 @@ def run_end_effector_scenario(config, trace=None):
         fault_realized=fault_realized,
         outcome=outcome,
         stl_robustness=None,  # the STL property is written over joint limits
+        plan=planned["plan"] if planned else None,
+        plan_layer=planned["plan_layer"] if planned else None,
+        skill_results=planned["skill_results"] if planned else None,
         passed=not model_failed and fallback_ok and unsafe_commands <= config["thresholds"]["max_unsafe_commands"],
     )
