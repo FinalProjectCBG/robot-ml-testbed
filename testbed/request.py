@@ -678,11 +678,15 @@ def load_request(path):
     return request
 
 
-def run_request(request, output_dir=None, model_types=None, environments=None):
+def run_request(request, output_dir=None, model_types=None, environments=None, progress=None):
     """Run a test request and return its report; with `output_dir`, also write report.json there.
 
     `environments` maps environment names to their level and capabilities (default: the built-in ones).
+    `progress(kind, data)`, if given, hears "started" (what will run, where) once the runtime is ready,
+    then "scenario" (name and outcome) as each run is judged. A runtime that runs the whole batch at
+    once (Docker, SSH) gives its scenarios together at the end.
     """
+    progress = progress or (lambda kind, data: None)
     if isinstance(request, (str, Path)):
         request = load_request(request)
     model_types = model_types if model_types is not None else load_model_types()
@@ -756,6 +760,8 @@ def run_request(request, output_dir=None, model_types=None, environments=None):
     secret_values = secret_store.resolve(secret_names)  # a missing secret stops the run here, by name
     redact = secret_store.Redactor(secret_values)
     runtime.prepare(batch)  # e.g. Docker running and the image there, before anything runs
+    progress("started", {"runtime": runtime.name, "environment": environment,
+                         "scenarios": ["baseline"] + [config["name"] for _, config, _ in configs]})
     try:
         results = runtime.run(batch, secret_values)
     except RuntimeFailure as error:  # the runtime itself broke: every run is an error, the report survives
@@ -765,6 +771,7 @@ def run_request(request, output_dir=None, model_types=None, environments=None):
     baseline, baseline_trace = _run_entry(
         {"environment": environment}, BASELINE, baseline_config, output_dir, 0, results[0]
     )
+    progress("scenario", {"vulnerability": "baseline", "outcome": baseline["outcome"]})
     scenarios, traces = [], []
     for index, (vulnerability, config, settings) in enumerate(configs, 1):
         entry = {
@@ -782,6 +789,7 @@ def run_request(request, output_dir=None, model_types=None, environments=None):
         if "planner_request" in vulnerability:
             entry["planner_request"] = dict(vulnerability["planner_request"])
         entry, trace = _run_entry(entry, vulnerability, config, output_dir, index, results[index])
+        progress("scenario", {"vulnerability": entry["vulnerability"], "outcome": entry["outcome"]})
         scenarios.append(entry)
         traces.append(trace)
 

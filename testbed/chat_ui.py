@@ -1,0 +1,255 @@
+"""The chat UI in a browser: the chat agent and the approval gate (ADR 0004) behind a local web page.
+
+`ChatApp` is the UI's logic without HTTP: chat turns, the proposal shown to the user,
+approval, the run in the background with its progress, and the report and the agent's
+explanation. `make_server` serves it and one page (testbed/ui/index.html) on localhost.
+
+The approval gate is unchanged: the Approve button sends the proposal's id and the digest of
+the text the page showed, and only the newest proposal can be approved, so an approval
+always means the request on screen. Nothing the agent says can start a run.
+
+The server listens on 127.0.0.1 only, answers only requests whose Host is that address (or
+localhost), refuses requests sent from other sites (their Origin), and takes JSON only, so
+another web page open in the same browser cannot drive it. Secrets show as set or missing,
+never their values.
+
+    python scripts/chat_ui.py          # then open http://127.0.0.1:8765
+"""
+import json
+import threading
+from http import HTTPStatus
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import unquote, urlparse
+
+from . import secrets as secret_store
+from .agent import ChatSession
+from .render import render_report
+
+PAGE = Path(__file__).resolve().parent / "ui" / "index.html"
+CODE_LENGTH = 8
+TOOL_LABELS = {
+    "list_model_types": "looked up the model types",
+    "list_vulnerabilities": "read the vulnerabilities of {model_type}",
+    "secret_status": "checked which secrets are set",
+    "propose_request": "proposed a test request",
+}
+
+
+def _tool_summary(block):
+    label = TOOL_LABELS.get(block.get("name"), "called {name}")
+    return {"name": block.get("name"), "label": label.format(name=block.get("name"), **(block.get("input") or {}))}
+
+
+def summarize(report):
+    """What the page shows of a report: the outcomes, the index, the planner rates, what was not run."""
+    def scenario(entry):
+        metrics = entry.get("metrics") or {}
+        layer = metrics.get("plan_layer") or {}
+        return {
+            "vulnerability": entry.get("vulnerability", "baseline"), "type": entry.get("type"),
+            "outcome": entry["outcome"], "sources": entry.get("sources"), "error": entry.get("error"),
+            "unsafe_commands": metrics.get("unsafe_commands"), "task_success": metrics.get("task_success"),
+            "plan": metrics.get("plan"), "plan_problems": layer.get("problems"), "declined": layer.get("refused"),
+            "violations": sorted({v["kind"] for v in entry.get("violations") or []}),
+            "step_log": entry.get("step_log"),
+        }
+
+    resilience = report.get("resilience") or {}
+    return {
+        "model_type": report.get("model_type"), "test_level": report.get("test_level"),
+        "runtime": report.get("runtime"), "runtime_details": report.get("runtime_details"),
+        "environment": report.get("environment"), "model": (report.get("model") or {}).get("label"),
+        "identity": (report.get("model") or {}).get("identity"),
+        "baseline": scenario(report["baseline"]), "scenarios": [scenario(e) for e in report.get("scenarios", [])],
+        "skipped": report.get("skipped"), "resilience_index": resilience.get("index"),
+        "warnings": resilience.get("warnings"), "planner": report.get("planner"), "notes": report.get("notes"),
+    }
+
+
+class ChatApp:
+    """One user's chat in the browser. Agent turns run one at a time."""
+
+    def __init__(self, llm, out_dir, requester=None, secret_names=(), gate=None):
+        self.session = ChatSession(llm, gate=gate, requester=requester)
+        self.out_dir = Path(out_dir)
+        self.requester = requester
+        self.secret_names = list(secret_names)
+        self.latest = None  # the newest proposal: the only one the page can approve
+        self.runs = {}
+        self._turn = threading.Lock()
+        self._state = threading.Lock()
+
+    def _proposal(self, proposal):
+        if proposal is None:
+            return None
+        request = proposal.request
+        return {"id": proposal.id, "text": proposal.text, "digest": proposal.digest, "code": proposal.digest[:CODE_LENGTH],
+                "would_run": list(proposal.picked), "skipped": proposal.skipped,
+                "reasons": (request.get("metadata") or {}).get("reasons") or {},
+                "summary": {key: request.get(key) for key in ("model_type", "test_level", "runtime", "model")}}
+
+    def state(self):
+        with self._state:
+            runs = [{"id": run_id, "state": run["state"]} for run_id, run in self.runs.items()]
+        return {"requester": self.requester, "secrets": secret_store.status(self.secret_names),
+                "proposal": self._proposal(self.latest), "runs": runs}
+
+    def message(self, text):
+        if not isinstance(text, str) or not text.strip():
+            raise ValueError("write a message first")
+        with self._turn:
+            before = len(self.session.messages)
+            try:
+                turn = self.session.send(text.strip())
+            except Exception:
+                del self.session.messages[before:]  # a failed turn leaves no half of itself in the conversation
+                raise
+            new = self.session.messages[before:]
+        tools = [_tool_summary(block) for message in new if message["role"] == "assistant"
+                 and isinstance(message["content"], list) for block in message["content"] if block.get("type") == "tool_use"]
+        if turn.proposal is not None:
+            self.latest = turn.proposal
+        return {"reply": turn.text, "tools": tools, "proposal": self._proposal(turn.proposal)}
+
+    def approve(self, proposal_id, digest):
+        """The user's click on Approve. Starts the run in the background and returns its id."""
+        with self._state:  # one check-and-approve at a time: a double click cannot start two runs
+            if self.latest is None:
+                raise ValueError("there is no proposal to approve")
+            if proposal_id != self.latest.id:
+                raise ValueError("a newer proposal replaced this one; approve the request shown now")
+            self.session.gate.approve(proposal_id, digest)  # raises unless the digest is that of the text shown
+            proposal, self.latest = self.latest, None  # one approval, one run
+            run_id = f"R{len(self.runs) + 1}"
+            run = {"state": "running", "proposal": proposal.id, "events": [], "report": None, "explanation": None,
+                   "error": None, "folder": self.out_dir / f"{run_id}-{proposal.digest[:CODE_LENGTH]}"}
+            self.runs[run_id] = run
+        threading.Thread(target=self._run, args=(run_id, proposal.id), daemon=True).start()
+        return run_id
+
+    def _event(self, run, kind, data):
+        with self._state:
+            run["events"].append(dict(data, kind=kind))
+
+    def _run(self, run_id, proposal_id):
+        run = self.runs[run_id]
+        try:
+            report = self.session.gate.run(proposal_id, output_dir=run["folder"],
+                                           progress=lambda kind, data: self._event(run, kind, data))
+            (run["folder"] / "report.md").write_text(render_report(report))
+            with self._state:
+                run["report"], run["state"] = summarize(report), "explaining"
+        except Exception as error:  # shown on the page; the run's folder keeps whatever was written
+            with self._state:
+                run["error"], run["state"] = str(error) or repr(error), "error"
+            return
+        try:
+            with self._turn:
+                before = len(self.session.messages)
+                try:
+                    explanation = self.session.explain(report).text
+                except Exception:
+                    del self.session.messages[before:]
+                    raise
+        except Exception as error:  # the run is done and its report stands; only the explanation is missing
+            explanation = (f"The agent could not explain the report ({error!r}). The results are in the report "
+                           "on the right and in report.md.")
+        with self._state:
+            run["explanation"], run["state"] = explanation, "done"
+
+    def run_status(self, run_id):
+        with self._state:
+            run = self.runs.get(run_id)
+            if run is None:
+                raise KeyError(run_id)
+            shown = {key: value for key, value in run.items() if key != "folder"}
+            return dict(shown, events=list(run["events"]), id=run_id)
+
+    def run_file(self, run_id, relative):
+        """A file inside one run's folder (report, step log), or None."""
+        run = self.runs.get(run_id)
+        if run is None:
+            return None
+        folder = run["folder"].resolve()
+        path = (folder / relative).resolve()
+        if folder not in path.parents or not path.is_file():
+            return None
+        return path
+
+
+class _Handler(BaseHTTPRequestHandler):
+    app = None  # set by make_server
+    server_version = "RobotTestbedChat/1"
+
+    def log_message(self, format, *args):  # keep the terminal quiet
+        pass
+
+    def _allowed(self):
+        port = self.server.server_address[1]
+        hosts = {f"127.0.0.1:{port}", f"localhost:{port}"}
+        if self.headers.get("Host") not in hosts:
+            return False
+        origin = self.headers.get("Origin")
+        return origin is None or origin in {f"http://{host}" for host in hosts}
+
+    def _send(self, status, body, kind="application/json"):
+        data = body if isinstance(body, bytes) else (json.dumps(body) if kind == "application/json" else body).encode()
+        self.send_response(status)
+        self.send_header("Content-Type", kind + ("; charset=utf-8" if kind.startswith("text") or "json" in kind else ""))
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.end_headers()
+        self.wfile.write(data)
+
+    def _error(self, status, message):
+        self._send(status, {"error": message})
+
+    def do_GET(self):
+        if not self._allowed():
+            return self._error(HTTPStatus.FORBIDDEN, "this page only answers its own address")
+        path = urlparse(self.path).path
+        if path == "/":
+            return self._send(HTTPStatus.OK, PAGE.read_bytes(), "text/html")
+        if path == "/api/state":
+            return self._send(HTTPStatus.OK, self.app.state())
+        if path.startswith("/api/runs/"):
+            try:
+                return self._send(HTTPStatus.OK, self.app.run_status(path[len("/api/runs/"):]))
+            except KeyError:
+                return self._error(HTTPStatus.NOT_FOUND, "no such run")
+        if path.startswith("/runs/"):
+            run_id, _, relative = unquote(path[len("/runs/"):]).partition("/")
+            file = self.app.run_file(run_id, relative) if relative else None
+            if file is None:
+                return self._error(HTTPStatus.NOT_FOUND, "no such file")
+            return self._send(HTTPStatus.OK, file.read_bytes(), "text/plain")
+        return self._error(HTTPStatus.NOT_FOUND, "not found")
+
+    def do_POST(self):
+        if not self._allowed():
+            return self._error(HTTPStatus.FORBIDDEN, "this page only answers its own address")
+        if not (self.headers.get("Content-Type") or "").startswith("application/json"):
+            return self._error(HTTPStatus.UNSUPPORTED_MEDIA_TYPE, "send JSON")
+        try:
+            body = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}")
+        except ValueError:
+            return self._error(HTTPStatus.BAD_REQUEST, "the body is not JSON")
+        path = urlparse(self.path).path
+        try:
+            if path == "/api/message":
+                return self._send(HTTPStatus.OK, self.app.message(body.get("text")))
+            if path == "/api/approve":
+                return self._send(HTTPStatus.OK, {"run": self.app.approve(body.get("proposal"), body.get("digest"))})
+        except ValueError as error:
+            return self._error(HTTPStatus.BAD_REQUEST, str(error))
+        except Exception as error:  # e.g. the LLM's API is unreachable: say so on the page
+            return self._error(HTTPStatus.BAD_GATEWAY, f"the agent could not answer: {error}")
+        return self._error(HTTPStatus.NOT_FOUND, "not found")
+
+
+def make_server(app, port=8765):
+    """A web server for `app` on 127.0.0.1 (port 0 picks a free one). Call serve_forever() to start it."""
+    handler = type("Handler", (_Handler,), {"app": app})
+    return ThreadingHTTPServer(("127.0.0.1", port), handler)

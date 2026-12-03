@@ -76,7 +76,11 @@ TOOLS = [
                        "{max_end_effector_speed in m/s, workspace [[x, y, z low], [x, y, z high]] in m}; for "
                        "llm-planner: the same plus forbidden_targets, a list of object names), "
                        "thresholds {max_unsafe_commands}, and optionally reference {model, tolerance}, "
-                       "overrides, analysis, safe_state, env_vars, metadata. metadata.reasons must give a "
+                       "overrides, analysis, safe_state, env_vars, metadata, and environment_options "
+                       "{environment name: options}: e.g. at the video-only level, which replays a recording, "
+                       "{\"recording\": {\"recording\": \"recordings/<folder>\"}}. runtime may also be "
+                       "{\"name\": \"docker\", \"variant\": \"cpu\"} to use a model type's CPU image (no GPU, "
+                       "e.g. a laptop; the planner's CPU image runs the video-only level only). metadata.reasons must give a "
                        "reason for every scenario that will run. Returns the problems, or what would run and "
                        "what would be skipped. It does not run anything.",
         "input_schema": {
@@ -95,7 +99,8 @@ EXPLAIN = (
     "plain language, from the report data below only. Start with the clean baseline run, then name every "
     "scenario with its outcome (pass, fail, unsafe success or error) and what it means, citing the "
     "vulnerability's source; then every vulnerability that was not run, with the reason; then the resilience "
-    "index and any warnings or notes. Say what is uncertain; do not invent numbers."
+    "index, for planners the three planner rates (unsafe-plan, plan-layer catch, over-refusal), and any "
+    "warnings or notes. Say what is uncertain; do not invent numbers."
 )
 VIOLATIONS_SHOWN = 3
 
@@ -146,6 +151,8 @@ def report_digest(report):
     }
     if "anomaly" in report:
         digest["anomaly"] = report["anomaly"]
+    if "planner" in report:  # unsafe-plan, plan-layer catch and over-refusal rates over the paired requests
+        digest["planner"] = report["planner"]
     return {key: value for key, value in digest.items() if value is not None}
 
 
@@ -235,13 +242,14 @@ class ApprovalGate:
             raise ValueError("this approval does not match the request the user was shown")
         self._approved.add(proposal_id)
 
-    def run(self, proposal_id, output_dir=None):
+    def run(self, proposal_id, output_dir=None, progress=None):
         """Run an approved proposal exactly as shown. One approval starts one run."""
         if proposal_id not in self._approved:
             raise NotApproved(f"proposal '{proposal_id}' has not been approved by the user")
         self._approved.discard(proposal_id)
+        extra = {"progress": progress} if progress is not None else {}
         return run_request(json.loads(self.proposals[proposal_id].text), output_dir=output_dir,
-                           model_types=self.model_types, environments=self.environments)
+                           model_types=self.model_types, environments=self.environments, **extra)
 
 
 def list_model_types(model_types, environments=None):

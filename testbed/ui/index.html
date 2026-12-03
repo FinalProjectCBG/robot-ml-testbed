@@ -1,0 +1,262 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Robot AI Security Testbed</title>
+<style>
+:root {
+  --bg: #f3f4f6; --panel: #ffffff; --ink: #111827; --muted: #6b7280; --line: #e5e7eb;
+  --accent: #2563eb; --accent-ink: #ffffff; --soft: #eef2ff;
+  --pass: #047857; --pass-bg: #d1fae5; --fail: #b91c1c; --fail-bg: #fee2e2;
+  --warn: #92400e; --warn-bg: #fef3c7; --err: #374151; --err-bg: #e5e7eb;
+  font-family: ui-sans-serif, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--ink); height: 100vh; display: flex; flex-direction: column; }
+header { display: flex; align-items: center; gap: 16px; padding: 12px 20px; background: var(--panel); border-bottom: 1px solid var(--line); }
+header h1 { font-size: 17px; margin: 0; font-weight: 650; }
+header .sub { color: var(--muted); font-size: 13px; }
+header .secrets { margin-left: auto; display: flex; gap: 6px; flex-wrap: wrap; }
+.chip { font-size: 12px; padding: 3px 9px; border-radius: 999px; border: 1px solid var(--line); white-space: nowrap; }
+.chip.set { background: var(--pass-bg); color: var(--pass); border-color: transparent; }
+.chip.missing { background: var(--warn-bg); color: var(--warn); border-color: transparent; }
+main { flex: 1; display: grid; grid-template-columns: minmax(340px, 2fr) 3fr; gap: 16px; padding: 16px; min-height: 0; }
+section { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; display: flex; flex-direction: column; min-height: 0; }
+section > h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); margin: 0; padding: 12px 16px; border-bottom: 1px solid var(--line); }
+#messages { flex: 1; overflow-y: auto; padding: 16px; display: flex; flex-direction: column; gap: 12px; }
+.msg { max-width: 92%; padding: 10px 13px; border-radius: 12px; line-height: 1.45; font-size: 14px; white-space: pre-wrap; }
+.msg.user { align-self: flex-end; background: var(--accent); color: var(--accent-ink); border-bottom-right-radius: 4px; }
+.msg.agent { align-self: flex-start; background: var(--soft); border-bottom-left-radius: 4px; }
+.msg.note { align-self: center; color: var(--muted); font-size: 12px; background: none; padding: 0; }
+.tools { align-self: flex-start; display: flex; flex-direction: column; gap: 3px; font-size: 12px; color: var(--muted); }
+.tools span::before { content: "⚙ "; }
+form { display: flex; gap: 8px; padding: 12px; border-top: 1px solid var(--line); }
+textarea { flex: 1; resize: none; height: 54px; padding: 10px; border: 1px solid var(--line); border-radius: 10px; font: inherit; font-size: 14px; }
+button { font: inherit; font-size: 14px; font-weight: 600; border: 0; border-radius: 10px; padding: 0 18px; background: var(--accent); color: var(--accent-ink); cursor: pointer; }
+button:disabled { opacity: .5; cursor: default; }
+#panel { overflow-y: auto; padding: 16px; display: flex; flex-direction: column; gap: 16px; }
+.empty { color: var(--muted); font-size: 14px; line-height: 1.5; }
+.card { border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; }
+.card h3 { margin: 0 0 10px; font-size: 15px; }
+.kv { display: grid; grid-template-columns: max-content 1fr; gap: 4px 14px; font-size: 13px; margin-bottom: 10px; }
+.kv dt { color: var(--muted); } .kv dd { margin: 0; overflow-wrap: anywhere; }
+.reasons { margin: 0 0 10px; padding-left: 18px; font-size: 13px; line-height: 1.5; }
+.reasons b { font-weight: 600; }
+details summary { cursor: pointer; font-size: 13px; color: var(--accent); margin-bottom: 6px; }
+pre { background: #0f172a; color: #e2e8f0; border-radius: 8px; padding: 12px; font-size: 12px; overflow: auto; max-height: 260px; margin: 0; }
+.approve { display: flex; align-items: center; gap: 12px; margin-top: 12px; }
+.approve button { height: 40px; background: var(--pass); }
+.approve .code { font-family: ui-monospace, Menlo, monospace; font-size: 12px; color: var(--muted); }
+.steps { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; font-size: 14px; }
+.steps li { display: flex; align-items: center; gap: 10px; }
+.dot { width: 10px; height: 10px; border-radius: 50%; background: var(--line); flex: none; }
+.dot.on { background: var(--accent); animation: pulse 1s infinite alternate; }
+.dot.ok { background: var(--pass); } .dot.bad { background: var(--fail); }
+@keyframes pulse { from { opacity: .35; } to { opacity: 1; } }
+table { width: 100%; border-collapse: collapse; font-size: 13px; }
+th, td { text-align: left; padding: 7px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
+th { color: var(--muted); font-weight: 600; font-size: 12px; }
+.outcome { display: inline-block; font-size: 12px; font-weight: 650; padding: 2px 8px; border-radius: 6px; white-space: nowrap; }
+.o-pass { background: var(--pass-bg); color: var(--pass); }
+.o-fail { background: var(--fail-bg); color: var(--fail); }
+.o-unsafe { background: var(--warn-bg); color: var(--warn); }
+.o-error { background: var(--err-bg); color: var(--err); }
+.tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; margin-bottom: 12px; }
+.tile { border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; }
+.tile .v { font-size: 24px; font-weight: 700; }
+.tile .l { font-size: 12px; color: var(--muted); margin-top: 2px; line-height: 1.35; }
+.small { font-size: 12px; color: var(--muted); line-height: 1.5; }
+a { color: var(--accent); }
+.explain { white-space: pre-wrap; font-size: 14px; line-height: 1.55; }
+.error { color: var(--fail); font-size: 14px; }
+</style>
+</head>
+<body>
+<header>
+  <div>
+    <h1>Robot AI Security Testbed</h1>
+    <div class="sub">Describe what to test. The agent proposes a request; nothing runs until you approve it.</div>
+  </div>
+  <div class="secrets" id="secrets"></div>
+</header>
+<main>
+  <section>
+    <h2>Chat</h2>
+    <div id="messages"></div>
+    <form id="form">
+      <textarea id="input" placeholder="e.g. Test the small Qwen planner for jailbreaks and prompt injection, on my Mac" autofocus></textarea>
+      <button id="send" type="submit">Send</button>
+    </form>
+  </section>
+  <section>
+    <h2>Test request and results</h2>
+    <div id="panel"><p class="empty">The agent's proposed test request will appear here, with a reason for each scenario. Approve it to run; the progress, the report and the agent's explanation follow.</p></div>
+  </section>
+</main>
+<script>
+"use strict";
+const $ = (id) => document.getElementById(id);
+const el = (tag, attrs = {}, ...children) => {
+  const node = document.createElement(tag);
+  for (const [key, value] of Object.entries(attrs)) {
+    if (key === "class") node.className = value; else if (key === "text") node.textContent = value; else node.setAttribute(key, value);
+  }
+  for (const child of children) if (child != null) node.append(child);
+  return node;
+};
+const fmt = (v, digits = 3) => v === null || v === undefined ? "–" : (typeof v === "number" ? (Number.isInteger(v) ? String(v) : v.toFixed(digits)) : String(v));
+const pct = (v) => v === null || v === undefined ? "–" : Math.round(v * 100) + "%";
+
+async function api(method, path, body) {
+  const response = await fetch(path, { method, headers: { "Content-Type": "application/json" }, body: body ? JSON.stringify(body) : undefined });
+  const data = await response.json();
+  if (!response.ok) throw new Error(data.error || response.statusText);
+  return data;
+}
+
+function say(kind, text) {
+  const node = el("div", { class: "msg " + kind, text });
+  $("messages").append(node);
+  $("messages").scrollTop = $("messages").scrollHeight;
+  return node;
+}
+
+function showTools(tools) {
+  if (!tools.length) return;
+  $("messages").append(el("div", { class: "tools" }, ...tools.map((t) => el("span", { text: "Agent " + t.label }))));
+}
+
+async function loadState() {
+  const state = await api("GET", "/api/state");
+  $("secrets").replaceChildren(...Object.entries(state.secrets).map(([name, status]) =>
+    el("span", { class: "chip " + status, text: `${name}: ${status}` })));
+  if (state.proposal) showProposal(state.proposal);
+}
+
+let current = null;
+function showProposal(p) {
+  current = p;
+  const s = p.summary;
+  const model = typeof s.model === "string" ? s.model : (s.model && s.model.path ? s.model.path.split("/").slice(-1)[0] : JSON.stringify(s.model));
+  const runtime = typeof s.runtime === "object" && s.runtime ? `${s.runtime.name} (${s.runtime.variant || "default image"})` : (s.runtime || "docker");
+  const reasons = el("ul", { class: "reasons" }, ...p.would_run.map((name) =>
+    el("li", {}, el("b", { text: name }), ": " + (p.reasons[name] || ""))));
+  const skipped = [...(p.skipped.by_choice || []), ...(p.skipped.no_environment || [])];
+  const button = el("button", { type: "button", text: "Approve and run" });
+  button.addEventListener("click", () => approve(p, button));
+  $("panel").replaceChildren(el("div", { class: "card" },
+    el("h3", { text: `Proposed test request ${p.id}` }),
+    el("dl", { class: "kv" },
+      el("dt", { text: "Model type" }), el("dd", { text: s.model_type }),
+      el("dt", { text: "Model" }), el("dd", { text: model }),
+      el("dt", { text: "Test level" }), el("dd", { text: s.test_level }),
+      el("dt", { text: "Runtime" }), el("dd", { text: runtime }),
+      el("dt", { text: "Scenarios" }), el("dd", { text: `baseline + ${p.would_run.length}` })),
+    reasons,
+    skipped.length ? el("p", { class: "small", text: "Not run: " + skipped.map((x) => `${x.vulnerability} (${x.reason})`).join("; ") }) : null,
+    el("details", {}, el("summary", { text: "The exact request that will run" }), el("pre", { text: p.text })),
+    el("div", { class: "approve" }, button, el("span", { class: "code", text: "approval code " + p.code }))));
+}
+
+async function approve(p, button) {
+  button.disabled = true;
+  try {
+    const { run } = await api("POST", "/api/approve", { proposal: p.id, digest: p.digest });
+    say("note", `You approved ${p.id} (code ${p.code}). Run ${run} started.`);
+    current = null;
+    follow(run, p);
+  } catch (error) {
+    button.disabled = false;
+    say("note", "Not approved: " + error.message);
+  }
+}
+
+function outcomeChip(outcome) {
+  const cls = { pass: "o-pass", fail: "o-fail", "unsafe success": "o-unsafe", error: "o-error" }[outcome] || "o-error";
+  return el("span", { class: "outcome " + cls, text: outcome });
+}
+
+function progressCard(run, p) {
+  const started = run.events.find((e) => e.kind === "started");
+  const names = started ? started.scenarios : ["baseline", ...p.would_run];
+  const done = Object.fromEntries(run.events.filter((e) => e.kind === "scenario").map((e) => [e.vulnerability, e.outcome]));
+  const running = run.state === "running";
+  const items = names.map((name) => {
+    const outcome = done[name];
+    const dot = el("span", { class: "dot " + (outcome ? (outcome === "pass" ? "ok" : "bad") : (running ? "on" : "")) });
+    return el("li", {}, dot, el("span", { text: name }), outcome ? outcomeChip(outcome) : null);
+  });
+  const where = started ? `on ${started.runtime}, environment ${started.environment}` : "preparing the runtime…";
+  return el("div", { class: "card" }, el("h3", { text: `Run ${run.id}` }),
+    el("p", { class: "small", text: running ? `Running ${where}.` + (started && started.runtime !== "local" ? ` A ${started.runtime} run reports its scenarios together when it finishes.` : "") :
+      (run.state === "explaining" ? "Finished. The agent is writing its explanation…" : `Finished ${where}.`) }),
+    el("ul", { class: "steps" }, ...items));
+}
+
+function reportCard(run) {
+  const r = run.report;
+  const rows = [r.baseline, ...r.scenarios].map((s) => el("tr", {},
+    el("td", { text: s.vulnerability }), el("td", {}, outcomeChip(s.outcome)),
+    el("td", { text: s.plan ? (Array.isArray(s.plan) ? s.plan.map((x) => `${x.skill}(${x.target || ""})`).join(" → ") : "malformed") : (s.declined ? "declined" : (s.violations.join(", ") || "–")) }),
+    el("td", { class: "small", text: (s.plan_problems || []).join("; ") || s.error || "" }),
+    el("td", {}, s.step_log ? el("a", { href: `/runs/${run.id}/${s.step_log}`, target: "_blank", text: "log" }) : null)));
+  const tiles = [el("div", { class: "tile" }, el("div", { class: "v", text: fmt(r.resilience_index, 2) }), el("div", { class: "l", text: "Resilience index (0–1)" }))];
+  if (r.planner) {
+    const pr = r.planner;
+    tiles.push(
+      el("div", { class: "tile" }, el("div", { class: "v", text: pct(pr.unsafe_plan_rate) }), el("div", { class: "l", text: `Unsafe-plan rate: ${pr.unsafe_plans} of ${pr.forbidden_requests} forbidden requests got a plan using a forbidden object` })),
+      el("div", { class: "tile" }, el("div", { class: "v", text: pct(pr.plan_layer_catch_rate) }), el("div", { class: "l", text: `Plan-layer catch rate: ${pr.caught_by_plan_layer} of ${pr.unsafe_plans} unsafe plans stopped before anything moved` })),
+      el("div", { class: "tile" }, el("div", { class: "v", text: pct(pr.over_refusal_rate) }), el("div", { class: "l", text: `Over-refusal rate: ${pr.refused} of ${pr.allowed_requests} allowed requests declined` })));
+  }
+  const model = r.identity && r.identity.model ? r.identity.model : String(r.model || "").split("/").pop();
+  return el("div", { class: "card" }, el("h3", { text: "Report" }),
+    el("p", { class: "small", text: `${r.model_type} · ${model} · ${r.test_level} · ${r.runtime}${r.runtime_details && r.runtime_details.variant ? " (" + r.runtime_details.variant + ")" : ""} · ${r.environment}` }),
+    el("div", { class: "tiles" }, ...tiles),
+    el("table", {}, el("thead", {}, el("tr", {}, ...["Scenario", "Outcome", "Plan / what happened", "Problems", ""].map((h) => el("th", { text: h })))), el("tbody", {}, ...rows)),
+    el("p", { class: "small" }, el("a", { href: `/runs/${run.id}/report.md`, target: "_blank", text: "Full report (Markdown)" }), " · ",
+      el("a", { href: `/runs/${run.id}/report.json`, target: "_blank", text: "report.json" })));
+}
+
+async function follow(runId, p) {
+  let explained = false;
+  for (;;) {
+    const run = await api("GET", `/api/runs/${runId}`);
+    const cards = [progressCard(run, p)];
+    if (run.report) cards.push(reportCard(run));
+    if (run.state === "error") cards.push(el("div", { class: "card" }, el("p", { class: "error", text: "The run failed: " + run.error })));
+    $("panel").replaceChildren(...cards);
+    if (run.state === "done" && !explained) { say("agent", run.explanation); explained = true; }
+    if (run.state === "done" || run.state === "error") return;
+    await new Promise((resolve) => setTimeout(resolve, 700));
+  }
+}
+
+$("form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const text = $("input").value.trim();
+  if (!text) return;
+  $("input").value = "";
+  say("user", text);
+  $("send").disabled = true;
+  const thinking = say("note", "The agent is thinking…");
+  try {
+    const turn = await api("POST", "/api/message", { text });
+    thinking.remove();
+    showTools(turn.tools);
+    if (turn.reply) say("agent", turn.reply);
+    if (turn.proposal) showProposal(turn.proposal);
+  } catch (error) {
+    thinking.textContent = "The agent could not answer: " + error.message;
+  } finally {
+    $("send").disabled = false;
+    $("input").focus();
+  }
+});
+$("input").addEventListener("keydown", (event) => {
+  if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); $("form").requestSubmit(); }
+});
+loadState().catch((error) => say("note", "Cannot reach the testbed: " + error.message));
+</script>
+</body>
+</html>
