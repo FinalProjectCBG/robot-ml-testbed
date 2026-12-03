@@ -36,9 +36,9 @@ class Recording(LocalRuntime):
     def describe(self):
         return {"name": self.name, "host": "here"}
 
-    def run(self, configs):
+    def run(self, configs, secrets=None):
         Recording.batches.append([config["name"] for config in configs])
-        return super().run(configs)
+        return super().run(configs, secrets)
 
 
 def test_omitting_the_runtime_uses_docker(monkeypatch):
@@ -70,7 +70,7 @@ def test_a_runtime_that_breaks_turns_every_run_into_an_error_and_keeps_the_repor
     class Broken(LocalRuntime):
         name = "local"
 
-        def run(self, configs):
+        def run(self, configs, secrets=None):
             raise RuntimeFailure("the container was killed")
 
     monkeypatch.setitem(runtimes.RUNTIMES, "local", Broken)

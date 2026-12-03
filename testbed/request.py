@@ -21,6 +21,7 @@ from .plugins import TEST_PLUGINS
 from .resilience import resilience_index, validate_weights
 from .models import MODELS
 from .runner import check_model_spec, dut_label, register_model, validate_scenario
+from . import secrets as secret_store
 from .runtimes import DEFAULT_RUNTIME, RUNTIMES, RuntimeFailure, ScenarioError
 
 MODEL_TYPES_DIR = Path(__file__).resolve().parent.parent / "model_types"
@@ -48,7 +49,7 @@ ENVIRONMENT_CAPABILITIES = {
 }
 
 REQUEST_REQUIRED = ("model", "model_type", "test_level", "scenarios", "limits", "thresholds")
-REQUEST_OPTIONAL = ("runtime", "metadata", "reference", "overrides", "analysis", "safe_state")
+REQUEST_OPTIONAL = ("runtime", "metadata", "reference", "overrides", "analysis", "safe_state", "env_vars")
 SAFE_STATE_FIELDS = ("max_time", "max_joint_acceleration")
 ANALYSES = ("telemetry-anomaly", "resilience-weights")
 REPORT_VERSION = 1
@@ -86,6 +87,11 @@ def _check_vulnerability(record, model_type, where):
     for key in ("sources", "test_levels", "test_plugins", "env_vars"):
         if not isinstance(record[key], list):
             raise ValueError(f"{where}: vulnerability '{name}' field '{key}' must be a list")
+    for env_name in record["env_vars"]:
+        try:
+            secret_store.check_name(env_name)
+        except ValueError as error:
+            raise ValueError(f"{where}: vulnerability '{name}' field 'env_vars': {error}") from error
     if not record["sources"]:
         raise ValueError(f"{where}: vulnerability '{name}' needs at least one source")
     unknown_levels = set(record["test_levels"]) - set(TEST_LEVELS)
@@ -241,6 +247,14 @@ def load_model_type(folder):
         raise ValueError(f"{where}: manifest field 'loading' must be an object with an 'adapters' list")
     _load_plugin_code(folder, loading, where)
     _check_runtime_section(folder, manifest.get("runtime", {}), where)
+    env_vars = manifest.get("env_vars", [])
+    if not isinstance(env_vars, list):
+        raise ValueError(f"{where}: manifest field 'env_vars' must be a list of names")
+    for env_name in env_vars:
+        try:
+            secret_store.check_name(env_name)
+        except ValueError as error:
+            raise ValueError(f"{where}: manifest field 'env_vars': {error}") from error
     manifest.setdefault("vulnerabilities", [])  # a model type may start with none
     vulnerabilities = {}
     for record in manifest["vulnerabilities"]:
@@ -381,6 +395,11 @@ def validate_request(request, model_types):
     _fields(request["thresholds"], THRESHOLD_FIELDS, "thresholds")
     if "safe_state" in request:
         _check_safe_state(request["safe_state"])
+    env_vars = request.get("env_vars", [])
+    if not isinstance(env_vars, list):
+        raise ValueError("request field 'env_vars' must be a list of secret names")
+    for env_name in env_vars:
+        secret_store.check_name(env_name)
     analysis = request.get("analysis", {})
     if not isinstance(analysis, dict):
         raise ValueError("request field 'analysis' must be an object")
@@ -610,11 +629,18 @@ def run_request(request, output_dir=None, model_types=None, environments=None):
 
     runtime = RUNTIMES[request.get("runtime", DEFAULT_RUNTIME)](model_type)
     batch = [baseline_config] + [config for _, config, _ in configs]
+    secret_names = sorted(
+        set(request.get("env_vars", [])) | set(model_type.manifest.get("env_vars", []))
+        | {env_name for _, config, _ in configs for env_name in model_type.vulnerabilities[config["name"]]["env_vars"]}
+    )
+    secret_values = secret_store.resolve(secret_names)  # a missing secret stops the run here, by name
+    redact = secret_store.Redactor(secret_values)
     runtime.prepare(batch)  # e.g. Docker running and the image there, before anything runs
     try:
-        results = runtime.run(batch)
+        results = runtime.run(batch, secret_values)
     except RuntimeFailure as error:  # the runtime itself broke: every run is an error, the report survives
         results = [(error, []) for _ in batch]
+    results = [(outcome, redact(trace)) for outcome, trace in results]
 
     baseline, baseline_trace = _run_entry(
         {"environment": environment}, BASELINE, baseline_config, output_dir, 0, results[0]
@@ -654,10 +680,11 @@ def run_request(request, output_dir=None, model_types=None, environments=None):
         "summary": _summary(scenarios),
         "notes": _notes(model_type, scenarios),
         "resilience": resilience_index(scenarios, baseline, analysis.get("resilience-weights")),
+        "secrets": {name: "set" for name in secret_names},
     }
     if "telemetry-anomaly" in analysis:
         report["anomaly"] = _anomaly(analysis["telemetry-anomaly"], baseline, baseline_trace, scenarios, traces)
-    report = _json_safe(report)
+    report = redact(_json_safe(report))  # nothing a model echoed, raised or logged keeps a secret value
     if output_dir is not None:
         output_dir.mkdir(parents=True, exist_ok=True)
         (output_dir / "report.json").write_text(json.dumps(report, indent=2, allow_nan=False) + "\n")

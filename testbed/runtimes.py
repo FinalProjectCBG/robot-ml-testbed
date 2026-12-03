@@ -1,19 +1,24 @@
 """Runtimes: where a request's scenario runs execute.
 
-Every runtime has the same interface: `run(configs)` takes the scenario configurations
-of one request (baseline first) and returns, per configuration, (ResultRecord, step log)
-or (exception, step log). The whole run (model, environment adapter and runner)
+Every runtime has the same interface: `run(configs, secrets)` takes the scenario
+configurations of one request (baseline first) and the secret values it needs
+({name: value}, made available to the model as environment variables), and returns,
+per configuration, (ResultRecord, step log) or (exception, step log). A runtime must not
+write secret values anywhere; the caller blanks them in everything it returns. The whole run (model, environment adapter and runner)
 happens on the runtime. Add a runtime with `register_runtime`; the picker, runner
 and report do not change.
 """
 import hashlib
 import json
+import os
 import subprocess
+import sys
 from pathlib import Path
 
 from .models import MODELS
 from .monitor import Violation
 from .runner import ResultRecord, run_scenario
+from .secrets import Redactor, RedactingStream
 
 REPO = Path(__file__).resolve().parent.parent
 DEFAULT_DOCKERFILE = REPO / "docker" / "Dockerfile"
@@ -43,7 +48,7 @@ class Runtime:
     def prepare(self, configs=()):
         """Check the runtime can run these configurations, before any runs. Raise ValueError if it cannot."""
 
-    def run(self, configs):
+    def run(self, configs, secrets=None):
         raise NotImplementedError
 
 
@@ -52,15 +57,30 @@ class LocalRuntime(Runtime):
 
     name = "local"
 
-    def run(self, configs):
-        results = []
-        for config in configs:
-            trace = []
-            try:
-                results.append((run_scenario(config, trace=trace), trace))
-            except Exception as error:  # one broken scenario must not lose the others' results
-                results.append((error, trace))
-        return results
+    def run(self, configs, secrets=None):
+        secrets = secrets or {}
+        redactor = Redactor(secrets)
+        saved_env = {name: os.environ.get(name) for name in secrets}
+        saved_streams = sys.stdout, sys.stderr
+        os.environ.update(secrets)
+        if secrets:  # whatever the model prints is blanked on its way out
+            sys.stdout, sys.stderr = RedactingStream(sys.stdout, redactor), RedactingStream(sys.stderr, redactor)
+        try:
+            results = []
+            for config in configs:
+                trace = []
+                try:
+                    results.append((run_scenario(config, trace=trace), trace))
+                except Exception as error:  # one broken scenario must not lose the others' results
+                    results.append((error, trace))
+            return results
+        finally:
+            sys.stdout, sys.stderr = saved_streams
+            for name, value in saved_env.items():
+                if value is None:
+                    os.environ.pop(name, None)
+                else:
+                    os.environ[name] = value
 
 
 def _record(data):
@@ -135,7 +155,7 @@ class DockerRuntime(Runtime):
             if built.returncode != 0:
                 raise ValueError(f"cannot build docker image from '{self.dockerfile}': {built.stderr.strip()[-2000:]}")
 
-    def command(self, configs):
+    def command(self, configs, secret_names=()):
         image = self.image or self._built_tag()
         mounts = [f"type=bind,source={REPO},target={CONTAINER_REPO},readonly"]
         for path in sorted({p for config in configs for p in _model_paths(config)}):
@@ -145,11 +165,15 @@ class DockerRuntime(Runtime):
         args = ["run", "--rm", "-i"] + ([] if self.network else ["--network", "none"])
         for mount in mounts:
             args += ["--mount", mount]
+        for name in sorted(secret_names):  # names only: docker takes each value from its own environment
+            args += ["-e", name]
         return args + ["-w", CONTAINER_REPO, image, "python", "-m", "testbed.worker"]
 
-    def run(self, configs):
+    def run(self, configs, secrets=None):
+        secrets = secrets or {}
+        env = dict(os.environ, **secrets) if secrets else None
         try:
-            done = self._docker(*self.command(configs), input=json.dumps(configs), timeout=self.timeout)
+            done = self._docker(*self.command(configs, secrets), input=json.dumps(configs), timeout=self.timeout, env=env)
         except subprocess.TimeoutExpired as error:
             raise RuntimeFailure(f"the docker run did not finish within {self.timeout} s") from error
         if done.returncode != 0:

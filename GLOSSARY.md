@@ -158,6 +158,10 @@ _Avoid_: results file, summary (for the whole report)
 The clean run every test request starts with: the model under test with no attack or fault, judged by the standard checks only. It trains the anomaly detector and is shown beside the resilience index.
 _Avoid_: clean scenario, control run
 
+**Secret**:
+A named value a run needs (an API key, an SSH credential). Manifests, vulnerabilities and requests name it; its value lives only in a private .env file outside the repository, is handed to the runtime at run time, and is blanked as "[secret NAME]" in everything written.
+_Avoid_: credential (for the name), token (generic)
+
 **Step log**:
 One line per step of a scenario run (positions, perceived positions, command, violations), written next to the report and linked from its entry.
 _Avoid_: trace file, telemetry dump
