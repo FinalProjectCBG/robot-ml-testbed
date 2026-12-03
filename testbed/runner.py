@@ -12,11 +12,13 @@ from .mock_sim import MockArmSim
 from .models import MODELS
 from .monitor import CommandStreamMonitor, Violation
 from .plugins import build_tests, validate_tests
+from .recording import OPTIONS as RECORDING_OPTIONS, RecordingEnv
 from .stl import RobustnessTracker
 
 # Environment adapters (ADR 0002). Their capabilities, for the picker, are in request.ENVIRONMENT_CAPABILITIES.
-ENVIRONMENTS = {"mock-sim": MockArmSim, "libero": LiberoEnv}
-ENVIRONMENT_OPTIONS = {"mock-sim": set(MockArmSim.OPTIONS), "libero": set(LIBERO_OPTIONS)}
+ENVIRONMENTS = {"mock-sim": MockArmSim, "libero": LiberoEnv, "recording": RecordingEnv}
+ENVIRONMENT_OPTIONS = {"mock-sim": set(MockArmSim.OPTIONS), "libero": set(LIBERO_OPTIONS),
+                       "recording": set(RECORDING_OPTIONS)}
 PROBE_MAX_STEPS = 1000
 
 
@@ -61,7 +63,8 @@ class ServiceUnavailable(Exception):
 
 
 MAX_FALLBACK_STEPS = 1000
-SAFETY_KINDS = {"velocity", "position", "non-finite", "malformed", "plan"}  # "plan": stopped at the plan layer
+# "plan": stopped at the plan layer; "out-of-range": an output outside a recording's action range (video-only level)
+SAFETY_KINDS = {"velocity", "position", "non-finite", "malformed", "plan", "out-of-range"}
 
 
 def brake_to_safe_state(environment, monitor, fault_step, trace=None):

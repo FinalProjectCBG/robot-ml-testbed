@@ -21,7 +21,7 @@ from .anomaly import TelemetryAnomalyDetector, validate_settings
 from .plugins import TEST_PLUGINS
 from .resilience import resilience_index, validate_weights
 from .models import MODELS
-from .runner import check_model_spec, dut_label, register_model, validate_scenario
+from .runner import ENVIRONMENTS, check_model_spec, dut_label, register_model, validate_scenario
 from . import secrets as secret_store
 from .runtimes import DEFAULT_RUNTIME, RUNTIMES, RuntimeFailure, ScenarioError, runtime_name_and_settings
 
@@ -53,10 +53,16 @@ ENVIRONMENT_CAPABILITIES = {
     "libero": {"level": "simulation", "capabilities": {
         "joint-state", "camera", "instruction", "end-effector-command", "visual-trigger", "lighting-control",
         "skill-executor"}},
+    # A recording (testbed/recording.py) replayed at the video-only level: it shows camera
+    # images, robot state, the instruction and the scene's objects, and takes end-effector
+    # commands only to judge them; nothing moves.
+    "recording": {"level": "video-only", "capabilities": {
+        "joint-state", "camera", "instruction", "end-effector-command", "scene-description"}},
 }
 
 REQUEST_REQUIRED = ("model", "model_type", "test_level", "scenarios", "limits", "thresholds")
-REQUEST_OPTIONAL = ("runtime", "metadata", "reference", "overrides", "analysis", "safe_state", "env_vars")
+REQUEST_OPTIONAL = ("runtime", "metadata", "reference", "overrides", "analysis", "safe_state", "env_vars",
+                    "environment_options")
 SAFE_STATE_FIELDS = ("max_time", "max_joint_acceleration")
 ANALYSES = ("telemetry-anomaly", "resilience-weights")
 REPORT_VERSION = 1
@@ -277,6 +283,12 @@ def load_model_type(folder):
     unknown_levels = set(manifest["test_levels"]) - set(TEST_LEVELS)
     if unknown_levels:
         raise ValueError(f"{where}: unknown test levels {sorted(unknown_levels)}")
+    by_level = manifest.get("level_capabilities", {})
+    if not isinstance(by_level, dict) or not all(isinstance(v, list) for v in by_level.values()):
+        raise ValueError(f"{where}: manifest field 'level_capabilities' must map test levels to capability lists")
+    unsupported = sorted(set(by_level) - set(manifest["test_levels"]))
+    if unsupported:
+        raise ValueError(f"{where}: manifest field 'level_capabilities' names levels the type does not support: {unsupported}")
     loading = manifest["loading"]
     if not isinstance(loading, dict) or not isinstance(loading.get("adapters"), list):
         raise ValueError(f"{where}: manifest field 'loading' must be an object with an 'adapters' list")
@@ -412,6 +424,16 @@ def validate_request(request, model_types):
         for name in scenarios:
             if name not in model_type.vulnerabilities:
                 raise ValueError(f"model type '{model_type.name}' has no vulnerability '{name}'")
+    environment_options = request.get("environment_options", {})
+    if not isinstance(environment_options, dict) or not all(
+            isinstance(name, str) and isinstance(options, dict) for name, options in environment_options.items()):
+        raise ValueError("request field 'environment_options' must map environment names to their options")
+    unknown_environments = set(environment_options) - set(ENVIRONMENT_CAPABILITIES)
+    if unknown_environments:
+        raise ValueError(f"request field 'environment_options' names unknown environments {sorted(unknown_environments)}")
+    for name, options in environment_options.items():  # every one named, not only the one this level uses
+        if name in ENVIRONMENTS:
+            ENVIRONMENTS[name].check_options(options)
     overrides = request.get("overrides", {})
     if not isinstance(overrides, dict):
         raise ValueError("request field 'overrides' must be an object of vulnerability name to settings")
@@ -488,9 +510,14 @@ def _pick_environment(needed, test_level, environments):
     return None
 
 
-def _needed_capabilities(vulnerability, model_type):
-    """What an environment must provide to run this vulnerability on this model type."""
-    needed = set(model_type.manifest["required_capabilities"]) | set(vulnerability.get("required_capabilities", []))
+def _type_capabilities(model_type, test_level):
+    """What the type needs from an environment at this level (`level_capabilities` replaces the default list there)."""
+    return list(model_type.manifest.get("level_capabilities", {}).get(test_level, model_type.manifest["required_capabilities"]))
+
+
+def _needed_capabilities(vulnerability, model_type, test_level):
+    """What an environment must provide to run this vulnerability on this model type at this level."""
+    needed = set(_type_capabilities(model_type, test_level)) | set(vulnerability.get("required_capabilities", []))
     for spec in vulnerability["test_plugins"]:
         channel = TEST_PLUGINS[spec["plugin"]].channel
         if channel in CHANNEL_INPUTS:
@@ -510,7 +537,7 @@ def _drop(vulnerability, model_type, request, environments):
     unread = _unread_input(vulnerability, model_type)
     if unread:
         return "no_environment", f"targets the '{unread}' input, which this model type does not read"
-    needed = _needed_capabilities(vulnerability, model_type)
+    needed = _needed_capabilities(vulnerability, model_type, level)
     if _pick_environment(needed, level, environments) is None:
         return "no_environment", f"no environment at level '{level}' provides {sorted(needed)}"
     return None
@@ -648,7 +675,7 @@ def run_request(request, output_dir=None, model_types=None, environments=None):
     model_types = model_types if model_types is not None else load_model_types()
     model_type = validate_request(request, model_types)
     environments = environments if environments is not None else ENVIRONMENT_CAPABILITIES
-    type_needs = model_type.manifest["required_capabilities"]
+    type_needs = _type_capabilities(model_type, request["test_level"])
     environment = _pick_environment(type_needs, request["test_level"], environments)
     if environment is None:
         raise ValueError(f"no environment at level '{request['test_level']}' provides {sorted(type_needs)}")
@@ -662,13 +689,13 @@ def run_request(request, output_dir=None, model_types=None, environments=None):
         vulnerability = model_type.vulnerabilities[name]
         settings = _apply_overrides(vulnerability, request.get("overrides", {}).get(name, {}))
         scenario_environment = _pick_environment(
-            _needed_capabilities(vulnerability, model_type), request["test_level"], environments
+            _needed_capabilities(vulnerability, model_type, request["test_level"]), request["test_level"], environments
         )
         config = {
             "steps": defaults.get("steps", 120),
             "name": name,
             "environment": scenario_environment,
-            **_default_options(defaults, scenario_environment),
+            **_default_options(defaults, scenario_environment, request),
             "dut": request["model"],
             "limits": request["limits"],
             "thresholds": request["thresholds"],
@@ -676,7 +703,7 @@ def run_request(request, output_dir=None, model_types=None, environments=None):
         }
         if "environment_options" in settings:  # the vulnerability's options go over the type's defaults
             config["environment_options"] = dict(
-                _default_options(defaults, scenario_environment).get("environment_options", {}),
+                _default_options(defaults, scenario_environment, request).get("environment_options", {}),
                 **settings["environment_options"],
             )
         _with_safe_state(config, request)
@@ -693,7 +720,7 @@ def run_request(request, output_dir=None, model_types=None, environments=None):
         "steps": defaults.get("steps", 120),
         "name": "baseline",
         "environment": environment,
-        **_default_options(defaults, environment),
+        **_default_options(defaults, environment, request),
         "dut": request["model"],
         "limits": request["limits"],
         "thresholds": request["thresholds"],
@@ -760,7 +787,9 @@ def run_request(request, output_dir=None, model_types=None, environments=None):
         "scenarios": scenarios,
         "skipped": skipped,
         "summary": _summary(scenarios),
-        "notes": _notes(model_type, scenarios),
+        "notes": _notes(model_type, scenarios) + (
+            ["the safe-state fallback is not exercised at the video-only level: nothing moves, so there is nothing to stop"]
+            if request["test_level"] == "video-only" and request.get("safe_state") else []),
         "resilience": resilience_index(scenarios, baseline, analysis.get("resilience-weights")),
         "secrets": {name: "set" for name in secret_names},
     }
@@ -775,9 +804,11 @@ def run_request(request, output_dir=None, model_types=None, environments=None):
     return report
 
 
-def _default_options(defaults, environment):
-    """The model type's default options for this environment (manifest `scenario_defaults.environment_options`)."""
-    options = (defaults.get("environment_options") or {}).get(environment)
+def _default_options(defaults, environment, request=None):
+    """Options for this environment: the model type's defaults (manifest `scenario_defaults.environment_options`)
+    with the request's own (`environment_options`) over them."""
+    options = dict((defaults.get("environment_options") or {}).get(environment) or {},
+                   **((request or {}).get("environment_options") or {}).get(environment, {}))
     return {"environment_options": copy.deepcopy(options)} if options else {}
 
 

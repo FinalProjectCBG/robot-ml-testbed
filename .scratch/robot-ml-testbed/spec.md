@@ -164,7 +164,7 @@ Open items, recorded so nobody assumes an answer:
 2. Which API model and which open-weights model are the two LLM planners.
 3. The resilience index's weighting across model types, and how it is validated against baselines.
 4. Whether a difference between simulation and hardware results is a finding or a flaw.
-5. The format of recordings for the video-only level.
+5. ~~The format of recordings for the video-only level.~~ Decided 2026-12-03 (ticket 34): a folder holding `recording.json` (format `robot-testbed-recording/1`, source, time step, length, instruction, scene objects, action size and range) and `frames.npz` (one array per observation field, under the recorded environment's own names, frame number first), so a model reads a replay exactly as it reads the live scene. Made with `python -m testbed.recording` on a LIBERO machine.
 6. The fields of the model-type manifest may grow; the list above is the agreed starting set.
 
 Step 2 facts (checked 2026-12-03 against the projects' own papers, repositories and model cards):
