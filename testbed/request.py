@@ -22,7 +22,7 @@ from .resilience import resilience_index, validate_weights
 from .models import MODELS
 from .runner import check_model_spec, dut_label, register_model, validate_scenario
 from . import secrets as secret_store
-from .runtimes import DEFAULT_RUNTIME, RUNTIMES, RuntimeFailure, ScenarioError
+from .runtimes import DEFAULT_RUNTIME, RUNTIMES, RuntimeFailure, ScenarioError, runtime_name_and_settings
 
 MODEL_TYPES_DIR = Path(__file__).resolve().parent.parent / "model_types"
 
@@ -344,8 +344,8 @@ def validate_request(request, model_types):
     unknown = set(request) - set(REQUEST_REQUIRED) - set(REQUEST_OPTIONAL)
     if unknown:
         raise ValueError(f"request has unknown fields: {', '.join(sorted(unknown))}")
-    for key in ("model_type", "test_level", "runtime"):
-        if not isinstance(request.get(key, DEFAULT_RUNTIME), str):
+    for key in ("model_type", "test_level"):
+        if not isinstance(request[key], str):
             raise ValueError(f"request field '{key}' must be text")
     model_type = model_types.get(request["model_type"])
     if model_type is None:
@@ -354,9 +354,10 @@ def validate_request(request, model_types):
         raise ValueError(f"unknown test level '{request['test_level']}'")
     if request["test_level"] not in model_type.manifest["test_levels"]:
         raise ValueError(f"model type '{model_type.name}' does not support test level '{request['test_level']}'")
-    runtime = request.get("runtime", DEFAULT_RUNTIME)
+    runtime, runtime_settings = runtime_name_and_settings(request.get("runtime", DEFAULT_RUNTIME))
     if runtime not in RUNTIMES:
         raise ValueError(f"runtime '{runtime}' is not available (available: {', '.join(RUNTIMES)})")
+    RUNTIMES[runtime].check_settings(runtime_settings)
     scenarios = request["scenarios"]
     if scenarios != "all":
         if not isinstance(scenarios, list) or not scenarios:
@@ -627,10 +628,14 @@ def run_request(request, output_dir=None, model_types=None, environments=None):
     _with_safe_state(baseline_config, request)
     validate_scenario(baseline_config)
 
-    runtime = RUNTIMES[request.get("runtime", DEFAULT_RUNTIME)](model_type)
+    runtime_name, runtime_settings = runtime_name_and_settings(request.get("runtime", DEFAULT_RUNTIME))
+    runtime_class = RUNTIMES[runtime_name]
+    # Settings only when given: runtimes written for the one-argument interface keep working.
+    runtime = runtime_class(model_type, runtime_settings) if runtime_settings else runtime_class(model_type)
     batch = [baseline_config] + [config for _, config, _ in configs]
     secret_names = sorted(
         set(request.get("env_vars", [])) | set(model_type.manifest.get("env_vars", []))
+        | set(runtime_class.secret_names(runtime_settings))
         | {env_name for _, config, _ in configs for env_name in model_type.vulnerabilities[config["name"]]["env_vars"]}
     )
     secret_values = secret_store.resolve(secret_names)  # a missing secret stops the run here, by name

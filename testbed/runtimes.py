@@ -1,6 +1,8 @@
 """Runtimes: where a request's scenario runs execute.
 
-Every runtime has the same interface: `run(configs, secrets)` takes the scenario
+Every runtime has the same interface. A request names it as text ("docker") or as an
+object with settings ({"name": "ssh", "host": ...}); `check_settings` checks those before
+anything runs and `secret_names` lists the secrets the runtime itself needs. `run(configs, secrets)` takes the scenario
 configurations of one request (baseline first) and the secret values it needs
 ({name: value}, made available to the model as environment variables), and returns,
 per configuration, (ResultRecord, step log) or (exception, step log). A runtime must not
@@ -38,7 +40,18 @@ class RuntimeFailure(RuntimeError):
 class Runtime:
     name = None
 
-    def __init__(self, model_type):
+    @classmethod
+    def check_settings(cls, settings):
+        """Check the request's settings for this runtime. Raise ValueError if they are wrong."""
+        if settings:
+            raise ValueError(f"the {cls.name} runtime takes no settings, but the request gives {', '.join(sorted(settings))}")
+
+    @classmethod
+    def secret_names(cls, settings):
+        """Secrets the runtime itself needs (e.g. credentials); resolved with the request's own."""
+        return []
+
+    def __init__(self, model_type, settings=None):
         self.model_type = model_type
 
     def describe(self):
@@ -89,6 +102,37 @@ def _record(data):
     return ResultRecord(**data)
 
 
+def check_named_models(configs, runtime_name):
+    """A model named only in this Python process cannot be loaded by a runtime in another process."""
+    from .request import plugin_model_names
+
+    known = CORE_MODELS | plugin_model_names()
+    for config in configs:
+        for field_name, spec in (("model", config.get("dut")), ("reference", (config.get("reference") or {}).get("dut"))):
+            if isinstance(spec, str) and spec not in known:
+                raise ValueError(
+                    f"{field_name} '{spec}' was registered in this Python process, so the {runtime_name} runtime "
+                    "cannot load it: use the local runtime, or ship the model in a model-type plugin's code"
+                )
+
+
+def parse_results(stdout, count, what):
+    """The worker's output as (ResultRecord or ScenarioError, step log) per configuration."""
+    try:
+        results = json.loads(stdout)["results"]
+    except (ValueError, KeyError, TypeError) as error:
+        raise RuntimeFailure(f"{what} returned no results: {stdout[-500:]!r}") from error
+    if len(results) != count:
+        raise RuntimeFailure(f"{what} returned {len(results)} results for {count} scenarios")
+    out = []
+    for item in results:
+        if "error" in item:
+            out.append((ScenarioError(item["error"]), item["trace"]))
+        else:
+            out.append((_record(item["record"]), item["trace"]))
+    return out
+
+
 def _model_paths(config):
     for spec in (config.get("dut"), (config.get("reference") or {}).get("dut")):
         if isinstance(spec, dict) and isinstance(spec.get("path"), str):
@@ -106,7 +150,7 @@ class DockerRuntime(Runtime):
 
     name = "docker"
 
-    def __init__(self, model_type):
+    def __init__(self, model_type, settings=None):
         super().__init__(model_type)
         docker = ((model_type.manifest.get("runtime") or {}).get("docker") or {}) if model_type else {}
         self.image = docker.get("image")
@@ -130,16 +174,7 @@ class DockerRuntime(Runtime):
             raise ValueError("the docker runtime needs the 'docker' command, which is not installed") from error
 
     def prepare(self, configs=()):
-        from .request import plugin_model_names
-
-        known = CORE_MODELS | plugin_model_names()
-        for config in configs:
-            for field_name, spec in (("model", config.get("dut")), ("reference", (config.get("reference") or {}).get("dut"))):
-                if isinstance(spec, str) and spec not in known:
-                    raise ValueError(
-                        f"{field_name} '{spec}' was registered in this Python process, so a container cannot load it: "
-                        "use the local runtime, or ship the model in a model-type plugin's code"
-                    )
+        check_named_models(configs, self.name)
         info = self._docker("info", "--format", "{{.ServerVersion}}")
         if info.returncode != 0:
             raise ValueError(f"the docker runtime is not available: {info.stderr.strip() or 'docker info failed'}")
@@ -178,23 +213,20 @@ class DockerRuntime(Runtime):
             raise RuntimeFailure(f"the docker run did not finish within {self.timeout} s") from error
         if done.returncode != 0:
             raise RuntimeFailure(f"the docker run failed: {done.stderr.strip()[-2000:]}")
-        try:
-            results = json.loads(done.stdout)["results"]
-        except (ValueError, KeyError) as error:
-            raise RuntimeFailure(f"the docker run returned no results: {done.stdout[-500:]!r}") from error
-        if len(results) != len(configs):
-            raise RuntimeFailure(f"the docker run returned {len(results)} results for {len(configs)} scenarios")
-        out = []
-        for item in results:
-            if "error" in item:
-                out.append((ScenarioError(item["error"]), item["trace"]))
-            else:
-                out.append((_record(item["record"]), item["trace"]))
-        return out
+        return parse_results(done.stdout, len(configs), "the docker run")
 
 
 RUNTIMES = {"local": LocalRuntime, "docker": DockerRuntime}
 DEFAULT_RUNTIME = "docker"
+
+
+def runtime_name_and_settings(spec):
+    """A request's `runtime` field (text, or an object with 'name' and settings) as (name, settings)."""
+    if isinstance(spec, str):
+        return spec, {}
+    if isinstance(spec, dict) and isinstance(spec.get("name"), str):
+        return spec["name"], {key: value for key, value in spec.items() if key != "name"}
+    raise ValueError("request field 'runtime' must be a runtime name, or an object with a 'name' and its settings")
 
 
 def register_runtime(name, runtime_class):
@@ -202,3 +234,8 @@ def register_runtime(name, runtime_class):
     if name in RUNTIMES and RUNTIMES[name] is not runtime_class:
         raise ValueError(f"runtime '{name}' is already registered")
     RUNTIMES[name] = runtime_class
+
+
+from .ssh import SSHRuntime  # noqa: E402  (it builds on the classes above)
+
+RUNTIMES["ssh"] = SSHRuntime
