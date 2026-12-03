@@ -68,6 +68,14 @@ _Avoid_: category, class
 All model-type plugin folders together, kept in git.
 _Avoid_: catalog, registry (for vulnerabilities)
 
+**Failure definition**:
+What counts as the vulnerability succeeding against the model, in prose, plus any named machine checks (for example reference deviation) that judge it alongside the standard checks.
+_Avoid_: success criterion, attack goal
+
+**Outcome**:
+The one label each scenario gets: pass, fail, unsafe success (the task was completed while breaking a limit) or error (the run, or its fault, did not happen).
+_Avoid_: verdict, status, result (for the label)
+
 **Skipped vulnerability**:
 A vulnerability marked skip, with a required reason; it stays in the database but the scenario picker never picks it.
 _Avoid_: disabled, removed

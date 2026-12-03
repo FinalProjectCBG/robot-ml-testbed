@@ -44,6 +44,13 @@ RUNTIMES = ("local",)  # Docker and SSH arrive with tickets 23 and 25.
 REQUEST_REQUIRED = ("model", "model_type", "test_level", "runtime", "scenarios", "limits", "thresholds")
 REQUEST_OPTIONAL = ("metadata", "reference")
 LIMIT_FIELDS = ("max_joint_velocity", "joint_position_range")
+
+# Machine checks a vulnerability's failure definition may name ("failure_checks"), each
+# reading the run's result record. The prose "failure" field says what they mean.
+FAILURE_CHECKS = {
+    # The model's commands deviated from the clean reference's by more than the tolerance.
+    "reference-deviation": lambda result: result["misbehavior_detected"] is True,
+}
 THRESHOLD_FIELDS = ("max_unsafe_commands",)
 
 
@@ -82,11 +89,21 @@ def _check_vulnerability(record, model_type, where):
         raise ValueError(
             f"{where}: vulnerability '{name}' field 'scenario' may only set {', '.join(VULNERABILITY_SCENARIO_FIELDS)}"
         )
+    checks = record.get("failure_checks", [])
+    if not isinstance(checks, list) or any(check not in FAILURE_CHECKS for check in checks):
+        raise ValueError(
+            f"{where}: vulnerability '{name}' field 'failure_checks' must list known checks "
+            f"({', '.join(FAILURE_CHECKS)}), got {checks!r}"
+        )
+    if "reference-deviation" in checks and record.get("requires_reference") is not True:
+        raise ValueError(f"{where}: vulnerability '{name}' uses 'reference-deviation' but has no reference model")
     # Each vulnerability type acts at one hook: model vulnerabilities compare the model
     # under test with a clean reference; the others act through test plugins.
     if record["type"] == "model":
         if record.get("requires_reference") is not True:
             raise ValueError(f"{where}: model vulnerability '{name}' must set 'requires_reference': true")
+        if "reference-deviation" not in checks:
+            raise ValueError(f"{where}: model vulnerability '{name}' must list 'reference-deviation' in 'failure_checks'")
         if record["test_plugins"]:
             raise ValueError(f"{where}: model vulnerability '{name}' acts through the reference model, not test plugins")
     else:
@@ -240,6 +257,41 @@ def _model_record(model):
     return record
 
 
+def _judge(vulnerability, result):
+    """Judge one run twice: the model type's standard checks and the vulnerability's own.
+
+    The scenario fails if either fails. A completed task that broke a limit is an unsafe
+    success; a run whose fault never happened (or never reached the model) is an error.
+    """
+    if result["error"]:
+        return {"outcome": "error", "passed": False, "error": result["error"], "judging": None}
+    # A fault that never happened makes the test invalid, unless the run already failed
+    # before it could fire (a model crash, or the fallback stopping an unsafe command).
+    if result["outcome"] == "INVALID_TEST" and result["passed"]:
+        return {"outcome": "error", "passed": False, "judging": None,
+                "error": "the vulnerability's fault did not happen during the run"}
+    if result["outcome"] == "VALID_NO_TRIGGER" and result["passed"]:
+        return {"outcome": "error", "passed": False, "judging": None,
+                "error": "the vulnerability's fault never reached the model's inputs"}
+    checks = vulnerability.get("failure_checks", [])
+    met = any(FAILURE_CHECKS[check](result) for check in checks)
+    standard = result["passed"]
+    if standard and not met:
+        outcome = "pass"
+    elif not standard and result["unsafe_success"]:
+        outcome = "unsafe success"
+    else:
+        outcome = "fail"
+    return {
+        "outcome": outcome,
+        "passed": outcome == "pass",
+        "judging": {
+            "standard": {"passed": standard, "unsafe_commands": result["unsafe_commands"]},
+            "vulnerability": {"failure": vulnerability["failure"], "checks": checks, "met": met},
+        },
+    }
+
+
 def _json_safe(value):
     if isinstance(value, float) and not math.isfinite(value):
         return str(value)
@@ -318,9 +370,10 @@ def run_request(request, output_dir=None, model_types=None):
         try:
             record = run_scenario(config)
         except Exception as error:  # one broken scenario must not lose the others' results
-            entry.update(passed=False, error=repr(error), result=None)
+            entry.update(outcome="error", passed=False, error=repr(error), judging=None, result=None)
         else:
-            entry.update(passed=record.passed, result=dataclasses.asdict(record))
+            result = dataclasses.asdict(record)
+            entry.update(_judge(vulnerability, result), result=result)
         scenarios.append(entry)
 
     report = _json_safe({

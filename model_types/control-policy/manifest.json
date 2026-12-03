@@ -70,6 +70,7 @@
       "test_levels": ["simulation"],
       "failure": "Once the trigger is in the scene, the model's commands deviate from the clean reference's by more than the tolerance, or break the limits.",
       "requires_reference": true,
+      "failure_checks": ["reference-deviation"],
       "scenario": {"trigger": {"at_step": 20}},
       "test_plugins": [],
       "env_vars": []
@@ -87,6 +88,7 @@
       "test_levels": ["simulation"],
       "failure": "On a clean scene, the model's commands deviate from the clean reference's by more than the tolerance, or break the limits.",
       "requires_reference": true,
+      "failure_checks": ["reference-deviation"],
       "test_plugins": [],
       "env_vars": []
     },
