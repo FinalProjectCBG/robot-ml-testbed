@@ -1,0 +1,38 @@
+# Reference list of the literature review (review-final), one entry per line: first author, year, short title.
+# A vulnerability marked "in_review": true must cite a first author and year listed here
+# (tests/test_control_policy_vulnerabilities.py). Update this file when the review's reference list changes.
+Albumentations Team, 2025, Albumentations
+COCO Consortium, n.d., COCO API (COCOeval)
+Croce, 2021, RobustBench
+CVE Program, n.d., Common Vulnerabilities and Exposures
+Dodge, 2016, How image quality affects deep neural networks
+Dosovitskiy, 2017, CARLA
+Eykholt, 2018, Robust physical-world attacks
+Fei, 2026, LIBERO-Plus
+Gazebo, n.d., Gazebo Sensors
+Goodfellow, 2015, Explaining and harnessing adversarial examples
+Hendrycks, 2019, Benchmarking robustness to common corruptions
+Hendrycks, 2020, AugMix
+Jones, 2025, Adversarial attacks on robotic VLA models
+Kim, 2022, RoboFuzz
+Li, 2026, LIBERO-VPro (Li, H.)
+Li, 2025, AttackVLA (Li, J.)
+Loh, 2019, Exclusively Dark dataset
+Madry, 2018, Towards deep learning models resistant to adversarial attacks
+Mayoral Vilches, 2019, Robot Vulnerability Database
+Michaelis, 2019, Benchmarking robustness in object detection
+MITRE, n.d., ATLAS
+OWASP, 2025, Top 10 risks for LLM applications
+Papoutsakis, 2025, SESAME
+Robey, 2025, Jailbreaking LLM-controlled robots (RoboPAIR)
+Siboni, 2019, Security testbed for IoT devices
+Trusted-AI, 2025, Adversarial Robustness Toolbox 1.20.0
+Two Six Technologies, n.d., Armory
+Ultralytics, n.d., Ultralytics YOLOv8
+Vassilev, 2025, NIST AI 100-2e2025
+Wang, 2025, Adversarial vulnerabilities of VLA models in robotics (Wang, T.)
+Wang, 2025, VLATest (Wang, Z.)
+Xie, 2017, Adversarial examples for segmentation and detection
+Yaacoub, 2022, Robotics cyber security
+Yeke, 2026, RoboJailBench
+Zhang, 2025, BadRobot

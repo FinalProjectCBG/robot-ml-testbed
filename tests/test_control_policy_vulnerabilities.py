@@ -131,3 +131,32 @@ def test_unknown_fields_in_the_reference_are_rejected():
     bad["reference"]["tolerence"] = 0.05
     with pytest.raises(ValueError, match="tolerence"):
         run_request(bad)
+
+
+def _review_citations():
+    lines = (ROOT / "literature" / "review-bibliography.txt").read_text().splitlines()
+    entries = [line.split(", ")[:2] for line in lines if line and not line.startswith("#")]
+    return {(author, year) for author, year in entries}
+
+
+def test_every_source_marked_in_review_is_in_the_review_bibliography():
+    import re
+
+    citations = _review_citations()
+    for vulnerability in load_model_types()["control-policy"].vulnerabilities.values():
+        if not vulnerability["in_review"]:
+            continue
+        for source in vulnerability["sources"]:
+            author = re.split(r"[ ,]", source, maxsplit=1)[0]
+            year = re.search(r"\b(19|20)\d{2}\b", source).group(0)
+            assert (author, year) in citations, f"{vulnerability['name']}: '{source}' is not in the review"
+
+
+def test_campaign_templates_take_their_test_settings_from_the_manifest():
+    from testbed.campaign import TEMPLATES
+
+    vulnerabilities = load_model_types()["control-policy"].vulnerabilities
+    entries = TEMPLATES["control-policy"] + TEMPLATES["published-faults"]
+    for entry in entries:
+        if entry["name"] in vulnerabilities:
+            assert entry.get("tests", []) == vulnerabilities[entry["name"]]["test_plugins"]

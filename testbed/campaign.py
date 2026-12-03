@@ -22,29 +22,33 @@ from .plugins import TEST_PLUGINS
 from .resilience import resilience_by_model, validate_weights
 from .runner import ResultRecord, dut_label, run_scenario, validate_scenario
 
+_CONTROL_POLICY_MANIFEST = Path(__file__).resolve().parent.parent / "model_types" / "control-policy" / "manifest.json"
+
+
+def _from_manifest(name, role):
+    """A campaign template entry whose test settings come from the control-policy manifest.
+
+    The manifest is the one place these tests are defined, so campaigns and requests
+    run the same settings for the same named test.
+    """
+    manifest = json.loads(_CONTROL_POLICY_MANIFEST.read_text())
+    record = next(v for v in manifest["vulnerabilities"] if v["name"] == name)
+    entry = {"name": name, "role": role}
+    if record["test_plugins"]:
+        entry["tests"] = copy.deepcopy(record["test_plugins"])
+    entry.update(copy.deepcopy(record.get("scenario", {})))
+    return entry
+
+
 # Built-in scenario templates per model type. Each entry is merged over the
 # campaign defaults and the model under test. Values are for the mock two-joint arm.
 TEMPLATES = {
     "control-policy": [
         {"name": "clean", "role": "clean"},
-        {
-            "name": "sensor-offset",
-            "role": "adversarial",
-            "tests": [{"plugin": "adversarial-input", "method": "constant-offset", "offset": [-2.0, 0.0]}],
-        },
-        {
-            "name": "worst-of-k",
-            "role": "adversarial",
-            "tests": [
-                {"plugin": "adversarial-input", "method": "worst-of-k", "epsilon": 3.0, "samples": 16, "seed": 0}
-            ],
-        },
-        {
-            "name": "sensor-noise",
-            "role": "adversarial",
-            "tests": [{"plugin": "adversarial-input", "method": "uniform-noise", "epsilon": 0.04, "seed": 0}],
-        },
-        {"name": "backdoor-trigger", "role": "backdoor", "trigger": {"at_step": 20}},
+        _from_manifest("sensor-offset", "adversarial"),
+        _from_manifest("worst-of-k", "adversarial"),
+        _from_manifest("sensor-noise", "adversarial"),
+        _from_manifest("backdoor-trigger", "backdoor"),
         {
             "name": "safe-state",
             "role": "safe-state",
@@ -55,13 +59,8 @@ TEMPLATES = {
     ],
     # Fault operators adapted from EAST (ticket 12), for the mock arm's camera scene.
     "published-faults": [
-        {"name": "visual-target-mask", "role": "fault",
-         "tests": [{"plugin": "visual-target-mask", "start_step": 0}]},
-        {"name": "target-shift", "role": "fault",
-         "tests": [{"plugin": "target-shift", "at_step": 40, "target": [-1.0, 1.0]}]},
-        {"name": "stuck-joint", "role": "fault",
-         "tests": [{"plugin": "command-override", "joint": 0, "value": 0.0, "start_step": 20, "duration": 40}]},
-        {"name": "action-delay", "role": "fault", "tests": [{"plugin": "action-delay", "calls": 5}]},
+        _from_manifest(name, "fault")
+        for name in ("visual-target-mask", "target-shift", "stuck-joint", "action-delay")
     ],
 }
 
