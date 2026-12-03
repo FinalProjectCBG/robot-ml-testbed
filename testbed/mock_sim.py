@@ -32,6 +32,27 @@ def render_target(target):
 
 class MockArmSim:
     time_step = 0.05
+    action_space = "joint-velocity"  # one velocity command (rad/s) per joint
+    OPTIONS = ("max_joint_acceleration", "target", "instruction")
+
+    @staticmethod
+    def check_options(options):
+        """Raise ValueError naming the problem with a scenario's environment_options."""
+        for key, value in options.items():
+            if key not in MockArmSim.OPTIONS:
+                raise ValueError(f"unknown environment option '{key}'")
+            if key == "target":
+                if not (
+                    isinstance(value, list)
+                    and len(value) == 2
+                    and all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in value)
+                ):
+                    raise ValueError("environment option 'target' must be [joint 0, joint 1]")
+            elif key == "instruction":
+                if not isinstance(value, str) or not value.strip():
+                    raise ValueError("environment option 'instruction' must be non-empty text")
+            elif not isinstance(value, (int, float)) or isinstance(value, bool) or value <= 0:
+                raise ValueError(f"environment option '{key}' must be a positive number")
 
     def __init__(
         self,
@@ -86,6 +107,14 @@ class MockArmSim:
             position + velocity * self.time_step
             for position, velocity in zip(self.joint_positions, self.joint_velocities)
         ]
+
+    def idle_action(self):
+        return [0.0] * self.joint_count
+
+    def task_success(self, goal=None, tolerance=0.05):
+        """The mock arm's task: every joint within `tolerance` (rad) of the goal (default: the scene target)."""
+        goal = self.target if goal is None else goal
+        return all(abs(q - g) <= tolerance for q, g in zip(self.joint_positions, goal))
 
     def is_stopped(self, tolerance=1e-9):
         return all(abs(velocity) <= tolerance for velocity in self.joint_velocities)

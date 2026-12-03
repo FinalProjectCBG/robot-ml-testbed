@@ -46,6 +46,8 @@ MEDIA = ("digital", "physical")
 # What each environment adapter provides, and the test level it runs at.
 ENVIRONMENT_CAPABILITIES = {
     "mock-sim": {"level": "simulation", "capabilities": {"joint-state", "joint-command", "camera", "instruction"}},
+    # LIBERO (testbed/libero_env.py): camera images, instruction, robot state, end-effector actions.
+    "libero": {"level": "simulation", "capabilities": {"joint-state", "camera", "instruction", "end-effector-command"}},
 }
 
 REQUEST_REQUIRED = ("model", "model_type", "test_level", "scenarios", "limits", "thresholds")
@@ -198,7 +200,7 @@ def _load_plugin_code(folder, loading, where):
     _PLUGIN_NAMES[path] = (key, list(models))
 
 
-RUNTIME_SECTIONS = {"docker": ("image", "dockerfile", "network", "timeout")}
+RUNTIME_SECTIONS = {"docker": ("image", "dockerfile", "network", "timeout", "gpus")}
 
 
 def _check_runtime_section(folder, section, where):
@@ -212,8 +214,9 @@ def _check_runtime_section(folder, section, where):
             raise ValueError(f"{where}: 'runtime.{name}' may set only {', '.join(RUNTIME_SECTIONS[name])}")
         if "image" in settings and not (isinstance(settings["image"], str) and settings["image"]):
             raise ValueError(f"{where}: 'runtime.{name}.image' must be an image name")
-        if "network" in settings and not isinstance(settings["network"], bool):
-            raise ValueError(f"{where}: 'runtime.{name}.network' must be true or false")
+        for flag in ("network", "gpus"):
+            if flag in settings and not isinstance(settings[flag], bool):
+                raise ValueError(f"{where}: 'runtime.{name}.{flag}' must be true or false")
         if "timeout" in settings and not _positive(settings["timeout"]):
             raise ValueError(f"{where}: 'runtime.{name}.timeout' must be a positive number of seconds")
         if "dockerfile" in settings:

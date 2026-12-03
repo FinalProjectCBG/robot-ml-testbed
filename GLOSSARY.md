@@ -150,6 +150,10 @@ _Avoid_: plan, draft (for a request awaiting approval)
 The testbed's code that holds proposals and starts a run only on the user's approval; nothing the agent says or calls can start one (ADR 0004).
 _Avoid_: confirmation (when it means the agent's own check)
 
+**Environment probe**:
+A check that an environment adapter works on a runtime: reset, observe, a few idle steps, observe again. It reports field shapes, the instruction and task success, without running a model.
+_Avoid_: smoke test (for this specific check)
+
 **Runtime**:
 Where a whole scenario run executes: local, Docker or SSH.
 _Avoid_: host, backend, environment (for the machine)

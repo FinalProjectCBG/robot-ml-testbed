@@ -42,7 +42,8 @@ from pathlib import Path
 from . import secrets as secret_store
 from .runner import dut_label
 from .runtimes import (
-    DEFAULT_DOCKERFILE, DEFAULT_TIMEOUT, REPO, DockerRuntime, Runtime, RuntimeFailure, check_named_models, parse_results,
+    DEFAULT_DOCKERFILE, DEFAULT_TIMEOUT, REPO, DockerRuntime, Runtime, RuntimeFailure, check_named_models, parse_probe,
+    parse_results,
 )
 
 REMOTE_ROOT = '"$HOME/.cache/robot-testbed"'
@@ -247,7 +248,7 @@ class SSHRuntime(Runtime):
                 f"docker image inspect {image} >/dev/null 2>&1 || docker build -t {image} "
                 f"-f {code}/{shlex.quote(str(dockerfile))} {code}/{shlex.quote(str(dockerfile.parent))} >&2"
             )
-        network = "" if self.docker.network else "--network none "
+        network = ("" if self.docker.network else "--network none ") + ("--gpus all " if self.docker.gpus else "")
         return (
             f"root={REMOTE_ROOT}; cd \"$root\" && {{ {get_image}; }} && exec docker run --rm -i {network}"
             f"--mount \"type=bind,source=$root/code/{code_id},target=/testbed,readonly\" "
@@ -256,6 +257,19 @@ class SSHRuntime(Runtime):
         )
 
     def run(self, configs, secrets=None):
+        out = self._exchange(configs, secrets)
+        results = parse_results(out, len(configs), "the remote run")
+        for (outcome, _), config in zip(results, configs):
+            if not isinstance(outcome, Exception):
+                outcome.dut = dut_label(config["dut"])  # the local name, not the remote copy's
+        return results
+
+    def probe(self, spec, secrets=None):
+        self.prepare([])
+        return parse_probe(self._exchange([], secrets, {"probe": spec}), "the remote run")
+
+    def _exchange(self, configs, secrets, payload=None):
+        """Send code and models if needed, run the worker remotely with its input on stdin, return its output."""
         secrets = dict(secrets or {})
         identity = secrets.pop(self.identity_secret, None) if self.identity_secret else None  # for ssh only
         code_files = self._code_files()
@@ -269,10 +283,6 @@ class SSHRuntime(Runtime):
             missing = set(self._call(ssh, check, "connection check").split())
             if missing:
                 self._upload(ssh, code_id, code_files, models, missing, folder)
-            batch = json.dumps({"configs": remote_configs, "env": secrets}).encode()
-            out = self._call(ssh, self.run_script(code_id), "remote run", input=batch)
-        results = parse_results(out, len(configs), "the remote run")
-        for (outcome, _), config in zip(results, configs):
-            if not isinstance(outcome, Exception):
-                outcome.dut = dut_label(config["dut"])  # the local name, not the remote copy's
-        return results
+            payload = {"configs": remote_configs} if payload is None else dict(payload)
+            batch = json.dumps(dict(payload, env=secrets)).encode()
+            return self._call(ssh, self.run_script(code_id), "remote run", input=batch)

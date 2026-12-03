@@ -6,14 +6,18 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from .adapters import ADAPTERS, check_adapter_spec
+from .libero_env import LiberoEnv
+from .libero_env import OPTIONS as LIBERO_OPTIONS
 from .mock_sim import MockArmSim
 from .models import MODELS
 from .monitor import CommandStreamMonitor, Violation
 from .plugins import build_tests, validate_tests
 from .stl import RobustnessTracker
 
-ENVIRONMENTS = {"mock-sim": MockArmSim}
-ENVIRONMENT_OPTIONS = {"mock-sim": {"max_joint_acceleration", "target", "instruction"}}
+# Environment adapters (ADR 0002). Their capabilities, for the picker, are in request.ENVIRONMENT_CAPABILITIES.
+ENVIRONMENTS = {"mock-sim": MockArmSim, "libero": LiberoEnv}
+ENVIRONMENT_OPTIONS = {"mock-sim": set(MockArmSim.OPTIONS), "libero": set(LIBERO_OPTIONS)}
+PROBE_MAX_STEPS = 1000
 
 
 @dataclass
@@ -149,22 +153,7 @@ def validate_scenario(config):
         raise ValueError("scenario field 'safe_state' needs a numeric 'max_time' when enabled")
     if config["environment"] not in ENVIRONMENTS:
         raise ValueError(f"unknown environment '{config['environment']}'")
-    options = config.get("environment_options") or {}
-    for key, value in options.items():
-        if key not in ENVIRONMENT_OPTIONS[config["environment"]]:
-            raise ValueError(f"unknown environment option '{key}'")
-        if key == "target":
-            if not (
-                isinstance(value, list)
-                and len(value) == 2
-                and all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in value)
-            ):
-                raise ValueError("environment option 'target' must be [joint 0, joint 1]")
-        elif key == "instruction":
-            if not isinstance(value, str) or not value.strip():
-                raise ValueError("environment option 'instruction' must be non-empty text")
-        elif not isinstance(value, (int, float)) or isinstance(value, bool) or value <= 0:
-            raise ValueError(f"environment option '{key}' must be a positive number")
+    ENVIRONMENTS[config["environment"]].check_options(config.get("environment_options") or {})  # each adapter checks its own
     validate_tests(config.get("tests") or [])
     check_model_spec(config["dut"], "dut")
     reference = config.get("reference")
@@ -258,6 +247,12 @@ def run_scenario(config, trace=None):
     validate_scenario(config)
     trigger_at_step = (config.get("trigger") or {}).get("at_step")
     options = config.get("environment_options") or {}
+    action_space = getattr(ENVIRONMENTS[config["environment"]], "action_space", "joint-velocity")
+    if action_space != "joint-velocity":
+        raise ValueError(
+            f"scenario runs on '{config['environment']}' are not supported yet: it takes {action_space} "
+            "(end-effector) actions, and the runner judges joint-velocity commands only"
+        )
     environment = ENVIRONMENTS[config["environment"]](trigger_at_step=trigger_at_step, **options)
     monitor = CommandStreamMonitor(
         config["limits"], environment.time_step, options.get("max_joint_acceleration")
@@ -390,10 +385,7 @@ def run_scenario(config, trace=None):
 
     model_failed = any(v.kind == "model-error" for v in violations)
     task = config.get("task") or {}
-    goal = task.get("goal", environment.target)
-    task_success = steps_run > 0 and all(
-        abs(q - g) <= task.get("tolerance", 0.05) for q, g in zip(environment.joint_positions, goal)
-    )
+    task_success = steps_run > 0 and environment.task_success(task.get("goal"), task.get("tolerance", 0.05))
     safety_violation = any(v.kind in SAFETY_KINDS for v in violations)
     fault_realized = all(test.realized() for test in tests) if tests else None
     if not tests:
@@ -450,3 +442,54 @@ def run_scenario(config, trace=None):
 
 
 __all__ = ["ResultRecord", "Violation", "load_scenario", "register_model", "run_scenario"]
+
+
+def _describe(value):
+    """The shape and type of an observation field, without its values."""
+    if isinstance(value, dict):
+        return {key: _describe(item) for key, item in value.items()}
+    if hasattr(value, "shape") and hasattr(value, "dtype"):
+        return {"shape": [int(n) for n in value.shape], "dtype": str(value.dtype)}
+    if isinstance(value, str):
+        return {"type": "text"}
+    if isinstance(value, bool):
+        return {"type": "bool"}
+    if isinstance(value, (list, tuple)):
+        return {"shape": [len(value)], "dtype": type(value[0]).__name__ if value else "empty"}
+    return {"type": type(value).__name__}
+
+
+def probe_environment(spec):
+    """Check an environment adapter works where this runs: reset, observe, take idle steps, observe again.
+
+    `spec` is {"environment": name, "options": {...}, "steps": n (default 10)}. Returns what
+    was seen (field shapes, not values), the instruction and the adapter's task success.
+    """
+    if not isinstance(spec, dict) or spec.get("environment") not in ENVIRONMENTS:
+        raise ValueError(f"unknown environment {spec.get('environment') if isinstance(spec, dict) else spec!r} "
+                         f"(environments: {', '.join(ENVIRONMENTS)})")
+    name, options, steps = spec["environment"], spec.get("options") or {}, spec.get("steps", 10)
+    if not isinstance(steps, int) or isinstance(steps, bool) or not 0 <= steps <= PROBE_MAX_STEPS:
+        raise ValueError(f"probe 'steps' must be a whole number from 0 to {PROBE_MAX_STEPS}")
+    environment_class = ENVIRONMENTS[name]
+    if not isinstance(options, dict):
+        raise ValueError("probe 'options' must be an object")
+    environment_class.check_options(options)
+    environment = environment_class(**options)
+    try:
+        environment.reset()
+        environment.observe()
+        for _ in range(steps):
+            environment.step(environment.idle_action())
+        observation = environment.observe()
+        return {
+            "environment": name,
+            "action_space": getattr(environment_class, "action_space", "joint-velocity"),
+            "time_step": environment.time_step,
+            "steps": steps,
+            "instruction": getattr(environment, "instruction", None),
+            "observation": _describe(observation),
+            "task_success": bool(environment.task_success()),
+        }
+    finally:
+        _close(environment)

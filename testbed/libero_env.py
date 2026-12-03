@@ -1,0 +1,101 @@
+"""LIBERO as an environment adapter (ADR 0002): one LIBERO task scene, headless.
+
+Capabilities: camera images (agent view and wrist), the task's language instruction, the
+robot's state (joint and end-effector) and end-effector actions. An action is LIBERO's 7
+values: a 6-D end-effector delta (OSC_POSE controller) and a gripper value (-1 open, 1 closed).
+The scene runs at LIBERO's default 20 Hz control rate.
+
+Task success is LIBERO's own: the task's goal predicates hold (`check_success`).
+
+LIBERO only runs on Linux with a GPU (MuJoCo rendering through EGL), and its pinned
+dependencies (Python 3.8, numpy 1.22.4, robosuite 1.4.0, torch 1.11) stay out of the
+testbed's core environment. Run it in the image docker/libero/Dockerfile (Docker runtime,
+or SSH runtime with "docker": true), or over SSH with "python" set to the Python of a
+LIBERO install on the lab machine. This module imports LIBERO only when a scene is made.
+"""
+import math
+import os
+
+OPTIONS = ("suite", "task_id", "init_state", "camera_size", "seed")
+CONTROL_RATE = 20  # Hz, LIBERO's default control_freq
+
+
+def _whole(value, name, minimum):
+    if not isinstance(value, int) or isinstance(value, bool) or value < minimum:
+        raise ValueError(f"LIBERO option '{name}' must be a whole number of at least {minimum}")
+
+
+class LiberoEnv:
+    action_space = "end-effector-delta"
+    action_size = 7
+    time_step = 1.0 / CONTROL_RATE
+
+    @staticmethod
+    def check_options(options):
+        for key in options:
+            if key not in OPTIONS:
+                raise ValueError(f"unknown environment option '{key}' for libero (options: {', '.join(OPTIONS)})")
+        if not isinstance(options.get("suite", "libero_10"), str):
+            raise ValueError("LIBERO option 'suite' must be a suite name, e.g. 'libero_10'")
+        _whole(options.get("task_id", 0), "task_id", 0)
+        _whole(options.get("init_state", 0), "init_state", 0)
+        _whole(options.get("camera_size", 128), "camera_size", 1)
+        _whole(options.get("seed", 0), "seed", 0)
+
+    def __init__(self, suite="libero_10", task_id=0, init_state=0, camera_size=128, seed=0, trigger_at_step=None):
+        self.check_options({"suite": suite, "task_id": task_id, "init_state": init_state,
+                            "camera_size": camera_size, "seed": seed})
+        os.environ.setdefault("MUJOCO_GL", "egl")  # headless rendering
+        try:
+            from libero.libero import benchmark, get_libero_path
+            from libero.libero.envs import OffScreenRenderEnv
+        except ImportError as error:
+            raise ValueError(
+                f"LIBERO is not installed in this runtime ({error}): run it in the docker/libero image, "
+                "or over SSH with 'python' set to a LIBERO install's Python on a Linux GPU machine"
+            ) from error
+        suites = benchmark.get_benchmark_dict()
+        if suite not in suites:
+            raise ValueError(f"unknown LIBERO suite '{suite}' (suites: {', '.join(sorted(suites))})")
+        self.task_suite = suites[suite]()
+        task = self.task_suite.get_task(task_id)
+        self.instruction = task.language
+        self.init_states = self.task_suite.get_task_init_states(task_id)
+        if init_state >= len(self.init_states):
+            raise ValueError(f"LIBERO task {task_id} has {len(self.init_states)} initial states, not {init_state + 1}")
+        self.init_state = init_state
+        bddl = os.path.join(get_libero_path("bddl_files"), task.problem_folder, task.bddl_file)
+        self.env = OffScreenRenderEnv(bddl_file_name=bddl, camera_heights=camera_size, camera_widths=camera_size)
+        self.env.seed(seed)
+        self._observation = None
+        self.steps_taken = 0
+
+    def reset(self):
+        self.env.reset()
+        self._observation = self.env.set_init_state(self.init_states[self.init_state])
+        self.steps_taken = 0
+
+    def observe(self):
+        """LIBERO's observation (camera images and robot state, under LIBERO's own names) plus the instruction."""
+        if self._observation is None:
+            raise ValueError("the LIBERO scene must be reset before it is observed")
+        return dict(self._observation, instruction=self.instruction)
+
+    def idle_action(self):
+        return [0.0] * 6 + [-1.0]  # no motion, gripper open
+
+    def step(self, action):
+        action = [float(value) for value in action]
+        if len(action) != self.action_size:
+            raise ValueError(f"a LIBERO action has {self.action_size} values (end-effector delta and gripper), not {len(action)}")
+        if not all(math.isfinite(value) for value in action):
+            raise ValueError("a LIBERO action must be finite numbers")
+        self._observation, _reward, _done, _info = self.env.step(action)
+        self.steps_taken += 1
+
+    def task_success(self):
+        """LIBERO's own success check: the task's goal predicates hold in the current scene."""
+        return bool(self.env.check_success())
+
+    def close(self):
+        self.env.close()

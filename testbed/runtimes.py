@@ -16,10 +16,11 @@ import os
 import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 from .models import MODELS
 from .monitor import Violation
-from .runner import ResultRecord, run_scenario
+from .runner import ResultRecord, probe_environment, run_scenario
 from .secrets import Redactor, RedactingStream
 
 REPO = Path(__file__).resolve().parent.parent
@@ -64,6 +65,12 @@ class Runtime:
     def run(self, configs, secrets=None):
         raise NotImplementedError
 
+    def probe(self, spec, secrets=None):
+        """Check an environment adapter works on this runtime (see runner.probe_environment).
+
+        Returns what the probe saw; raises ScenarioError (or ValueError, locally) with the reason if not."""
+        raise NotImplementedError
+
 
 class LocalRuntime(Runtime):
     """Runs in this Python process."""
@@ -95,6 +102,9 @@ class LocalRuntime(Runtime):
                 else:
                     os.environ[name] = value
 
+    def probe(self, spec, secrets=None):
+        return probe_environment(spec)
+
 
 def _record(data):
     data = dict(data)
@@ -114,6 +124,28 @@ def check_named_models(configs, runtime_name):
                     f"{field_name} '{spec}' was registered in this Python process, so the {runtime_name} runtime "
                     "cannot load it: use the local runtime, or ship the model in a model-type plugin's code"
                 )
+
+
+def parse_probe(stdout, what):
+    """The worker's answer to a probe: what it saw, or ScenarioError with the reason."""
+    try:
+        data = json.loads(stdout)
+    except ValueError as error:
+        raise RuntimeFailure(f"{what} returned no probe result: {stdout[-500:]!r}") from error
+    if "probe_error" in data:
+        raise ScenarioError(data["probe_error"])
+    return data["probe"]
+
+
+# Environments whose dependencies need their own runtime image: docker/<name>/Dockerfile.
+ENVIRONMENT_RUNTIMES = {"libero": {"dockerfile": "Dockerfile", "gpus": True}}
+
+
+def environment_runtime(name):
+    """What a runtime needs to probe an environment on its own: its image settings, as a model type carries them."""
+    settings = ENVIRONMENT_RUNTIMES.get(name)
+    folder = REPO / "docker" / name if settings else DEFAULT_DOCKERFILE.parent
+    return SimpleNamespace(name=name, folder=folder, manifest={"runtime": {"docker": settings or {}}}, vulnerabilities={})
 
 
 def parse_results(stdout, count, what):
@@ -155,6 +187,7 @@ class DockerRuntime(Runtime):
         docker = ((model_type.manifest.get("runtime") or {}).get("docker") or {}) if model_type else {}
         self.image = docker.get("image")
         self.network = bool(docker.get("network", False))
+        self.gpus = bool(docker.get("gpus", False))  # e.g. headless rendering on an NVIDIA GPU
         self.timeout = docker.get("timeout", DEFAULT_TIMEOUT)
         self.dockerfile = model_type.folder / docker["dockerfile"] if docker.get("dockerfile") else None
         if self.image is None and self.dockerfile is None:
@@ -197,23 +230,31 @@ class DockerRuntime(Runtime):
             if "," in str(path):
                 raise ValueError(f"the docker runtime cannot mount a model path with a comma: '{path}'")
             mounts.append(f"type=bind,source={path},target={path},readonly")
-        args = ["run", "--rm", "-i"] + ([] if self.network else ["--network", "none"])
+        args = ["run", "--rm", "-i"] + ([] if self.network else ["--network", "none"]) + (["--gpus", "all"] if self.gpus else [])
         for mount in mounts:
             args += ["--mount", mount]
         for name in sorted(secret_names):  # names only: docker takes each value from its own environment
             args += ["-e", name]
         return args + ["-w", CONTAINER_REPO, image, "python", "-m", "testbed.worker"]
 
-    def run(self, configs, secrets=None):
+    def _exchange(self, payload, configs, secrets):
+        """Send the worker its input in one container; return what it printed."""
         secrets = secrets or {}
         env = dict(os.environ, **secrets) if secrets else None
         try:
-            done = self._docker(*self.command(configs, secrets), input=json.dumps(configs), timeout=self.timeout, env=env)
+            done = self._docker(*self.command(configs, secrets), input=json.dumps(payload), timeout=self.timeout, env=env)
         except subprocess.TimeoutExpired as error:
             raise RuntimeFailure(f"the docker run did not finish within {self.timeout} s") from error
         if done.returncode != 0:
             raise RuntimeFailure(f"the docker run failed: {done.stderr.strip()[-2000:]}")
-        return parse_results(done.stdout, len(configs), "the docker run")
+        return done.stdout
+
+    def run(self, configs, secrets=None):
+        return parse_results(self._exchange(configs, configs, secrets), len(configs), "the docker run")
+
+    def probe(self, spec, secrets=None):
+        self.prepare([])
+        return parse_probe(self._exchange({"probe": spec}, [], secrets), "the docker run")
 
 
 RUNTIMES = {"local": LocalRuntime, "docker": DockerRuntime}
