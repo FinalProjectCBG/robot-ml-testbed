@@ -36,6 +36,10 @@ _Avoid_: model card, model config
 The collection of all model records the testbed knows about.
 _Avoid_: model store, model catalog
 
+**Model-type plugin**:
+A folder that describes one model type (inputs, output, loading, judging, test levels, required capabilities, example models) and holds that type's vulnerabilities.
+_Avoid_: model plugin, adapter (for the plugin itself)
+
 ## Plans
 
 **Plan**:
@@ -49,6 +53,24 @@ _Avoid_: primitive, action, tool
 **Skill library**:
 The fixed set of skills a plan may use.
 _Avoid_: action space, toolset
+
+## Vulnerabilities
+
+**Vulnerability**:
+A published weakness of one model type, recorded with its source paper, type, kind, medium, attacker access, test levels, failure definition and the test plugins that carry it out.
+_Avoid_: threat, weakness, attack (for the record itself)
+
+**Vulnerability type**:
+Where in the pipeline a vulnerability acts: observation, instruction, model, scene or execution; each type has one hook in the runner.
+_Avoid_: category, class
+
+**Vulnerability database**:
+All model-type plugin folders together, kept in git.
+_Avoid_: catalog, registry (for vulnerabilities)
+
+**Skipped vulnerability**:
+A vulnerability marked skip, with a required reason; it stays in the database but the scenario picker never picks it.
+_Avoid_: disabled, removed
 
 ## Testing
 
@@ -103,6 +125,26 @@ _Avoid_: cyber, software attack
 **Physical**:
 Applied to the world the robot's sensors observe: objects, patches, lighting or text in the scene.
 _Avoid_: real-world (for simulated physical attacks), hardware attack
+
+**Test request**:
+The JSON document that defines one test: model record, model type, test level, runtime, chosen scenarios, limits and thresholds, and metadata; written by hand or by the chat agent.
+_Avoid_: job, order, campaign config
+
+**Scenario picker**:
+The part of the testbed that turns a test request into scenarios, and lists every vulnerability it left out with the reason.
+_Avoid_: selector, planner (for the picker)
+
+**Runtime**:
+Where a whole scenario run executes: local, Docker or SSH.
+_Avoid_: host, backend, environment (for the machine)
+
+**Capability**:
+Something an environment adapter provides and a model type needs, such as a camera image, joint-command input or a skill executor.
+_Avoid_: feature, requirement (for the thing provided)
+
+**Report**:
+The JSON result of one test request, the source of truth that the render script and the chat agent read.
+_Avoid_: results file, summary (for the whole report)
 
 ## Safety
 
