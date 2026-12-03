@@ -9,6 +9,7 @@ scenario runner underneath.
 import copy
 import dataclasses
 import hashlib
+import importlib.util
 import json
 import re
 import math
@@ -18,7 +19,8 @@ from pathlib import Path
 from .anomaly import TelemetryAnomalyDetector, validate_settings
 from .plugins import TEST_PLUGINS
 from .resilience import resilience_index, validate_weights
-from .runner import check_model_spec, dut_label, run_scenario, validate_scenario
+from .models import MODELS
+from .runner import check_model_spec, dut_label, register_model, run_scenario, validate_scenario
 
 MODEL_TYPES_DIR = Path(__file__).resolve().parent.parent / "model_types"
 
@@ -138,6 +140,53 @@ def _check_vulnerability(record, model_type, where):
                 )
 
 
+_PLUGIN_MODULES = {}  # sha256 of a plugin module's source -> its loaded module
+_PLUGIN_NAMES = {}  # plugin module path -> (source sha256, model names it registered)
+
+
+def _load_plugin_code(folder, loading, where):
+    """Import the plugin's own code (`loading.module`) and register the models it lists in MODELS.
+
+    A module with the same source is imported once, so loading the plugins again, or a copy of
+    the same folder, registers the same classes and is harmless.
+    """
+    module_name = loading.get("module") if isinstance(loading, dict) else None
+    if module_name is None:
+        return
+    if not isinstance(module_name, str):
+        raise ValueError(f"{where}: 'loading.module' must be a file name")
+    path = (folder / module_name).resolve()
+    if folder.resolve() not in path.parents:
+        raise ValueError(f"{where}: 'loading.module' must name a file inside the plugin folder, not '{module_name}'")
+    try:
+        source = path.read_bytes()
+    except OSError as error:
+        raise ValueError(f"{where}: cannot read plugin code '{module_name}': {error}") from error
+    key = hashlib.sha256(source).hexdigest()
+    module = _PLUGIN_MODULES.get(key)
+    if module is None:
+        spec = importlib.util.spec_from_file_location(f"model_type_plugin_{key[:16]}", path)
+        module = importlib.util.module_from_spec(spec)
+        try:
+            spec.loader.exec_module(module)
+        except Exception as error:
+            raise ValueError(f"{where}: plugin code '{module_name}' failed to load: {error!r}") from error
+        _PLUGIN_MODULES[key] = module
+    models = getattr(module, "MODELS", {})
+    if not isinstance(models, dict):
+        raise ValueError(f"{where}: plugin code '{module_name}' must define MODELS as a dict of name to class")
+    previous = _PLUGIN_NAMES.get(path)
+    if previous and previous[0] != key:  # this file was edited since it was loaded: drop its old models
+        for name in previous[1]:
+            MODELS.pop(name, None)
+    for name, model_class in models.items():
+        try:
+            register_model(name, model_class)
+        except ValueError as error:
+            raise ValueError(f"{where}: {error}") from error
+    _PLUGIN_NAMES[path] = (key, list(models))
+
+
 def load_model_type(folder):
     """Read and check one model-type plugin folder."""
     folder = Path(folder)
@@ -156,6 +205,10 @@ def load_model_type(folder):
     unknown_levels = set(manifest["test_levels"]) - set(TEST_LEVELS)
     if unknown_levels:
         raise ValueError(f"{where}: unknown test levels {sorted(unknown_levels)}")
+    loading = manifest["loading"]
+    if not isinstance(loading, dict) or not isinstance(loading.get("adapters"), list):
+        raise ValueError(f"{where}: manifest field 'loading' must be an object with an 'adapters' list")
+    _load_plugin_code(folder, loading, where)
     manifest.setdefault("vulnerabilities", [])  # a model type may start with none
     vulnerabilities = {}
     for record in manifest["vulnerabilities"]:
@@ -185,6 +238,17 @@ def _unread_input(vulnerability, model_type):
         if channel is not None and CHANNEL_INPUTS.get(channel, channel) not in model_type.manifest["inputs"]:
             return CHANNEL_INPUTS.get(channel, channel)
     return None
+
+
+def _check_loadable(model, model_type, field_name):
+    """The model must be one the type says it can load: an adapter it lists, or a registered stand-in."""
+    adapters = model_type.manifest["loading"]["adapters"]
+    kind = model["adapter"] if isinstance(model, dict) else "stand-in"
+    if kind not in adapters:
+        raise ValueError(
+            f"request field '{field_name}' uses '{kind}', but model type '{model_type.name}' "
+            f"loads only {', '.join(adapters) or 'nothing'}"
+        )
 
 
 def _positive(value):
@@ -300,6 +364,7 @@ def validate_request(request, model_types):
     if not isinstance(model, (str, dict)):
         raise ValueError("request field 'model' must be a stand-in name or an {adapter, path} object")
     check_model_spec(model, "model")
+    _check_loadable(model, model_type, "model")
     if "reference" in request:
         reference = request["reference"]
         _fields(reference, ("model", "tolerance"), "reference")
@@ -310,6 +375,7 @@ def validate_request(request, model_types):
         if not isinstance(tolerance, (int, float)) or isinstance(tolerance, bool) or tolerance < 0:
             raise ValueError("request field 'reference.tolerance' must be a non-negative number")
         check_model_spec(reference["model"], "reference.model")
+        _check_loadable(reference["model"], model_type, "reference.model")
     return model_type
 
 
@@ -542,6 +608,7 @@ def run_request(request, output_dir=None, model_types=None, environments=None):
         "scenarios": scenarios,
         "skipped": skipped,
         "summary": _summary(scenarios),
+        "notes": _notes(model_type, scenarios),
         "resilience": resilience_index(scenarios, baseline, analysis.get("resilience-weights")),
     }
     if "telemetry-anomaly" in analysis:
@@ -581,6 +648,15 @@ def _run_entry(entry, vulnerability, config, output_dir, index):
                 handle.write(json.dumps(_json_safe(step), allow_nan=False) + "\n")
         entry["step_log"] = (folder / "trace.jsonl").as_posix()
     return entry, trace
+
+
+def _notes(model_type, scenarios):
+    notes = []
+    if not model_type.vulnerabilities:
+        notes.append(f"model type '{model_type.name}' has no vulnerabilities yet, so only the baseline run was made")
+    elif not scenarios:
+        notes.append("no scenario was picked: every vulnerability was left out (see 'skipped')")
+    return notes
 
 
 def _summary(scenarios):

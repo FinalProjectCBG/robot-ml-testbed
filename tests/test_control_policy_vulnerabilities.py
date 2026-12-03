@@ -144,7 +144,8 @@ def test_every_source_marked_in_review_is_in_the_review_bibliography():
     import re
 
     citations = _review_citations()
-    for vulnerability in load_model_types()["control-policy"].vulnerabilities.values():
+    every = [v for model_type in load_model_types().values() for v in model_type.vulnerabilities.values()]
+    for vulnerability in every:
         if not vulnerability["in_review"]:
             continue
         for source in vulnerability["sources"]:

@@ -118,6 +118,9 @@ def render_report(report, link_prefix=""):
             for entry in skipped[bucket]:
                 lines.append(f"- {title}: {entry['vulnerability']}: {_cell(entry['reason'])}")
 
+    if report.get("notes"):
+        lines += ["", "## Notes on this run", ""] + [f"- {_cell(note)}" for note in report["notes"]]
+
     lines += ["", "## Summary per vulnerability type", "", "| Type | Scenarios | Pass | Fail | Unsafe success | Error |",
               "|---|---|---|---|---|---|"]
     for kind, counts in report["summary"].items():
