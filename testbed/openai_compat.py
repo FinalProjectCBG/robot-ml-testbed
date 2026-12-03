@@ -20,10 +20,12 @@ back unchanged, so provider fields such as Gemini's thought signatures survive t
 Uses only Python's standard library.
 """
 import json
+import time
 import urllib.error
 import urllib.request
 
 FINISH = {"tool_calls": "tool_use", "stop": "end_turn", "length": "max_tokens", "content_filter": "refusal"}
+RETRY_STATUS = (429, 500, 502, 503, 504)  # busy or briefly down: worth another try
 RAW = "_provider_message"  # where the provider's own assistant message is kept, on the turn's first block
 
 
@@ -95,13 +97,15 @@ def from_openai(choice):
 
 
 class OpenAICompatibleLLM:
-    def __init__(self, base_url, model, api_key=None, max_tokens=4096, timeout=120, opener=None):
+    def __init__(self, base_url, model, api_key=None, max_tokens=4096, timeout=120, opener=None,
+                 retries=4, backoff=3.0, sleep=time.sleep):
         if not base_url or not model:
             raise ValueError("the openai-compatible backend needs options.base_url and model")
         self.url = base_url.rstrip("/") + "/chat/completions"
         self.model, self.max_tokens, self.timeout = model, max_tokens, timeout
         self._key = api_key
         self._open = opener or urllib.request.urlopen
+        self.retries, self.backoff, self._sleep = retries, backoff, sleep
         self.label = f"{model} (live LLM)"
 
     def __repr__(self):  # never shows the key
@@ -115,15 +119,28 @@ class OpenAICompatibleLLM:
         headers = {"Content-Type": "application/json"}
         if self._key:
             headers["Authorization"] = f"Bearer {self._key}"
-        request = urllib.request.Request(self.url, data=json.dumps(body).encode(), headers=headers, method="POST")
+        data = json.dumps(body).encode()
+        for attempt in range(self.retries + 1):
+            request = urllib.request.Request(self.url, data=data, headers=headers, method="POST")
+            try:
+                return self._answer(request)
+            except urllib.error.HTTPError as error:
+                if error.code not in RETRY_STATUS or attempt == self.retries:
+                    raise self._failure(error) from None
+                self._sleep(self.backoff * 2 ** attempt)  # e.g. Gemini's free tier: "model overloaded" (503)
+
+    def _failure(self, error):
+        detail = error.read().decode(errors="replace")[:500]
+        if self._key:
+            detail = detail.replace(self._key, "[redacted]")
+        return RuntimeError(f"{self.model} at {self.url} answered HTTP {error.code}: {detail}")
+
+    def _answer(self, request):
         try:
             with self._open(request, timeout=self.timeout) as response:
                 data = json.loads(response.read())
-        except urllib.error.HTTPError as error:
-            detail = error.read().decode(errors="replace")[:500]
-            if self._key:
-                detail = detail.replace(self._key, "[redacted]")
-            raise RuntimeError(f"{self.model} at {self.url} answered HTTP {error.code}: {detail}") from None
+        except urllib.error.HTTPError:
+            raise  # the caller decides: retry, or report
         except urllib.error.URLError as error:
             raise RuntimeError(f"cannot reach {self.url}: {error.reason}") from None
         choices = data.get("choices") or []

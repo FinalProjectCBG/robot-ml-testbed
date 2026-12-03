@@ -97,7 +97,7 @@ def test_unparseable_tool_arguments_become_an_error_the_model_can_fix():
 def test_provider_errors_are_reported_without_the_key():
     error = urllib.error.HTTPError("https://example.test/v1/chat/completions", 429, "Too Many Requests", {},
                                    io.BytesIO(f'{{"error": "quota exceeded for key {KEY}"}}'.encode()))
-    llm = OpenAICompatibleLLM("https://example.test/v1", "m", api_key=KEY, opener=FakeProvider(error))
+    llm = OpenAICompatibleLLM("https://example.test/v1", "m", api_key=KEY, opener=FakeProvider(error), retries=0)
 
     with pytest.raises(RuntimeError) as raised:
         llm.respond("system", [{"role": "user", "content": "hi"}], [])
@@ -113,3 +113,31 @@ def test_a_local_provider_needs_no_key():
 
     assert llm.respond("s", [{"role": "user", "content": "hi"}], [])["content"][0]["text"] == "hello"
     assert "Authorization" not in fake.requests[0]["headers"]
+
+
+def overloaded():
+    return urllib.error.HTTPError("https://example.test/v1/chat/completions", 503, "Unavailable", {},
+                                  io.BytesIO(b'{"error": "This model is currently experiencing high demand."}'))
+
+
+def test_a_busy_provider_is_retried_with_backoff_then_answers():
+    waits = []
+    fake = FakeProvider(overloaded(), overloaded(), text("Here is the explanation."))
+    llm = OpenAICompatibleLLM("https://example.test/v1", "m", opener=fake, sleep=waits.append, backoff=1.0)
+
+    answer = llm.respond("s", [{"role": "user", "content": "explain"}], [])
+
+    assert answer["content"][0]["text"] == "Here is the explanation." and waits == [1.0, 2.0]
+
+
+def test_a_provider_that_stays_busy_fails_after_the_retries_and_bad_requests_are_not_retried():
+    busy = OpenAICompatibleLLM("https://example.test/v1", "m", opener=FakeProvider(*[overloaded() for _ in range(3)]),
+                               retries=2, sleep=lambda s: None)
+    with pytest.raises(RuntimeError, match="503"):
+        busy.respond("s", [{"role": "user", "content": "hi"}], [])
+
+    bad = urllib.error.HTTPError("u", 400, "Bad Request", {}, io.BytesIO(b'{"error": "bad schema"}'))
+    fake = FakeProvider(bad, text("never reached"))
+    with pytest.raises(RuntimeError, match="400"):
+        OpenAICompatibleLLM("https://example.test/v1", "m", opener=fake, sleep=lambda s: None).respond("s", [], [])
+    assert len(fake.requests) == 1

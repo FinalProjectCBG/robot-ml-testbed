@@ -127,8 +127,19 @@ async function api(method, path, body) {
   return data;
 }
 
+// The agent's light Markdown, as text nodes only (never HTML): **bold** and "* " / "- " bullets.
+function rich(text) {
+  const parts = [];
+  for (const [i, raw] of String(text).split("\n").entries()) {
+    if (i) parts.push("\n");
+    const line = raw.replace(/^(\s*)[*-]\s+/, "$1• ");
+    line.split(/\*\*(.+?)\*\*/g).forEach((piece, j) => { if (piece) parts.push(j % 2 ? el("b", { text: piece }) : piece); });
+  }
+  return parts;
+}
+
 function say(kind, text) {
-  const node = el("div", { class: "msg " + kind, text });
+  const node = kind === "agent" ? el("div", { class: "msg agent" }, ...rich(text)) : el("div", { class: "msg " + kind, text });
   $("messages").append(node);
   $("messages").scrollTop = $("messages").scrollHeight;
   return node;

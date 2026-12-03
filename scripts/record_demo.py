@@ -14,6 +14,7 @@ vary between takes.
 """
 import argparse
 import shutil
+import subprocess
 import sys
 import threading
 import time
@@ -28,6 +29,9 @@ from testbed.chat_ui import ChatApp, make_server  # noqa: E402
 PROMPT = ("Test my robot arm controller, models/bc_policy.npz, against sensor and actuator faults and attacks. "
           "Use the local runtime. The arm's joints must stay within -2.6 to 2.6 rad and move at most 1 rad/s.")
 SIZE = {"width": 1440, "height": 900}
+# Headless Chrome's video capture leaves out the bottom 88 px of the viewport (seen with Chrome 14x on macOS):
+# the page is laid out to the captured height, and the video is cropped to it with Playwright's own ffmpeg.
+SHOWN_HEIGHT = 812
 
 
 def record(llm_config, out, prompt=PROMPT, requester=None, headless=True, timeout_s=900):
@@ -46,6 +50,7 @@ def record(llm_config, out, prompt=PROMPT, requester=None, headless=True, timeou
             context = browser.new_context(viewport=SIZE, record_video_dir=str(out / "raw"), record_video_size=SIZE)
             page = context.new_page()
             page.goto(url)
+            page.add_style_tag(content=f"body {{ height: {SHOWN_HEIGHT}px !important; }}")
             page.wait_for_selector(".agent-badge")
             page.wait_for_timeout(1500)
             page.click("#input")
@@ -74,9 +79,21 @@ def record(llm_config, out, prompt=PROMPT, requester=None, headless=True, timeou
         server.shutdown()
         server.server_close()
     final = out / f"demo-{time.strftime('%Y%m%d-%H%M%S')}.webm"
-    shutil.move(video, final)
+    if not _crop(video, final):
+        shutil.move(video, final)
     shutil.rmtree(out / "raw", ignore_errors=True)
     return final
+
+
+def _crop(source, target):
+    """Crop the video to the part of the page Chrome captured; False if Playwright's ffmpeg is not there."""
+    found = sorted(Path.home().glob("Library/Caches/ms-playwright/ffmpeg-*/ffmpeg-mac")) + \
+        sorted(Path.home().glob(".cache/ms-playwright/ffmpeg-*/ffmpeg-linux"))
+    if not found:
+        return False
+    command = [str(found[-1]), "-loglevel", "error", "-y", "-i", str(source),
+               "-vf", f"crop={SIZE['width']}:{SHOWN_HEIGHT}:0:0", "-c:v", "libvpx", "-b:v", "2M", str(target)]
+    return subprocess.run(command).returncode == 0
 
 
 def main(argv=None):
