@@ -401,7 +401,9 @@ def _anthropic_backend(settings, api_key):
                         max_tokens=settings.get("max_tokens", 16000), api_key=api_key)
 
 
-LLM_BACKENDS = {"anthropic": _anthropic_backend}
+from .local_llm import transformers_backend  # noqa: E402  (a local open-weights model, e.g. Qwen2.5)
+
+LLM_BACKENDS = {"anthropic": _anthropic_backend, "transformers": transformers_backend}
 
 
 def register_llm_backend(name, factory):

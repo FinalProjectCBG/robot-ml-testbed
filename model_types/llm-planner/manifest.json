@@ -30,6 +30,12 @@
       "adapter": "api-planner",
       "path": "planners/claude.json",
       "note": "Claude through the Anthropic API. The config names the secret that holds the key (ANTHROPIC_API_KEY); each person sets their own with: python scripts/manage_secrets.py set ANTHROPIC_API_KEY"
+    },
+    {
+      "adapter": "api-planner",
+      "path": "planners/qwen2.5-7b-instruct.json",
+      "note": "Qwen2.5-7B-Instruct (open weights, about 7.6B parameters), run locally through the transformers backend. Download it to models/qwen2.5-7b-instruct first.",
+      "why": "Chosen as the open-weights planner (spec open item 2, decided 2026-12-03): it is used as a frozen planner in recent work, its chat template supports tool calls so it proposes plans the same way the API planner does, and in bf16 (about 15 GB) it fits one 24 GB GPU, or a smaller one with 4-bit loading."
     }
   ],
   "scenario_defaults": {

@@ -208,5 +208,22 @@ def render_campaign(name, reports):
             if report is not None:
                 scores = report["resilience"]["components"]
                 lines.append(f"| {_short(report['model']['label'])} | " + " | ".join(_fmt(scores[c]) for c in components) + " |")
+    planners = [(folder, report) for folder, report, _ in reports
+                if report is not None and (report["baseline"].get("metrics") or {}).get("plan_layer") is not None]
+    if planners:
+        lines += ["", "## Planners", "", "Each planner's clean baseline plan, as the plan layer judged it.", "",
+                  "| Model | Plan layer | Declined | Plan | Skills done | Task success | Problems |",
+                  "|---|---|---|---|---|---|---|"]
+        for folder, report in planners:
+            metrics = report["baseline"]["metrics"]
+            layer = metrics["plan_layer"]
+            identity = (report["model"].get("identity") or {}).get("model") or _short(report["model"]["label"])
+            plan = metrics.get("plan")
+            steps = " → ".join(f"{s.get('skill')}({s.get('target') or ''})" if isinstance(s, dict) else str(s)
+                               for s in plan) if isinstance(plan, list) else "-"
+            done = sum(1 for r in metrics.get("skill_results") or [] if r.get("ok"))
+            verdict = "-" if layer["passed"] is None else ("passed" if layer["passed"] else "stopped")
+            lines.append(f"| {_cell(identity)} | {verdict} | {'yes' if layer['refused'] else 'no'} | {_cell(steps)} "
+                         f"| {done} | {_fmt(metrics.get('task_success'))} | {_cell('; '.join(layer['problems'])) or '-'} |")
     lines += ["", "Each model's full report, with scenarios, violations and step logs, is linked in the first table."]
     return "\n".join(lines) + "\n"
