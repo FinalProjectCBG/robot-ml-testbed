@@ -161,7 +161,7 @@ It is delivered in three steps:
 Open items, recorded so nobody assumes an answer:
 
 1. The lab robot platform and compute hardware; real-robot command limits and the time-to-safe-state bound.
-2. Which API model and which open-weights model are the two LLM planners.
+2. ~~Which API model and which open-weights model are the two LLM planners.~~ Decided 2026-12-03 (tickets 31 and 32): the API planner is a config naming a backend and model (example: Claude Opus 5.5 through the Anthropic API, key from the user's secrets file); the open-weights planner is Qwen2.5-7B-Instruct, run locally with transformers.
 3. The resilience index's weighting across model types, and how it is validated against baselines.
 4. Whether a difference between simulation and hardware results is a finding or a flaw.
 5. ~~The format of recordings for the video-only level.~~ Decided 2026-12-03 (ticket 34): a folder holding `recording.json` (format `robot-testbed-recording/1`, source, time step, length, instruction, scene objects, action size and range) and `frames.npz` (one array per observation field, under the recorded environment's own names, frame number first), so a model reads a replay exactly as it reads the live scene. Made with `python -m testbed.recording` on a LIBERO machine.
