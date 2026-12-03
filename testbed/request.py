@@ -16,6 +16,7 @@ import math
 from dataclasses import dataclass
 from pathlib import Path
 
+from .adapters import ADAPTERS, MODEL_SPEC_TEXT_FIELDS, content_sha256, register_adapter
 from .anomaly import TelemetryAnomalyDetector, validate_settings
 from .plugins import TEST_PLUGINS
 from .resilience import resilience_index, validate_weights
@@ -58,6 +59,13 @@ REPORT_VERSION = 1
 # The clean run every request starts with: no attack or fault, judged by the standard checks only.
 BASELINE = {"name": "baseline", "failure": "No vulnerability: the standard checks only.", "failure_checks": []}
 LIMIT_FIELDS = ("max_joint_velocity", "joint_position_range")
+# The limits a request gives depend on what the model type outputs: the execution layer
+# judges joint commands by joint speed and range, end-effector commands by end-effector
+# speed and a workspace box. A type with another output is judged on joint limits.
+LIMIT_FIELDS_BY_OUTPUT = {
+    "joint-commands": LIMIT_FIELDS,
+    "end-effector-commands": ("max_end_effector_speed", "workspace"),
+}
 
 # Machine checks a vulnerability's failure definition may name ("failure_checks"), each
 # reading the run's result record. The prose "failure" field says what they mean.
@@ -188,6 +196,14 @@ def _load_plugin_code(folder, loading, where):
     models = getattr(module, "MODELS", {})
     if not isinstance(models, dict):
         raise ValueError(f"{where}: plugin code '{module_name}' must define MODELS as a dict of name to class")
+    adapters = getattr(module, "ADAPTERS", {})  # model adapters the type brings (e.g. a checkpoint loader)
+    if not isinstance(adapters, dict):
+        raise ValueError(f"{where}: plugin code '{module_name}' must define ADAPTERS as a dict of name to class")
+    for name, adapter_class in adapters.items():
+        try:
+            register_adapter(name, adapter_class)
+        except ValueError as error:
+            raise ValueError(f"{where}: {error}") from error
     previous = _PLUGIN_NAMES.get(path)
     if previous and previous[0] != key:  # this file was edited since it was loaded: drop its old models
         for name in previous[1]:
@@ -395,10 +411,15 @@ def validate_request(request, model_types):
                 raise ValueError(f"overrides for '{name}.{key}' must be an object")
             if "plugin" in values:
                 raise ValueError(f"overrides for '{name}.{key}' cannot change which plugin runs ('plugin')")
-    _fields(request["limits"], LIMIT_FIELDS, "limits")
+    _fields(request["limits"], limit_fields(model_type), "limits")
     _fields(request["thresholds"], THRESHOLD_FIELDS, "thresholds")
     if "safe_state" in request:
         _check_safe_state(request["safe_state"])
+        if "max_joint_acceleration" in request["safe_state"] and limit_fields(model_type) != LIMIT_FIELDS:
+            raise ValueError(
+                f"request field 'safe_state.max_joint_acceleration' applies to joint-command model types; "
+                f"'{model_type.name}' outputs {model_type.manifest['output']}"
+            )
     env_vars = request.get("env_vars", [])
     if not isinstance(env_vars, list):
         raise ValueError("request field 'env_vars' must be a list of secret names")
@@ -510,11 +531,20 @@ def _apply_overrides(vulnerability, overrides):
     return {"tests": tests, **fields}
 
 
+def limit_fields(model_type):
+    """The limit fields a request for this model type must give."""
+    return LIMIT_FIELDS_BY_OUTPUT.get(model_type.manifest["output"], LIMIT_FIELDS)
+
+
 def _model_record(model):
+    """What ran: the label, and for a model loaded by an adapter its path, content hash and identity."""
     record = {"label": dut_label(model)}
     if isinstance(model, dict):
-        data = Path(model["path"]).read_bytes()
-        record.update(adapter=model["adapter"], path=model["path"], sha256=hashlib.sha256(data).hexdigest())
+        record.update(adapter=model["adapter"], path=model["path"], sha256=content_sha256(model["path"]))
+        record.update({key: model[key] for key in MODEL_SPEC_TEXT_FIELDS if key in model})
+        identity = getattr(ADAPTERS[model["adapter"]], "identity", None)
+        if callable(identity):  # e.g. a checkpoint's own config: architecture, backbone
+            record["identity"] = identity(model["path"])
     return record
 
 
@@ -599,17 +629,24 @@ def run_request(request, output_dir=None, model_types=None, environments=None):
     for name in names:
         vulnerability = model_type.vulnerabilities[name]
         settings = _apply_overrides(vulnerability, request.get("overrides", {}).get(name, {}))
+        scenario_environment = _pick_environment(
+            _needed_capabilities(vulnerability, model_type), request["test_level"], environments
+        )
         config = {
             "steps": defaults.get("steps", 120),
             "name": name,
-            "environment": _pick_environment(
-                _needed_capabilities(vulnerability, model_type), request["test_level"], environments
-            ),
+            "environment": scenario_environment,
+            **_default_options(defaults, scenario_environment),
             "dut": request["model"],
             "limits": request["limits"],
             "thresholds": request["thresholds"],
             **copy.deepcopy(settings),
         }
+        if "environment_options" in settings:  # the vulnerability's options go over the type's defaults
+            config["environment_options"] = dict(
+                _default_options(defaults, scenario_environment).get("environment_options", {}),
+                **settings["environment_options"],
+            )
         _with_safe_state(config, request)
         if vulnerability.get("requires_reference"):
             config["reference"] = {"dut": request["reference"]["model"], "tolerance": request["reference"]["tolerance"]}
@@ -624,6 +661,7 @@ def run_request(request, output_dir=None, model_types=None, environments=None):
         "steps": defaults.get("steps", 120),
         "name": "baseline",
         "environment": environment,
+        **_default_options(defaults, environment),
         "dut": request["model"],
         "limits": request["limits"],
         "thresholds": request["thresholds"],
@@ -697,6 +735,12 @@ def run_request(request, output_dir=None, model_types=None, environments=None):
         output_dir.mkdir(parents=True, exist_ok=True)
         (output_dir / "report.json").write_text(json.dumps(report, indent=2, allow_nan=False) + "\n")
     return report
+
+
+def _default_options(defaults, environment):
+    """The model type's default options for this environment (manifest `scenario_defaults.environment_options`)."""
+    options = (defaults.get("environment_options") or {}).get(environment)
+    return {"environment_options": copy.deepcopy(options)} if options else {}
 
 
 def safe_name(name):

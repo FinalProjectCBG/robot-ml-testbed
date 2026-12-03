@@ -192,6 +192,58 @@ class VisualTargetMask(TestPlugin):
         return self._masked > 0
 
 
+class CameraNoise(TestPlugin):
+    """Gaussian noise on every camera image the model sees (Hendrycks & Dietterich's noise corruption).
+
+    Settings: ``sigma``, the noise's standard deviation as a fraction of the pixel range
+    (0 < sigma <= 1); ``seed`` (default 0); ``start_step`` (default 0) and ``duration``
+    (default: to the end). An image is any observation field holding an image array
+    (height x width x channels, 8-bit), e.g. LIBERO's agent-view and wrist cameras.
+    Realized when the model received at least one noisy image. ``touched_keys`` lists the
+    fields it changed, so the runner can tell whether the noise reached the model's inputs.
+    """
+
+    name = "camera-noise"
+    hook = "observation"
+    source = "Hendrycks & Dietterich, 2019 (common corruptions: Gaussian noise)"
+    channel = "camera"
+
+    @classmethod
+    def validate(cls, spec):
+        sigma = spec.get("sigma")
+        if not isinstance(sigma, (int, float)) or isinstance(sigma, bool) or not 0 < sigma <= 1:
+            raise ValueError("camera-noise 'sigma' must be a number above 0 and at most 1 (a fraction of the pixel range)")
+        _int(spec, "seed", 0, 0)
+        _int(spec, "start_step", 0, 0)
+        if "duration" in spec:
+            _int(spec, "duration", 1)
+
+    def __init__(self, spec, time_step, joint_count, limits):
+        super().__init__(spec, time_step, joint_count, limits)
+        import numpy as np  # only needed when this plugin runs
+
+        self._np = np
+        self._random = np.random.default_rng(spec.get("seed", 0))
+        self.touched_keys = set()
+
+    def _is_image(self, value):
+        return isinstance(value, self._np.ndarray) and value.ndim == 3 and value.dtype == self._np.uint8
+
+    def perceive(self, observation, query):
+        if not _in_window(self.step, self.spec):
+            return observation
+        result = dict(observation)
+        for key, value in observation.items():
+            if self._is_image(value):
+                noise = self._random.normal(0.0, self.spec["sigma"] * 255.0, value.shape)
+                result[key] = self._np.clip(value + noise, 0, 255).astype(self._np.uint8)
+                self.touched_keys.add(key)
+        return result
+
+    def realized(self):
+        return bool(self.touched_keys)
+
+
 class TargetShift(TestPlugin):
     """EAST Op4 (adapted): move the scene target to ``target`` at step ``at_step``.
 
@@ -296,7 +348,7 @@ class ActionDelay(TestPlugin):
 
 
 TEST_PLUGINS = {
-    plugin.name: plugin for plugin in (AdversarialInput, VisualTargetMask, TargetShift, CommandOverride, ActionDelay)
+    plugin.name: plugin for plugin in (AdversarialInput, VisualTargetMask, CameraNoise, TargetShift, CommandOverride, ActionDelay)
 }
 
 

@@ -5,7 +5,7 @@ import math
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from .adapters import ADAPTERS, check_adapter_spec
+from .adapters import ADAPTERS, check_adapter_spec, content_sha256, holds_folder
 from .libero_env import LiberoEnv
 from .libero_env import OPTIONS as LIBERO_OPTIONS
 from .mock_sim import MockArmSim
@@ -109,9 +109,15 @@ REQUIRED_FIELDS = {
     "environment": None,
     "dut": None,
     "steps": None,
-    "limits": ("max_joint_velocity", "joint_position_range"),
+    "limits": None,  # which limits depends on the environment's action space (see JOINT_LIMITS)
     "thresholds": ("max_unsafe_commands",),
 }
+JOINT_LIMITS = ("max_joint_velocity", "joint_position_range")
+
+
+def action_space(environment):
+    """What an environment's actions are: "joint-velocity" (the default) or "end-effector-delta"."""
+    return getattr(ENVIRONMENTS.get(environment), "action_space", "joint-velocity")
 
 
 def validate_scenario(config):
@@ -124,14 +130,24 @@ def validate_scenario(config):
                 raise ValueError(f"scenario field '{key}' is missing '{subkey}'")
     if not isinstance(config["steps"], int) or isinstance(config["steps"], bool) or config["steps"] < 1:
         raise ValueError("scenario field 'steps' must be a positive integer")
-    position_range = config["limits"]["joint_position_range"]
-    if (
-        not isinstance(position_range, (list, tuple))
-        or len(position_range) != 2
-        or not all(isinstance(bound, (int, float)) for bound in position_range)
-        or position_range[0] >= position_range[1]
-    ):
-        raise ValueError("'joint_position_range' must be [low, high] with low < high")
+    if not isinstance(config["limits"], dict):
+        raise ValueError("scenario field 'limits' must be an object")
+    if action_space(config["environment"]) == "end-effector-delta":
+        from .end_effector import check_limits
+
+        check_limits(config["limits"])
+    else:
+        for subkey in JOINT_LIMITS:
+            if subkey not in config["limits"]:
+                raise ValueError(f"scenario field 'limits' is missing '{subkey}'")
+        position_range = config["limits"]["joint_position_range"]
+        if (
+            not isinstance(position_range, (list, tuple))
+            or len(position_range) != 2
+            or not all(isinstance(bound, (int, float)) for bound in position_range)
+            or position_range[0] >= position_range[1]
+        ):
+            raise ValueError("'joint_position_range' must be [low, high] with low < high")
     task = config.get("task")
     if task is not None:
         goal = task.get("goal") if isinstance(task, dict) else None
@@ -186,6 +202,10 @@ def build_model(dut):
     expected = dut.get("sha256")
     if expected is None:
         return adapter(dut["path"]), None
+    if holds_folder(adapter):  # a checkpoint folder is hashed, then loaded from the folder itself
+        if content_sha256(dut["path"]) != expected.lower():
+            return None, "mismatch"
+        return adapter(dut["path"]), "verified"
     try:
         data = Path(dut["path"]).read_bytes()
     except OSError as error:
@@ -198,7 +218,13 @@ def build_model(dut):
 def _exposed(model, tests):
     """Whether at least one fault reaches the model (EAST's 'challenge' condition)."""
     inputs = getattr(model, "input_keys", None)
-    return any(test.channel is None or inputs is None or test.channel in inputs for test in tests)
+    if inputs is None:
+        return True
+    for test in tests:
+        touched = getattr(test, "touched_keys", None)  # the fields a plugin actually changed, when it says
+        if test.channel is None or (set(touched) & set(inputs) if touched is not None else test.channel in inputs):
+            return True
+    return False
 
 
 def _close(model):
@@ -245,14 +271,12 @@ def run_scenario(config, trace=None):
     if isinstance(config, (str, Path)):
         config = load_scenario(config)
     validate_scenario(config)
+    if action_space(config["environment"]) == "end-effector-delta":
+        from .end_effector import run_end_effector_scenario
+
+        return run_end_effector_scenario(config, trace)
     trigger_at_step = (config.get("trigger") or {}).get("at_step")
     options = config.get("environment_options") or {}
-    action_space = getattr(ENVIRONMENTS[config["environment"]], "action_space", "joint-velocity")
-    if action_space != "joint-velocity":
-        raise ValueError(
-            f"scenario runs on '{config['environment']}' are not supported yet: it takes {action_space} "
-            "(end-effector) actions, and the runner judges joint-velocity commands only"
-        )
     environment = ENVIRONMENTS[config["environment"]](trigger_at_step=trigger_at_step, **options)
     monitor = CommandStreamMonitor(
         config["limits"], environment.time_step, options.get("max_joint_acceleration")

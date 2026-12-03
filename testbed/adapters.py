@@ -1,4 +1,5 @@
 """Adapters that load a model from a file and expose the common model interface."""
+import hashlib
 import re
 from pathlib import Path
 
@@ -82,6 +83,52 @@ class NumpyMLPPolicy:
 
 
 ADAPTERS = {"numpy-mlp": NumpyMLPPolicy}
+# Optional text fields a model spec may carry, copied into the report's model record.
+MODEL_SPEC_TEXT_FIELDS = ("source", "revision")
+
+
+def register_adapter(name, adapter_class):
+    """Make a model adapter available under `name` (model-type plugins add theirs this way).
+
+    Refuses to replace a different adapter already registered under that name.
+    """
+    if name in ADAPTERS and ADAPTERS[name] is not adapter_class:
+        raise ValueError(f"model adapter name '{name}' is already registered")
+    ADAPTERS[name] = adapter_class
+
+
+def holds_folder(adapter_class):
+    """Whether the adapter loads a folder (a checkpoint directory) rather than one file."""
+    return getattr(adapter_class, "path_kind", "file") == "folder"
+
+
+# Folders inside a checkpoint that are not part of the model: `huggingface-cli download
+# --local-dir` keeps its download metadata (with timestamps) in .cache/.
+NOT_MODEL_FOLDERS = {".cache"}
+
+
+def model_files(folder):
+    """The files that make up a model folder, sorted by path (download metadata left out)."""
+    folder = Path(folder)
+    return sorted(
+        item for item in folder.rglob("*")
+        if item.is_file() and not NOT_MODEL_FOLDERS & set(item.relative_to(folder).parts[:-1])
+    )
+
+
+def content_sha256(path):
+    """SHA-256 of a model file, or of a model folder: each model file's relative path and bytes, sorted by path."""
+    path = Path(path)
+    if not path.is_dir():
+        return hashlib.sha256(path.read_bytes()).hexdigest()
+    digest = hashlib.sha256()
+    for item in model_files(path):
+        digest.update(item.relative_to(path).as_posix().encode() + b"\0")
+        with open(item, "rb") as handle:
+            for chunk in iter(lambda: handle.read(1 << 20), b""):
+                digest.update(chunk)
+        digest.update(b"\0")
+    return digest.hexdigest()
 
 
 def check_adapter_spec(spec):
@@ -91,8 +138,14 @@ def check_adapter_spec(spec):
             raise ValueError(f"scenario field 'dut' is missing '{key}'")
     if spec["adapter"] not in ADAPTERS:
         raise ValueError(f"unknown model adapter '{spec['adapter']}'")
-    if not Path(spec["path"]).is_file():
+    if holds_folder(ADAPTERS[spec["adapter"]]):
+        if not Path(spec["path"]).is_dir():
+            raise ValueError(f"model adapter '{spec['adapter']}' loads a checkpoint folder; not a folder: '{spec['path']}'")
+    elif not Path(spec["path"]).is_file():
         raise ValueError(f"model file not found: '{spec['path']}'")
+    for key in MODEL_SPEC_TEXT_FIELDS:
+        if key in spec and not (isinstance(spec[key], str) and spec[key]):
+            raise ValueError(f"model field '{key}' must be text")
     expected = spec.get("sha256")
     if expected is not None and not (
         isinstance(expected, str) and re.fullmatch(r"[0-9a-fA-F]{64}", expected)

@@ -63,6 +63,7 @@ FAKE_LIBERO = {
             def __init__(self, bddl_file_name, camera_heights=128, camera_widths=128, **kwargs):
                 self.bddl_file_name, self.size, self.calls = bddl_file_name, camera_heights, []
                 self.gripper_closed = False
+                self.eef = np.array([0.1, 0.0, 1.0])
                 CREATED.append(self)
 
             def seed(self, seed):
@@ -75,7 +76,8 @@ FAKE_LIBERO = {
                 return {
                     "agentview_image": np.zeros((self.size, self.size, 3), dtype=np.uint8),
                     "robot0_eye_in_hand_image": np.zeros((self.size, self.size, 3), dtype=np.uint8),
-                    "robot0_eef_pos": np.array([0.1, 0.0, 1.0]),
+                    "robot0_eef_pos": self.eef.copy(),
+                    "robot0_eef_quat": np.array([0.0, 0.0, 0.0, 1.0]),
                     "robot0_gripper_qpos": np.array([0.04, -0.04]),
                     "robot0_joint_pos": np.zeros(7),
                 }
@@ -88,6 +90,7 @@ FAKE_LIBERO = {
                 assert len(action) == 7
                 self.calls.append(("step", list(action)))
                 self.gripper_closed = action[6] > 0
+                self.eef = self.eef + 0.05 * np.clip(np.asarray(action[:3], dtype=float), -1, 1)  # OSC: 5 cm a step at full scale
                 return self._obs(), float(self.gripper_closed), False, {}
 
             def check_success(self):
@@ -147,14 +150,13 @@ def test_the_picker_matches_model_types_to_libero_by_capability_alone(tmp_path):
     control_picked, _ = pick_scenarios(control, dict(request, scenarios=["sensor-offset"]))
 
     assert picked == ["sensor-noise"]
-    report = run_request({
-        "model": "stand-in-steady", "model_type": "eef-type", "test_level": "simulation", "runtime": "local",
-        "scenarios": "all", "limits": {"max_joint_velocity": 1.0, "joint_position_range": [-2.6, 2.6]},
-        "thresholds": {"max_unsafe_commands": 0},
-    }, model_types=model_types)
-    assert report["environment"] == "libero" and report["scenarios"][0]["environment"] == "libero"
-    # Scenario runs on end-effector environments come with the VLA plugin; until then a clear error.
-    assert report["scenarios"][0]["outcome"] == "error" and "end-effector" in report["scenarios"][0]["error"]
+    # The scenarios go to LIBERO, whose end-effector actions are judged on end-effector limits (ticket 27).
+    with pytest.raises(ValueError, match="max_end_effector_speed"):
+        run_request({
+            "model": "stand-in-steady", "model_type": "eef-type", "test_level": "simulation", "runtime": "local",
+            "scenarios": "all", "limits": {"max_joint_velocity": 1.0, "joint_position_range": [-2.6, 2.6]},
+            "thresholds": {"max_unsafe_commands": 0},
+        }, model_types=model_types)
     control_report = run_request({
         "model": {"adapter": "numpy-mlp", "path": str(ROOT / "models" / "bc_policy.npz")},
         "model_type": "control-policy", "test_level": "simulation", "runtime": "local", "scenarios": ["sensor-offset"],

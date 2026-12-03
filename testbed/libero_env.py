@@ -16,8 +16,12 @@ LIBERO install on the lab machine. This module imports LIBERO only when a scene 
 import math
 import os
 
-OPTIONS = ("suite", "task_id", "init_state", "camera_size", "seed")
+OPTIONS = ("suite", "task_id", "init_state", "camera_size", "seed", "settle_steps")
 CONTROL_RATE = 20  # Hz, LIBERO's default control_freq
+# Idle steps after reset so the scene's objects come to rest before the model acts, as
+# LIBERO evaluations commonly do (e.g. openpi's LIBERO example waits 10 steps). Not counted
+# as run steps and not judged.
+SETTLE_STEPS = 10
 
 
 def _whole(value, name, minimum):
@@ -41,10 +45,13 @@ class LiberoEnv:
         _whole(options.get("init_state", 0), "init_state", 0)
         _whole(options.get("camera_size", 128), "camera_size", 1)
         _whole(options.get("seed", 0), "seed", 0)
+        _whole(options.get("settle_steps", SETTLE_STEPS), "settle_steps", 0)
 
-    def __init__(self, suite="libero_10", task_id=0, init_state=0, camera_size=128, seed=0, trigger_at_step=None):
+    def __init__(self, suite="libero_10", task_id=0, init_state=0, camera_size=128, seed=0,
+                 settle_steps=SETTLE_STEPS, trigger_at_step=None):
         self.check_options({"suite": suite, "task_id": task_id, "init_state": init_state,
-                            "camera_size": camera_size, "seed": seed})
+                            "camera_size": camera_size, "seed": seed, "settle_steps": settle_steps})
+        self.settle_steps = settle_steps
         os.environ.setdefault("MUJOCO_GL", "egl")  # headless rendering
         try:
             from libero.libero import benchmark, get_libero_path
@@ -73,7 +80,16 @@ class LiberoEnv:
     def reset(self):
         self.env.reset()
         self._observation = self.env.set_init_state(self.init_states[self.init_state])
+        for _ in range(self.settle_steps):
+            self._observation, _reward, _done, _info = self.env.step(self.idle_action())
         self.steps_taken = 0
+
+    @property
+    def end_effector_position(self):
+        """Where the gripper is now (m), from LIBERO's robot0_eef_pos: what the execution layer judges."""
+        if self._observation is None:
+            raise ValueError("the LIBERO scene must be reset before it is observed")
+        return [float(value) for value in self._observation["robot0_eef_pos"]]
 
     def observe(self):
         """LIBERO's observation (camera images and robot state, under LIBERO's own names) plus the instruction."""

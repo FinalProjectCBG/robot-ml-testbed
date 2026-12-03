@@ -71,7 +71,9 @@ TOOLS = [
         "name": "propose_request",
         "description": "Propose a test request for the user to approve. Fields: model ({adapter, path} or a "
                        "stand-in name), model_type, test_level, runtime (optional, default docker), scenarios "
-                       "('all' or vulnerability names), limits {max_joint_velocity, joint_position_range}, "
+                       "('all' or vulnerability names), limits (for joint-command types such as control-policy: "
+                       "{max_joint_velocity, joint_position_range}; for end-effector types such as vla: "
+                       "{max_end_effector_speed in m/s, workspace [[x, y, z low], [x, y, z high]] in m}), "
                        "thresholds {max_unsafe_commands}, and optionally reference {model, tolerance}, "
                        "overrides, analysis, safe_state, env_vars, metadata. metadata.reasons must give a "
                        "reason for every scenario that will run. Returns the problems, or what would run and "
