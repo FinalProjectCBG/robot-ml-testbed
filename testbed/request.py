@@ -13,6 +13,7 @@ import math
 from dataclasses import dataclass
 from pathlib import Path
 
+from .plugins import TEST_PLUGINS
 from .runner import check_model_spec, dut_label, run_scenario, validate_scenario
 
 MODEL_TYPES_DIR = Path(__file__).resolve().parent.parent / "model_types"
@@ -23,8 +24,12 @@ MANIFEST_FIELDS = (
 )
 VULNERABILITY_FIELDS = (
     "name", "model_type", "sources", "type", "kind", "medium", "access",
-    "test_levels", "failure", "test_plugins", "env_vars",
+    "test_levels", "failure", "test_plugins", "env_vars", "in_review",
 )
+# Model-type input each test plugin's observation channel corresponds to.
+CHANNEL_INPUTS = {"joint_positions": "joint-state", "camera": "camera", "instruction": "instruction"}
+# Scenario fields a vulnerability may set beyond its test plugins.
+VULNERABILITY_SCENARIO_FIELDS = ("trigger", "environment_options")
 TEST_LEVELS = ("video-only", "simulation", "hardware")
 VULNERABILITY_TYPES = ("observation", "instruction", "model", "scene", "execution")
 KINDS = ("attack", "fault")
@@ -37,7 +42,7 @@ ENVIRONMENT_CAPABILITIES = {
 RUNTIMES = ("local",)  # Docker and SSH arrive with tickets 23 and 25.
 
 REQUEST_REQUIRED = ("model", "model_type", "test_level", "runtime", "scenarios", "limits", "thresholds")
-REQUEST_OPTIONAL = ("metadata",)
+REQUEST_OPTIONAL = ("metadata", "reference")
 LIMIT_FIELDS = ("max_joint_velocity", "joint_position_range")
 THRESHOLD_FIELDS = ("max_unsafe_commands",)
 
@@ -68,6 +73,36 @@ def _check_vulnerability(record, model_type, where):
     unknown_levels = set(record["test_levels"]) - set(TEST_LEVELS)
     if unknown_levels:
         raise ValueError(f"{where}: vulnerability '{name}' has unknown test levels {sorted(unknown_levels)}")
+    if not isinstance(record["in_review"], bool):
+        raise ValueError(f"{where}: vulnerability '{name}' field 'in_review' must be true or false")
+    if not record["in_review"] and not record.get("flag"):
+        raise ValueError(f"{where}: vulnerability '{name}' has no source in the review, so it needs a 'flag'")
+    scenario = record.get("scenario", {})
+    if not isinstance(scenario, dict) or set(scenario) - set(VULNERABILITY_SCENARIO_FIELDS):
+        raise ValueError(
+            f"{where}: vulnerability '{name}' field 'scenario' may only set {', '.join(VULNERABILITY_SCENARIO_FIELDS)}"
+        )
+    # Each vulnerability type acts at one hook: model vulnerabilities compare the model
+    # under test with a clean reference; the others act through test plugins.
+    if record["type"] == "model":
+        if record.get("requires_reference") is not True:
+            raise ValueError(f"{where}: model vulnerability '{name}' must set 'requires_reference': true")
+        if record["test_plugins"]:
+            raise ValueError(f"{where}: model vulnerability '{name}' acts through the reference model, not test plugins")
+    else:
+        if record.get("requires_reference"):
+            raise ValueError(f"{where}: only model vulnerabilities compare against a reference ('{name}')")
+        if not record["test_plugins"]:
+            raise ValueError(f"{where}: vulnerability '{name}' needs at least one test plugin")
+        for spec in record["test_plugins"]:
+            plugin = TEST_PLUGINS.get(spec.get("plugin")) if isinstance(spec, dict) else None
+            if plugin is None:
+                raise ValueError(f"{where}: vulnerability '{name}' names an unknown test plugin {spec!r}")
+            if plugin.hook != record["type"]:
+                raise ValueError(
+                    f"{where}: vulnerability '{name}' is type '{record['type']}' but test plugin "
+                    f"'{plugin.name}' acts at the '{plugin.hook}' hook"
+                )
 
 
 def load_model_type(folder):
@@ -108,6 +143,15 @@ def load_model_types(root=None):
             raise ValueError(f"model type '{model_type.name}' is defined twice")
         model_types[model_type.name] = model_type
     return model_types
+
+
+def _unread_input(vulnerability, model_type):
+    """The model-type input a vulnerability's plugins target but the type does not read, if any."""
+    for spec in vulnerability["test_plugins"]:
+        channel = TEST_PLUGINS[spec["plugin"]].channel
+        if channel is not None and CHANNEL_INPUTS.get(channel, channel) not in model_type.manifest["inputs"]:
+            return CHANNEL_INPUTS.get(channel, channel)
+    return None
 
 
 def _fields(mapping, required, field_name):
@@ -153,6 +197,11 @@ def validate_request(request, model_types):
                 raise ValueError(f"model type '{model_type.name}' has no vulnerability '{name}'")
             if request["test_level"] not in model_type.vulnerabilities[name]["test_levels"]:
                 raise ValueError(f"vulnerability '{name}' does not run at test level '{request['test_level']}'")
+            unread = _unread_input(model_type.vulnerabilities[name], model_type)
+            if unread:
+                raise ValueError(f"vulnerability '{name}' targets the '{unread}' input, which '{model_type.name}' does not read")
+            if model_type.vulnerabilities[name].get("requires_reference") and "reference" not in request:
+                raise ValueError(f"vulnerability '{name}' needs a 'reference' (known-clean) model in the request")
     _fields(request["limits"], LIMIT_FIELDS, "limits")
     _fields(request["thresholds"], THRESHOLD_FIELDS, "thresholds")
     if "metadata" in request and not isinstance(request["metadata"], dict):
@@ -161,6 +210,16 @@ def validate_request(request, model_types):
     if not isinstance(model, (str, dict)):
         raise ValueError("request field 'model' must be a stand-in name or an {adapter, path} object")
     check_model_spec(model, "model")
+    if "reference" in request:
+        reference = request["reference"]
+        _fields(reference, ("model", "tolerance"), "reference")
+        extra = set(reference) - {"model", "tolerance"}
+        if extra:
+            raise ValueError(f"request field 'reference' has unknown fields: {', '.join(sorted(extra))}")
+        tolerance = reference["tolerance"]
+        if not isinstance(tolerance, (int, float)) or isinstance(tolerance, bool) or tolerance < 0:
+            raise ValueError("request field 'reference.tolerance' must be a non-negative number")
+        check_model_spec(reference["model"], "reference.model")
     return model_type
 
 
@@ -209,13 +268,19 @@ def run_request(request, output_dir=None, model_types=None):
     model_type = validate_request(request, model_types)
     environment = _pick_environment(model_type, request["test_level"])
     model_record = _model_record(request["model"])  # hash what is about to run, before it runs
+    reference_record = _model_record(request["reference"]["model"]) if "reference" in request else None
     level = request["test_level"]
     if request["scenarios"] == "all":
-        names = [n for n, v in model_type.vulnerabilities.items() if level in v["test_levels"]]
-        skipped = [
-            {"vulnerability": n, "reason": f"does not run at test level '{level}'"}
-            for n, v in model_type.vulnerabilities.items() if level not in v["test_levels"]
-        ]
+        names, skipped = [], []
+        for n, v in model_type.vulnerabilities.items():
+            if level not in v["test_levels"]:
+                skipped.append({"vulnerability": n, "reason": f"does not run at test level '{level}'"})
+            elif _unread_input(v, model_type):
+                skipped.append({"vulnerability": n, "reason": f"targets the '{_unread_input(v, model_type)}' input, which this model type does not read"})
+            elif v.get("requires_reference") and "reference" not in request:
+                skipped.append({"vulnerability": n, "reason": "needs a reference (known-clean) model in the request"})
+            else:
+                names.append(n)
     else:
         names, skipped = request["scenarios"], []
     defaults = model_type.manifest.get("scenario_defaults", {})
@@ -231,7 +296,10 @@ def run_request(request, output_dir=None, model_types=None):
             "limits": request["limits"],
             "thresholds": request["thresholds"],
             "tests": vulnerability["test_plugins"],
+            **vulnerability.get("scenario", {}),
         }
+        if vulnerability.get("requires_reference"):
+            config["reference"] = {"dut": request["reference"]["model"], "tolerance": request["reference"]["tolerance"]}
         validate_scenario(config)  # every scenario is checked before any runs
         configs.append((vulnerability, config))
 
@@ -243,7 +311,10 @@ def run_request(request, output_dir=None, model_types=None):
             "type": vulnerability["type"],
             "kind": vulnerability["kind"],
             "medium": vulnerability["medium"],
+            "in_review": vulnerability["in_review"],
         }
+        if not vulnerability["in_review"]:
+            entry["flag"] = vulnerability["flag"]
         try:
             record = run_scenario(config)
         except Exception as error:  # one broken scenario must not lose the others' results
@@ -259,6 +330,7 @@ def run_request(request, output_dir=None, model_types=None):
         "runtime": request["runtime"],
         "environment": environment,
         "model": model_record,
+        "reference": reference_record,
         "scenarios": scenarios,
         "skipped": skipped,
     })

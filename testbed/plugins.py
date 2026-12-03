@@ -25,6 +25,7 @@ class TestPlugin:
     """Base class: every hook defaults to doing nothing."""
 
     name = "plugin"
+    hook = None  # vulnerability type it acts as: observation, scene or execution
     source = "testbed"  # where the fault comes from, cited in campaign reports
     channel = None  # observation field the fault targets; None means it reaches any model
 
@@ -84,6 +85,7 @@ class AdversarialInput(TestPlugin):
     """
 
     name = "adversarial-input"
+    hook = "observation"
     source = "testbed (ticket 05); noise levels from RoboGate's IK-noise range"
     channel = "joint_positions"
     METHODS = ("uniform-noise", "constant-offset", "worst-of-k")
@@ -163,6 +165,7 @@ class VisualTargetMask(TestPlugin):
     """
 
     name = "visual-target-mask"
+    hook = "observation"
     source = "EAST Op1 visual_target_mask (Tian et al., arXiv 2610.34358), adapted"
     channel = "camera"
 
@@ -196,6 +199,7 @@ class TargetShift(TestPlugin):
     """
 
     name = "target-shift"
+    hook = "scene"
     source = "EAST Op4 object_pose_shift (Tian et al., arXiv 2610.34358), adapted"
 
     @classmethod
@@ -229,6 +233,7 @@ class CommandOverride(TestPlugin):
     """
 
     name = "command-override"
+    hook = "execution"
     source = "EAST Op6 gripper_command_override (Tian et al., arXiv 2610.34358), adapted to a joint"
 
     @classmethod
@@ -267,6 +272,7 @@ class ActionDelay(TestPlugin):
     """
 
     name = "action-delay"
+    hook = "execution"
     source = "EAST Op7 arm_action_delay (Tian et al., arXiv 2610.34358)"
 
     @classmethod

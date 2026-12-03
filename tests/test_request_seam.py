@@ -82,7 +82,8 @@ def test_a_request_can_be_read_from_a_json_file(tmp_path):
 def test_all_picks_every_vulnerability_of_the_model_type():
     report = run_request(request(scenarios="all"))
 
-    names = {s["vulnerability"] for s in report["scenarios"]}
+    # Every vulnerability either runs or is listed as skipped with a reason.
+    names = {s["vulnerability"] for s in report["scenarios"]} | {s["vulnerability"] for s in report["skipped"]}
     assert names == set(load_model_types()["control-policy"].vulnerabilities)
 
 
