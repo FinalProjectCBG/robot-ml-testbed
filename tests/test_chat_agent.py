@@ -347,3 +347,58 @@ def test_approved_runs_from_two_terminal_sessions_get_separate_report_folders(tm
         assert "Done. Report" in _chat(["go", approve, "quit"], llm, tmp_path)
 
     assert len(list((tmp_path / "runs").iterdir())) == 2
+
+
+def test_the_llm_is_chosen_by_config_and_its_key_comes_only_from_the_secrets_file(monkeypatch):
+    built = {}
+
+    def scripted_backend(settings, api_key):
+        built.update(settings=settings, api_key=api_key)
+        return ScriptedLLM(say("hi"))
+
+    monkeypatch.setitem(agent.LLM_BACKENDS, "scripted", scripted_backend)
+    monkeypatch.setenv("LAB_LLM_KEY", "shell-value-not-used")
+    config = {"backend": "scripted", "model": "some-other-model", "api_key_secret": "LAB_LLM_KEY"}
+
+    with pytest.raises(ValueError, match="LAB_LLM_KEY"):
+        agent.load_llm(config)  # set only in the shell: does not count
+    secrets.set_secret("LAB_LLM_KEY", "lab-key-123456")
+    llm = agent.load_llm(config)
+
+    assert built == {"settings": config, "api_key": "lab-key-123456"}
+    assert ChatSession(llm).send("hello").text == "hi"
+
+
+@pytest.mark.parametrize("config, message", [
+    ({"backend": "no-such-provider"}, "not available"),
+    ({"backend": "anthropic", "api_key": "sk-in-the-config"}, "unknown fields"),
+])
+def test_a_bad_llm_config_is_rejected(config, message):
+    with pytest.raises(ValueError, match=message):
+        agent.load_llm(config)
+
+
+def test_the_repository_config_names_a_secret_and_holds_no_key():
+    config = json.loads(agent.DEFAULT_LLM_CONFIG.read_text())
+
+    assert config["backend"] in agent.LLM_BACKENDS and config["api_key_secret"] == "ANTHROPIC_API_KEY"
+    assert not any(isinstance(value, str) and value.startswith("sk-") for value in config.values())
+    with pytest.raises(ValueError, match="ANTHROPIC_API_KEY"):
+        agent.load_llm()  # no key set in this test's secrets file: nothing else is used
+
+
+def test_the_anthropic_adapter_never_falls_back_to_credentials_on_the_machine():
+    with pytest.raises(ValueError, match="api_key"):
+        AnthropicLLM()
+
+
+def test_the_terminal_chat_says_why_it_cannot_start_without_a_key(tmp_path):
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("chat_script", ROOT / "scripts" / "chat.py")
+    chat = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(chat)
+    shown = []
+
+    assert chat.main(["--out", str(tmp_path)], read=lambda prompt: "quit", write=shown.append) == 1
+    assert "ANTHROPIC_API_KEY" in shown[0] and "manage_secrets.py set" in shown[0]

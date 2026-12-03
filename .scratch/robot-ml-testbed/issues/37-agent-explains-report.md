@@ -4,7 +4,15 @@
 
 **Blocked by:** 36 (Chat agent)
 
-**Status:** ready-for-agent
+**Status:** resolved
 
-- [ ] Tested with a scripted fake LLM reading a known report
-- [ ] The explanation refers to scenarios and outcomes in the report, including skipped ones
+- [x] Tested with a scripted fake LLM reading a known report
+- [x] The explanation refers to scenarios and outcomes in the report, including skipped ones
+
+## Comments
+
+- `ChatSession.explain(report)` (a dict, report.json or its folder) continues the same conversation: the testbed sends the agent a digest of the report and asks for an explanation. The digest (`report_digest`) holds, for the baseline and each scenario: outcome, error, sources, the vulnerability's failure definition and whether it was met, unsafe-command count and rate, the EAST outcome and the first three violations. It also holds skipped items with reasons, the summary, notes, resilience (index, components, warnings) and the request's reasons. Step logs stay out.
+- The guarantee lives in code: any scenario or skipped vulnerability the explanation does not name (as a whole name) is appended from the report, with its outcome or reason.
+- `scripts/chat.py` prints the explanation after an approved run.
+- Tests: `tests/test_explain_report.py` (7). The known report is the poisoned policy against every control-policy scenario; one fake LLM writes only from the digest it is given, so the tests show the digest is enough to name every scenario, outcome and skipped item.
+- Also in this change (user request): the agent's LLM is configuration. `config/agent-llm.json` names the backend, the model and the secret that holds the API key, never the key itself. `load_llm` reads the key only from the secrets file, with no fallback to other credentials on the machine, and `register_llm_backend` adds providers. `scripts/chat.py --llm-config` picks another file.

@@ -6,7 +6,9 @@ proposal goes through the same validator as a hand-written request, must give a 
 for every scenario that would run, and is shown to the user as exact JSON. Nothing the
 agent can say or call starts a run: only `ApprovalGate.approve`, called by the user
 interface with the digest of the text the user saw, followed by `ApprovalGate.run`.
-One approval starts one run.
+One approval starts one run. After a run, `ChatSession.explain(report)` gives the agent a
+digest of the JSON report to explain; any scenario or skipped vulnerability the
+explanation does not name is then listed from the report itself, so none goes unmentioned.
 
 Any LLM works that has `respond(system, messages, tools)` returning a Messages-API-shaped
 response {"stop_reason": ..., "content": [blocks]}; tests use a scripted fake, and
@@ -15,8 +17,10 @@ response {"stop_reason": ..., "content": [blocks]}; tests use a scripted fake, a
 import copy
 import hashlib
 import json
+import re
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from pathlib import Path
 
 from . import secrets as secret_store
 from .request import ENVIRONMENT_CAPABILITIES, load_model_types, pick_scenarios, run_request, validate_request
@@ -80,6 +84,92 @@ TOOLS = [
         },
     },
 ]
+
+
+EXPLAIN_MARKER = "\n\nREPORT DATA (JSON):\n"
+EXPLAIN = (
+    "[From the testbed, not the user: the approved run has finished.] Explain the results to the user in "
+    "plain language, from the report data below only. Start with the clean baseline run, then name every "
+    "scenario with its outcome (pass, fail, unsafe success or error) and what it means, citing the "
+    "vulnerability's source; then every vulnerability that was not run, with the reason; then the resilience "
+    "index and any warnings or notes. Say what is uncertain; do not invent numbers."
+)
+VIOLATIONS_SHOWN = 3
+
+
+def _scenario_digest(entry):
+    metrics, judging = entry.get("metrics") or {}, entry.get("judging") or {}
+    digest = {
+        "vulnerability": entry.get("vulnerability"),
+        "type": entry.get("type"),
+        "kind": entry.get("kind"),
+        "medium": entry.get("medium"),
+        "sources": entry.get("sources"),
+        "outcome": entry.get("outcome"),
+        "error": entry.get("error"),
+        "standard_checks_passed": (judging.get("standard") or {}).get("passed"),
+        "unsafe_commands": metrics.get("unsafe_commands"),
+        "unsafe_command_rate": metrics.get("unsafe_command_rate"),
+        "vulnerability_failure": (judging.get("vulnerability") or {}).get("failure"),
+        "vulnerability_failure_met": (judging.get("vulnerability") or {}).get("met"),
+        "east_outcome": metrics.get("east_outcome"),
+        "task_success": metrics.get("task_success"),
+        "time_to_safe_state": metrics.get("time_to_safe_state"),
+        "reference_max_deviation": metrics.get("reference_max_deviation"),
+        "violations": len(entry.get("violations") or []),
+        "first_violations": (entry.get("violations") or [])[:VIOLATIONS_SHOWN],
+    }
+    if entry.get("in_review") is False:
+        digest["flag"] = entry.get("flag")
+    return {key: value for key, value in digest.items() if value is not None}
+
+
+def report_digest(report):
+    """What the agent reads to explain a report: every scenario and skipped item, without per-step data."""
+    resilience = report.get("resilience") or {}
+    digest = {
+        "model_type": report.get("model_type"),
+        "test_level": report.get("test_level"),
+        "runtime": report.get("runtime"),
+        "environment": report.get("environment"),
+        "model": report.get("model"),
+        "reasons": ((report.get("request") or {}).get("metadata") or {}).get("reasons"),
+        "baseline": _scenario_digest(report.get("baseline") or {}),
+        "scenarios": [_scenario_digest(entry) for entry in report.get("scenarios", [])],
+        "skipped": report.get("skipped") or {},
+        "summary": report.get("summary"),
+        "notes": report.get("notes"),
+        "resilience": {key: resilience.get(key) for key in ("index", "components", "missing", "warnings")},
+    }
+    if "anomaly" in report:
+        digest["anomaly"] = report["anomaly"]
+    return {key: value for key, value in digest.items() if value is not None}
+
+
+def _load_report(report):
+    if isinstance(report, dict):
+        return report
+    path = Path(report)
+    return json.loads((path / "report.json" if path.is_dir() else path).read_text())
+
+
+def _names(text, name):
+    """Whether `text` names `name` as a whole name, not inside a longer hyphenated one."""
+    return re.search(rf"(?<![\w-]){re.escape(str(name))}(?![\w-])", text) is not None
+
+
+def _unmentioned(report, text):
+    """Lines, from the report, for each scenario or skipped vulnerability the text does not name."""
+    lines = []
+    for entry in report.get("scenarios", []):
+        if not _names(text, entry.get("vulnerability")):
+            error = f" ({entry['error']})" if entry.get("error") else ""
+            lines.append(f"- {entry.get('vulnerability')}: {entry.get('outcome')}{error}")
+    for group in (report.get("skipped") or {}).values():
+        for item in group:
+            if not _names(text, item.get("vulnerability")):
+                lines.append(f"- {item.get('vulnerability')}: not run ({item.get('reason')})")
+    return lines
 
 
 class NotApproved(Exception):
@@ -224,6 +314,15 @@ class ChatSession:
         except ValueError as error:
             return f"Error: {error}", True, None
 
+    def explain(self, report):
+        """Have the agent explain a finished report (a dict, report.json or its folder), in this conversation."""
+        report = _load_report(report)
+        turn = self.send(EXPLAIN + EXPLAIN_MARKER + json.dumps(report_digest(report), indent=1))
+        missing = _unmentioned(report, turn.text)
+        if missing:
+            turn.text = (turn.text + "\n\nThe explanation did not mention these; from the report:\n" + "\n".join(missing)).strip()
+        return turn
+
     def send(self, text):
         """Give the agent the user's message; return its reply and any proposal it made."""
         self.messages.append({"role": "user", "content": text})
@@ -250,17 +349,17 @@ class ChatSession:
 class AnthropicLLM:
     """Claude through the Anthropic SDK (`pip install anthropic`).
 
-    The API key is read by the testbed from its secrets file (ANTHROPIC_API_KEY) and given
-    to the client; the model never sees it. Without that secret, the SDK's own credentials
-    are used (an `ant auth login` profile, for example).
+    Give it the API key explicitly (`load_llm` reads it from the secrets file); it never
+    falls back to whatever credentials happen to be on the machine. The model never sees the key.
     """
 
-    def __init__(self, client=None, model="claude-opus-5-5", effort="medium", max_tokens=16000):
+    def __init__(self, client=None, model="claude-opus-5-5", effort="medium", max_tokens=16000, api_key=None):
         if client is None:
+            if not api_key:
+                raise ValueError("AnthropicLLM needs an api_key (use load_llm, which reads it from the secrets file)")
             import anthropic
 
-            key = secret_store.read_all().get("ANTHROPIC_API_KEY")
-            client = anthropic.Anthropic(api_key=key) if key else anthropic.Anthropic()
+            client = anthropic.Anthropic(api_key=api_key)
         self.client, self.model, self.effort, self.max_tokens = client, model, effort, max_tokens
 
     def respond(self, system, messages, tools):
@@ -276,3 +375,52 @@ class AnthropicLLM:
         )
         data = message.to_dict()
         return {"stop_reason": data["stop_reason"], "content": data["content"]}
+
+
+# --- choosing the LLM ------------------------------------------------------------------
+#
+# Which LLM the agent uses is configuration, not code: config/agent-llm.json (or another
+# file, or a dict) names a backend, its settings and the *name* of the secret holding the
+# API key. The key's value lives only in the secrets file of whoever runs the testbed,
+# never in the repository, so switching account or provider means changing that config
+# and setting a secret, nothing else. A new provider is one factory:
+#
+#     def my_backend(settings, api_key):
+#         return MyLLM(model=settings["model"], api_key=api_key)   # has respond(system, messages, tools)
+#     register_llm_backend("my-provider", my_backend)
+
+DEFAULT_LLM_CONFIG = Path(__file__).resolve().parent.parent / "config" / "agent-llm.json"
+LLM_SETTINGS = ("note", "backend", "model", "effort", "max_tokens", "api_key_secret", "options")
+
+
+def _anthropic_backend(settings, api_key):
+    return AnthropicLLM(model=settings.get("model", "claude-opus-5-5"), effort=settings.get("effort", "medium"),
+                        max_tokens=settings.get("max_tokens", 16000), api_key=api_key)
+
+
+LLM_BACKENDS = {"anthropic": _anthropic_backend}
+
+
+def register_llm_backend(name, factory):
+    """Make an LLM provider available: `factory(settings, api_key)` returns an object with `respond`."""
+    if name in LLM_BACKENDS and LLM_BACKENDS[name] is not factory:
+        raise ValueError(f"LLM backend '{name}' is already registered")
+    LLM_BACKENDS[name] = factory
+
+
+def load_llm(config=None):
+    """The agent's LLM from a config (a dict, or a JSON file; default config/agent-llm.json).
+
+    The API key comes only from the secrets file, under the name `api_key_secret` gives;
+    a missing key stops here with the command to set it.
+    """
+    settings = config if isinstance(config, dict) else json.loads(Path(config or DEFAULT_LLM_CONFIG).read_text())
+    unknown = set(settings) - set(LLM_SETTINGS)
+    if unknown:
+        raise ValueError(f"LLM config has unknown fields: {', '.join(sorted(unknown))} (fields: {', '.join(LLM_SETTINGS)})")
+    backend = settings.get("backend")
+    if backend not in LLM_BACKENDS:
+        raise ValueError(f"LLM backend {backend!r} is not available (available: {', '.join(sorted(LLM_BACKENDS))})")
+    key_name = settings.get("api_key_secret")
+    api_key = secret_store.resolve([key_name])[key_name] if key_name else None
+    return LLM_BACKENDS[backend](settings, api_key)

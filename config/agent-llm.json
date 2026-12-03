@@ -1,0 +1,7 @@
+{
+  "note": "Which LLM the chat agent uses. No API key is ever stored here or anywhere in the repository: 'api_key_secret' only names a secret, and each person or deployment sets its own value with 'python scripts/manage_secrets.py set <NAME>' (kept in their private secrets file). To switch model, provider or account, change 'backend', 'model' or 'api_key_secret' here, or pass another file with 'scripts/chat.py --llm-config'. Backends: 'anthropic'; add others with testbed.agent.register_llm_backend.",
+  "backend": "anthropic",
+  "model": "claude-opus-5-5",
+  "effort": "medium",
+  "api_key_secret": "ANTHROPIC_API_KEY"
+}
