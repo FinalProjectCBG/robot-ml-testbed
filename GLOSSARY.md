@@ -87,7 +87,7 @@ One configured test run: a model under test, an environment adapter, test plugin
 _Avoid_: test case, experiment, run (for the configuration)
 
 **Campaign**:
-An ordered set of scenarios run together and reported as one comparison.
+An ordered set of test requests (often one per model) run together; their reports are rendered as one comparison.
 _Avoid_: suite, batch, test plan
 
 **Test level**:
@@ -153,6 +153,14 @@ _Avoid_: feature, requirement (for the thing provided)
 **Report**:
 The JSON result of one test request, the source of truth that the render script and the chat agent read.
 _Avoid_: results file, summary (for the whole report)
+
+**Baseline run**:
+The clean run every test request starts with: the model under test with no attack or fault, judged by the standard checks only. It trains the anomaly detector and is shown beside the resilience index.
+_Avoid_: clean scenario, control run
+
+**Step log**:
+One line per step of a scenario run (positions, perceived positions, command, violations), written next to the report and linked from its entry.
+_Avoid_: trace file, telemetry dump
 
 ## Safety
 

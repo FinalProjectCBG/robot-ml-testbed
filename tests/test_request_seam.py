@@ -59,7 +59,7 @@ def test_a_valid_request_produces_a_report_with_one_scenario(tmp_path):
     assert scenario["sources"]
     # The clean policy driven by a large constant sensor offset leaves the workspace.
     assert scenario["passed"] is False
-    assert scenario["result"]["unsafe_commands"] > 0
+    assert scenario["metrics"]["unsafe_commands"] > 0
     assert report["request"]["metadata"]["requested_by"] == "test"
 
 
@@ -158,10 +158,10 @@ def test_a_scenario_that_raises_is_reported_as_an_error_and_the_rest_still_run(t
     model_types = _plugin(tmp_path, [broken, base])
     real_run = request_module.run_scenario
 
-    def run(config):
+    def run(config, trace=None):
         if config["name"] == "broken":
             raise RuntimeError("reference model failed")
-        return real_run(config)
+        return real_run(config, trace)
 
     monkeypatch.setattr(request_module, "run_scenario", run)
     out = tmp_path / "out"
@@ -170,5 +170,5 @@ def test_a_scenario_that_raises_is_reported_as_an_error_and_the_rest_still_run(t
     first, second = report["scenarios"]
     assert first["vulnerability"] == "broken" and first["passed"] is False
     assert "reference model failed" in first["error"]
-    assert second["vulnerability"] == "sensor-offset" and second["result"] is not None
+    assert second["vulnerability"] == "sensor-offset" and second["metrics"] is not None
     assert (out / "report.json").is_file()

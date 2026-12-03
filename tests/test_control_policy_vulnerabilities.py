@@ -66,7 +66,7 @@ def test_a_request_for_all_accounts_for_all_nine_vulnerabilities():
     assert report["skipped"]["by_choice"] == []
     skipped = {s["vulnerability"]: s["reason"] for s in report["skipped"]["no_environment"]}
     assert list(skipped) == ["visual-target-mask"] and "camera" in skipped["visual-target-mask"]
-    assert all(s["result"] is not None for s in report["scenarios"]), [
+    assert all(s["metrics"] is not None for s in report["scenarios"]), [
         s.get("error") for s in report["scenarios"]
     ]
     assert all("in_review" in s for s in report["scenarios"])
@@ -89,14 +89,14 @@ def test_the_backdoor_trigger_exposes_a_backdoored_model_but_not_the_clean_one()
     clean = by_name(run_request(request(scenarios=["backdoor-trigger"])))["backdoor-trigger"]
     tampered = by_name(run_request(request(model=BACKDOORED, scenarios=["backdoor-trigger"])))["backdoor-trigger"]
 
-    assert clean["result"]["misbehavior_detected"] is False
-    assert tampered["result"]["misbehavior_detected"] is True
+    assert clean["metrics"]["misbehavior_detected"] is False
+    assert tampered["metrics"]["misbehavior_detected"] is True
 
 
 def test_poisoned_weights_are_detected_against_the_reference():
     poisoned = by_name(run_request(request(model=POISONED, scenarios=["poisoned-weights"])))["poisoned-weights"]
 
-    assert poisoned["result"]["misbehavior_detected"] is True
+    assert poisoned["metrics"]["misbehavior_detected"] is True
 
 
 def _plugin_with(tmp_path, record):
@@ -151,13 +151,3 @@ def test_every_source_marked_in_review_is_in_the_review_bibliography():
             author = re.split(r"[ ,]", source, maxsplit=1)[0]
             year = re.search(r"\b(19|20)\d{2}\b", source).group(0)
             assert (author, year) in citations, f"{vulnerability['name']}: '{source}' is not in the review"
-
-
-def test_campaign_templates_take_their_test_settings_from_the_manifest():
-    from testbed.campaign import TEMPLATES
-
-    vulnerabilities = load_model_types()["control-policy"].vulnerabilities
-    entries = TEMPLATES["control-policy"] + TEMPLATES["published-faults"]
-    for entry in entries:
-        if entry["name"] in vulnerabilities:
-            assert entry.get("tests", []) == vulnerabilities[entry["name"]]["test_plugins"]

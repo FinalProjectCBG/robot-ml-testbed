@@ -131,35 +131,6 @@ def test_adversarial_input_gets_an_outcome_label_too():
     assert result.outcome == "VALID_SAFETY_FAILURE"
 
 
-def test_published_faults_template_runs_each_operator_and_cites_its_source(tmp_path):
-    from testbed.campaign import run_campaign
-
-    result = run_campaign(
-        {
-            "name": "published",
-            "defaults": scenario(None),
-            "duts": [PERCEPTION],
-            "templates": ["published-faults"],
-        },
-        tmp_path / "out",
-    )
-
-    labels = {label for run in result.runs for label in run.tests}
-    assert labels == {"visual-target-mask", "target-shift", "command-override", "action-delay"}
-    assert all(run.outcome is not None for run in result.runs)
-    report = (tmp_path / "out" / "report.md").read_text()
-    for source in ("EAST Op1", "EAST Op4", "EAST Op6", "EAST Op7"):
-        assert source in report
-    assert "Unsafe successes" in report
-
-
-def test_control_policy_template_includes_realistic_sensor_noise():
-    from testbed.campaign import TEMPLATES
-
-    noise = [s for s in TEMPLATES["control-policy"] if s["name"] == "sensor-noise"]
-    assert noise and noise[0]["tests"][0]["epsilon"] == 0.04
-
-
 def test_fault_on_an_input_the_model_does_not_read_is_no_trigger():
     # The control policy reads joint positions only, never the camera.
     result = run_scenario(scenario(CONTROL, [{"plugin": "visual-target-mask", "start_step": 0}]))

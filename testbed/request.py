@@ -10,11 +10,14 @@ import copy
 import dataclasses
 import hashlib
 import json
+import re
 import math
 from dataclasses import dataclass
 from pathlib import Path
 
+from .anomaly import TelemetryAnomalyDetector, validate_settings
 from .plugins import TEST_PLUGINS
+from .resilience import resilience_index, validate_weights
 from .runner import check_model_spec, dut_label, run_scenario, validate_scenario
 
 MODEL_TYPES_DIR = Path(__file__).resolve().parent.parent / "model_types"
@@ -43,7 +46,11 @@ ENVIRONMENT_CAPABILITIES = {
 RUNTIMES = ("local",)  # Docker and SSH arrive with tickets 23 and 25.
 
 REQUEST_REQUIRED = ("model", "model_type", "test_level", "runtime", "scenarios", "limits", "thresholds")
-REQUEST_OPTIONAL = ("metadata", "reference", "overrides")
+REQUEST_OPTIONAL = ("metadata", "reference", "overrides", "analysis")
+ANALYSES = ("telemetry-anomaly", "resilience-weights")
+REPORT_VERSION = 1
+# The clean run every request starts with: no attack or fault, judged by the standard checks only.
+BASELINE = {"name": "baseline", "failure": "No vulnerability: the standard checks only.", "failure_checks": []}
 LIMIT_FIELDS = ("max_joint_velocity", "joint_position_range")
 
 # Machine checks a vulnerability's failure definition may name ("failure_checks"), each
@@ -245,6 +252,16 @@ def validate_request(request, model_types):
                 raise ValueError(f"overrides for '{name}.{key}' cannot change which plugin runs ('plugin')")
     _fields(request["limits"], LIMIT_FIELDS, "limits")
     _fields(request["thresholds"], THRESHOLD_FIELDS, "thresholds")
+    analysis = request.get("analysis", {})
+    if not isinstance(analysis, dict):
+        raise ValueError("request field 'analysis' must be an object")
+    for key, settings in analysis.items():
+        if key not in ANALYSES:
+            raise ValueError(f"request field 'analysis' has unknown analysis '{key}' (known: {', '.join(ANALYSES)})")
+    if "telemetry-anomaly" in analysis:
+        validate_settings(analysis["telemetry-anomaly"])
+    if "resilience-weights" in analysis:
+        validate_weights(analysis["resilience-weights"])
     if "metadata" in request and not isinstance(request["metadata"], dict):
         raise ValueError("request field 'metadata' must be an object")
     model = request["model"]
@@ -347,6 +364,9 @@ def _model_record(model):
     return record
 
 
+OUTCOMES = ("pass", "fail", "unsafe success", "error")
+
+
 def _judge(vulnerability, result):
     """Judge one run twice: the model type's standard checks and the vulnerability's own.
 
@@ -441,8 +461,23 @@ def run_request(request, output_dir=None, model_types=None, environments=None):
         validate_scenario(config)  # every scenario is checked before any runs
         configs.append((vulnerability, config, settings))
 
-    scenarios = []
-    for vulnerability, config, settings in configs:
+    if output_dir is not None:
+        output_dir = Path(output_dir)
+        if output_dir.exists() and any(output_dir.iterdir()):
+            raise ValueError(f"output folder '{output_dir}' is not empty; choose a new one")
+    baseline_config = {
+        "steps": defaults.get("steps", 120),
+        "name": "baseline",
+        "environment": environment,
+        "dut": request["model"],
+        "limits": request["limits"],
+        "thresholds": request["thresholds"],
+    }
+    validate_scenario(baseline_config)
+
+    baseline, baseline_trace = _run_entry({"environment": environment}, BASELINE, baseline_config, output_dir, 0)
+    scenarios, traces = [], []
+    for index, (vulnerability, config, settings) in enumerate(configs, 1):
         entry = {
             "vulnerability": vulnerability["name"],
             "environment": config["environment"],
@@ -455,16 +490,13 @@ def run_request(request, output_dir=None, model_types=None, environments=None):
         }
         if not vulnerability["in_review"]:
             entry["flag"] = vulnerability["flag"]
-        try:
-            record = run_scenario(config)
-        except Exception as error:  # one broken scenario must not lose the others' results
-            entry.update(outcome="error", passed=False, error=repr(error), judging=None, result=None)
-        else:
-            result = dataclasses.asdict(record)
-            entry.update(_judge(vulnerability, result), result=result)
+        entry, trace = _run_entry(entry, vulnerability, config, output_dir, index)
         scenarios.append(entry)
+        traces.append(trace)
 
-    report = _json_safe({
+    analysis = request.get("analysis", {})
+    report = {
+        "report_version": REPORT_VERSION,
         "request": request,
         "model_type": model_type.name,
         "test_level": request["test_level"],
@@ -472,11 +504,79 @@ def run_request(request, output_dir=None, model_types=None, environments=None):
         "environment": environment,
         "model": model_record,
         "reference": reference_record,
+        "baseline": baseline,
         "scenarios": scenarios,
         "skipped": skipped,
-    })
+        "summary": _summary(scenarios),
+        "resilience": resilience_index(scenarios, baseline, analysis.get("resilience-weights")),
+    }
+    if "telemetry-anomaly" in analysis:
+        report["anomaly"] = _anomaly(analysis["telemetry-anomaly"], baseline, baseline_trace, scenarios, traces)
+    report = _json_safe(report)
     if output_dir is not None:
-        output_dir = Path(output_dir)
         output_dir.mkdir(parents=True, exist_ok=True)
         (output_dir / "report.json").write_text(json.dumps(report, indent=2, allow_nan=False) + "\n")
     return report
+
+
+def safe_name(name):
+    """A file-system-safe folder name."""
+    return re.sub(r"[^A-Za-z0-9._-]", "-", str(name)).lstrip(".") or "scenario"
+
+
+def _run_entry(entry, vulnerability, config, output_dir, index):
+    """Run one scenario, judge it and fill in its entry; with `output_dir`, write its step log."""
+    trace = []
+    try:
+        record = run_scenario(config, trace=trace)
+    except Exception as error:  # one broken scenario must not lose the others' results
+        entry.update(outcome="error", passed=False, error=repr(error), judging=None, metrics=None, violations=[])
+    else:
+        result = dataclasses.asdict(record)
+        judged = _judge(vulnerability, result)
+        violations = result.pop("violations")
+        # The runner's EAST label is kept under its own name, apart from the entry's outcome.
+        result["east_outcome"] = result.pop("outcome")
+        entry.update(judged, metrics=result, violations=violations)
+    entry["step_log"] = None
+    if output_dir is not None:
+        folder = Path("runs") / f"{index:02d}-{safe_name(config['name'])}"
+        (output_dir / folder).mkdir(parents=True)
+        with open(output_dir / folder / "trace.jsonl", "w") as handle:
+            for step in trace:
+                handle.write(json.dumps(_json_safe(step), allow_nan=False) + "\n")
+        entry["step_log"] = (folder / "trace.jsonl").as_posix()
+    return entry, trace
+
+
+def _summary(scenarios):
+    """Outcome counts per vulnerability type."""
+    summary = {}
+    for entry in scenarios:
+        counts = summary.setdefault(entry["type"], {"scenarios": 0, **{outcome: 0 for outcome in OUTCOMES}})
+        counts["scenarios"] += 1
+        counts[entry["outcome"]] += 1
+    return summary
+
+
+def _anomaly(settings, baseline, baseline_trace, scenarios, traces):
+    """Train the telemetry detector on the clean baseline run; score it and every scenario."""
+    result = {"settings": settings, "detection_rate": None, "false_alarm_rate": None}
+    if baseline["outcome"] != "pass":
+        result["note"] = f"the baseline run's outcome is '{baseline['outcome']}', so there is no normal behavior to train on"
+        return result
+    try:
+        detector = TelemetryAnomalyDetector.from_settings(settings).fit([baseline_trace])
+    except ValueError as error:
+        result["note"] = f"could not train: {error}"
+        return result
+    baseline["anomaly"] = detector.score(baseline_trace)
+    scored = []
+    for entry, trace in zip(scenarios, traces):
+        if entry["outcome"] != "error":
+            entry["anomaly"] = detector.score(trace)
+            scored.append(entry)
+    result["detection_rate"] = sum(e["anomaly"]["flagged"] for e in scored) / len(scored) if scored else None
+    result["false_alarm_rate"] = 1.0 if baseline["anomaly"]["flagged"] else 0.0
+    result["note"] = "false-alarm rate is measured on the baseline run used for training, so it is optimistic"
+    return result

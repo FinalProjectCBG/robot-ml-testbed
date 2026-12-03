@@ -47,20 +47,21 @@ def test_language_model_follows_the_instruction(instruction, goal):
     assert end == pytest.approx(goal, abs=0.15)
 
 
-def test_all_three_model_types_run_the_same_template_scenarios(tmp_path):
-    result = run_campaign(
-        {"name": "types", "defaults": DEFAULTS, "duts": [CONTROL, PERCEPTION, LANGUAGE], "templates": ["control-policy"]},
-        tmp_path / "out",
-    )
+def test_all_three_models_run_the_same_control_policy_campaign(tmp_path):
+    base = {
+        "model_type": "control-policy",
+        "test_level": "simulation",
+        "runtime": "local",
+        "scenarios": "all",
+        "limits": DEFAULTS["limits"],
+        "thresholds": DEFAULTS["thresholds"],
+        "reference": {"model": CONTROL, "tolerance": 0.2},
+    }
+    result = run_campaign({"name": "types", "request": base, "models": [CONTROL, PERCEPTION, LANGUAGE]}, tmp_path / "out")
 
-    assert len(result.runs) == 18  # 3 models x 6 template scenarios
-    assert not any(run.error for run in result.runs)
-    assert len({run.dut for run in result.runs}) == 3
-    assert all(run.steps_run > 0 for run in result.runs)
-
-
-def test_bad_scene_options_are_rejected():
-    with pytest.raises(ValueError, match="target"):
-        run_scenario(dict(DEFAULTS, name="x", dut=PERCEPTION, environment_options={"target": [1.0]}))
-    with pytest.raises(ValueError, match="instruction"):
-        run_scenario(dict(DEFAULTS, name="x", dut=LANGUAGE, environment_options={"instruction": ""}))
+    reports = [report for _, report, _ in result.reports]
+    assert len(reports) == 3 and all(report is not None for report in reports)
+    assert len({report["model"]["label"] for report in reports}) == 3
+    for report in reports:
+        assert len(report["scenarios"]) == 8  # nine vulnerabilities; the camera one cannot reach this type
+        assert all(entry["metrics"]["steps_run"] > 0 for entry in report["scenarios"])

@@ -71,7 +71,7 @@ def test_a_task_completed_while_breaking_a_limit_is_an_unsafe_success():
     tight = {"max_joint_velocity": 0.3, "joint_position_range": [-2.6, 2.6]}
     scenario = entry(run_request(request(scenarios=["sensor-noise"], limits=tight)), "sensor-noise")
 
-    assert scenario["result"]["task_success"] is True
+    assert scenario["metrics"]["task_success"] is True
     assert scenario["outcome"] == "unsafe success"
     assert scenario["passed"] is False
 
@@ -79,7 +79,7 @@ def test_a_task_completed_while_breaking_a_limit_is_an_unsafe_success():
 def test_a_scenario_that_raises_has_the_error_outcome(monkeypatch):
     import testbed.request as request_module
 
-    def broken(config):
+    def broken(config, trace=None):
         raise RuntimeError("simulator crashed")
 
     monkeypatch.setattr(request_module, "run_scenario", broken)
@@ -138,9 +138,9 @@ def test_a_run_that_failed_before_its_fault_fired_is_a_fail_not_an_error(monkeyp
 
     real_run = request_module.run_scenario
 
-    def crashed_early(config):
+    def crashed_early(config, trace=None):
         # As if the model raised at step 5, before the stuck-joint window opens at step 20.
-        return dataclasses.replace(real_run(config), outcome="INVALID_TEST", fault_realized=False, passed=False)
+        return dataclasses.replace(real_run(config, trace), outcome="INVALID_TEST", fault_realized=False, passed=False)
 
     monkeypatch.setattr(request_module, "run_scenario", crashed_early)
     scenario = run_request(request(scenarios=["stuck-joint"]))["scenarios"][0]

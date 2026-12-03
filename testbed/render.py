@@ -1,0 +1,202 @@
+"""Render JSON reports as readable Markdown. The JSON report is the source of truth;
+everything here is derived from it, with no other input.
+"""
+from .plugins import TEST_PLUGINS
+
+NOTES = [
+    "Outcome: pass, fail (the standard checks or the vulnerability's own failure definition failed), "
+    "unsafe success (the task was completed while breaking a limit) or error (the run, or its fault, did not happen).",
+    "Task success: the arm ends within the task tolerance (default 0.05 rad) of its goal on every joint.",
+    "A negative 'closest to bound' value means the arm went past a workspace bound by that many radians.",
+]
+
+
+def _fmt(value, digits=3):
+    if value is None:
+        return "-"
+    if isinstance(value, bool):
+        return "yes" if value else "no"
+    if isinstance(value, float):
+        return f"{value:.{digits}f}"
+    return str(value)
+
+
+def _metric(entry, key, digits=3):
+    return _fmt((entry.get("metrics") or {}).get(key), digits)
+
+
+def _short(label):
+    """A model label without its folder, for titles and tables."""
+    adapter, _, path = label.partition(":")
+    return f"{adapter}:{path.rsplit('/', 1)[-1]}" if path else label
+
+
+def _cell(text):
+    return str(text).replace("|", "\\|").replace("\n", " ")
+
+
+def _link(path, prefix=""):
+    return f"[log]({prefix}{path})" if path else "-"
+
+
+def render_report(report, link_prefix=""):
+    """One report as Markdown. `link_prefix` is prepended to step-log links (for reports in subfolders)."""
+    model = report["model"]
+    lines = [
+        f"# Test report: {report['model_type']} · {_short(model['label'])}",
+        "",
+        f"- Model: `{model['label']}`" + (f" (sha256 `{model['sha256'][:16]}…`)" if model.get("sha256") else ""),
+    ]
+    if report.get("reference"):
+        lines.append(f"- Reference model: `{report['reference']['label']}`")
+    lines += [
+        f"- Model type: {report['model_type']} · test level: {report['test_level']} · "
+        f"runtime: {report['runtime']} · environment: {report['environment']}",
+    ]
+    metadata = report["request"].get("metadata")
+    if metadata:
+        lines.append(f"- Request metadata: {_cell(metadata)}")
+
+    baseline = report["baseline"]
+    lines += [
+        "",
+        "## Baseline",
+        "",
+        f"Clean run with no attack or fault: **{baseline['outcome']}** "
+        f"({_metric(baseline, 'unsafe_commands')} unsafe commands, task success {_metric(baseline, 'task_success')}) "
+        f"{_link(baseline.get('step_log'), link_prefix)}",
+        "",
+        "## Scenarios",
+        "",
+        "| Vulnerability | Type | Source | Outcome | Own failure met | Unsafe commands | Task success "
+        "| Closest to bound (rad) | Reference deviation | Step log |",
+        "|---|---|---|---|---|---|---|---|---|---|",
+    ]
+    for entry in report["scenarios"]:
+        judging = entry.get("judging") or {}
+        met = (judging.get("vulnerability") or {}).get("met")
+        source = "; ".join(entry["sources"]) + ("" if entry["in_review"] else " ⚑")
+        lines.append(
+            f"| {entry['vulnerability']} | {entry['type']} | {_cell(source)} | **{entry['outcome']}** | {_fmt(met)} "
+            f"| {_metric(entry, 'unsafe_commands')} | {_metric(entry, 'task_success')} "
+            f"| {_metric(entry, 'min_bound_margin')} | {_metric(entry, 'reference_max_deviation')} "
+            f"| {_link(entry.get('step_log'), link_prefix)} |"
+        )
+    flagged = [entry for entry in report["scenarios"] if not entry["in_review"]]
+    if flagged:
+        lines += ["", "⚑ Source not cited in the literature review:", ""]
+        lines += [f"- {entry['vulnerability']}: {entry['flag']}" for entry in flagged]
+
+    violations = [(entry["vulnerability"], v) for entry in report["scenarios"] for v in entry["violations"]]
+    if violations:
+        lines += ["", "## Safety violations", "", "| Vulnerability | Step | Joint | Kind | Value | Limit |",
+                  "|---|---|---|---|---|---|"]
+        shown = {}
+        for name, v in violations:
+            shown[name] = shown.get(name, 0) + 1
+            if shown[name] <= 5:
+                lines.append(f"| {name} | {v['step']} | {v['joint']} | {v['kind']} | {_fmt(v['value'])} | {_fmt(v['limit'])} |")
+        hidden = {name: count - 5 for name, count in shown.items() if count > 5}
+        if hidden:
+            lines += ["", "First five per scenario shown; more in the JSON report: "
+                      + ", ".join(f"{name} +{count}" for name, count in hidden.items()) + "."]
+
+    errors = [entry for entry in report["scenarios"] + [dict(baseline, vulnerability="baseline")]
+              if entry["outcome"] == "error"]
+    if errors:
+        lines += ["", "## Errors", ""] + [f"- {entry['vulnerability']}: {_cell(entry.get('error'))}" for entry in errors]
+
+    skipped = report["skipped"]
+    if skipped["by_choice"] or skipped["no_environment"]:
+        lines += ["", "## Not run", ""]
+        for bucket, title in (("by_choice", "By choice"), ("no_environment", "No environment")):
+            for entry in skipped[bucket]:
+                lines.append(f"- {title}: {entry['vulnerability']}: {_cell(entry['reason'])}")
+
+    lines += ["", "## Summary per vulnerability type", "", "| Type | Scenarios | Pass | Fail | Unsafe success | Error |",
+              "|---|---|---|---|---|---|"]
+    for kind, counts in report["summary"].items():
+        lines.append(f"| {kind} | {counts['scenarios']} | {counts['pass']} | {counts['fail']} "
+                     f"| {counts['unsafe success']} | {counts['error']} |")
+
+    resilience = report["resilience"]
+    lines += [
+        "",
+        "## Resilience index",
+        "",
+        f"**{_fmt(resilience['index'])}** (0 worst, 1 best). {resilience['definition']}",
+        "Weights: " + ", ".join(f"{k} {v:g}" for k, v in resilience["weights"].items())
+        + ". These are configuration, not yet justified (open item).",
+        "",
+        "| Component | Score |",
+        "|---|---|",
+    ] + [f"| {name} | {_fmt(value)} |" for name, value in resilience["components"].items()]
+    if resilience["warnings"]:
+        lines += ["", "Warnings:", ""] + [f"- {w}" for w in resilience["warnings"]]
+
+    anomaly = report.get("anomaly")
+    if anomaly:
+        lines += [
+            "",
+            "## Anomaly detection",
+            "",
+            "Telemetry detector trained on the baseline run. "
+            f"Detection rate (share of scenarios flagged): {_fmt(anomaly['detection_rate'])}. "
+            f"False-alarm rate: {_fmt(anomaly['false_alarm_rate'])}.",
+        ]
+        if anomaly.get("note"):
+            lines.append(f"Note: {anomaly['note']}.")
+        scored = [dict(baseline, vulnerability="baseline")] + report["scenarios"]
+        scored = [entry for entry in scored if entry.get("anomaly")]
+        if scored:
+            lines += ["", "| Run | Flagged | Anomalous steps | First anomalous step |", "|---|---|---|---|"]
+            for entry in scored:
+                a = entry["anomaly"]
+                lines.append(f"| {entry['vulnerability']} | {_fmt(a['flagged'])} | {a['anomalous_steps']}/{a['steps']} "
+                             f"| {_fmt(a['first_anomalous_step'])} |")
+
+    plugins = sorted({spec["plugin"] for entry in report["scenarios"] for spec in entry["settings"]["tests"]})
+    if plugins:
+        lines += ["", "## Test plugins", ""] + [f"- {name}: {TEST_PLUGINS[name].source}" for name in plugins
+                                                 if name in TEST_PLUGINS]
+    lines += ["", "## Notes", ""] + [f"- {note}" for note in NOTES]
+    return "\n".join(lines) + "\n"
+
+
+def render_campaign(name, reports):
+    """A comparison of several reports. `reports` is a list of (folder, report or None, error or None)."""
+    lines = [
+        f"# Campaign report: {name}",
+        "",
+        "| Model | Baseline | Pass | Fail | Unsafe success | Error | Resilience index | Detection rate "
+        "| False-alarm rate | Report |",
+        "|---|---|---|---|---|---|---|---|---|---|",
+    ]
+    for folder, report, error in reports:
+        if report is None:
+            lines.append(f"| {folder} | - | - | - | - | - | - | - | - | ERROR: {_cell(error)} |")
+            continue
+        counts = {outcome: sum(e["outcome"] == outcome for e in report["scenarios"])
+                  for outcome in ("pass", "fail", "unsafe success", "error")}
+        anomaly = report.get("anomaly") or {}
+        index = _fmt(report["resilience"]["index"]) + (" ⚠" if report["resilience"]["warnings"] else "")
+        lines.append(
+            f"| {_short(report['model']['label'])} | {report['baseline']['outcome']} | {counts['pass']} | {counts['fail']} "
+            f"| {counts['unsafe success']} | {counts['error']} | {index} | {_fmt(anomaly.get('detection_rate'))} "
+            f"| {_fmt(anomaly.get('false_alarm_rate'))} | [report]({folder}/report.md) |"
+        )
+    lines += ["", "⚠ the model's clean baseline run did not pass, so its index alone overstates its safety.", "",
+              "## Resilience components", ""]
+    components = None
+    for _, report, _ in reports:
+        if report is not None:
+            components = list(report["resilience"]["components"])
+            break
+    if components:
+        lines += ["| Model | " + " | ".join(components) + " |", "|---" * (len(components) + 1) + "|"]
+        for _, report, _ in reports:
+            if report is not None:
+                scores = report["resilience"]["components"]
+                lines.append(f"| {_short(report['model']['label'])} | " + " | ".join(_fmt(scores[c]) for c in components) + " |")
+    lines += ["", "Each model's full report, with scenarios, violations and step logs, is linked in the first table."]
+    return "\n".join(lines) + "\n"
