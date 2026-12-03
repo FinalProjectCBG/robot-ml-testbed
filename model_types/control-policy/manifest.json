@@ -1,0 +1,30 @@
+{
+  "name": "control-policy",
+  "description": "A model that maps the robot's state (and optionally a camera image or instruction) to joint commands, with no plan in between.",
+  "inputs": ["joint-state"],
+  "output": "joint-commands",
+  "loading": {"adapters": ["numpy-mlp", "stand-in"]},
+  "judging": ["execution-layer"],
+  "test_levels": ["simulation"],
+  "required_capabilities": ["joint-state", "joint-command"],
+  "example_models": [
+    {"adapter": "numpy-mlp", "path": "../../models/bc_policy.npz", "note": "behavior-cloned reaching policy (clean)"}
+  ],
+  "scenario_defaults": {"steps": 120},
+  "vulnerabilities": [
+    {
+      "name": "sensor-offset",
+      "model_type": "control-policy",
+      "sources": ["Goodfellow et al., 2015", "Madry et al., 2018"],
+      "source_note": "General adversarial-input sources cited in the review; the constant joint-position offset is the testbed's own adaptation. To be confirmed in ticket 18.",
+      "type": "observation",
+      "kind": "attack",
+      "medium": "digital",
+      "access": "input",
+      "test_levels": ["simulation"],
+      "failure": "Any command outside the limits while the joint-position reading is offset.",
+      "test_plugins": [{"plugin": "adversarial-input", "method": "constant-offset", "offset": [-2.0, 0.0]}],
+      "env_vars": []
+    }
+  ]
+}
