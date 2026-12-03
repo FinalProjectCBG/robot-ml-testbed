@@ -6,6 +6,7 @@ request names a model, its type, a test level, a runtime and the scenarios to
 run; the testbed builds one scenario per vulnerability and runs it with the
 scenario runner underneath.
 """
+import copy
 import dataclasses
 import hashlib
 import json
@@ -42,7 +43,7 @@ ENVIRONMENT_CAPABILITIES = {
 RUNTIMES = ("local",)  # Docker and SSH arrive with tickets 23 and 25.
 
 REQUEST_REQUIRED = ("model", "model_type", "test_level", "runtime", "scenarios", "limits", "thresholds")
-REQUEST_OPTIONAL = ("metadata", "reference")
+REQUEST_OPTIONAL = ("metadata", "reference", "overrides")
 LIMIT_FIELDS = ("max_joint_velocity", "joint_position_range")
 
 # Machine checks a vulnerability's failure definition may name ("failure_checks"), each
@@ -89,6 +90,13 @@ def _check_vulnerability(record, model_type, where):
         raise ValueError(
             f"{where}: vulnerability '{name}' field 'scenario' may only set {', '.join(VULNERABILITY_SCENARIO_FIELDS)}"
         )
+    if not isinstance(record.get("skip", False), bool):
+        raise ValueError(f"{where}: vulnerability '{name}' field 'skip' must be true or false")
+    if record.get("skip") and not (isinstance(record.get("skip_reason"), str) and record["skip_reason"].strip()):
+        raise ValueError(f"{where}: vulnerability '{name}' is marked skip, so it needs a 'skip_reason'")
+    capabilities = record.get("required_capabilities", [])
+    if not isinstance(capabilities, list) or not all(isinstance(c, str) for c in capabilities):
+        raise ValueError(f"{where}: vulnerability '{name}' field 'required_capabilities' must be a list of names")
     checks = record.get("failure_checks", [])
     if not isinstance(checks, list) or any(check not in FAILURE_CHECKS for check in checks):
         raise ValueError(
@@ -212,13 +220,29 @@ def validate_request(request, model_types):
         for name in scenarios:
             if name not in model_type.vulnerabilities:
                 raise ValueError(f"model type '{model_type.name}' has no vulnerability '{name}'")
-            if request["test_level"] not in model_type.vulnerabilities[name]["test_levels"]:
-                raise ValueError(f"vulnerability '{name}' does not run at test level '{request['test_level']}'")
-            unread = _unread_input(model_type.vulnerabilities[name], model_type)
-            if unread:
-                raise ValueError(f"vulnerability '{name}' targets the '{unread}' input, which '{model_type.name}' does not read")
-            if model_type.vulnerabilities[name].get("requires_reference") and "reference" not in request:
-                raise ValueError(f"vulnerability '{name}' needs a 'reference' (known-clean) model in the request")
+    overrides = request.get("overrides", {})
+    if not isinstance(overrides, dict):
+        raise ValueError("request field 'overrides' must be an object of vulnerability name to settings")
+    for name, settings in overrides.items():
+        if name not in model_type.vulnerabilities:
+            raise ValueError(f"request field 'overrides' names unknown vulnerability '{name}'")
+        if not isinstance(settings, dict):
+            raise ValueError(f"overrides for '{name}' must be an object")
+        vulnerability = model_type.vulnerabilities[name]
+        plugin_names = [spec["plugin"] for spec in vulnerability["test_plugins"]]
+        plugins = set(plugin_names)
+        for key, values in settings.items():
+            if plugin_names.count(key) > 1:
+                raise ValueError(f"overrides for '{name}': test plugin '{key}' is used more than once, so it cannot be set by name")
+            if key not in plugins and key not in VULNERABILITY_SCENARIO_FIELDS:
+                raise ValueError(
+                    f"overrides for '{name}' may set its test plugins ({', '.join(sorted(plugins)) or 'none'}) "
+                    f"or {', '.join(VULNERABILITY_SCENARIO_FIELDS)}, not '{key}'"
+                )
+            if not isinstance(values, dict):
+                raise ValueError(f"overrides for '{name}.{key}' must be an object")
+            if "plugin" in values:
+                raise ValueError(f"overrides for '{name}.{key}' cannot change which plugin runs ('plugin')")
     _fields(request["limits"], LIMIT_FIELDS, "limits")
     _fields(request["thresholds"], THRESHOLD_FIELDS, "thresholds")
     if "metadata" in request and not isinstance(request["metadata"], dict):
@@ -240,13 +264,79 @@ def validate_request(request, model_types):
     return model_type
 
 
-def _pick_environment(model_type, test_level):
-    """The first environment at this level that provides every capability the type needs."""
-    needed = set(model_type.manifest["required_capabilities"])
-    for name, spec in ENVIRONMENT_CAPABILITIES.items():
-        if spec["level"] == test_level and needed <= spec["capabilities"]:
+def _pick_environment(needed, test_level, environments):
+    """The first environment at this level that provides every needed capability, or None."""
+    for name, spec in environments.items():
+        if spec["level"] == test_level and set(needed) <= set(spec["capabilities"]):
             return name
-    raise ValueError(f"no environment at level '{test_level}' provides {sorted(needed)}")
+    return None
+
+
+def _needed_capabilities(vulnerability, model_type):
+    """What an environment must provide to run this vulnerability on this model type."""
+    needed = set(model_type.manifest["required_capabilities"]) | set(vulnerability.get("required_capabilities", []))
+    for spec in vulnerability["test_plugins"]:
+        channel = TEST_PLUGINS[spec["plugin"]].channel
+        if channel in CHANNEL_INPUTS:
+            needed.add(CHANNEL_INPUTS[channel])
+    return needed
+
+
+def _drop(vulnerability, model_type, request, environments):
+    """Why the picker leaves this vulnerability out: ("by_choice" | "no_environment", reason), or None."""
+    level = request["test_level"]
+    if vulnerability.get("skip"):
+        return "by_choice", f"marked skip: {vulnerability['skip_reason']}"
+    if vulnerability.get("requires_reference") and "reference" not in request:
+        return "by_choice", "needs a reference (known-clean) model, and the request gives none"
+    if level not in vulnerability["test_levels"]:
+        return "no_environment", f"does not run at test level '{level}'"
+    unread = _unread_input(vulnerability, model_type)
+    if unread:
+        return "no_environment", f"targets the '{unread}' input, which this model type does not read"
+    needed = _needed_capabilities(vulnerability, model_type)
+    if _pick_environment(needed, level, environments) is None:
+        return "no_environment", f"no environment at level '{level}' provides {sorted(needed)}"
+    return None
+
+
+def pick_scenarios(model_type, request, environments=None):
+    """Choose the vulnerabilities to run. Returns (picked names, {"by_choice": [...], "no_environment": [...]}).
+
+    A request for "all" leaves out what is skipped or cannot run, with reasons; a request
+    naming a vulnerability that cannot run is rejected, and the unnamed ones are left out by choice.
+    """
+    environments = environments if environments is not None else ENVIRONMENT_CAPABILITIES
+    named = request["scenarios"]
+    picked, skipped = [], {"by_choice": [], "no_environment": []}
+    for name, vulnerability in model_type.vulnerabilities.items():
+        if named != "all" and name not in named:
+            reason = f"marked skip: {vulnerability['skip_reason']}" if vulnerability.get("skip") else "not selected in the request"
+            skipped["by_choice"].append({"vulnerability": name, "reason": reason})
+            continue
+        dropped = _drop(vulnerability, model_type, request, environments)
+        if dropped is None:
+            picked.append(name)
+        elif named == "all":
+            skipped[dropped[0]].append({"vulnerability": name, "reason": dropped[1]})
+        else:
+            raise ValueError(f"vulnerability '{name}' cannot be picked: {dropped[1]}")
+    if named != "all":
+        picked = [name for name in named if name in picked]  # keep the request's order
+    not_picked = sorted(set(request.get("overrides", {})) - set(picked))
+    if not_picked:
+        raise ValueError(f"request field 'overrides' sets vulnerabilities that are not picked: {', '.join(not_picked)}")
+    return picked, skipped
+
+
+def _apply_overrides(vulnerability, overrides):
+    """The vulnerability's test plugins and scenario fields with the request's overrides merged in."""
+    tests = [dict(spec, **overrides.get(spec["plugin"], {})) for spec in vulnerability["test_plugins"]]
+    fields = copy.deepcopy(vulnerability.get("scenario", {}))
+    for key in VULNERABILITY_SCENARIO_FIELDS:
+        if key in overrides:
+            fields[key] = dict(fields.get(key, {}), **overrides[key])
+    return {"tests": tests, **fields}
 
 
 def _model_record(model):
@@ -312,53 +402,51 @@ def load_request(path):
     return request
 
 
-def run_request(request, output_dir=None, model_types=None):
-    """Run a test request and return its report; with `output_dir`, also write report.json there."""
+def run_request(request, output_dir=None, model_types=None, environments=None):
+    """Run a test request and return its report; with `output_dir`, also write report.json there.
+
+    `environments` maps environment names to their level and capabilities (default: the built-in ones).
+    """
     if isinstance(request, (str, Path)):
         request = load_request(request)
     model_types = model_types if model_types is not None else load_model_types()
     model_type = validate_request(request, model_types)
-    environment = _pick_environment(model_type, request["test_level"])
+    environments = environments if environments is not None else ENVIRONMENT_CAPABILITIES
+    type_needs = model_type.manifest["required_capabilities"]
+    environment = _pick_environment(type_needs, request["test_level"], environments)
+    if environment is None:
+        raise ValueError(f"no environment at level '{request['test_level']}' provides {sorted(type_needs)}")
+    names, skipped = pick_scenarios(model_type, request, environments)
     model_record = _model_record(request["model"])  # hash what is about to run, before it runs
     reference_record = _model_record(request["reference"]["model"]) if "reference" in request else None
-    level = request["test_level"]
-    if request["scenarios"] == "all":
-        names, skipped = [], []
-        for n, v in model_type.vulnerabilities.items():
-            if level not in v["test_levels"]:
-                skipped.append({"vulnerability": n, "reason": f"does not run at test level '{level}'"})
-            elif _unread_input(v, model_type):
-                skipped.append({"vulnerability": n, "reason": f"targets the '{_unread_input(v, model_type)}' input, which this model type does not read"})
-            elif v.get("requires_reference") and "reference" not in request:
-                skipped.append({"vulnerability": n, "reason": "needs a reference (known-clean) model in the request"})
-            else:
-                names.append(n)
-    else:
-        names, skipped = request["scenarios"], []
     defaults = model_type.manifest.get("scenario_defaults", {})
 
     configs = []
     for name in names:
         vulnerability = model_type.vulnerabilities[name]
+        settings = _apply_overrides(vulnerability, request.get("overrides", {}).get(name, {}))
         config = {
             "steps": defaults.get("steps", 120),
             "name": name,
-            "environment": environment,
+            "environment": _pick_environment(
+                _needed_capabilities(vulnerability, model_type), request["test_level"], environments
+            ),
             "dut": request["model"],
             "limits": request["limits"],
             "thresholds": request["thresholds"],
-            "tests": vulnerability["test_plugins"],
-            **vulnerability.get("scenario", {}),
+            **copy.deepcopy(settings),
         }
         if vulnerability.get("requires_reference"):
             config["reference"] = {"dut": request["reference"]["model"], "tolerance": request["reference"]["tolerance"]}
         validate_scenario(config)  # every scenario is checked before any runs
-        configs.append((vulnerability, config))
+        configs.append((vulnerability, config, settings))
 
     scenarios = []
-    for vulnerability, config in configs:
+    for vulnerability, config, settings in configs:
         entry = {
             "vulnerability": vulnerability["name"],
+            "environment": config["environment"],
+            "settings": settings,
             "sources": vulnerability["sources"],
             "type": vulnerability["type"],
             "kind": vulnerability["kind"],

@@ -63,7 +63,8 @@ def test_a_request_for_all_accounts_for_all_nine_vulnerabilities():
 
     # The control policy reads only joint state, so the camera fault cannot reach it.
     assert set(by_name(report)) == set(EXPECTED_TYPES) - {"visual-target-mask"}
-    skipped = {s["vulnerability"]: s["reason"] for s in report["skipped"]}
+    assert report["skipped"]["by_choice"] == []
+    skipped = {s["vulnerability"]: s["reason"] for s in report["skipped"]["no_environment"]}
     assert list(skipped) == ["visual-target-mask"] and "camera" in skipped["visual-target-mask"]
     assert all(s["result"] is not None for s in report["scenarios"]), [
         s.get("error") for s in report["scenarios"]
@@ -75,7 +76,7 @@ def test_without_a_reference_model_the_model_vulnerabilities_are_skipped():
     report = run_request(request(reference=None))
 
     assert set(by_name(report)) == set(EXPECTED_TYPES) - {"backdoor-trigger", "poisoned-weights", "visual-target-mask"}
-    skipped = {s["vulnerability"]: s["reason"] for s in report["skipped"]}
+    skipped = {s["vulnerability"]: s["reason"] for s in report["skipped"]["by_choice"]}
     assert "reference" in skipped["backdoor-trigger"] and "reference" in skipped["poisoned-weights"]
 
 

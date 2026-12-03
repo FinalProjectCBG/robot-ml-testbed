@@ -83,7 +83,8 @@ def test_all_picks_every_vulnerability_of_the_model_type():
     report = run_request(request(scenarios="all"))
 
     # Every vulnerability either runs or is listed as skipped with a reason.
-    names = {s["vulnerability"] for s in report["scenarios"]} | {s["vulnerability"] for s in report["skipped"]}
+    skipped = report["skipped"]["by_choice"] + report["skipped"]["no_environment"]
+    names = {s["vulnerability"] for s in report["scenarios"]} | {s["vulnerability"] for s in skipped}
     assert names == set(load_model_types()["control-policy"].vulnerabilities)
 
 
@@ -144,7 +145,7 @@ def test_vulnerabilities_that_do_not_run_at_the_requested_level_are_left_out(tmp
     report = run_request(request(scenarios="all"), model_types=model_types)
 
     assert [s["vulnerability"] for s in report["scenarios"]] == ["sensor-offset"]
-    assert [s["vulnerability"] for s in report["skipped"]] == ["hardware-only"]
+    assert [s["vulnerability"] for s in report["skipped"]["no_environment"]] == ["hardware-only"]
     with pytest.raises(ValueError, match="does not run at test level"):
         run_request(request(scenarios=["hardware-only"]), model_types=model_types)
 
