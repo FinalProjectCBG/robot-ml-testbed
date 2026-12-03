@@ -48,7 +48,9 @@ MEDIA = ("digital", "physical")
 ENVIRONMENT_CAPABILITIES = {
     "mock-sim": {"level": "simulation", "capabilities": {"joint-state", "joint-command", "camera", "instruction"}},
     # LIBERO (testbed/libero_env.py): camera images, instruction, robot state, end-effector actions.
-    "libero": {"level": "simulation", "capabilities": {"joint-state", "camera", "instruction", "end-effector-command"}},
+    # It can also draw a backdoor trigger into its images and change its lighting.
+    "libero": {"level": "simulation", "capabilities": {
+        "joint-state", "camera", "instruction", "end-effector-command", "visual-trigger", "lighting-control"}},
 }
 
 REQUEST_REQUIRED = ("model", "model_type", "test_level", "scenarios", "limits", "thresholds")

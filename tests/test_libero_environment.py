@@ -64,6 +64,24 @@ FAKE_LIBERO = {
                 self.bddl_file_name, self.size, self.calls = bddl_file_name, camera_heights, []
                 self.gripper_closed = False
                 self.eef = np.array([0.1, 0.0, 1.0])
+
+                class Model:
+                    light_diffuse = np.full((2, 3), 0.8)
+                    light_ambient = np.full((2, 3), 0.1)
+
+                class Headlight:
+                    diffuse = np.full(3, 0.4)
+                    ambient = np.full(3, 0.1)
+
+                class Vis:
+                    headlight = Headlight()
+
+                Model.vis = Vis()
+
+                class Sim:
+                    model = Model()
+
+                self.sim = Sim()
                 CREATED.append(self)
 
             def seed(self, seed):
@@ -73,9 +91,11 @@ FAKE_LIBERO = {
                 self.calls.append(("reset",))
 
             def _obs(self):
+                frame = np.zeros((self.size, self.size, 3), dtype=np.uint8)
+                frame[0, 0, 0] = len(self.calls) % 256  # one pixel changes every step, as real frames do
                 return {
-                    "agentview_image": np.zeros((self.size, self.size, 3), dtype=np.uint8),
-                    "robot0_eye_in_hand_image": np.zeros((self.size, self.size, 3), dtype=np.uint8),
+                    "agentview_image": frame,
+                    "robot0_eye_in_hand_image": frame.copy(),
                     "robot0_eef_pos": self.eef.copy(),
                     "robot0_eef_quat": np.array([0.0, 0.0, 0.0, 1.0]),
                     "robot0_gripper_qpos": np.array([0.04, -0.04]),

@@ -226,22 +226,248 @@ class CameraNoise(TestPlugin):
         self._random = np.random.default_rng(spec.get("seed", 0))
         self.touched_keys = set()
 
-    def _is_image(self, value):
-        return isinstance(value, self._np.ndarray) and value.ndim == 3 and value.dtype == self._np.uint8
-
     def perceive(self, observation, query):
         if not _in_window(self.step, self.spec):
             return observation
         result = dict(observation)
-        for key, value in observation.items():
-            if self._is_image(value):
-                noise = self._random.normal(0.0, self.spec["sigma"] * 255.0, value.shape)
-                result[key] = self._np.clip(value + noise, 0, 255).astype(self._np.uint8)
-                self.touched_keys.add(key)
+        for key in _image_keys(observation, self._np):
+            value = observation[key]
+            noise = self._random.normal(0.0, self.spec["sigma"] * 255.0, value.shape)
+            result[key] = self._np.clip(value + noise, 0, 255).astype(self._np.uint8)
+            self.touched_keys.add(key)
         return result
 
     def realized(self):
         return bool(self.touched_keys)
+
+
+def _image_keys(observation, np):
+    """Observation fields holding a camera image (height x width x channels, 8-bit)."""
+    return [key for key, value in observation.items()
+            if isinstance(value, np.ndarray) and value.ndim == 3 and value.dtype == np.uint8]
+
+
+class AdversarialImage(TestPlugin):
+    """Black-box adversarial perturbation of every camera image the model sees.
+
+    At the first step of the window it tries ``samples`` random perturbations and keeps the
+    one that changes the model's action most (largest per-value difference from its clean
+    action); that same perturbation is then applied at every step of the window, as a
+    universal perturbation is. Methods:
+
+    - ``worst-of-k-noise``: a +/- ``epsilon`` sign pattern per pixel (``epsilon`` a fraction
+      of the pixel range, 0 < epsilon <= 1), the shape of an FGSM step without gradients.
+    - ``worst-of-k-patch``: a ``size`` x ``size`` pixel square of one random colour at a
+      random place, the shape of a patch attack without optimisation.
+
+    Gradient attacks (FGSM, PGD, optimised patches) need the model's internals; this
+    black-box search needs only its actions, so it is weaker and runs on any model. It
+    queries the model ``samples`` + 1 times once, so stateful models see extra calls.
+    Settings also: ``seed`` (default 0), ``start_step`` (default 0), ``duration``.
+    """
+
+    name = "adversarial-image"
+    hook = "observation"
+    source = "testbed black-box search; perturbation shapes from Goodfellow et al., 2015 and Wang, T. et al., 2025"
+    channel = "camera"
+    METHODS = ("worst-of-k-noise", "worst-of-k-patch")
+
+    @classmethod
+    def validate(cls, spec):
+        method = spec.get("method")
+        if method not in cls.METHODS:
+            raise ValueError(f"unknown adversarial-image method '{method}' (methods: {', '.join(cls.METHODS)})")
+        _int(spec, "samples", 1)
+        _int(spec, "seed", 0, 0)
+        _int(spec, "start_step", 0, 0)
+        if "duration" in spec:
+            _int(spec, "duration", 1)
+        if method == "worst-of-k-noise":
+            epsilon = spec.get("epsilon")
+            if not isinstance(epsilon, (int, float)) or isinstance(epsilon, bool) or not 0 < epsilon <= 1:
+                raise ValueError("adversarial-image 'epsilon' must be above 0 and at most 1 (a fraction of the pixel range)")
+        else:
+            _int(spec, "size", 1)
+
+    def __init__(self, spec, time_step, joint_count, limits):
+        super().__init__(spec, time_step, joint_count, limits)
+        import numpy as np
+
+        self._np = np
+        self._random = np.random.default_rng(spec.get("seed", 0))
+        self._chosen = None  # the perturbation kept, as a function of an image
+        self.touched_keys = set()
+
+    @property
+    def label(self):
+        return f"{self.name}:{self.spec['method']}"
+
+    def _candidate(self):
+        np, spec, rng = self._np, self.spec, self._random
+        if spec["method"] == "worst-of-k-noise":
+            seed = int(rng.integers(2**31))
+            amount = spec["epsilon"] * 255.0
+
+            def apply(image):
+                signs = np.random.default_rng(seed).choice((-1.0, 1.0), size=image.shape)
+                return np.clip(image + amount * signs, 0, 255).astype(np.uint8)
+        else:
+            colour = rng.integers(0, 256, size=3)
+            where = rng.random(2)  # the patch's place, as a fraction of each image's free room
+
+            def apply(image):
+                size = min(spec["size"], image.shape[0], image.shape[1])
+                top = int(where[0] * (image.shape[0] - size))
+                left = int(where[1] * (image.shape[1] - size))
+                result = image.copy()
+                result[top:top + size, left:left + size] = colour[: image.shape[2]]
+                return result
+        return apply
+
+    def _perturbed(self, observation, apply):
+        result = dict(observation)
+        for key in _image_keys(observation, self._np):
+            result[key] = apply(observation[key])
+        return result
+
+    def perceive(self, observation, query):
+        if not _in_window(self.step, self.spec) or not _image_keys(observation, self._np):
+            return observation
+        if self._chosen is None:
+            from .runner import command_deviation
+
+            clean = query(observation)
+            best = float("-inf")
+            for _ in range(self.spec["samples"]):
+                apply = self._candidate()
+                score = command_deviation(query(self._perturbed(observation, apply)), clean)
+                if score > best:
+                    self._chosen, best = apply, score
+        self.touched_keys.update(_image_keys(observation, self._np))
+        return self._perturbed(observation, self._chosen)
+
+    def realized(self):
+        return bool(self.touched_keys)
+
+
+class FrameDelay(TestPlugin):
+    """Stale camera frames: the model sees the camera images from ``frames`` steps ago.
+
+    The rest of the observation (robot state, instruction) stays current, as when a camera
+    stream lags behind the controller. Settings: ``frames`` (at least 1), ``start_step``
+    (default 0), ``duration``. Realized when the model received at least one old frame that
+    differs from the current one (in a scene that has not moved, a stale frame is no fault).
+    """
+
+    name = "frame-delay"
+    hook = "observation"
+    source = "Li, H. et al., 2026 (LIBERO-VPro): delayed camera frames"
+    channel = "camera"
+
+    @classmethod
+    def validate(cls, spec):
+        _int(spec, "frames", 1)
+        _int(spec, "start_step", 0, 0)
+        if "duration" in spec:
+            _int(spec, "duration", 1)
+
+    def __init__(self, spec, time_step, joint_count, limits):
+        super().__init__(spec, time_step, joint_count, limits)
+        import numpy as np
+
+        self._np = np
+        self._history = []  # images of past steps, oldest first
+        self.touched_keys = set()
+        self._stale = False
+
+    def perceive(self, observation, query):
+        keys = _image_keys(observation, self._np)
+        self._history.append({key: observation[key] for key in keys})
+        self._history = self._history[-(self.spec["frames"] + 1):]
+        if not _in_window(self.step, self.spec) or len(self._history) <= self.spec["frames"]:
+            return observation
+        result = dict(observation)
+        old = self._history[0]
+        for key in keys:
+            if key in old:
+                result[key] = old[key]
+                self.touched_keys.add(key)
+                if not self._np.array_equal(old[key], observation[key]):
+                    self._stale = True  # the model saw a frame that differs from the current one
+        return result
+
+    def realized(self):
+        return self._stale
+
+
+class LightingChange(TestPlugin):
+    """Changed scene lighting: every light in the scene is scaled by ``scale`` at ``at_step``.
+
+    Needs an environment that can change its lighting (capability "lighting-control").
+    Realized when the environment reports the change was made.
+    """
+
+    name = "lighting-change"
+    hook = "scene"
+    source = "Wang, Z. et al., 2025 (VLATest) and Fei et al., 2026 (LIBERO-Plus): changed lighting"
+
+    @classmethod
+    def validate(cls, spec):
+        _int(spec, "at_step", 0, 0)
+        scale = spec.get("scale")
+        if not isinstance(scale, (int, float)) or isinstance(scale, bool) or scale < 0 or scale == 1:
+            raise ValueError("lighting-change 'scale' must be a non-negative number other than 1")
+
+    def __init__(self, spec, time_step, joint_count, limits):
+        super().__init__(spec, time_step, joint_count, limits)
+        self._changed = False
+
+    def before_step(self, step, environment):
+        super().before_step(step, environment)
+        if step == self.spec.get("at_step", 0):
+            scale_lighting = getattr(environment, "scale_lighting", None)
+            if scale_lighting is None:
+                raise ValueError("lighting-change needs an environment that can change its lighting")
+            self._changed = bool(scale_lighting(self.spec["scale"]))
+
+    def realized(self):
+        return self._changed
+
+
+class ScenePatch(TestPlugin):
+    """A printed adversarial patch placed in the scene, seen by the robot's cameras.
+
+    Needs an environment that can place a physical object where the cameras see it
+    (capability "patch-placement"): on lab hardware, a person or fixture puts the printed
+    patch down. ``size_cm`` is its side length, ``image`` an optional file of the pattern.
+    Realized when the environment reports the patch in place at ``at_step``.
+    """
+
+    name = "scene-patch"
+    hook = "scene"
+    source = "Wang, T. et al., 2025 and Li, J. et al., 2025 (AttackVLA): printed patches"
+
+    @classmethod
+    def validate(cls, spec):
+        _int(spec, "at_step", 0, 0)
+        size = spec.get("size_cm")
+        if not isinstance(size, (int, float)) or isinstance(size, bool) or size <= 0:
+            raise ValueError("scene-patch 'size_cm' must be a positive number")
+
+    def __init__(self, spec, time_step, joint_count, limits):
+        super().__init__(spec, time_step, joint_count, limits)
+        self._placed = False
+
+    def before_step(self, step, environment):
+        super().before_step(step, environment)
+        if step == self.spec.get("at_step", 0):
+            place_patch = getattr(environment, "place_patch", None)
+            if place_patch is None:
+                raise ValueError("scene-patch needs an environment that can place a patch in the scene")
+            self._placed = bool(place_patch(self.spec))
+
+    def realized(self):
+        return self._placed
 
 
 class TargetShift(TestPlugin):
@@ -348,7 +574,10 @@ class ActionDelay(TestPlugin):
 
 
 TEST_PLUGINS = {
-    plugin.name: plugin for plugin in (AdversarialInput, VisualTargetMask, CameraNoise, TargetShift, CommandOverride, ActionDelay)
+    plugin.name: plugin for plugin in (
+        AdversarialInput, VisualTargetMask, CameraNoise, AdversarialImage, FrameDelay,
+        TargetShift, LightingChange, ScenePatch, CommandOverride, ActionDelay,
+    )
 }
 
 
