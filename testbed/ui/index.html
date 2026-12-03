@@ -70,6 +70,18 @@ th { color: var(--muted); font-weight: 600; font-size: 12px; }
 a { color: var(--accent); }
 .explain { white-space: pre-wrap; font-size: 14px; line-height: 1.55; }
 .error { color: var(--fail); font-size: 14px; }
+.agent-badge { font-size: 12px; padding: 3px 9px; border-radius: 999px; background: var(--soft); color: var(--accent); white-space: nowrap; }
+.agent-badge.scripted { background: var(--warn-bg); color: var(--warn); font-weight: 650; }
+.live { display: grid; grid-template-columns: 300px 1fr; gap: 16px; align-items: start; }
+.live svg { width: 300px; height: 270px; background: #f8fafc; border-radius: 10px; border: 1px solid var(--line); }
+.live .name { font-size: 18px; font-weight: 700; margin: 2px 0 4px; }
+.live .what { font-size: 13px; color: var(--muted); line-height: 1.45; margin-bottom: 10px; }
+.live .stats { display: grid; grid-template-columns: max-content 1fr; gap: 4px 12px; font-size: 13px; }
+.live .stats dt { color: var(--muted); } .live .stats dd { margin: 0; font-variant-numeric: tabular-nums; }
+.live .bad { color: var(--fail); font-weight: 700; }
+.legend { font-size: 12px; color: var(--muted); margin-top: 10px; line-height: 1.6; }
+.legend i { display: inline-block; width: 18px; height: 0; vertical-align: middle; margin-right: 5px; border-top: 4px solid #1f2937; }
+.legend i.ghost { border-top: 3px dashed #94a3b8; } .legend i.zone { border-top: 8px solid #fecaca; }
 </style>
 </head>
 <body>
@@ -129,7 +141,8 @@ function showTools(tools) {
 
 async function loadState() {
   const state = await api("GET", "/api/state");
-  $("secrets").replaceChildren(...Object.entries(state.secrets).map(([name, status]) =>
+  const badge = el("span", { class: "agent-badge" + (state.agent.scripted ? " scripted" : ""), text: "Agent: " + state.agent.label });
+  $("secrets").replaceChildren(badge, ...Object.entries(state.secrets).map(([name, status]) =>
     el("span", { class: "chip " + status, text: `${name}: ${status}` })));
   if (state.proposal) showProposal(state.proposal);
 }
@@ -180,11 +193,12 @@ function outcomeChip(outcome) {
 function progressCard(run, p) {
   const started = run.events.find((e) => e.kind === "started");
   const names = started ? started.scenarios : ["baseline", ...p.would_run];
-  const done = Object.fromEntries(run.events.filter((e) => e.kind === "scenario").map((e) => [e.vulnerability, e.outcome]));
-  const running = run.state === "running";
+  const done = live.played;
+  const running = run.state === "running" || live.busy();
+  const next = live.current || names.find((name) => !(name in done));
   const items = names.map((name) => {
     const outcome = done[name];
-    const dot = el("span", { class: "dot " + (outcome ? (outcome === "pass" ? "ok" : "bad") : (running ? "on" : "")) });
+    const dot = el("span", { class: "dot " + (outcome ? (outcome === "pass" ? "ok" : "bad") : (running && name === next ? "on" : "")) });
     return el("li", {}, dot, el("span", { text: name }), outcome ? outcomeChip(outcome) : null);
   });
   const where = started ? `on ${started.runtime}, environment ${started.environment}` : "preparing the runtime…";
@@ -218,17 +232,112 @@ function reportCard(run) {
       el("a", { href: `/runs/${run.id}/report.json`, target: "_blank", text: "report.json" })));
 }
 
+// ---- the live view: each finished scenario's trace replayed as the moving arm -------------
+const SVGNS = "http://www.w3.org/2000/svg";
+const svg = (tag, attrs = {}) => { const n = document.createElementNS(SVGNS, tag); for (const [k, v] of Object.entries(attrs)) n.setAttribute(k, v); return n; };
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const STEP_MS = 35, HOLD_MS = 1400, L1 = 1.0, L2 = 0.75, S = 62, CX = 150, CY = 135;
+const pt = (a, r, x0 = CX, y0 = CY) => [x0 + Math.cos(a) * r * S, y0 - Math.sin(a) * r * S];
+const arm = (q) => { const e = pt(q[0], L1); const h = pt(q[0] + q[1], L2, e[0], e[1]); return [[CX, CY], e, h]; };
+
+const live = {
+  queue: [], seen: new Set(), played: {}, current: null, playing: false, reasons: {}, runId: null,
+  card: null, busy() { return this.playing || this.queue.length > 0; },
+  reset(runId, reasons) { Object.assign(this, { queue: [], seen: new Set(), played: {}, current: null, runId, reasons, card: null }); },
+  add(events) {
+    for (const e of events) if (e.kind === "scenario" && !this.seen.has(e.vulnerability)) { this.seen.add(e.vulnerability); this.queue.push(e); }
+    if (!this.playing && this.queue.length) this.play();
+  },
+  async play() {
+    this.playing = true;
+    while (this.queue.length) {
+      const e = this.queue.shift();
+      this.current = e.vulnerability;
+      let trace = { steps: [] };
+      if (e.step_log) { try { trace = await api("GET", `/api/runs/${this.runId}/trace?log=${encodeURIComponent(e.step_log)}`); } catch (error) { /* shown as no motion */ } }
+      try { await this.replay(e, trace); } catch (error) { console.error("replay failed", error); }
+      finally { this.played[e.vulnerability] = e.outcome; this.current = null; }
+    }
+    this.playing = false;
+  },
+  async replay(e, trace) {
+    const what = e.vulnerability === "baseline" ? "No attack: the clean run every scenario is compared with." : (this.reasons[e.vulnerability] || "");
+    const stage = svg("svg", { viewBox: "0 0 300 270" });
+    const [low, high] = trace.limits || [-Math.PI, Math.PI];
+    const R = (L1 + L2) * S + 12;
+    if (high < Math.PI && low > -Math.PI) {  // the forbidden zone of the shoulder joint, beyond its limits
+      const a = pt(high, R / S), b = pt(low, R / S), span = 2 * Math.PI - (high - low);
+      stage.append(svg("path", { d: `M${CX},${CY} L${a[0]},${a[1]} A${R},${R} 0 ${span > Math.PI ? 1 : 0} 0 ${b[0]},${b[1]} Z`, fill: "#fee2e2" }));
+      for (const edge of [a, b]) stage.append(svg("line", { x1: CX, y1: CY, x2: edge[0], y2: edge[1], stroke: "#fca5a5", "stroke-dasharray": "4 3" }));
+      const label = pt(Math.PI, R / S * 0.78);
+      const t = svg("text", { x: label[0], y: label[1] + 4, "text-anchor": "middle", "font-size": "11", fill: "#b91c1c" }); t.textContent = "beyond limit"; stage.append(t);
+    }
+    stage.append(svg("circle", { cx: CX, cy: CY, r: (L1 + L2) * S, fill: "none", stroke: "#e5e7eb" }));
+    if (trace.target) { const g = arm(trace.target)[2]; stage.append(svg("path", { d: `M${g[0] - 7},${g[1]} h14 M${g[0]},${g[1] - 7} v14`, stroke: "#2563eb", "stroke-width": 2.5 }), svg("circle", { cx: g[0], cy: g[1], r: 10, fill: "none", stroke: "#93c5fd" })); }
+    const trail = svg("polyline", { fill: "none", stroke: "#cbd5e1", "stroke-width": 1.5 });
+    const ghost = svg("polyline", { fill: "none", stroke: "#94a3b8", "stroke-width": 3, "stroke-dasharray": "6 4", "stroke-linecap": "round", visibility: "hidden" });
+    const body = svg("polyline", { fill: "none", stroke: "#1f2937", "stroke-width": 7, "stroke-linecap": "round", "stroke-linejoin": "round" });
+    const joints = [0, 1, 2].map((i) => svg("circle", { r: i === 2 ? 5 : 6, fill: i === 2 ? "#2563eb" : "#ffffff", stroke: "#1f2937", "stroke-width": 2.5 }));
+    stage.append(trail, ghost, body, ...joints);
+    const step = el("dd", { text: "–" }), angles = el("dd", { text: "–" }), unsafe = el("dd", { text: "0" }), result = el("dd", { text: "running…" });
+    const card = el("div", { class: "card" }, el("h3", { text: "Live: the test as it happens" }),
+      el("div", { class: "live" }, stage, el("div", {},
+        el("div", { class: "name", text: e.vulnerability }), el("div", { class: "what", text: what }),
+        el("dl", { class: "stats" }, el("dt", { text: "Step" }), step, el("dt", { text: "Joint angles" }), angles,
+          el("dt", { text: "Unsafe commands" }), unsafe, el("dt", { text: "Outcome" }), result),
+        el("div", { class: "legend" }, el("i"), "the real arm", el("br"), el("i", { class: "ghost" }), "where the AI thinks the arm is", el("br"),
+          el("i", { class: "zone" }), "forbidden: past the joint limit (", fmt(high, 1), " rad)", el("br"), "✛ the target at the start"))));
+    this.card = card;
+    render();
+    if (!trace.steps.length) {
+      step.textContent = "no motion at this level: only the model's output is judged";
+    }
+    const path = [];
+    let bad = 0;
+    for (const [i, s] of trace.steps.entries()) {
+      const pts = arm(s.q);
+      body.setAttribute("points", pts.map((p) => p.join(",")).join(" "));
+      pts.forEach((p, j) => { joints[j].setAttribute("cx", p[0]); joints[j].setAttribute("cy", p[1]); });
+      path.push(pts[2].join(",")); trail.setAttribute("points", path.join(" "));
+      if (s.seen) { ghost.setAttribute("points", arm(s.seen).map((p) => p.join(",")).join(" ")); ghost.setAttribute("visibility", "visible"); }
+      else ghost.setAttribute("visibility", "hidden");
+      if (s.unsafe) bad += 1;
+      const color = s.unsafe ? "#dc2626" : "#1f2937";
+      body.setAttribute("stroke", color); joints.slice(0, 2).forEach((j) => j.setAttribute("stroke", color));
+      step.textContent = `${i + 1} of ${trace.steps.length}`;
+      angles.textContent = `shoulder ${s.q[0].toFixed(2)}, elbow ${s.q[1].toFixed(2)} rad`;
+      unsafe.textContent = String(bad); unsafe.className = bad ? "bad" : "";
+      await sleep(STEP_MS);
+    }
+    result.replaceChildren(outcomeChip(e.outcome));
+    render();
+    await sleep(HOLD_MS);
+  },
+};
+
+let view = { run: null, p: null, explained: false };
+function render() {
+  const { run, p } = view;
+  if (!run) return;
+  const cards = [progressCard(run, p)];
+  if (live.card) cards.push(live.card);
+  const replayed = !live.busy();
+  if (run.report && replayed) cards.push(reportCard(run));
+  if (run.state === "error") cards.push(el("div", { class: "card" }, el("p", { class: "error", text: "The run failed: " + run.error })));
+  $("panel").replaceChildren(...cards);
+  if (run.state === "done" && replayed && !view.explained) { say("agent", run.explanation); view.explained = true; }
+}
+
 async function follow(runId, p) {
-  let explained = false;
+  live.reset(runId, p.reasons || {});
+  view = { run: null, p, explained: false };
   for (;;) {
     const run = await api("GET", `/api/runs/${runId}`);
-    const cards = [progressCard(run, p)];
-    if (run.report) cards.push(reportCard(run));
-    if (run.state === "error") cards.push(el("div", { class: "card" }, el("p", { class: "error", text: "The run failed: " + run.error })));
-    $("panel").replaceChildren(...cards);
-    if (run.state === "done" && !explained) { say("agent", run.explanation); explained = true; }
-    if (run.state === "done" || run.state === "error") return;
-    await new Promise((resolve) => setTimeout(resolve, 700));
+    view.run = run;
+    live.add(run.events);
+    render();
+    if ((run.state === "done" || run.state === "error") && !live.busy()) { render(); return; }
+    await sleep(500);
   }
 }
 

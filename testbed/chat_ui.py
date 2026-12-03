@@ -20,14 +20,16 @@ import threading
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import unquote, urlparse
+from urllib.parse import parse_qs, unquote, urlparse
 
 from . import secrets as secret_store
 from .agent import ChatSession
+from .mock_sim import DEFAULT_TARGET
 from .render import render_report
 
 PAGE = Path(__file__).resolve().parent / "ui" / "index.html"
 CODE_LENGTH = 8
+MAX_TRACE_STEPS = 5000  # more than any scenario runs; a longer log is cut, not sent whole
 TOOL_LABELS = {
     "list_model_types": "looked up the model types",
     "list_vulnerabilities": "read the vulnerabilities of {model_type}",
@@ -92,7 +94,9 @@ class ChatApp:
     def state(self):
         with self._state:
             runs = [{"id": run_id, "state": run["state"]} for run_id, run in self.runs.items()]
-        return {"requester": self.requester, "secrets": secret_store.status(self.secret_names),
+        llm = self.session.llm
+        agent = {"scripted": bool(getattr(llm, "scripted", False)), "label": getattr(llm, "label", None) or "LLM agent"}
+        return {"requester": self.requester, "agent": agent, "secrets": secret_store.status(self.secret_names),
                 "proposal": self._proposal(self.latest), "runs": runs}
 
     def message(self, text):
@@ -123,7 +127,7 @@ class ChatApp:
             proposal, self.latest = self.latest, None  # one approval, one run
             run_id = f"R{len(self.runs) + 1}"
             run = {"state": "running", "proposal": proposal.id, "events": [], "report": None, "explanation": None,
-                   "error": None, "folder": self.out_dir / f"{run_id}-{proposal.digest[:CODE_LENGTH]}"}
+                   "error": None, "request": proposal.request, "folder": self.out_dir / f"{run_id}-{proposal.digest[:CODE_LENGTH]}"}
             self.runs[run_id] = run
         threading.Thread(target=self._run, args=(run_id, proposal.id), daemon=True).start()
         return run_id
@@ -163,7 +167,7 @@ class ChatApp:
             run = self.runs.get(run_id)
             if run is None:
                 raise KeyError(run_id)
-            shown = {key: value for key, value in run.items() if key != "folder"}
+            shown = {key: value for key, value in run.items() if key not in ("folder", "request")}
             return dict(shown, events=list(run["events"]), id=run_id)
 
     def run_file(self, run_id, relative):
@@ -176,6 +180,36 @@ class ChatApp:
         if folder not in path.parents or not path.is_file():
             return None
         return path
+
+
+    def trace(self, run_id, step_log):
+        """One scenario's motion for the live view: the arm's true joint angles per step, what the model
+        perceived where that differs, and which steps broke a limit; plus the joint limits and the target.
+        None if there is no such run or file; no steps if the log has no joint data (e.g. a planner)."""
+        path = self.run_file(run_id, step_log) if isinstance(step_log, str) else None
+        if path is None:
+            return None
+        request = self.runs[run_id]["request"]
+        steps = []
+        with path.open() as log:
+            for line in log:
+                if len(steps) >= MAX_TRACE_STEPS:
+                    break
+                try:
+                    record = json.loads(line)
+                except ValueError:
+                    continue
+                positions = record.get("true_positions") if isinstance(record, dict) else None
+                if not isinstance(positions, list):
+                    continue
+                step = {"q": positions, "unsafe": bool(record.get("violations"))}
+                seen = record.get("perceived_positions")
+                if isinstance(seen, list) and seen != positions:
+                    step["seen"] = seen
+                steps.append(step)
+        options = (request.get("environment_options") or {}).get("mock-sim") or {}
+        return {"steps": steps, "limits": (request.get("limits") or {}).get("joint_position_range"),
+                "target": list(options.get("target") or DEFAULT_TARGET) if steps else None}
 
 
 class _Handler(BaseHTTPRequestHandler):
@@ -214,6 +248,12 @@ class _Handler(BaseHTTPRequestHandler):
             return self._send(HTTPStatus.OK, PAGE.read_bytes(), "text/html")
         if path == "/api/state":
             return self._send(HTTPStatus.OK, self.app.state())
+        if path.startswith("/api/runs/") and path.endswith("/trace"):
+            log = parse_qs(urlparse(self.path).query).get("log", [None])[0]
+            trace = self.app.trace(path[len("/api/runs/"):-len("/trace")], log)
+            if trace is None:
+                return self._error(HTTPStatus.NOT_FOUND, "no such step log")
+            return self._send(HTTPStatus.OK, trace)
         if path.startswith("/api/runs/"):
             try:
                 return self._send(HTTPStatus.OK, self.app.run_status(path[len("/api/runs/"):]))

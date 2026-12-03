@@ -1,0 +1,4 @@
+{
+  "note": "For recording demos without an API key: a fixed, scripted conversation, not a language model. The chat page labels it 'Scripted demo agent'. It only proposes the arm-controller test; the run still starts only when you press Approve, and its explanation is built from the real report's numbers. For a real agent use config/agent-llm.json.",
+  "backend": "scripted-demo"
+}

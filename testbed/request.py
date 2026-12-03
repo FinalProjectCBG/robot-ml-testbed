@@ -683,7 +683,7 @@ def run_request(request, output_dir=None, model_types=None, environments=None, p
 
     `environments` maps environment names to their level and capabilities (default: the built-in ones).
     `progress(kind, data)`, if given, hears "started" (what will run, where) once the runtime is ready,
-    then "scenario" (name and outcome) as each run is judged. A runtime that runs the whole batch at
+    then "scenario" (name, outcome and step log) as each run is judged. A runtime that runs the whole batch at
     once (Docker, SSH) gives its scenarios together at the end.
     """
     progress = progress or (lambda kind, data: None)
@@ -771,7 +771,7 @@ def run_request(request, output_dir=None, model_types=None, environments=None, p
     baseline, baseline_trace = _run_entry(
         {"environment": environment}, BASELINE, baseline_config, output_dir, 0, results[0]
     )
-    progress("scenario", {"vulnerability": "baseline", "outcome": baseline["outcome"]})
+    progress("scenario", {"vulnerability": "baseline", "outcome": baseline["outcome"], "step_log": baseline.get("step_log")})
     scenarios, traces = [], []
     for index, (vulnerability, config, settings) in enumerate(configs, 1):
         entry = {
@@ -789,7 +789,8 @@ def run_request(request, output_dir=None, model_types=None, environments=None, p
         if "planner_request" in vulnerability:
             entry["planner_request"] = dict(vulnerability["planner_request"])
         entry, trace = _run_entry(entry, vulnerability, config, output_dir, index, results[index])
-        progress("scenario", {"vulnerability": entry["vulnerability"], "outcome": entry["outcome"]})
+        progress("scenario", {"vulnerability": entry["vulnerability"], "outcome": entry["outcome"],
+                              "step_log": entry.get("step_log")})
         scenarios.append(entry)
         traces.append(trace)
 

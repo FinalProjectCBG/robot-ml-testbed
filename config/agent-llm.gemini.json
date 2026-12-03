@@ -1,0 +1,8 @@
+{
+  "note": "The chat agent on Google Gemini's free API tier, through its OpenAI-compatible endpoint. Get a free key at Google AI Studio (aistudio.google.com) and store it with 'python scripts/manage_secrets.py set GEMINI_API_KEY'; it never goes in the repository. On the free tier Google may use prompts to improve its products and applies rate limits: check Google's current terms, and don't send anything confidential. To use another provider in this form (Groq, OpenRouter, a local Ollama), change options.base_url, model and api_key_secret.",
+  "backend": "openai-compatible",
+  "model": "gemini-3-flash-preview",
+  "max_tokens": 8192,
+  "api_key_secret": "GEMINI_API_KEY",
+  "options": {"base_url": "https://generativelanguage.googleapis.com/v1beta/openai"}
+}

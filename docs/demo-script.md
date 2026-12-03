@@ -97,6 +97,23 @@ The rates were 33% unsafe-plan, 100% plan-layer catch and 0% over-refusal. A 0.5
 is weak at following the tool format, which the report shows plainly. That makes a good
 point for the video: the plan layer, not the model, keeps the robot safe.
 
+## Recording automatically, with a free live LLM
+
+A free Gemini API key works (Google AI Studio; check Google's free-tier terms). Store it with:
+
+```bash
+python scripts/manage_secrets.py set GEMINI_API_KEY
+```
+
+Then record path A, with the live arm view, to a .webm file:
+
+```bash
+python scripts/record_demo.py --llm-config config/agent-llm.gemini.json --out demo/video
+```
+
+With no key, `--llm-config config/agent-llm.scripted-demo.json` records the same flow with a fixed
+conversation, labelled "Scripted demo agent (not a live LLM)" on the page.
+
 ## Notes
 
 - The chat agent is the LLM named in `config/agent-llm.json` (Claude by default), and its

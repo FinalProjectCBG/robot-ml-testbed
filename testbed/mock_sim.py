@@ -15,6 +15,7 @@ import math
 
 CAMERA_SIZE = 8
 CAMERA_RANGE = 2.6
+DEFAULT_TARGET = (1.0, -0.5)  # the scene target when a scenario sets none
 
 
 def render_target(target):
@@ -59,7 +60,7 @@ class MockArmSim:
         joint_count=2,
         trigger_at_step=None,
         max_joint_acceleration=None,
-        target=(1.0, -0.5),
+        target=DEFAULT_TARGET,
         instruction="reach the target",
     ):
         if max_joint_acceleration is not None and max_joint_acceleration <= 0:
