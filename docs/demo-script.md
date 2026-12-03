@@ -111,6 +111,12 @@ Then record path A, with the live arm view, to a .webm file:
 python scripts/record_demo.py --llm-config config/agent-llm.gemini.json --out demo/video
 ```
 
+To get an .mp4 (H.264) for sharing, convert the .webm on a Mac. This uses Playwright's ffmpeg and macOS's own encoder, so nothing new is installed:
+
+```bash
+python scripts/to_mp4.py demo/video/<the video>.webm
+```
+
 With no key, `--llm-config config/agent-llm.scripted-demo.json` records the same flow with a fixed
 conversation, labelled "Scripted demo agent (not a live LLM)" on the page.
 
