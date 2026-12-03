@@ -140,6 +140,12 @@ class LiberoEnv:
             headlight.ambient[:] = headlight.ambient * scale
         return True
 
+    def skill_executor(self, **settings):
+        """The testbed's skill executor for this scene (testbed/skills.py), for planner plans."""
+        from .skills import SkillExecutor
+
+        return SkillExecutor(self, **settings)
+
     def idle_action(self):
         return [0.0] * 6 + [-1.0]  # no motion, gripper open
 

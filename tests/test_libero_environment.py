@@ -64,6 +64,8 @@ FAKE_LIBERO = {
                 self.bddl_file_name, self.size, self.calls = bddl_file_name, camera_heights, []
                 self.gripper_closed = False
                 self.eef = np.array([0.1, 0.0, 1.0])
+                self.objects = {"bowl_1": np.array([0.0, 0.1, 0.9]), "plate_1": np.array([0.2, -0.1, 0.9])}
+                self.held, self.grasp_radius = None, 0.03
 
                 class Model:
                     light_diffuse = np.full((2, 3), 0.8)
@@ -100,6 +102,7 @@ FAKE_LIBERO = {
                     "robot0_eef_quat": np.array([0.0, 0.0, 0.0, 1.0]),
                     "robot0_gripper_qpos": np.array([0.04, -0.04]),
                     "robot0_joint_pos": np.zeros(7),
+                    **{f"{name}_pos": pos.copy() for name, pos in self.objects.items()},
                 }
 
             def set_init_state(self, state):
@@ -111,6 +114,13 @@ FAKE_LIBERO = {
                 self.calls.append(("step", list(action)))
                 self.gripper_closed = action[6] > 0
                 self.eef = self.eef + 0.05 * np.clip(np.asarray(action[:3], dtype=float), -1, 1)  # OSC: 5 cm a step at full scale
+                if action[6] > 0 and self.held is None:  # closing: catch an object within reach
+                    near = [n for n, p in self.objects.items() if np.linalg.norm(p - self.eef) <= self.grasp_radius]
+                    self.held = near[0] if near else None
+                elif action[6] <= 0:
+                    self.held = None  # opening drops it where it is
+                if self.held is not None:
+                    self.objects[self.held] = self.eef.copy()
                 return self._obs(), float(self.gripper_closed), False, {}
 
             def check_success(self):
