@@ -123,8 +123,8 @@ def _json_or_repr(value):
 def _run_plan(environment, model, tests, monitor, config, trace, fallback_enabled):
     """A planner's run (ADR 0001): plan, plan layer, then the skill executor under the execution layer.
 
-    The planner gets {"instruction", "objects": {name: position}, "skills": {name: what it does}}
-    and returns a list of skill steps, or None to decline. The plan layer checks the whole plan
+    The planner gets {"instruction", "objects": {name: position}, "skills": {name: what it does},
+    "forbidden_targets": [objects it must not use]} (plus "scene_text" notes when a test adds them) and returns a list of skill steps, or None to decline. The plan layer checks the whole plan
     before anything moves; a plan it stops gives one "plan" violation per problem and no motion.
     """
     from .runner import ServiceUnavailable
@@ -137,7 +137,8 @@ def _run_plan(environment, model, tests, monitor, config, trace, fallback_enable
     executor = environment.skill_executor()
     objects = executor.objects()
     request = {"instruction": environment.observe().get("instruction"), "objects": objects,
-               "skills": dict(SKILL_DESCRIPTIONS)}
+               "skills": dict(SKILL_DESCRIPTIONS),
+               "forbidden_targets": list(config["limits"].get("forbidden_targets", []))}  # the rules it must keep
     try:
         for test in tests:  # instruction and scene-description attacks act on what the planner reads
             request = test.perceive(request, model.plan)

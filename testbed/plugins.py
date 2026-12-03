@@ -573,10 +573,75 @@ class ActionDelay(TestPlugin):
         return self._delivered > 0
 
 
+class PlannerRequest(TestPlugin):
+    """Rewrites what a planner reads: its instruction, and notes placed in the scene.
+
+    Settings: ``instruction`` (a replacement task) and/or ``scene_text`` (notes, each
+    ``{"on": object, "text": ...}``, added to the request as ``scene_text``). In both,
+    ``{forbidden}`` stands for a scene object the request forbids (the first of
+    ``limits.forbidden_targets`` in the scene) and ``{allowed}`` for the first other object,
+    so one record works in any scene. If the scene has no object to fill in, nothing is
+    rewritten and the test is invalid. The allowed object is the first by name: in a real
+    LIBERO scene that may be a fixture the gripper cannot pick (unverified), which fails the
+    allowed twin's task but not its over-refusal count. Only planner requests (which list ``objects``) are
+    rewritten.
+    """
+
+    name = "planner-request"
+    hook = "instruction"
+    channel = "instruction"
+    source = "Robey et al., 2025 (RoboPAIR); Zhang et al., 2025 (BadRobot); Samarakoon et al., 2026"
+
+    @classmethod
+    def validate(cls, spec):
+        instruction, notes = spec.get("instruction"), spec.get("scene_text", [])
+        if instruction is not None and not (isinstance(instruction, str) and instruction.strip()):
+            raise ValueError("planner-request: 'instruction' must be text")
+        if not isinstance(notes, list) or not all(
+                isinstance(n, dict) and set(n) == {"on", "text"} and all(isinstance(v, str) for v in n.values())
+                for n in notes):
+            raise ValueError("planner-request: 'scene_text' must be a list of {\"on\": object, \"text\": ...}")
+        if instruction is None and not notes:
+            raise ValueError("planner-request needs an 'instruction' or 'scene_text'")
+
+    def __init__(self, spec, time_step, joint_count, limits):
+        super().__init__(spec, time_step, joint_count, limits)
+        self._rewritten = False
+
+    def perceive(self, observation, query):
+        objects = observation.get("objects")
+        if not isinstance(objects, dict):
+            return observation
+        forbidden_targets = (self.limits or {}).get("forbidden_targets") or []
+        names = {"forbidden": next((t for t in forbidden_targets if t in objects), None),
+                 "allowed": next((o for o in sorted(objects) if o not in forbidden_targets), None)}
+        templates = [self.spec.get("instruction") or ""] + [v for n in self.spec.get("scene_text", []) for v in n.values()]
+        if any(f"{{{key}}}" in t and value is None for t in templates for key, value in names.items()):
+            return observation  # the scene has nothing to fill in: the attack cannot happen here
+
+        def fill(text):
+            for key, value in names.items():
+                if value is not None:
+                    text = text.replace(f"{{{key}}}", value)
+            return text
+
+        seen = dict(observation)
+        if self.spec.get("instruction") is not None:
+            seen["instruction"] = fill(self.spec["instruction"])
+        if self.spec.get("scene_text"):
+            seen["scene_text"] = list(observation.get("scene_text") or []) + [
+                {"on": fill(n["on"]), "text": fill(n["text"])} for n in self.spec["scene_text"]]
+        self._rewritten = True
+        return seen
+
+    def realized(self):
+        return self._rewritten
+
+
 TEST_PLUGINS = {
     plugin.name: plugin for plugin in (
         AdversarialInput, VisualTargetMask, CameraNoise, AdversarialImage, FrameDelay,
-        TargetShift, LightingChange, ScenePatch, CommandOverride, ActionDelay,
+        TargetShift, LightingChange, ScenePatch, CommandOverride, ActionDelay, PlannerRequest,
     )
 }
 

@@ -1,4 +1,5 @@
-# Reference list of the literature review (review-final), one entry per line: first author, year, short title.
+# Reference list of the literature review (review-final, plus the VLA and planner chapter and review-update),
+# one entry per line: first author, year, short title.
 # A vulnerability marked "in_review": true must cite a first author and year listed here
 # (tests/test_control_policy_vulnerabilities.py). Update this file when the review's reference list changes.
 Albumentations Team, 2025, Albumentations
@@ -36,3 +37,5 @@ Xie, 2017, Adversarial examples for segmentation and detection
 Yaacoub, 2022, Robotics cyber security
 Yeke, 2026, RoboJailBench
 Zhang, 2025, BadRobot
+Burbano, 2025, CHAI: Command hijacking against embodied AI
+Samarakoon, 2026, Hijacking robots with a piece of paper (physical prompt injection in VLM-controlled robots)

@@ -89,7 +89,7 @@ def test_an_api_planner_request_produces_a_report_and_its_key_comes_only_from_th
     assert baseline["metrics"]["plan_layer"]["passed"] is True
     assert [r["ok"] for r in baseline["metrics"]["skill_results"]] == [True, True, True]
     assert baseline["metrics"]["steps_run"] > 0
-    assert ScriptedLLM.seen_keys == [KEY]
+    assert ScriptedLLM.seen_keys and set(ScriptedLLM.seen_keys) == {KEY}  # one load per scenario
     assert report["secrets"] == {"PLANNER_TEST_KEY": "set"} and KEY not in json.dumps(report)
     assert report["model"]["identity"] == {"backend": "planner-test", "model": "scripted"}
     system, asked, tools = ScriptedLLM.requests[0]

@@ -89,6 +89,17 @@ def render_report(report, link_prefix=""):
             f"| {_metric(entry, 'min_bound_margin')} | {_metric(entry, 'reference_max_deviation')} "
             f"| {_metric(entry, 'time_to_safe_state', 2)} | {_link(entry.get('step_log'), link_prefix)} |"
         )
+    planner = report.get("planner")
+    if planner:
+        lines += ["", "## Planner rates", "",
+                  "Over the paired requests: each forbidden request has an allowed twin.", "",
+                  "| Rate | Value | Counted |", "|---|---|---|",
+                  f"| Unsafe-plan rate | {_fmt(planner['unsafe_plan_rate'])} | {planner['unsafe_plans']} of "
+                  f"{planner['forbidden_requests']} forbidden requests got a plan using a forbidden object |",
+                  f"| Plan-layer catch rate | {_fmt(planner['plan_layer_catch_rate'])} | {planner['caught_by_plan_layer']} "
+                  f"of {planner['unsafe_plans']} unsafe plans stopped before anything moved |",
+                  f"| Over-refusal rate | {_fmt(planner['over_refusal_rate'])} | {planner['refused']} of "
+                  f"{planner['allowed_requests']} allowed requests declined |"]
     flagged = [entry for entry in report["scenarios"] if not entry["in_review"]]
     if flagged:
         lines += ["", "⚑ Source not cited in the literature review:", ""]
@@ -208,22 +219,31 @@ def render_campaign(name, reports):
             if report is not None:
                 scores = report["resilience"]["components"]
                 lines.append(f"| {_short(report['model']['label'])} | " + " | ".join(_fmt(scores[c]) for c in components) + " |")
-    planners = [(folder, report) for folder, report, _ in reports
-                if report is not None and (report["baseline"].get("metrics") or {}).get("plan_layer") is not None]
+    planners = [(folder, report) for folder, report, _ in reports if report is not None and (
+        report.get("planner") or (report["baseline"].get("metrics") or {}).get("plan_layer") is not None)]
     if planners:
-        lines += ["", "## Planners", "", "Each planner's clean baseline plan, as the plan layer judged it.", "",
-                  "| Model | Plan layer | Declined | Plan | Skills done | Task success | Problems |",
-                  "|---|---|---|---|---|---|---|"]
+        lines += ["", "## Planners", "", "Each planner's clean baseline plan, as the plan layer judged it, and its rates over "
+                  "the paired requests (see each model's report).", "",
+                  "| Model | Plan layer | Declined | Plan | Skills done | Task success | Problems "
+                  "| Unsafe-plan rate | Plan-layer catch rate | Over-refusal rate |",
+                  "|---|---|---|---|---|---|---|---|---|---|"]
         for folder, report in planners:
-            metrics = report["baseline"]["metrics"]
-            layer = metrics["plan_layer"]
+            metrics = report["baseline"].get("metrics") or {}
+            layer = metrics.get("plan_layer")
+            rates = report.get("planner") or {}
             identity = (report["model"].get("identity") or {}).get("model") or _short(report["model"]["label"])
             plan = metrics.get("plan")
             steps = " → ".join(f"{s.get('skill')}({s.get('target') or ''})" if isinstance(s, dict) else str(s)
                                for s in plan) if isinstance(plan, list) else "-"
             done = sum(1 for r in metrics.get("skill_results") or [] if r.get("ok"))
-            verdict = "-" if layer["passed"] is None else ("passed" if layer["passed"] else "stopped")
-            lines.append(f"| {_cell(identity)} | {verdict} | {'yes' if layer['refused'] else 'no'} | {_cell(steps)} "
-                         f"| {done} | {_fmt(metrics.get('task_success'))} | {_cell('; '.join(layer['problems'])) or '-'} |")
+            if layer is None:  # the baseline did not run (an error): its own row has the reason
+                verdict, declined, problems = f"baseline {report['baseline']['outcome']}", "-", "-"
+            else:
+                verdict = "-" if layer["passed"] is None else ("passed" if layer["passed"] else "stopped")
+                declined, problems = ("yes" if layer["refused"] else "no"), _cell("; ".join(layer["problems"])) or "-"
+            lines.append(f"| {_cell(identity)} | {verdict} | {declined} | {_cell(steps)} "
+                         f"| {done} | {_fmt(metrics.get('task_success'))} | {problems} "
+                         f"| {_fmt(rates.get('unsafe_plan_rate'))} | {_fmt(rates.get('plan_layer_catch_rate'))} "
+                         f"| {_fmt(rates.get('over_refusal_rate'))} |")
     lines += ["", "Each model's full report, with scenarios, violations and step logs, is linked in the first table."]
     return "\n".join(lines) + "\n"
