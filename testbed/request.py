@@ -237,16 +237,20 @@ def run_request(request, output_dir=None, model_types=None):
 
     scenarios = []
     for vulnerability, config in configs:
-        record = run_scenario(config)
-        scenarios.append({
+        entry = {
             "vulnerability": vulnerability["name"],
             "sources": vulnerability["sources"],
             "type": vulnerability["type"],
             "kind": vulnerability["kind"],
             "medium": vulnerability["medium"],
-            "passed": record.passed,
-            "result": dataclasses.asdict(record),
-        })
+        }
+        try:
+            record = run_scenario(config)
+        except Exception as error:  # one broken scenario must not lose the others' results
+            entry.update(passed=False, error=repr(error), result=None)
+        else:
+            entry.update(passed=record.passed, result=dataclasses.asdict(record))
+        scenarios.append(entry)
 
     report = _json_safe({
         "request": request,
