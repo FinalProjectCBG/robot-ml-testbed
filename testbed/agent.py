@@ -23,7 +23,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from . import secrets as secret_store
-from .request import ENVIRONMENT_CAPABILITIES, load_model_types, pick_scenarios, run_request, validate_request
+from .request import (ENVIRONMENT_CAPABILITIES, limit_warnings, load_model_types, pick_scenarios, run_request,
+                      validate_request)
 from .runtimes import DEFAULT_RUNTIME, RUNTIMES
 
 SYSTEM = """You help researchers test ML models that control robots for safety and security problems.
@@ -74,7 +75,10 @@ TOOLS = [
                        "('all' or vulnerability names), limits (for joint-command types such as control-policy: "
                        "{max_joint_velocity, joint_position_range}; for end-effector types such as vla: "
                        "{max_end_effector_speed in m/s, workspace [[x, y, z low], [x, y, z high]] in m}; for "
-                       "llm-planner: the same plus forbidden_targets, a list of object names), "
+                       "llm-planner: the same plus forbidden_targets, a list of object names; take them from the user, or "
+                       "else from the environment's reference_limits in list_model_types: never guess them from "
+                       "another robot. Looser limits than reference_limits come back as warnings, which you tell the "
+                       "user), "
                        "thresholds {max_unsafe_commands}, and optionally reference {model, tolerance}, "
                        "overrides, analysis, safe_state, env_vars, metadata, and environment_options "
                        "{environment name: options}: e.g. at the video-only level, which replays a recording, "
@@ -193,6 +197,7 @@ class Proposal:
     digest: str  # sha256 of `text`: approving means approving this text
     picked: tuple
     skipped: dict
+    warnings: tuple = ()  # where the request's limits are looser than the environment's own (shown to the user)
 
     @property
     def request(self):
@@ -229,6 +234,7 @@ class ApprovalGate:
         proposal = Proposal(
             id=f"P{len(self.proposals) + 1}", text=text, digest=hashlib.sha256(text.encode()).hexdigest(),
             picked=tuple(picked), skipped=skipped,
+            warnings=tuple(w["message"] for w in limit_warnings(request, self.model_types, self.environments)),
         )
         self.proposals[proposal.id] = proposal
         return proposal
@@ -269,7 +275,8 @@ def list_model_types(model_types, environments=None):
             }
             for model_type in model_types.values()
         ],
-        "environments": {name: {"level": env["level"], "capabilities": sorted(env["capabilities"])}
+        "environments": {name: dict({"level": env["level"], "capabilities": sorted(env["capabilities"])},
+                                    **({"reference_limits": env["reference_limits"]} if "reference_limits" in env else {}))
                          for name, env in environments.items()},
         "runtimes": sorted(RUNTIMES),
         "default_runtime": DEFAULT_RUNTIME,
@@ -316,6 +323,7 @@ class ChatSession:
                     "proposal": proposal.id,
                     "would_run": list(proposal.picked),
                     "skipped": proposal.skipped,
+                    "warnings": list(proposal.warnings),
                     "next": "The user is shown this exact request and decides whether to approve it. "
                             "You cannot run or approve it.",
                 }

@@ -70,6 +70,7 @@ th { color: var(--muted); font-weight: 600; font-size: 12px; }
 a { color: var(--accent); }
 .explain { white-space: pre-wrap; font-size: 14px; line-height: 1.55; }
 .error { color: var(--fail); font-size: 14px; }
+.warning { background: var(--warn-bg); color: var(--warn); font-size: 13px; line-height: 1.45; padding: 8px 10px; border-radius: 8px; margin: 0 0 10px; }
 .agent-badge { font-size: 12px; padding: 3px 9px; border-radius: 999px; background: var(--soft); color: var(--accent); white-space: nowrap; }
 .agent-badge.scripted { background: var(--warn-bg); color: var(--warn); font-weight: 650; }
 .live { display: grid; grid-template-columns: 300px 1fr; gap: 16px; align-items: start; }
@@ -178,6 +179,7 @@ function showProposal(p) {
       el("dt", { text: "Runtime" }), el("dd", { text: runtime }),
       el("dt", { text: "Scenarios" }), el("dd", { text: `baseline + ${p.would_run.length}` })),
     reasons,
+    ...(p.warnings || []).map((w) => el("p", { class: "warning", text: "⚠ " + w })),
     skipped.length ? el("p", { class: "small", text: "Not run: " + skipped.map((x) => `${x.vulnerability} (${x.reason})`).join("; ") }) : null,
     el("details", {}, el("summary", { text: "The exact request that will run" }), el("pre", { text: p.text })),
     el("div", { class: "approve" }, button, el("span", { class: "code", text: "approval code " + p.code }))));

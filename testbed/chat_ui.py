@@ -87,7 +87,7 @@ class ChatApp:
             return None
         request = proposal.request
         return {"id": proposal.id, "text": proposal.text, "digest": proposal.digest, "code": proposal.digest[:CODE_LENGTH],
-                "would_run": list(proposal.picked), "skipped": proposal.skipped,
+                "would_run": list(proposal.picked), "skipped": proposal.skipped, "warnings": list(proposal.warnings),
                 "reasons": (request.get("metadata") or {}).get("reasons") or {},
                 "summary": {key: request.get(key) for key in ("model_type", "test_level", "runtime", "model")}}
 

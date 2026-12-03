@@ -48,7 +48,13 @@
 - Checked live: Gemini looked up the model types and vulnerabilities and proposed. When the gate rejected its first request, it fixed the request itself. A turn takes about 60 s.
 - Review (medium):
   - Fixed: a replay error blocked the report; planner traces drew an arm target; the target-shift marker is now labelled as the target at the start.
-  - Not fixed (pre-existing, follow-up): a live agent isn't told the arm's real joint limits and guessed Panda ranges (±2.8973 rad). The demo prompt states the limits.
+  - Fixed afterwards: a live agent wasn't told the arm's real joint limits and guessed Panda ranges (±2.8973 rad).
+    - Environments now carry `reference_limits` (mock-sim: 1 rad/s, ±2.6 rad), and `list_model_types` shows them.
+    - The propose_request tool tells the agent to use them unless the user gives other limits.
+    - Looser limits are allowed but flagged: in the proposal's `warnings` (given to the agent and shown on the card) and in the report's notes.
+    - Checked live: Gemini, given no limits in the prompt, proposed 1 rad/s and ±2.6 rad, with no warning.
+    - Tests: `tests/test_reference_limits.py` (8).
+    - Review nit, left as is: the warnings check only the type's environment, not one chosen per scenario. Today only mock-sim has reference limits.
 - Fixes after the first Gemini take (2026-12-03):
   - Gemini's free tier answered "503: model overloaded" for the explanation. The backend now retries 429 and 5xx responses up to 4 times, waiting 3, 6, 12 and then 24 s; other errors are not retried.
   - Headless Chrome's video capture leaves out the bottom 88 px of the viewport. The recorder lays the page out to 812 px and crops the video to match, with Playwright's ffmpeg.
