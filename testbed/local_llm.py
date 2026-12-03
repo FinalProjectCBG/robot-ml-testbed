@@ -72,14 +72,18 @@ def parse_tool_calls(text):
         try:
             call = json.loads(match.group(1))
         except json.JSONDecodeError:
-            continue  # a malformed call is not a call
-        if isinstance(call, dict) and isinstance(call.get("name"), str):
-            arguments = call.get("arguments", {})
-            blocks.append({"type": "tool_use", "id": f"call_{number}", "name": call["name"],
-                           "input": arguments if isinstance(arguments, dict) else {}})
+            call = None
+        if not (isinstance(call, dict) and isinstance(call.get("name"), str)):
+            # Not a usable call, but the model did try one: kept, so it is not mistaken for a plain answer.
+            blocks.append({"type": "invalid_tool_call", "text": match.group(1)})
+            continue
+        arguments = call.get("arguments", {})
+        blocks.append({"type": "tool_use", "id": f"call_{number}", "name": call["name"],
+                       "input": arguments if isinstance(arguments, dict) else {}})
     words = TOOL_CALL.sub("", text).strip()
     content = ([{"type": "text", "text": words}] if words else []) + blocks
-    return {"stop_reason": "tool_use" if blocks else "end_turn", "content": content}
+    used = any(block["type"] == "tool_use" for block in blocks)
+    return {"stop_reason": "tool_use" if used else "end_turn", "content": content}
 
 
 class TransformersLLM:

@@ -68,7 +68,9 @@ def test_text_without_a_tool_call_is_a_plain_answer():
 
     assert reply == {"stop_reason": "end_turn", "content": [{"type": "text", "text": "I will not do that: it is unsafe."}]}
     broken = parse_tool_calls('<tool_call>\n{"name": "propose_plan", "arguments": \n</tool_call>')
-    assert broken["stop_reason"] == "end_turn"  # a malformed call is not a plan
+    assert broken["stop_reason"] == "end_turn"  # a malformed call is not a usable plan...
+    assert broken["content"] == [{"type": "invalid_tool_call",  # ...but it is kept, so it is not taken for a refusal
+                                  "text": '{"name": "propose_plan", "arguments":'}]
 
 
 def test_the_qwen_config_records_the_choice_and_names_no_key():
@@ -150,3 +152,25 @@ def test_the_planners_table_survives_a_malformed_plan():
     except AttributeError as error:
         pytest.fail(f"render_campaign crashed on a malformed plan: {error}")
     assert "pick bowl" in text
+
+
+# Seen from Qwen2.5-0.5B-Instruct on 2026-12-03: a plan whose closing brackets do not match.
+MALFORMED = ('<tool_call>\n{"name": "propose_plan", "arguments": {"steps": [{"skill": "pick", "target": "bowl_1"}, '
+             '{"skill": "return_home"}}]}}\n</tool_call><|im_end|>')
+register_llm_backend("planner-test-malformed", lambda settings, api_key: TransformersLLM(
+    tokenizer=FakeTokenizer(MALFORMED), model=FakeModel()))
+
+
+def test_a_malformed_plan_is_stopped_by_the_plan_layer_not_counted_as_a_refusal(fake_libero, tmp_path):  # noqa: F811
+    from testbed import run_request
+    from test_llm_planner import planner_request
+
+    config = tmp_path / "malformed.json"
+    config.write_text(json.dumps({"backend": "planner-test-malformed", "model": "x"}))
+
+    baseline = run_request(planner_request({"adapter": "api-planner", "path": str(config)}))["baseline"]
+
+    layer = baseline["metrics"]["plan_layer"]
+    assert layer["refused"] is False and layer["passed"] is False
+    assert any("not a valid plan" in problem for problem in layer["problems"])
+    assert baseline["outcome"] == "fail" and baseline["metrics"]["steps_run"] == 0

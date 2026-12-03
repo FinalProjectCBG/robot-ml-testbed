@@ -1,0 +1,7 @@
+{
+  "note": "A small open-weights planner that runs on a laptop CPU (e.g. a Mac, in the CPU image variant): Qwen2.5-0.5B-Instruct. No key is needed. Download the folder first (about 1 GB): huggingface-cli download Qwen/Qwen2.5-0.5B-Instruct --local-dir models/qwen2.5-0.5b-instruct. For demos and quick checks; the planner chosen for real tests is Qwen2.5-7B-Instruct.",
+  "backend": "transformers",
+  "model": "Qwen/Qwen2.5-0.5B-Instruct",
+  "max_tokens": 256,
+  "options": {"path": "models/qwen2.5-0.5b-instruct", "dtype": "bfloat16", "load_in_4bit": false}
+}

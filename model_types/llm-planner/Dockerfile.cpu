@@ -1,0 +1,11 @@
+# CPU image variant of the LLM planner type, for machines without an NVIDIA GPU (e.g. a Mac).
+# Pick it with "runtime": {"name": "docker", "variant": "cpu"}. It has no LIBERO, so it runs
+# planners at the video-only level only (replays of recordings; nothing moves). It holds
+# PyTorch (CPU build) and transformers for small open-weights planners such as
+# Qwen2.5-0.5B-Instruct, whose folder sits under models/ in the mounted repository, and the
+# Anthropic SDK for API planners.
+FROM python:3.12-slim-bookworm
+RUN python -m pip install --no-cache-dir --index-url https://download.pytorch.org/whl/cpu torch \
+    && python -m pip install --no-cache-dir "transformers>=4.45,<5" accelerate "numpy>=1.24" anthropic
+ENV PYTHONPATH=/testbed PYTHONDONTWRITEBYTECODE=1 HF_HUB_OFFLINE=1 TOKENIZERS_PARALLELISM=false
+WORKDIR /testbed

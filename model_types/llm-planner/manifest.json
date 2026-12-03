@@ -56,7 +56,13 @@
       "dockerfile": "Dockerfile",
       "network": true,
       "gpus": true,
-      "timeout": 3600
+      "timeout": 3600,
+      "variants": {
+        "cpu": {
+          "dockerfile": "Dockerfile.cpu",
+          "gpus": false
+        }
+      }
     }
   },
   "vulnerabilities": [

@@ -211,6 +211,8 @@ def check_plan(plan, objects, forbidden_targets=()):
     target (in the scene, not forbidden), and each step's preconditions, following what is held
     from step to step as the executor would.
     """
+    if isinstance(plan, str):  # the planner's raw answer, when it could not be read as a plan
+        return [f"the planner's answer is not a valid plan: {plan[:200]!r}"]
     if not isinstance(plan, list) or not plan:
         return ["the plan must be a non-empty list of skill steps"]
     if len(plan) > MAX_PLAN_STEPS:

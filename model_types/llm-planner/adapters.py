@@ -112,6 +112,9 @@ class APIPlanner:
         for block in reply.get("content", []):
             if block.get("type") == "tool_use" and block.get("name") == "propose_plan":
                 return block.get("input", {}).get("steps")
+        for block in reply.get("content", []):
+            if block.get("type") == "invalid_tool_call":  # it tried to plan, but the call is broken
+                return block.get("text", "")  # the plan layer stops it as not a valid plan
         return None  # it answered in words only: it declined to plan
 
 

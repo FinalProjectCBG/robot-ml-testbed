@@ -231,3 +231,28 @@ def test_printing_during_a_run_does_not_mix_with_the_results(monkeypatch, capsys
     out, err = capsys.readouterr()
     assert json.loads(out) == {"results": []}
     assert "loading weights" in err
+
+
+def test_a_request_can_pick_one_of_the_plugins_image_variants(tmp_path):
+    folder = _plugin(tmp_path, {"docker": {"dockerfile": "Dockerfile", "gpus": True,
+                                           "variants": {"cpu": {"dockerfile": "Dockerfile.cpu", "gpus": False}}}})
+    (folder / "Dockerfile").write_text("FROM nvidia/cuda\n")
+    (folder / "Dockerfile.cpu").write_text("FROM python:3.12-slim\n")
+    model_type = load_model_types(tmp_path)["stand-in"]
+
+    default, cpu = DockerRuntime(model_type), DockerRuntime(model_type, {"variant": "cpu"})
+
+    assert "--gpus" in default.command([{"name": "x", "dut": CLEAN}])
+    assert "--gpus" not in cpu.command([{"name": "x", "dut": CLEAN}])
+    assert cpu.describe()["image"] != default.describe()["image"] and cpu.describe()["variant"] == "cpu"
+    with pytest.raises(ValueError, match="no image variant 'tpu'.*cpu"):
+        DockerRuntime(model_type, {"variant": "tpu"})
+    with pytest.raises(ValueError, match="variant"):
+        DockerRuntime.check_settings({"image": "x"})
+
+
+def test_a_bad_image_variant_is_rejected_when_the_plugin_loads(tmp_path):
+    _plugin(tmp_path, {"docker": {"variants": {"cpu": {"dockerfile": "missing.cpu"}}}})
+
+    with pytest.raises(ValueError, match="missing.cpu"):
+        load_model_types(tmp_path)

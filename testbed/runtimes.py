@@ -182,9 +182,26 @@ class DockerRuntime(Runtime):
 
     name = "docker"
 
+    @classmethod
+    def check_settings(cls, settings):
+        """A request may pick one of the plugin's image variants: {"name": "docker", "variant": "cpu"}."""
+        unknown = set(settings or {}) - {"variant"}
+        if unknown:
+            raise ValueError(f"the docker runtime takes only 'variant', but the request gives {', '.join(sorted(unknown))}")
+        if settings and not (isinstance(settings["variant"], str) and settings["variant"]):
+            raise ValueError("the docker runtime's 'variant' must be the name of one of the plugin's image variants")
+
     def __init__(self, model_type, settings=None):
         super().__init__(model_type)
+        self.check_settings(settings)
         docker = ((model_type.manifest.get("runtime") or {}).get("docker") or {}) if model_type else {}
+        self.variant = (settings or {}).get("variant")
+        if self.variant is not None:  # an image variant's settings go over the type's own
+            variants = docker.get("variants") or {}
+            if self.variant not in variants:
+                raise ValueError(f"model type '{model_type.name}' has no image variant '{self.variant}' "
+                                 f"(variants: {', '.join(sorted(variants)) or 'none'})")
+            docker = dict(docker, **variants[self.variant])
         self.image = docker.get("image")
         self.network = bool(docker.get("network", False))
         self.gpus = bool(docker.get("gpus", False))  # e.g. headless rendering on an NVIDIA GPU
@@ -194,7 +211,10 @@ class DockerRuntime(Runtime):
             self.dockerfile = DEFAULT_DOCKERFILE
 
     def describe(self):
-        return {"name": self.name, "image": self.image or self._built_tag()}
+        described = {"name": self.name, "image": self.image or self._built_tag()}
+        if self.variant is not None:
+            described["variant"] = self.variant
+        return described
 
     def _built_tag(self):
         digest = hashlib.sha256(self.dockerfile.read_bytes()).hexdigest()[:12]
