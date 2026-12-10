@@ -210,9 +210,9 @@ def registry(tmp_path, **entry):
 
 
 def remote_model(output_folder, path=BC_POLICY, start_up=20, step=5, job_wall_time=None, machine="lab-gpu",
-                 setup=None, start=None, resources=None):
+                 setup=None, start=None, resources=None, scenario=600):
     """bc_policy as a model process that lives on the remote machine and is read there in place."""
-    limits = {"start_up": start_up, "step": step}
+    limits = {"start_up": start_up, "step": step, "scenario": scenario}
     if job_wall_time is not None:
         limits["job_wall_time"] = job_wall_time
     recipe = {"setup": setup if setup is not None else [f"cd {shlex.quote(str(ROOT))}"],
@@ -224,12 +224,12 @@ def remote_model(output_folder, path=BC_POLICY, start_up=20, step=5, job_wall_ti
             "launch_recipe": recipe, "time_limits": limits}
 
 
-def local_model(start_up=20, step=5):
+def local_model(start_up=20, step=5, scenario=600):
     return {"path": str(BC_POLICY),
             "launch_recipe": {"setup": [f"cd {shlex.quote(str(ROOT))}"],
                               "start": f"{shlex.quote(sys.executable)} {shlex.quote(str(WRAPPER))} "
                                        f"models/numpy_mlp_model.py {shlex.quote(str(BC_POLICY))}"},
-            "time_limits": {"start_up": start_up, "step": step}}
+            "time_limits": {"start_up": start_up, "step": step, "scenario": scenario}}
 
 
 def on_machine(**options):
@@ -644,12 +644,12 @@ def test_a_small_model_on_my_real_remote_machine_gives_the_same_report_as_locall
         "launch_recipe": {"setup": [f"printf %s {shlex.quote(tiny)} > tiny_model.py"],
                           "start": f"{shlex.quote(machine.python)} \"$ROBOT_TESTBED_CODE/testbed/model_wrapper.py\" "
                                    "tiny_model.py"},
-        "time_limits": {"start_up": 120, "step": 10,
+        "time_limits": {"start_up": 120, "step": 10, "scenario": 600,
                         "job_wall_time": float(os.environ.get("ROBOT_TESTBED_REAL_WALL_TIME", "600"))},
     }
     program = model_program(tmp_path, tiny)
     here = {"path": str(program), "launch_recipe": {"start": wrapped(program)},
-            "time_limits": {"start_up": 120, "step": 10}}
+            "time_limits": {"start_up": 120, "step": 10, "scenario": 600}}
 
     remote_report = run_request(request(model, runtime={"name": "ssh", "machine": REAL_MACHINE}, scenarios=["sensor-offset"]),
                                 machines=machines)

@@ -6,7 +6,7 @@ A model record with a `launch_recipe` names a model that runs as its own program
      "launch_recipe": {"setup": ["module load cuda"],   # shell lines run first (optional)
                        "start": "python model_wrapper.py my_model.py",
                        "resources": {...}},              # for a scheduler (optional)
-     "time_limits": {"start_up": 60, "step": 2}}        # seconds; required, no defaults
+     "time_limits": {"start_up": 60, "step": 2, "scenario": 600}}  # seconds; required, no defaults
 
 The testbed starts it with the setup lines and the start command in one shell, and the two
 exchange one JSON object per line over its standard input and output: `hello` (answered
@@ -14,12 +14,13 @@ when the model is ready), `reset`, `observe` (observation in, action out) and `c
 What the model prints to standard error is kept in a file (see testbed/processes.py).
 """
 import os
+import time
 
 from .processes import JsonLinesProcess, ProcessFailure, StartupFailure, check_recipe, check_time_limits
 
 KIND = "model-process"
 RECORD_FIELDS = ("path", "launch_recipe", "time_limits", "source", "revision")
-TIME_LIMITS = ("start_up", "step")
+TIME_LIMITS = ("start_up", "step", "scenario")
 # Where a model on a remote machine lives and where its runs write (testbed/remote_runs.py).
 REMOTE_FIELDS = ("machine", "output_folder")
 
@@ -73,10 +74,23 @@ class ModelProcess(JsonLinesProcess):
 
     def __init__(self, spec, stderr_path, redact=None):
         self.limits = spec["time_limits"]
+        self._deadline = None
         super().__init__(spec["launch_recipe"], self.limits["start_up"], stderr_path, redact)
 
+    def _within_limits(self, message):
+        """Ask within the step limit and what is left of the scenario limit (counted from `reset`)."""
+        left = None if self._deadline is None else self._deadline - time.monotonic()
+        if left is not None and left <= 0:
+            self._kill()
+            raise ProcessFailure(f"the scenario did not finish within its scenario limit of {self.limits['scenario']} s")
+        if left is not None and left < self.limits["step"]:
+            return self._ask(message, left, "scenario", self.limits["scenario"])
+        return self._ask(message, self.limits["step"], "step")
+
     def reset(self):
-        self._ask({"kind": "reset"}, self.limits["step"], "step")
+        """Start a scenario: its scenario limit counts from here (the start-up limit covered starting)."""
+        self._deadline = time.monotonic() + self.limits["scenario"]
+        self._within_limits({"kind": "reset"})
 
     def act(self, observation):
-        return self._ask({"kind": "observe", "observation": observation}, self.limits["step"], "step")["action"]
+        return self._within_limits({"kind": "observe", "observation": observation})["action"]

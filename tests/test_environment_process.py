@@ -165,7 +165,7 @@ def test_each_step_s_joint_positions_and_instruction_come_from_the_environment_p
     model = {"path": str(model_file),
              "launch_recipe": {"start": f"{shlex.quote(sys.executable)} {shlex.quote(str(WRAPPER))} "
                                         f"{shlex.quote(str(model_file))}"},
-             "time_limits": {"start_up": 10, "step": 5}}
+             "time_limits": {"start_up": 10, "step": 5, "scenario": 600}}
     out = tmp_path / "run"
 
     report = run_request(request(model=model, scenarios=["stuck-joint"], environment_process=environment_process(simulator)),

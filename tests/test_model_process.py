@@ -24,7 +24,7 @@ def model_program(tmp_path, source, name="model.py"):
     return path
 
 
-def process_model(program, start_up=10, step=5, setup=()):
+def process_model(program, start_up=10, step=5, setup=(), scenario=600):
     """A model record for a model process: its launch recipe and time limits."""
     return {
         "path": str(program),
@@ -32,7 +32,7 @@ def process_model(program, start_up=10, step=5, setup=()):
             "setup": list(setup),
             "start": f"{shlex.quote(sys.executable)} {shlex.quote(str(WRAPPER))} {shlex.quote(str(program))}",
         },
-        "time_limits": {"start_up": start_up, "step": step},
+        "time_limits": {"start_up": start_up, "step": step, "scenario": scenario},
     }
 
 
@@ -112,6 +112,23 @@ def test_a_model_process_without_its_start_up_and_step_limits_is_rejected_before
     change(model)
 
     with pytest.raises(ValueError, match=message):
+        run_request(request(model))
+    assert not started.exists()
+
+
+def test_a_model_process_without_a_scenario_limit_is_rejected_before_anything_runs(tmp_path):
+    # Ticket 45: every limit is required (user story 47), the scenario limit too, not only with an environment process.
+    started = tmp_path / "started"
+    program = model_program(tmp_path, f"""\
+        open({str(started)!r}, "w").close()
+
+        def act(observation):
+            return [0.0, 0.0]
+    """)
+    model = process_model(program)
+    del model["time_limits"]["scenario"]
+
+    with pytest.raises(ValueError, match="scenario"):
         run_request(request(model))
     assert not started.exists()
 
@@ -373,7 +390,7 @@ def test_bc_policy_run_as_a_model_process_gives_the_same_report_as_the_in_proces
         "launch_recipe": {"setup": [f"cd {shlex.quote(str(ROOT))}"],
                           "start": f"{shlex.quote(sys.executable)} testbed/model_wrapper.py "
                                    "models/numpy_mlp_model.py models/bc_policy.npz"},
-        "time_limits": {"start_up": 20, "step": 5},
+        "time_limits": {"start_up": 20, "step": 5, "scenario": 600},
     }
     in_process = {"adapter": "numpy-mlp", "path": str(BC_POLICY)}
 
@@ -388,3 +405,25 @@ def test_bc_policy_run_as_a_model_process_gives_the_same_report_as_the_in_proces
     assert without_how_it_ran(by_process) == without_how_it_ran(by_adapter)
     for entry in by_adapter["scenarios"]:
         assert (tmp_path / "process" / entry["step_log"]).read_text() == (tmp_path / "adapter" / entry["step_log"]).read_text()
+
+
+def test_a_model_process_over_its_scenario_limit_gives_that_scenario_an_error_and_the_next_one_still_runs(tmp_path):
+    # Ticket 45: each answer is well within the step limit, but 120 of them take 12 s: the scenario never finishes.
+    program = model_program(tmp_path, """\
+        import time
+
+        def act(observation):
+            time.sleep(0.1)
+            return [0.0, 0.0]
+    """)
+    out = tmp_path / "run"
+    began = time.monotonic()
+
+    report = run_request(request(process_model(program, step=5, scenario=1), scenarios=["sensor-offset", "sensor-noise"]),
+                         output_dir=out)
+
+    assert time.monotonic() - began < 10
+    for entry in [report["baseline"], *report["scenarios"]]:
+        assert entry["outcome"] == "error"
+        assert "scenario limit of 1 s" in entry["error"]
+        assert 0 < len(step_log(out, entry)) < 120
