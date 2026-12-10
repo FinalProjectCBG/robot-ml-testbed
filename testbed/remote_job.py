@@ -35,6 +35,7 @@ from pathlib import Path
 
 MAX_POLL_BYTES = 1 << 20  # of each step log, per poll
 DONE, FAILED = "done", "failed"
+ALIVE = {"PENDING", "RUNNING", "CONFIGURING", "COMPLETING", "REQUEUED", "RESIZING", "SUSPENDED", "STAGE_OUT"}
 
 
 def _write_json(path, data):
@@ -212,18 +213,23 @@ def job_state(folder):
     if not job:
         return {"state": "gone"}
     try:
-        out = subprocess.run(["squeue", "-h", "-j", job, "-o", "%T|%r|%S"], capture_output=True, text=True).stdout
+        asked = subprocess.run(["squeue", "-h", "-j", job, "-o", "%T|%r|%S"], capture_output=True, text=True)
     except OSError as error:
         return {"state": "unknown", "detail": str(error)}
-    line = next((l for l in out.splitlines() if l.strip()), "")
+    if asked.returncode != 0:  # e.g. the controller timed out: it says nothing about the job
+        return {"state": "unknown", "detail": (asked.stderr.strip() or f"squeue exited with {asked.returncode}")[-500:]}
+    line = next((l for l in asked.stdout.splitlines() if l.strip()), "")
     if not line:
         state = {"state": "gone"}
         try:  # how it ended, if Slurm's accounting keeps it
             ended = subprocess.run(["sacct", "-j", job, "-n", "-X", "-P", "-o", "State,ExitCode"],
                                    capture_output=True, text=True).stdout.split()
             if ended:
-                state["final"] = ended[0].split("|")[0]
-        except OSError:
+                final = ended[0].split("|")[0].split()[0]
+                if final in ALIVE:  # not in squeue's answer, but Slurm still has it: not gone
+                    return {"state": final}
+                state["final"] = final
+        except (OSError, IndexError):
             pass
         return state
     state, reason, start = (line.strip().split("|") + ["", ""])[:3]

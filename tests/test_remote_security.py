@@ -234,3 +234,115 @@ def hash_cache(remote):
     return remote.home / ".cache" / "robot-testbed" / "model-hashes.json"
 
 
+def squeue_blips(remote, tmp_path, blip, times):
+    """The fake squeue answers its calls number `times` with `blip` (shell lines), the others as Slurm would."""
+    squeue = remote.tools / "squeue"
+    (remote.tools / "squeue.real").write_text(squeue.read_text())
+    (remote.tools / "squeue.real").chmod(0o755)
+    count = tmp_path / "squeue-count"
+    squeue.write_text(f'#!/bin/sh\nn=$(cat {count} 2>/dev/null || echo 0); n=$((n+1)); echo $n > {count}\n'
+                      f'case " {" ".join(map(str, times))} " in *" $n "*) {blip};; esac\n'
+                      'exec "$(dirname "$0")/squeue.real" "$@"\n')
+
+
+@pytest.mark.parametrize("blip", [
+    "echo 'squeue: error: slurm_load_jobs error: Socket timed out on send/recv operation' >&2; exit 1",
+    "exit 0",  # an empty answer while Slurm's accounting still has the job pending
+])
+def test_one_squeue_blip_does_not_end_the_run_as_a_lost_job(remote, tmp_path, blip):
+    remote.with_slurm(queue=3)
+    squeue_blips(remote, tmp_path, blip, times=[2])
+
+    report = run_request(request(remote_model(tmp_path / "out", job_wall_time=600), scenarios=["sensor-offset"]),
+                         machines=registry(tmp_path, scheduler="slurm", python=sys.executable))
+
+    assert report["baseline"]["outcome"] != "error", report["baseline"].get("error")
+    assert remote.jobs()["101"]["state"] == "COMPLETED"
+    assert not (remote.slurm / "scancel.log").exists()
+
+
+def test_a_slurm_job_that_squeue_cannot_answer_for_again_and_again_is_given_up_and_cancelled(remote, tmp_path):
+    remote.with_slurm(queue=30)  # it would wait in the queue far longer than the run waits
+    squeue_blips(remote, tmp_path, "echo 'squeue: error: Unable to contact slurm controller' >&2; exit 1",
+                 times=range(2, 100))
+
+    report = run_request(request(remote_model(tmp_path / "out", job_wall_time=600), scenarios=["sensor-offset"]),
+                         machines=registry(tmp_path, scheduler="slurm"))
+
+    assert report["baseline"]["outcome"] == "error"
+    assert "Unable to contact slurm controller" in report["baseline"]["error"]
+    assert "may still be" in report["baseline"]["error"]
+    assert (remote.slurm / "scancel.log").read_text().split() == ["101"]  # not left in the queue
+
+
+def timed_ssh(remote, tmp_path, refuse_polls=()):
+    """ssh that logs when each call started and ended, and whether it was a poll; the polls numbered in
+    `refuse_polls` cannot reach the machine. Returns the log's path."""
+    log, count = tmp_path / "ssh-times.jsonl", tmp_path / "poll-count"
+    timed = remote.bin / "timed_ssh.py"
+    timed.write_text(textwrap.dedent(f"""\
+        import json, os, subprocess, sys, time
+        poll = "remote_job poll" in " ".join(sys.argv)
+        started = time.time()
+        if poll:
+            number = int(open({str(count)!r}).read()) + 1 if os.path.exists({str(count)!r}) else 1
+            open({str(count)!r}, "w").write(str(number))
+            if number in {list(refuse_polls)!r}:
+                sys.stderr.write("ssh: connect to host lab-gpu port 22: Connection refused\\n")
+                sys.exit(255)
+        code = subprocess.run([sys.executable, {str(remote.bin / "fake_ssh.py")!r}, *sys.argv[1:]]).returncode
+        with open({str(log)!r}, "a") as out:
+            out.write(json.dumps({{"poll": poll, "started": started, "ended": time.time()}}) + "\\n")
+        sys.exit(code)
+    """))
+    (remote.bin / "ssh").write_text(f'#!/bin/sh\nexec "{sys.executable}" "{timed}" "$@"\n')
+    return log
+
+
+SLOW = "import time\n\ndef act(observation):\n    time.sleep(0.02)\n    return [0.0, 0.0]\n"
+
+
+def test_a_run_is_followed_by_separate_short_ssh_calls_never_one_held_open(remote, tmp_path):
+    log = timed_ssh(remote, tmp_path)
+    program = model_program(tmp_path, SLOW)
+    started = time.time()
+
+    report = run_request(request(remote_model(tmp_path / "out", path=program, setup=[], start=wrapped(program)),
+                                 scenarios=["sensor-offset"]),
+                         machines=registry(tmp_path, scheduler="none"))
+
+    took = time.time() - started
+    calls = [json.loads(line) for line in log.read_text().splitlines()]
+    polls = [call for call in calls if call["poll"]]
+    assert report["baseline"]["outcome"] != "error", report["baseline"].get("error")
+    assert took > 2 and len(polls) >= 3  # the job ran for a while, followed by several polls
+    assert max(call["ended"] - call["started"] for call in calls) < took / 2  # none was held for the run
+    gaps = [later["started"] - earlier["ended"] for earlier, later in zip(polls, polls[1:])]
+    assert all(gap >= 0 for gap in gaps)  # one after the other, each ended before the next began
+
+
+def test_contact_lost_for_a_poll_or_two_and_then_back_does_not_end_the_run(remote, tmp_path):
+    timed_ssh(remote, tmp_path, refuse_polls=[2, 3])
+    program = model_program(tmp_path, SLOW)
+
+    report = run_request(request(remote_model(tmp_path / "out", path=program, setup=[], start=wrapped(program)),
+                                 scenarios=["sensor-offset"]),
+                         machines=registry(tmp_path, scheduler="none"))
+
+    assert report["baseline"]["outcome"] != "error", report["baseline"].get("error")
+    assert report["scenarios"][0]["outcome"] != "error", report["scenarios"][0].get("error")
+
+
+def test_contact_lost_for_three_polls_in_a_row_ends_the_run_saying_the_job_may_still_be_running(remote, tmp_path):
+    timed_ssh(remote, tmp_path, refuse_polls=range(2, 1000))
+    program = model_program(tmp_path, SLOW)
+
+    report = run_request(request(remote_model(tmp_path / "out", path=program, setup=[], start=wrapped(program)),
+                                 scenarios=["sensor-offset"]),
+                         machines=registry(tmp_path, scheduler="none"))
+
+    assert report["baseline"]["outcome"] == "error"
+    assert "lost contact with lab-gpu" in report["baseline"]["error"]
+    assert "may still be running" in report["baseline"]["error"]
+
+

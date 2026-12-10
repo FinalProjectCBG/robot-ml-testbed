@@ -263,7 +263,7 @@ class MachineJob:
     def _follow(self, configs, names, live_root, stage, cancel, model):
         """Poll the run folder until the job is done, lost, cancelled or over its time. Returns why it ended
         early (None if it finished)."""
-        offsets, stages_read, queued, failures = {}, 0, None, 0
+        offsets, stages_read, queued, failures, unsure_polls = {}, 0, None, 0, 0
         limit = model["time_limits"].get("job_wall_time")
         deadline = time.monotonic() + limit if limit and self.scheduler != "slurm" else None
         while True:
@@ -291,7 +291,22 @@ class MachineJob:
                     return None
                 if status.get("stage") == "failed":
                     return f"the job on {self.machine.name} failed: {status.get('error')}"
-                if job["state"] in ENDED:
+                # Slurm not answering for the job, or no longer listing it with no word on how it ended, may be a
+                # passing blip: the job counts as lost only when that holds for LOST_CONTACT polls in a row.
+                unsure = job["state"] == "unknown" or (job["state"] == "gone" and not job.get("final")
+                                                       and self.scheduler == "slurm")
+                unsure_polls = unsure_polls + 1 if unsure else 0
+                if unsure and unsure_polls >= LOST_CONTACT:
+                    try:  # it may still be there: never leave it queued or running
+                        self._job_call("cancel", "cancel")
+                    except RuntimeFailure:
+                        pass
+                    if job["state"] == "unknown":
+                        return (f"Slurm on {self.machine.name} could not say how job {self.job} stands "
+                                f"({job.get('detail')}), {unsure_polls} times in a row; it was cancelled, but may "
+                                f"still be in the queue; its run folder is {self.run_folder}")
+                    return self._lost(job)
+                if job["state"] in ENDED and not unsure:
                     return self._lost(job)
             if cancel.is_set():
                 self._job_call("cancel", "cancel")
