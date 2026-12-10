@@ -1,0 +1,62 @@
+"""The model under test as a model process (ADR 0006).
+
+A model record with a `launch_recipe` names a model that runs as its own program:
+
+    {"path": "models/bc_policy.npz",            # what is hashed: the model's identity
+     "launch_recipe": {"setup": ["module load cuda"],   # shell lines run first (optional)
+                       "start": "python model_wrapper.py my_model.py",
+                       "resources": {...}},              # for a scheduler (optional)
+     "time_limits": {"start_up": 60, "step": 2}}        # seconds; required, no defaults
+
+The testbed starts it with the setup lines and the start command in one shell, and the two
+exchange one JSON object per line over its standard input and output: `hello` (answered
+when the model is ready), `reset`, `observe` (observation in, action out) and `close`.
+What the model prints to standard error is kept in a file (see testbed/processes.py).
+"""
+import os
+
+from .processes import JsonLinesProcess, ProcessFailure, StartupFailure, check_recipe, check_time_limits
+
+KIND = "model-process"
+RECORD_FIELDS = ("path", "launch_recipe", "time_limits", "source", "revision")
+TIME_LIMITS = ("start_up", "step")
+
+ModelProcessFailure = ProcessFailure  # a model or environment process broke
+__all__ = ["KIND", "ModelProcess", "ModelProcessFailure", "StartupFailure", "check_process_spec",
+           "is_model_process", "uses_model_process"]
+
+
+def is_model_process(spec):
+    return isinstance(spec, dict) and "launch_recipe" in spec
+
+
+def uses_model_process(config):
+    """Whether a scenario configuration runs a model process (as the model or its reference)."""
+    return is_model_process(config.get("dut")) or is_model_process((config.get("reference") or {}).get("dut"))
+
+
+def check_process_spec(spec):
+    """Raise ValueError if a model-process record is incomplete."""
+    unknown = set(spec) - set(RECORD_FIELDS)
+    if unknown:
+        raise ValueError(f"a model process's record has unknown fields: {', '.join(sorted(unknown))}")
+    if not (isinstance(spec.get("path"), str) and os.path.exists(spec["path"])):
+        raise ValueError(f"model file not found: '{spec.get('path')}'")
+    check_recipe(spec["launch_recipe"])
+    check_time_limits(spec.get("time_limits"), TIME_LIMITS, "a model process")
+
+
+class ModelProcess(JsonLinesProcess):
+    """One running model process, used like an in-process model: reset(), act(), close()."""
+
+    what = "the model process"
+
+    def __init__(self, spec, stderr_path, redact=None):
+        self.limits = spec["time_limits"]
+        super().__init__(spec["launch_recipe"], self.limits["start_up"], stderr_path, redact)
+
+    def reset(self):
+        self._ask({"kind": "reset"}, self.limits["step"], "step")
+
+    def act(self, observation):
+        return self._ask({"kind": "observe", "observation": observation}, self.limits["step"], "step")["action"]
