@@ -47,7 +47,9 @@ FAKE_SSH = textwrap.dedent(
     if mode == "refuse":
         sys.stderr.write("ssh: connect to host " + host + " port 22: Connection refused\\n")
         sys.exit(255)
-    env = {"HOME": os.environ["FAKE_SSH_HOME"], "PATH": os.environ["FAKE_REMOTE_PATH"]}
+    # FAKE_REMOTE_TEST marks every process started on the fake machine, so a test's teardown finds them all
+    env = {"HOME": os.environ["FAKE_SSH_HOME"], "PATH": os.environ["FAKE_REMOTE_PATH"],
+           "FAKE_REMOTE_TEST": os.environ["FAKE_REMOTE_TEST"]}
     sys.exit(subprocess.run(["sh", "-c", " ".join(args)], env=env).returncode)
     """
 )
@@ -175,6 +177,7 @@ class Remote:
         monkeypatch.setenv("FAKE_SSH_HOME", str(self.home))
         monkeypatch.setenv("FAKE_SSH_LOG", str(self.log))
         monkeypatch.setenv("FAKE_REMOTE_PATH", f"{self.tools}{os.pathsep}/usr/bin{os.pathsep}/bin")
+        monkeypatch.setenv("FAKE_REMOTE_TEST", str(tmp_path))
 
     def with_slurm(self, queue=0, start=None, kill_after=None, kill_as=None, refuse=None):
         """Put fake Slurm commands on the remote machine (so the survey would find a scheduler)."""
@@ -206,7 +209,9 @@ class Remote:
         """After a test, however it ended (failed, interrupted): nothing it started on the fake machine is left
         running. Fake Slurm keepers are killed first (they start no job after that); each job, in a session of its
         own, gets SIGTERM, which it turns into stopping its model and environment processes; then whatever is still
-        running from this test's folder `root` (jobs, model and environment programs, fake tools) is killed."""
+        running from this test's folder `root` (jobs, model and environment programs, fake tools) is killed, and so
+        is any process started on the fake machine (its environment has FAKE_REMOTE_TEST=`root`), even one a model
+        detached into a session of its own with a command line that does not name `root`."""
         import signal
         import subprocess
 
@@ -224,13 +229,19 @@ class Remote:
         while time.monotonic() < deadline and _signal_groups(groups, 0):
             time.sleep(0.05)
         _signal_groups(groups, signal.SIGKILL)
-        try:  # by its full path: a test may have left PATH without it
-            listed = subprocess.run(["/bin/ps", "-axo", "pid=,command="], capture_output=True, text=True).stdout
-        except OSError:
-            listed = ""
-        for line in listed.splitlines():
+        def listed(*options):
+            try:  # by its full path: a test may have left PATH without it
+                return subprocess.run(["/bin/ps", *options, "-axo", "pid=,command="], capture_output=True,
+                                      text=True).stdout.splitlines()
+            except OSError:
+                return []
+
+        marker = f"FAKE_REMOTE_TEST={root}"
+        found = [line for line in listed() if str(root) in line.strip().partition(" ")[2]]
+        found += [line for line in listed("-E") if f" {marker} " in f" {line} "]  # -E: each one's environment too
+        for line in found:
             pid, _, command = line.strip().partition(" ")
-            if str(root) in command and pid.isdigit() and int(pid) != os.getpid():
+            if pid.isdigit() and int(pid) != os.getpid():
                 try:
                     os.kill(int(pid), signal.SIGKILL)
                 except (ProcessLookupError, PermissionError):

@@ -1,0 +1,98 @@
+"""Review round 3: a remote run stays whole when the run folder holds what the model wrote there, and never leaves
+its job running.
+
+Tests at the request seam with the fake remote machine of tests/test_remote_runs.py. The model's working
+folder is the run folder (no `cd` in its recipe), so a model can write any file there; what it writes is data.
+"""
+import json
+import os
+import shlex
+import subprocess
+import sys
+import textwrap
+import threading
+import time
+from pathlib import Path
+
+import pytest
+
+from testbed import remote_job, remote_runs, run_request, secrets
+from test_remote_runs import (  # noqa: F401  (fixtures)
+    Remote, model_program, private_secrets, registry, remote, remote_model, request, run_folder, wrapped,
+)
+from test_remote_runs_review2 import slurm_tool_answers
+
+
+def _alive(pid):
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    state = subprocess.run(["/bin/ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True).stdout.strip()
+    return bool(state) and not state.startswith("Z")
+
+
+def _gone_within(pid, seconds):
+    deadline = time.monotonic() + seconds
+    while _alive(pid) and time.monotonic() < deadline:
+        time.sleep(0.05)
+    return not _alive(pid)
+
+
+def job_pid(outputs):
+    return int((run_folder(outputs) / "job-id").read_text()[len("pid:"):])
+
+
+def called(remote, command):
+    return [call for call in remote.calls() if f" {command} " in " ".join(call["argv"]) + " "]
+
+
+def ssh_wrapper(remote, body):
+    """Put an ssh first on PATH that runs `body` (Python, with `argv` the ssh arguments and `real()` running the
+    fake ssh, returning its CompletedProcess) instead of the fake ssh."""
+    script = remote.bin / "wrapped_ssh.py"
+    script.write_text(textwrap.dedent(f"""\
+        import glob, json, os, subprocess, sys
+        argv = sys.argv[1:]
+        def real():
+            return subprocess.run([sys.executable, {str(remote.bin / "fake_ssh.py")!r}, *argv], stdin=sys.stdin,
+                                  capture_output=True)
+        def answer(done):
+            sys.stdout.buffer.write(done.stdout); sys.stderr.buffer.write(done.stderr); sys.exit(done.returncode)
+    """) + textwrap.dedent(body))
+    (remote.bin / "ssh").write_text(f'#!/bin/sh\nexec "{sys.executable}" "{script}" "$@"\n')
+
+
+def all_entries(report):
+    return [report["baseline"]] + report["scenarios"]
+
+
+QUICK = """\
+def act(observation):
+    return [0.0, 0.0]
+"""
+
+
+# --- F7 (R3-13): the fake remote's teardown stops what a model detaches -----------------------------------------
+
+def test_the_fake_remotes_teardown_stops_a_process_detached_into_a_session_of_its_own(tmp_path, monkeypatch):
+    machine = Remote(tmp_path, monkeypatch)
+    pid_file = tmp_path / "detached.pid"
+    detach = (f"import subprocess, sys; p = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'], "
+              f"start_new_session=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, "
+              f"stderr=subprocess.DEVNULL); open({str(pid_file)!r}, 'w').write(str(p.pid))")
+    subprocess.run(["ssh", "lab-gpu", f"{shlex.quote(sys.executable)} -c {shlex.quote(detach)}"], check=True)
+    pid = int(pid_file.read_text())
+    try:
+        assert _alive(pid)
+        command = subprocess.run(["/bin/ps", "-o", "command=", "-p", str(pid)], capture_output=True, text=True).stdout
+        assert str(tmp_path) not in command  # nothing on its command line names the test's folder
+
+        machine.stop_everything(tmp_path)
+
+        assert _gone_within(pid, 5)
+    finally:
+        try:
+            os.kill(pid, 9)
+        except ProcessLookupError:
+            pass
