@@ -138,9 +138,13 @@ def test_a_secret_in_a_non_json_answer_is_blanked_before_the_answer_is_quoted(re
 
 # The remote machine's Python, with someone who may write in an allowed folder racing the look: just after the
 # folder check, at the reader's first file system access, the checked folder is swapped for a symlink out of it.
+# The same Python also runs the remote time limit's watchdog around the reader: that one runs untouched.
 RACING_PYTHON = """\
-import fnmatch, json, os, stat, struct, sys, time, zipfile  # imported now, so later file access is the reader's own
-SUB, OUTSIDE = {sub!r}, {outside!r}
+import fnmatch, hashlib, json, os, stat, struct, sys, time, zipfile  # imported now: later file access is the reader's
+SUB, OUTSIDE, SEEN = {sub!r}, {outside!r}, {seen!r}
+source = sys.argv[sys.argv.index("-c") + 1]
+if "def open_resolved" not in source:  # not the reader
+    os.execv(sys.executable, [sys.executable] + sys.argv[1:])
 swapped = []
 
 def swap_at_first_access(event, args):
@@ -148,8 +152,9 @@ def swap_at_first_access(event, args):
         swapped.append(event)
         os.rmdir(SUB)
         os.symlink(OUTSIDE, SUB)
+        with open(SEEN, "w") as seen:  # the reader had passed its folder check
+            seen.write(event)
 
-source = sys.argv[sys.argv.index("-c") + 1]
 sys.argv = ["-c"]
 sys.addaudithook(swap_at_first_access)
 exec(compile(source, "<remote_read>", "exec"), {{"__name__": "__main__"}})
@@ -165,7 +170,8 @@ def test_a_folder_swapped_for_a_symlink_after_its_check_never_shows_what_is_outs
     sub = allowed / "sub"
     sub.mkdir()
     racing = tmp_path / "racing_python.py"
-    racing.write_text(RACING_PYTHON.format(sub=str(sub), outside=str(outside)))
+    seen = tmp_path / "swapped-during-the-reader"
+    racing.write_text(RACING_PYTHON.format(sub=str(sub), outside=str(outside), seen=str(seen)))
     python = tmp_path / "python"
     python.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{racing}" "$@"\n')
     python.chmod(0o755)
@@ -178,7 +184,8 @@ def test_a_folder_swapped_for_a_symlink_after_its_check_never_shows_what_is_outs
     except ValueError as refused:
         answer = str(refused)
 
-    assert sub.is_symlink()  # the swap happened during the look
+    assert sub.is_symlink() and seen.exists()  # the swap happened during the reader's look, after its check
+    assert "could not look" not in answer  # the reader answered (refused, or what it read)
     assert "SECRET-NOTES" not in answer
 
 
