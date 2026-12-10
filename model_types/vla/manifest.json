@@ -7,6 +7,7 @@
     "robot-state"
   ],
   "output": "end-effector-commands",
+  "live_view": "vla",
   "loading": {
     "adapters": [
       "smolvla",

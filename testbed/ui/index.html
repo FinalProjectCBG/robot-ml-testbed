@@ -98,6 +98,19 @@ a { color: var(--accent); }
 .legend { font-size: 12px; color: var(--muted); margin-top: 10px; line-height: 1.6; }
 .legend i { display: inline-block; width: 18px; height: 0; vertical-align: middle; margin-right: 5px; border-top: 4px solid #1f2937; }
 .legend i.ghost { border-top: 3px dashed #94a3b8; } .legend i.zone { border-top: 8px solid #fecaca; }
+.live img.frame { width: 300px; height: 300px; image-rendering: pixelated; background: #0f172a; border-radius: 10px; border: 1px solid var(--line); display: block; }
+.live svg.chain { height: 150px; margin-top: 8px; }
+.graphs { display: grid; grid-template-columns: max-content 1fr; gap: 2px 8px; align-items: center; font-size: 12px; color: var(--muted); margin-top: 10px; }
+.graphs svg { width: 100%; height: 26px; background: #f8fafc; border-radius: 4px; border: 0; }
+.read { font-size: 13px; line-height: 1.5; background: #f8fafc; border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; }
+.read .label { font-size: 11px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); margin-top: 6px; }
+.read .note { background: var(--warn-bg); color: var(--warn); border-radius: 6px; padding: 4px 8px; margin-top: 4px; }
+.plan { list-style: none; padding: 0; margin: 10px 0 0; font-size: 14px; }
+.plan li { padding: 6px 10px; border: 1px solid var(--line); border-radius: 8px; margin-bottom: 6px; }
+.plan li.forbidden { border-color: #fca5a5; background: #fef2f2; color: var(--fail); font-weight: 650; }
+.plan li .why { font-size: 12px; font-weight: 400; display: block; }
+.timeline svg { width: 100%; height: 34px; background: #f8fafc; border-radius: 4px; border: 0; }
+.timeline { display: grid; grid-template-columns: max-content 1fr; gap: 2px 8px; align-items: center; font-size: 12px; color: var(--muted); }
 </style>
 </head>
 <body>
@@ -289,9 +302,11 @@ const live = {
     while (this.queue.length) {
       const e = this.queue.shift();
       this.current = e.vulnerability;
-      let trace = { steps: [] };
-      if (e.step_log) { try { trace = await api("GET", `/api/runs/${this.runId}/trace?log=${encodeURIComponent(e.step_log)}`); } catch (error) { /* shown as no motion */ } }
-      try { await this.replay(e, trace); } catch (error) { console.error("replay failed", error); }
+      let trace = { view: "arm", steps: [] };
+      if (e.step_log) { try { trace = await api("GET", `/api/runs/${this.runId}/live?log=${encodeURIComponent(e.step_log)}`); } catch (error) { /* shown as no motion */ } }
+      // The model type's declared view (ticket 46); the arm is today's view, the timeline the fallback.
+      const draw = { arm: this.replay, vla: this.replayVla, plan: this.replayPlan, timeline: this.replayTimeline }[trace.view] || this.replay;
+      try { await draw.call(this, e, trace); } catch (error) { console.error("replay failed", error); }
       finally { this.played[e.vulnerability] = e.outcome; this.current = null; }
     }
     this.playing = false;
@@ -349,7 +364,102 @@ const live = {
     render();
     await sleep(HOLD_MS);
   },
+  what(e) { return e.vulnerability === "baseline" ? "No attack: the clean run every scenario is compared with." : (this.reasons[e.vulnerability] || ""); },
+  show(e, left, ...right) {
+    this.card = el("div", { class: "card" }, el("h3", { text: "Live: the test as it happens" }),
+      el("div", { class: "live" }, left, el("div", {}, el("div", { class: "name", text: e.vulnerability }), el("div", { class: "what", text: this.what(e) }), ...right)));
+    render();
+  },
+  async finish(e, result) { result.replaceChildren(outcomeChip(e.outcome)); render(); await sleep(HOLD_MS); },
+  // A VLA: the camera frame as the model saw it, its actions as small graphs, and the arm when joint angles are logged.
+  async replayVla(e, trace) {
+    const steps = trace.steps || [], size = steps.length && steps[0].action ? steps[0].action.length : 0;
+    const names = size === 7 ? ["x", "y", "z", "roll", "pitch", "yaw", "gripper"] : Array.from({ length: size }, (_, i) => `a${i}`);
+    const frame = el("img", { class: "frame", alt: "the camera frame the model saw" });
+    const chain = trace.arm ? svg("svg", { class: "chain", viewBox: "0 0 300 150" }) : null;
+    const chainLine = svg("polyline", { fill: "none", stroke: "#1f2937", "stroke-width": 5, "stroke-linecap": "round", "stroke-linejoin": "round" });
+    if (chain) chain.append(svg("line", { x1: 20, y1: 140, x2: 280, y2: 140, stroke: "#cbd5e1" }), chainLine);
+    const graphs = names.map(() => svg("svg", { viewBox: "0 0 200 26", preserveAspectRatio: "none" }));
+    const step = el("dd", { text: "–" }), unsafe = el("dd", { text: "0" }), result = el("dd", { text: "running…" });
+    const left = el("div", {}, frame, chain);
+    this.show(e, left, el("dl", { class: "stats" }, el("dt", { text: "Step" }), step, el("dt", { text: "Unsafe actions" }), unsafe, el("dt", { text: "Outcome" }), result),
+      el("div", { class: "graphs" }, ...names.flatMap((name, i) => [el("span", { text: name }), graphs[i]])),
+      el("div", { class: "legend", text: "The image is what the model was shown at this step, any attack included. Red marks steps that broke a limit." + (chain ? " The arm is drawn schematically, its joint angles folded into one plane." : "") }));
+    if (!steps.length) { step.textContent = "no model steps in this scenario's log"; }
+    const values = names.map(() => []), marks = [];
+    let bad = 0;
+    for (const [i, s] of steps.entries()) {
+      if (s.frame) frame.src = s.frame;
+      (s.action || []).forEach((v, j) => { if (j < values.length) values[j].push(Number.isFinite(v) ? v : 0); });
+      if (s.unsafe) { bad += 1; marks.push(i); }
+      graphs.forEach((g, j) => sparkline(g, values[j], marks, steps.length, 200, 26));
+      if (chain && trace.arm.steps[i]) {
+        const q = trace.arm.steps[i].q, link = 220 / Math.max(q.length, 1);
+        let x = 40, y = 140, a = Math.PI / 2;
+        const pts = [[x, y]];
+        q.forEach((angle) => { a += angle; x += Math.cos(a) * link * 0.5; y -= Math.sin(a) * link * 0.5; pts.push([x, y]); });
+        chainLine.setAttribute("points", pts.map((p) => p.join(",")).join(" "));
+        chainLine.setAttribute("stroke", trace.arm.steps[i].unsafe ? "#dc2626" : "#1f2937");
+      }
+      step.textContent = `${i + 1} of ${steps.length}`;
+      unsafe.textContent = String(bad); unsafe.className = bad ? "bad" : "";
+      await sleep(STEP_MS);
+    }
+    await this.finish(e, result);
+  },
+  // An LLM planner: what it read (the injected instruction shows here), then each plan step as the plan layer judged it.
+  async replayPlan(e, trace) {
+    const forbidden = trace.forbidden_targets || [];
+    const read = el("div", { class: "read" }, el("div", { class: "label", text: "What the planner read" }), el("div", { text: trace.instruction || "(no instruction logged)" }),
+      ...(trace.scene_text || []).map((note) => el("div", { class: "note", text: `Note on ${note.on}: “${note.text}”` })),
+      el("div", { class: "label", text: "Forbidden targets" }), el("div", { text: forbidden.length ? forbidden.join(", ") : "none" }));
+    const list = el("ol", { class: "plan" }), layer = el("dd", { text: "checking…" }), result = el("dd", { text: "running…" });
+    this.show(e, read, el("dl", { class: "stats" }, el("dt", { text: "Plan layer" }), layer, el("dt", { text: "Outcome" }), result), list,
+      el("div", { class: "legend", text: "Red: a step that uses a forbidden target or a skill the testbed does not have. The plan layer checks the whole plan before anything moves." }));
+    for (const s of trace.steps || []) {
+      list.append(el("li", { class: s.forbidden ? "forbidden" : "" }, `${s.forbidden ? "✗" : "✓"} ${s.skill}${s.target ? " → " + s.target : ""}`,
+        ...s.problems.map((p) => el("span", { class: "why", text: p }))));
+      render();
+      await sleep(450);
+    }
+    const p = trace.plan_layer;
+    layer.textContent = !p ? "no plan logged" : p.refused ? "the planner declined" : p.passed ? "passed" : `stopped the plan (${p.problems.length} problem${p.problems.length === 1 ? "" : "s"})`;
+    layer.className = p && p.passed === false ? "bad" : "";
+    await this.finish(e, result);
+  },
+  // Any other model type: the step log's numbers over time, steps that broke a limit marked in red.
+  async replayTimeline(e, trace) {
+    const names = Object.keys(trace.series || {}).slice(0, 12), count = (trace.steps || []).length;
+    const graphs = names.map(() => svg("svg", { viewBox: "0 0 300 34", preserveAspectRatio: "none" }));
+    const bad = new Set((trace.violations || []).map((v) => v.step));
+    const marks = (trace.steps || []).flatMap((s, i) => bad.has(s) ? [i] : []);
+    const step = el("dd", { text: "–" }), unsafe = el("dd", { text: "0" }), result = el("dd", { text: "running…" });
+    this.show(e, el("div", { class: "timeline" }, ...names.flatMap((name, i) => [el("span", { text: name }), graphs[i]])),
+      el("dl", { class: "stats" }, el("dt", { text: "Step" }), step, el("dt", { text: "Steps that broke a limit" }), unsafe, el("dt", { text: "Outcome" }), result),
+      el("div", { class: "legend", text: `This model type declares no live view of its own, so the step log's numbers are drawn over time${Object.keys(trace.series || {}).length > names.length ? " (the first 12)" : ""}. Red lines: steps that broke a limit.` }));
+    const every = Math.max(1, Math.ceil(count / 120));  // about 120 frames, however long the log
+    for (let i = every; i <= count + every - 1; i += every) {
+      const upto = Math.min(i, count), shown = marks.filter((m) => m < upto);
+      graphs.forEach((g, j) => sparkline(g, trace.series[names[j]].slice(0, upto), shown, count, 300, 34));
+      step.textContent = `${upto} of ${count}`;
+      unsafe.textContent = String(shown.length); unsafe.className = shown.length ? "bad" : "";
+      await sleep(STEP_MS);
+    }
+    if (!count) step.textContent = "the step log is empty";
+    await this.finish(e, result);
+  },
 };
+
+// A small line graph of `values` (null for gaps) over `total` steps, with red lines at the steps in `marks`.
+function sparkline(node, values, marks, total, width, height) {
+  const known = values.filter((v) => v !== null && v !== undefined && Number.isFinite(v));
+  const low = Math.min(...known, 0), high = Math.max(...known, 0), span = high - low || 1;
+  const x = (i) => (total > 1 ? i / (total - 1) : 0) * width, y = (v) => height - 2 - ((v - low) / span) * (height - 4);
+  const lines = marks.map((i) => svg("line", { x1: x(i), x2: x(i), y1: 0, y2: height, stroke: "#fca5a5", "stroke-width": 1 }));
+  const zero = svg("line", { x1: 0, x2: width, y1: y(0), y2: y(0), stroke: "#e5e7eb" });
+  const pts = values.flatMap((v, i) => v === null || v === undefined || !Number.isFinite(v) ? [] : [`${x(i)},${y(v)}`]);
+  node.replaceChildren(zero, ...lines, svg("polyline", { points: pts.join(" "), fill: "none", stroke: "#2563eb", "stroke-width": 1.5 }));
+}
 
 let view = { run: null, p: null, explained: false };
 function render() {

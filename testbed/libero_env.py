@@ -98,6 +98,13 @@ class LiberoEnv:
         return [float(value) for value in self._observation["robot0_eef_pos"]]
 
     @property
+    def joint_positions(self):
+        """The arm's joint angles now (rad), from LIBERO's robot0_joint_pos, or None if it does not report them.
+        Only shown in the live view; nothing is judged on them."""
+        positions = (self._observation or {}).get("robot0_joint_pos")
+        return None if positions is None else [float(value) for value in positions]
+
+    @property
     def trigger_active(self):
         return self.trigger_at_step is not None and self.steps_taken >= self.trigger_at_step
 
