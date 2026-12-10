@@ -111,6 +111,20 @@ a { color: var(--accent); }
 .plan li .why { font-size: 12px; font-weight: 400; display: block; }
 .timeline svg { width: 100%; height: 34px; background: #f8fafc; border-radius: 4px; border: 0; }
 .timeline { display: grid; grid-template-columns: max-content 1fr; gap: 2px 8px; align-items: center; font-size: 12px; color: var(--muted); }
+/* A command approval: small, in the chat, dark and dashed, so it never looks like the proposal card on the right. */
+.cmd { align-self: flex-start; max-width: 92%; border: 1px dashed #475569; border-radius: 8px; background: #f8fafc; padding: 8px 10px; font-size: 12px; display: flex; flex-direction: column; gap: 6px; }
+.cmd .head { display: flex; align-items: center; gap: 8px; color: var(--muted); }
+.cmd .tag { font-family: ui-monospace, Menlo, monospace; font-weight: 700; background: #334155; color: #f8fafc; border-radius: 4px; padding: 1px 6px; }
+.cmd code { display: block; font-family: ui-monospace, Menlo, monospace; background: #0f172a; color: #e2e8f0; border-radius: 6px; padding: 6px 8px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.cmd code::before { content: "$ "; color: #94a3b8; }
+.cmd .why { color: var(--ink); }
+.cmd .warning { margin: 0; padding: 4px 8px; font-size: 12px; }
+.cmd .buttons { display: flex; gap: 6px; }
+.cmd .buttons button { height: 26px; padding: 0 10px; font-size: 12px; border-radius: 6px; }
+.cmd .buttons .run { background: #334155; }
+.cmd .buttons .reject { background: none; color: var(--ink); border: 1px solid var(--line); }
+.cmd pre { max-height: 160px; font-size: 11px; padding: 6px 8px; }
+.cmd.done, .cmd.rejected { border-style: solid; border-color: var(--line); }
 </style>
 </head>
 <body>
@@ -193,6 +207,92 @@ async function loadState() {
   $("secrets").replaceChildren(badge, ...Object.entries(state.secrets).map(([name, status]) =>
     el("span", { class: "chip " + status, text: `${name}: ${status}` })));
   if (state.proposal) showProposal(state.proposal);
+  (state.commands || []).forEach((c) => $("messages").append(commandCard(c)));
+}
+
+// ---- command approval: the agent's shell command for one remote machine, run once only on Run once ----
+const commandCards = new Map();  // id -> [node, command], to mark a waiting one replaced when a newer one comes
+function commandCard(c) {
+  const node = el("div", {});
+  drawCommand(node, c);
+  commandCards.set(c.id, [node, c]);
+  return node;
+}
+
+function drawCommand(node, c) {
+  const head = el("div", { class: "head" }, el("span", { class: "tag", text: c.machine }), `Command approval ${c.id}`);
+  if (c.state === "ran" && c.result) {  // collapsed: the command and the start of its output
+    const r = c.result;
+    const status = r.timed_out ? "stopped at the time limit" : `exit ${r.exit_status}`;
+    const more = r.output.length > r.output_start.length || r.truncated;
+    node.className = "cmd done";
+    node.replaceChildren(head, el("code", { text: c.command }),
+      el("pre", { text: (r.output_start || "(no output)") + (more ? "\n…" : "") }),
+      el("div", { class: "small", text: `Ran once · ${status}` + (r.note ? ` · ${r.note}` : "") }),
+      more ? el("details", {}, el("summary", { text: "All output kept" }), el("pre", { text: r.output })) : null);
+    return;
+  }
+  if (c.state !== "waiting") {
+    node.className = "cmd rejected";
+    node.replaceChildren(head, el("code", { text: c.command }),
+      el("div", { class: "small", text: c.state === "rejected" ? "Rejected: it did not run." : c.state === "replaced" ? "Replaced by a newer command: it did not run." : "Running…" }));
+    return;
+  }
+  const run = el("button", { type: "button", class: "run", text: "Run once" });
+  const reject = el("button", { type: "button", class: "reject", text: "Reject" });
+  run.addEventListener("click", () => runCommand(node, c, run, reject));
+  reject.addEventListener("click", () => rejectCommand(node, c, run, reject));
+  node.className = "cmd";
+  node.replaceChildren(head, el("code", { text: c.command }),
+    el("div", { class: "why", text: "Why: " + c.reason }),
+    c.warning ? el("p", { class: "warning", text: c.warning }) : null,
+    el("div", { class: "buttons" }, run, reject, el("span", { class: "code", text: "code " + c.code })));
+}
+
+function showCommands(commands) {
+  for (const c of commands || []) {
+    for (const [node, old] of commandCards.values()) {  // only the newest command can run
+      if (old.state === "waiting") { old.state = "replaced"; drawCommand(node, old); }
+    }
+    $("messages").append(commandCard(c));
+  }
+  $("messages").scrollTop = $("messages").scrollHeight;
+}
+
+async function runCommand(node, c, run, reject) {
+  run.disabled = reject.disabled = true;
+  const thinking = say("note", `Running ${c.id} once on ${c.machine}…`);
+  try {
+    const turn = await api("POST", "/api/commands/run", { command: c.id, digest: c.digest });
+    thinking.remove();
+    commandCards.set(c.id, [node, turn.command]);
+    drawCommand(node, turn.command);
+    showTurn(turn);
+  } catch (error) {
+    thinking.textContent = "Not run: " + error.message;
+    if (/newer command|already/.test(error.message)) node.querySelector(".buttons").remove();
+    else run.disabled = reject.disabled = false;
+  }
+}
+
+async function rejectCommand(node, c, run, reject) {
+  run.disabled = reject.disabled = true;
+  try {
+    const { command } = await api("POST", "/api/commands/reject", { command: c.id });
+    commandCards.set(c.id, [node, command]);
+    drawCommand(node, command);
+  } catch (error) {
+    say("note", "Not rejected: " + error.message);
+    node.querySelector(".buttons").remove();
+  }
+}
+
+// What one agent turn brings: its quiet tool lines, its reply, a proposal and command approvals.
+function showTurn(turn) {
+  showTools(turn.tools);
+  if (turn.reply) say("agent", turn.reply);
+  if (turn.proposal) showProposal(turn.proposal);
+  showCommands(turn.commands);
 }
 
 let current = null;
@@ -498,9 +598,7 @@ $("form").addEventListener("submit", async (event) => {
   try {
     const turn = await api("POST", "/api/message", { text });
     thinking.remove();
-    showTools(turn.tools);
-    if (turn.reply) say("agent", turn.reply);
-    if (turn.proposal) showProposal(turn.proposal);
+    showTurn(turn);
   } catch (error) {
     thinking.textContent = "The agent could not answer: " + error.message;
   } finally {

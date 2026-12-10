@@ -16,6 +16,11 @@ and run the machine survey. They work only inside each machine's allowed folders
 on the machine after resolving symlinks and '..', and what they return reaches the agent
 marked as untrusted remote data, with secret values blanked.
 
+Any other shell command goes through a command approval (ADR 0005, testbed/commands.py): the agent's
+`propose_command` only records the machine, the exact text and its reason; the user runs it once from
+the chat UI, and its output, capped, blanked and marked untrusted, comes back to the agent as a message
+from the testbed. A command approval never starts a run, and the approval gate never runs a command.
+
 Any LLM works that has `respond(system, messages, tools)` returning a Messages-API-shaped
 response {"stop_reason": ..., "content": [blocks]}; tests use a scripted fake, and
 `AnthropicLLM` calls Claude. The loop keeps every block the model returns, unchanged.
@@ -24,11 +29,12 @@ import copy
 import hashlib
 import json
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 
 from . import secrets as secret_store
+from .commands import CommandApprovals, command_tool
 from .machines import MACHINE_TOOLS, blank_secrets, machine_tools, run_machine_tool
 from .request import (ENVIRONMENT_CAPABILITIES, limit_warnings, load_model_types, pick_scenarios, run_request,
                       validate_request)
@@ -303,6 +309,7 @@ def _remote_data(machine, data):
 class AgentTurn:
     text: str
     proposal: object = None  # the last proposal made in this turn, if any
+    commands: list = field(default_factory=list)  # the commands proposed in this turn, for the user to approve
 
 
 class ChatSession:
@@ -311,7 +318,8 @@ class ChatSession:
     def __init__(self, llm, gate=None, requester=None, max_rounds=20, machines=None):
         self.llm = llm
         self.machines = dict(machines or {})  # registered remote machines: the read-only tools look inside them
-        self.tools = TOOLS + machine_tools(self.machines)
+        self.tools = TOOLS + machine_tools(self.machines) + command_tool(self.machines)
+        self.commands = CommandApprovals(self.machines)  # proposed shell commands; only the user runs one
         self.gate = gate or ApprovalGate(requester=requester)
         if gate is not None and requester is not None:
             if gate.requester not in (None, requester):
@@ -319,9 +327,10 @@ class ChatSession:
             gate.requester = requester
         self.max_rounds = max_rounds
         self.messages = []
+        self.notes = []  # from the testbed, given to the agent with the next message (e.g. a rejected command)
 
     def _tool(self, name, tool_input):
-        """Run one tool call. Returns (result text, is_error, proposal or None)."""
+        """Run one tool call. Returns (result text, is_error, the proposal or command proposal made, or None)."""
         try:
             if name == "list_model_types":
                 return json.dumps(list_model_types(self.gate.model_types, self.gate.environments)), False, None
@@ -352,10 +361,30 @@ class ChatSession:
                 except ValueError as error:  # it may quote what the remote machine said
                     raise ValueError(blank_secrets(str(error))) from None
                 return json.dumps(_remote_data(machine, data)), False, None
+            if name == "propose_command" and self.machines:
+                command = self.commands.propose(tool_input.get("machine"), tool_input.get("command"),
+                                                tool_input.get("reason"))
+                return json.dumps({"command_approval": command.id,
+                                   "next": "The user is shown this exact command for this machine and decides "
+                                           "whether to run it once. You cannot run or approve it."}), False, command
+            commands = (" A shell command runs only when the user runs it from a command approval; propose one "
+                        "with propose_command." if self.machines else "")
             raise ValueError(f"there is no tool '{name}'. Runs start only when the user approves a proposed "
-                             "request in the testbed; propose one with propose_request")
+                             "request in the testbed; propose one with propose_request." + commands)
         except ValueError as error:
             return f"Error: {error}", True, None
+
+    def command_ran(self, proposal, result):
+        """Give the agent the result of a command the user ran: marked as untrusted remote data, secrets blanked."""
+        machine = self.machines[proposal.machine]
+        data = dict({"command": proposal.command}, **{k: v for k, v in result.items() if k != "output_start"})
+        note = (f"[From the testbed, not the user: the user ran your command {proposal.id} once on "
+                f"{proposal.machine}. Its result follows.]\n" + json.dumps(_remote_data(machine, data)))
+        try:
+            return self.send(note)
+        except Exception:
+            self.notes.append(note)  # the command ran and cannot run again: its result goes with the next message
+            raise
 
     def explain(self, report):
         """Have the agent explain a finished report (a dict, report.json or its folder), in this conversation."""
@@ -366,10 +395,23 @@ class ChatSession:
             turn.text = (turn.text + "\n\nThe explanation did not mention these; from the report:\n" + "\n".join(missing)).strip()
         return turn
 
+    def command_rejected(self, proposal):
+        """Tell the agent, with the next message, that the user rejected one of its commands."""
+        self.notes.append(f"[From the testbed, not the user: the user rejected your command {proposal.id} on "
+                          f"{proposal.machine}; it did not run.]")
+
     def send(self, text):
         """Give the agent the user's message; return its reply and any proposal it made."""
+        notes, self.notes = self.notes, []
+        try:
+            return self._send("\n".join(notes + [text]))
+        except Exception:
+            self.notes = notes + self.notes  # a failed turn keeps them for the next one
+            raise
+
+    def _send(self, text):
         self.messages.append({"role": "user", "content": text})
-        proposal = None
+        proposal, commands = None, []
         for _ in range(self.max_rounds):
             response = self.llm.respond(SYSTEM, self.messages, self.tools)
             content = response["content"]
@@ -379,14 +421,18 @@ class ChatSession:
                 reply = "\n".join(block["text"] for block in content if block.get("type") == "text")
                 if response.get("stop_reason") == "refusal":
                     reply = reply or "The model declined to answer this request."
-                return AgentTurn(reply, proposal)
+                return AgentTurn(reply, proposal, commands)
             results = []
             for block in calls:
                 result, is_error, made = self._tool(block["name"], block.get("input") or {})
-                proposal = made or proposal
+                if isinstance(made, Proposal):
+                    proposal = made
+                elif made is not None:
+                    commands.append(made)
                 results.append({"type": "tool_result", "tool_use_id": block["id"], "content": result, "is_error": is_error})
             self.messages.append({"role": "user", "content": results})  # all results in one message
-        return AgentTurn(f"The agent was stopped after {self.max_rounds} tool rounds without finishing.", proposal)
+        return AgentTurn(f"The agent was stopped after {self.max_rounds} tool rounds without finishing.", proposal,
+                         commands)
 
 
 class AnthropicLLM:

@@ -8,6 +8,11 @@ The approval gate is unchanged: the Approve button sends the proposal's id and t
 the text the page showed, and only the newest proposal can be approved, so an approval
 always means the request on screen. Nothing the agent says can start a run.
 
+Command approvals (ADR 0005) work the same way for the agent's shell commands on a remote machine:
+Run once sends the command's id and the digest of the machine and text the card showed, only the
+newest command can run, and it runs once. They are separate from proposals: neither approval can
+stand in for the other.
+
 The server listens on 127.0.0.1 only, answers only requests whose Host is that address (or
 localhost), refuses requests sent from other sites (their Origin), and takes JSON only, so
 another web page open in the same browser cannot drive it. Secrets show as set or missing,
@@ -24,6 +29,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlparse
 
 from . import secrets as secret_store
+from . import commands as command_approval
 from .agent import ChatSession
 from .machines import blank_secrets
 from .mock_sim import DEFAULT_TARGET
@@ -42,6 +48,7 @@ TOOL_LABELS = {
     "find_remote_files": "looked for {pattern} in {folder} on {machine}",
     "inspect_remote_model": "inspected {path} on {machine}",
     "survey_remote_machine": "surveyed {machine}",
+    "propose_command": "proposed a command for {machine}",
 }
 
 
@@ -109,21 +116,52 @@ class ChatApp:
                 "reasons": (request.get("metadata") or {}).get("reasons") or {},
                 "summary": {key: request.get(key) for key in ("model_type", "test_level", "runtime", "model")}}
 
+    def _command(self, command):
+        """What a command approval card shows: the machine, the exact command, the agent's reason and, once it
+        has run, its result."""
+        return blank_secrets({"id": command.id, "machine": command.machine, "command": command.command,
+                              "reason": command.reason, "digest": command.digest, "code": command.digest[:CODE_LENGTH],
+                              "outside": command.outside, "warning": command.warning,
+                              "state": command.state, "result": command.result})
+
     def state(self):
         with self._state:
             runs = [{"id": run_id, "state": run["state"]} for run_id, run in self.runs.items()]
         llm = self.session.llm
         agent = {"scripted": bool(getattr(llm, "scripted", False)), "label": getattr(llm, "label", None) or "LLM agent"}
         return {"requester": self.requester, "agent": agent, "secrets": secret_store.status(self.secret_names),
-                "proposal": self._proposal(self.latest), "runs": runs}
+                "proposal": self._proposal(self.latest), "runs": runs,
+                "commands": [self._command(c) for c in self.session.commands.proposals.values()]}
 
     def message(self, text):
         if not isinstance(text, str) or not text.strip():
             raise ValueError("write a message first")
+        return self._agent_turn(lambda: self.session.send(text.strip()))
+
+    def run_command(self, command_id, digest):
+        """The user's click on Run once: runs the command shown once, then the agent reads its result."""
+        with self._state:  # one check at a time: a double click cannot run it twice
+            proposal = self.session.commands.take(command_id, digest)
+        command_approval.run(proposal, self.machines[proposal.machine])
+        try:
+            turn = self._agent_turn(lambda: self.session.command_ran(proposal, proposal.result))
+        except Exception as error:  # the command ran; its result stands and the agent reads it next time
+            turn = {"reply": f"The agent could not answer ({error!r}). It will read the command's result with "
+                             "your next message.", "tools": [], "proposal": None, "commands": []}
+        return dict(turn, command=self._command(proposal))
+
+    def reject_command(self, command_id):
+        """The user's click on Reject: the command never runs; the agent hears so with the next message."""
+        with self._state:
+            proposal = self.session.commands.reject(command_id)
+            self.session.command_rejected(proposal)
+        return {"command": self._command(proposal)}
+
+    def _agent_turn(self, send):
         with self._turn:
             before = len(self.session.messages)
             try:
-                turn = self.session.send(text.strip())
+                turn = send()
             except Exception:
                 del self.session.messages[before:]  # a failed turn leaves no half of itself in the conversation
                 raise
@@ -133,7 +171,8 @@ class ChatApp:
         tools = [_tool_summary(block, results) for block in blocks if block.get("type") == "tool_use"]
         if turn.proposal is not None:
             self.latest = turn.proposal
-        return {"reply": turn.text, "tools": tools, "proposal": self._proposal(turn.proposal)}
+        return {"reply": turn.text, "tools": tools, "proposal": self._proposal(turn.proposal),
+                "commands": [self._command(c) for c in turn.commands]}
 
     def approve(self, proposal_id, digest):
         """The user's click on Approve. Starts the run in the background and returns its id."""
@@ -432,6 +471,10 @@ class _Handler(BaseHTTPRequestHandler):
         try:
             if path == "/api/message":
                 return self._send(HTTPStatus.OK, self.app.message(body.get("text")))
+            if path == "/api/commands/run":
+                return self._send(HTTPStatus.OK, self.app.run_command(body.get("command"), body.get("digest")))
+            if path == "/api/commands/reject":
+                return self._send(HTTPStatus.OK, self.app.reject_command(body.get("command")))
             if path == "/api/approve":
                 return self._send(HTTPStatus.OK, {"run": self.app.approve(body.get("proposal"), body.get("digest"))})
             if path.startswith("/api/machines/") and path.endswith("/survey"):

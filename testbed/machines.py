@@ -15,10 +15,13 @@ prompting. Only `identity_secret`, for a machine with no ssh-agent, names a secr
 private key (as for the SSH runtime).
 """
 import json
+import os
 import re
 import shlex
+import signal
 import subprocess
 import tempfile
+import threading
 from pathlib import Path
 
 from . import secrets as secret_store
@@ -50,15 +53,57 @@ class RemoteMachine:
         """Where the read-only tools may look. (Model locations and output folders join these later.)"""
         return list(self.folders)
 
+    def _ssh(self, folder):
+        """ssh's command line for this machine; a key from `identity_secret` is written into `folder`.
+
+        Raises ValueError or RuntimeError for a missing secret, or one that holds no key."""
+        identity = secret_store.resolve([self.identity_secret])[self.identity_secret] if self.identity_secret else None
+        key_file = write_key_file(identity, folder, self.identity_secret) if identity is not None else None
+        return ssh_command(self.host, CONNECT_TIMEOUT, key_file=key_file)
+
+    def run_command(self, command, timeout, max_bytes):
+        """Run a shell command the user approved, once. Returns (exit status, or None if it was stopped at the
+        time limit; the first `max_bytes` of its output (stdout and stderr together); whether more was cut).
+        The rest of the output is read and dropped, never kept."""
+        with tempfile.TemporaryDirectory(prefix="robot-testbed-ssh-") as folder:  # private: mode 0700
+            try:
+                ssh = self._ssh(folder)
+            except (ValueError, RuntimeError) as error:
+                return 255, str(error).encode(), False
+            process = subprocess.Popen(ssh + ["sh -c " + shlex.quote(command)], stdin=subprocess.DEVNULL,
+                                       stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                       start_new_session=True)  # its own group, so a stop reaches all of it
+            kept, cut = bytearray(), []
+
+            def read():
+                for chunk in iter(lambda: process.stdout.read1(1 << 16), b""):
+                    room = max_bytes - len(kept)
+                    kept.extend(chunk[:max(room, 0)])
+                    if len(chunk) > room:
+                        cut.append(True)
+
+            reader = threading.Thread(target=read, daemon=True)
+            reader.start()
+            try:
+                code = process.wait(timeout=timeout)
+            except subprocess.TimeoutExpired:
+                code = None
+            try:  # ssh (and, with the fake ssh in tests, what it started) stops; the remote side gets a hang-up
+                os.killpg(process.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            process.wait()
+            reader.join(timeout=5)
+        return code, bytes(kept), bool(cut)
+
     def call(self, script, timeout=TIMEOUT, input=None):
         """Run `script` with sh on the machine. Returns (exit status, stdout, stderr); 255 is ssh's own failure."""
         with tempfile.TemporaryDirectory(prefix="robot-testbed-ssh-") as folder:  # private: mode 0700
             try:
-                identity = secret_store.resolve([self.identity_secret])[self.identity_secret] if self.identity_secret else None
-                key_file = write_key_file(identity, folder, self.identity_secret) if identity is not None else None
+                ssh = self._ssh(folder)
             except (ValueError, RuntimeError) as error:  # a missing secret, or one that holds no key
                 return 255, "", str(error)
-            command = ssh_command(self.host, CONNECT_TIMEOUT, key_file=key_file) + ["sh -c " + shlex.quote(script)]
+            command = ssh + ["sh -c " + shlex.quote(script)]
             try:
                 done = subprocess.run(command, input=input, capture_output=True, timeout=timeout)
             except subprocess.TimeoutExpired:
