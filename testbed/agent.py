@@ -36,6 +36,7 @@ from pathlib import Path
 from . import secrets as secret_store
 from .commands import CommandApprovals, command_tool
 from .machines import MACHINE_TOOLS, blank_secrets, machine_tools, run_machine_tool
+from .remote_runs import is_remote
 from .request import (ENVIRONMENT_CAPABILITIES, limit_warnings, load_model_types, pick_scenarios, run_request,
                       validate_request)
 from .runtimes import DEFAULT_RUNTIME, RUNTIMES
@@ -227,6 +228,7 @@ class ApprovalGate:
         self.clock = clock or (lambda: datetime.now(timezone.utc).isoformat(timespec="seconds"))
         self.proposals = {}
         self._approved = set()
+        self.machines = None  # the registered remote machines ({name: RemoteMachine}); None: the registry file's
 
     def propose(self, request):
         """Check a request and keep it as a proposal. Raises ValueError naming the problem."""
@@ -243,14 +245,43 @@ class ApprovalGate:
         if unexplained:
             raise ValueError(f"metadata.reasons needs a reason for every scenario that would run; missing: {', '.join(unexplained)}")
         request["metadata"] = dict(metadata, requested_by=self.requester, proposed_at=self.clock())
+        identity_warnings = []
+        if is_remote(request["model"]):  # what identifies the remote model, in the text the approval covers
+            request["metadata"]["model_identity"], identity_warnings = self._remote_identity(request["model"])
         text = json.dumps(request, indent=2)
         proposal = Proposal(
             id=f"P{len(self.proposals) + 1}", text=text, digest=hashlib.sha256(text.encode()).hexdigest(),
             picked=tuple(picked), skipped=skipped,
-            warnings=tuple(w["message"] for w in limit_warnings(request, self.model_types, self.environments)),
+            warnings=tuple(w["message"] for w in limit_warnings(request, self.model_types, self.environments))
+            + tuple(identity_warnings),
         )
         self.proposals[proposal.id] = proposal
         return proposal
+
+    def _remote_identity(self, model):
+        """A remote model's hash if a job cached it for its current fingerprint, else the fingerprint; and the
+        proposal's warnings about it."""
+        machine = (self.machines or {}).get(model["machine"])
+        if machine is None:
+            return {"machine": model["machine"], "path": model["path"], "error": "not a registered remote machine"}, [
+                f"remote machine '{model['machine']}' is not registered, so the model could not be identified"]
+        try:
+            found = blank_secrets(machine.model_identity(model["path"]))
+        except ValueError as error:
+            reason = blank_secrets(str(error))
+            return {"machine": machine.name, "path": model["path"], "error": reason}, [
+                f"the model on {machine.name} could not be looked at, so it is not identified: {reason}"]
+        identity = dict({key: found.get(key) for key in ("path", "size", "mtime_ns", "modified", "sha256", "changed")},
+                        machine=machine.name)
+        warnings = []
+        if identity["changed"]:
+            warnings.append(f"the model at {identity['path']} on {machine.name} changed since its hash was cached "
+                            "(size or modification time differ): it is not verified as the model of earlier runs, "
+                            "and the job hashes it again")
+        elif identity["sha256"] is None:
+            warnings.append(f"the model at {identity['path']} on {machine.name} has not been hashed yet: until the "
+                            "job hashes it, it is identified by its fingerprint (path, size, modification time)")
+        return identity, warnings
 
     def approve(self, proposal_id, digest):
         """The user approves a proposal; `digest` must be that of the text they were shown."""
@@ -261,12 +292,18 @@ class ApprovalGate:
             raise ValueError("this approval does not match the request the user was shown")
         self._approved.add(proposal_id)
 
-    def run(self, proposal_id, output_dir=None, progress=None):
-        """Run an approved proposal exactly as shown. One approval starts one run."""
+    def run(self, proposal_id, output_dir=None, progress=None, cancel=None):
+        """Run an approved proposal exactly as shown. One approval starts one run.
+
+        `cancel` (a threading.Event), once set, cancels a run on a remote machine."""
         if proposal_id not in self._approved:
             raise NotApproved(f"proposal '{proposal_id}' has not been approved by the user")
         self._approved.discard(proposal_id)
         extra = {"progress": progress} if progress is not None else {}
+        if cancel is not None:
+            extra["cancel"] = cancel
+        if self.machines is not None:  # the registered remote machines a run may go to
+            extra["machines"] = self.machines
         return run_request(json.loads(self.proposals[proposal_id].text), output_dir=output_dir,
                            model_types=self.model_types, environments=self.environments, **extra)
 
@@ -321,6 +358,8 @@ class ChatSession:
         self.tools = TOOLS + machine_tools(self.machines) + command_tool(self.machines)
         self.commands = CommandApprovals(self.machines)  # proposed shell commands; only the user runs one
         self.gate = gate or ApprovalGate(requester=requester)
+        if self.machines:
+            self.gate.machines = self.machines
         if gate is not None and requester is not None:
             if gate.requester not in (None, requester):
                 raise ValueError("the gate already records another requester")

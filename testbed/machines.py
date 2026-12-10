@@ -110,7 +110,13 @@ class RemoteMachine:
                 return 255, "", f"no answer from {self.host} within {timeout} s"
         return done.returncode, done.stdout.decode(errors="replace"), done.stderr.decode(errors="replace").strip()[-2000:]
 
-    def read(self, op, path, **options):
+    def model_identity(self, path):
+        """A model's fingerprint there (real path, size, modification time) and its hash if a job has cached one
+        for exactly that; "changed" if a hash was cached for the path but the model changed since. Read-only:
+        it stats the model and reads the testbed's hash cache. Raises ValueError if it cannot look."""
+        return self.read("fingerprint", path, folders=[path])
+
+    def read(self, op, path, folders=None, **options):
         """One read-only look (op: list, find or inspect) at `path`, checked against the allowed folders there.
 
         Returns the answer's data; raises ValueError for a refused path or a failed look.
@@ -118,7 +124,7 @@ class RemoteMachine:
         if not isinstance(path, str) or not path:
             raise ValueError("give a path on the remote machine")
         script = f"{shlex.quote(self.python)} -I -c {shlex.quote(READER.read_text())}"
-        request = dict(options, op=op, path=path, folders=self.allowed_folders())
+        request = dict(options, op=op, path=path, folders=self.allowed_folders() if folders is None else folders)
         code, out, err = self.call(script, input=json.dumps(request).encode())
         try:
             data = json.loads(out.strip().splitlines()[-1])

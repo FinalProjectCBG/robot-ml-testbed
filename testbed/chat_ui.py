@@ -90,7 +90,15 @@ def summarize(report):
         "baseline": scenario(report["baseline"]), "scenarios": [scenario(e) for e in report.get("scenarios", [])],
         "skipped": report.get("skipped"), "resilience_index": resilience.get("index"),
         "warnings": resilience.get("warnings"), "planner": report.get("planner"), "notes": report.get("notes"),
+        # A run on a remote machine: the files it left there (path, size; Copy path and Fetch on the page),
+        # and the model's hash as the job took it.
+        "remote_files": report.get("remote_files"),
+        "sha256": (report.get("model") or {}).get("sha256"), "verified": (report.get("model") or {}).get("verified"),
     }
+
+
+class NeedsConfirmation(Exception):
+    """An action the user must confirm first (Cancel run)."""
 
 
 class ChatApp:
@@ -185,7 +193,8 @@ class ChatApp:
             proposal, self.latest = self.latest, None  # one approval, one run
             run_id = f"R{len(self.runs) + 1}"
             run = {"state": "running", "proposal": proposal.id, "events": [], "report": None, "explanation": None,
-                   "error": None, "request": proposal.request, "folder": self.out_dir / f"{run_id}-{proposal.digest[:CODE_LENGTH]}"}
+                   "error": None, "request": proposal.request, "folder": self.out_dir / f"{run_id}-{proposal.digest[:CODE_LENGTH]}",
+                   "cancel": threading.Event(), "cancelling": False}
             self.runs[run_id] = run
         threading.Thread(target=self._run, args=(run_id, proposal.id), daemon=True).start()
         return run_id
@@ -198,7 +207,8 @@ class ChatApp:
         run = self.runs[run_id]
         try:
             report = self.session.gate.run(proposal_id, output_dir=run["folder"],
-                                           progress=lambda kind, data: self._event(run, kind, data))
+                                           progress=lambda kind, data: self._event(run, kind, data),
+                                           cancel=run["cancel"])
             (run["folder"] / "report.md").write_text(render_report(report))
             with self._state:
                 run["report"], run["state"] = summarize(report), "explaining"
@@ -225,8 +235,27 @@ class ChatApp:
             run = self.runs.get(run_id)
             if run is None:
                 raise KeyError(run_id)
-            shown = {key: value for key, value in run.items() if key not in ("folder", "request")}
+            shown = {key: value for key, value in run.items() if key not in ("folder", "request", "cancel")}
             return dict(shown, events=list(run["events"]), id=run_id)
+
+    def cancel(self, run_id, confirm=False):
+        """The user's Cancel run: only once confirmed (the page asks first), the run's job is cancelled. A run on
+        a remote machine ends with every scenario not finished as an error saying so."""
+        with self._state:
+            run = self.runs.get(run_id)
+            if run is None:
+                raise KeyError(run_id)
+            if run["state"] != "running":
+                raise ValueError(f"run {run_id} is not running ({run['state']}): there is nothing to cancel")
+            runtime = run["request"].get("runtime")
+            if not (isinstance(runtime, dict) and runtime.get("machine")):
+                raise ValueError("only a run on a remote machine can be cancelled for now (its job is cancelled)")
+            if confirm is not True:
+                raise NeedsConfirmation(f"cancel run {run_id}? Its job is stopped and the scenarios not finished "
+                                        "end as errors; send confirm: true to cancel it")
+            run["cancelling"] = True
+            run["cancel"].set()
+        return {"cancelling": run_id}
 
     def machines_panel(self):
         """The Machines panel: each remote machine's connection status, folders and last machine survey."""
@@ -475,6 +504,14 @@ class _Handler(BaseHTTPRequestHandler):
                 return self._send(HTTPStatus.OK, self.app.run_command(body.get("command"), body.get("digest")))
             if path == "/api/commands/reject":
                 return self._send(HTTPStatus.OK, self.app.reject_command(body.get("command")))
+            if path.startswith("/api/runs/") and path.endswith("/cancel"):
+                try:
+                    return self._send(HTTPStatus.OK, self.app.cancel(path[len("/api/runs/"):-len("/cancel")],
+                                                                     body.get("confirm")))
+                except KeyError:
+                    return self._error(HTTPStatus.NOT_FOUND, "no such run")
+                except NeedsConfirmation as question:
+                    return self._error(HTTPStatus.CONFLICT, str(question))
             if path == "/api/approve":
                 return self._send(HTTPStatus.OK, {"run": self.app.approve(body.get("proposal"), body.get("digest"))})
             if path.startswith("/api/machines/") and path.endswith("/survey"):

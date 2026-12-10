@@ -272,6 +272,13 @@ class MachineJob:
         if self.model:
             model["sha256"] = self.model["sha256"]
             model["fingerprint"] = {key: self.model[key] for key in ("size", "mtime_ns", "modified")}
+            expected = ((report.get("request") or {}).get("metadata") or {}).get("model_identity") or {}
+            if expected.get("sha256"):  # the proposal showed a hash: the model is verified if it is still that
+                model["verified"] = expected["sha256"] == self.model["sha256"] and not self.model.get("changed")
+                if not model["verified"]:
+                    report["notes"].append(
+                        f"the model's hash ({self.model['sha256']}) is not the one the proposal showed "
+                        f"({expected['sha256']}): this run is not verified as that model")
             if self.model.get("changed"):  # a hash was cached for this path, but the file is not the one hashed then
                 model["verified"] = False
                 report["notes"].append(

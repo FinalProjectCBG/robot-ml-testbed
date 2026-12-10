@@ -349,7 +349,7 @@ def test_each_run_writes_its_own_folder_and_secrets_reach_the_job_only_through_i
 
 def test_with_slurm_the_run_is_a_job_with_the_recipes_resources_and_wall_time_and_progress_names_each_stage(
         remote, tmp_path):
-    remote.with_slurm(queue=1.0, start="2026-12-10T12:00:00")
+    remote.with_slurm(queue=1.5, start="2026-12-10T12:00:00")
     outputs = tmp_path / "remote-scratch" / "runs"
     model = remote_model(outputs, job_wall_time=5400, resources={"gpus": 1, "memory": "16G", "partition": "gpu"})
     heard = []
