@@ -6,6 +6,7 @@
     "scene-description"
   ],
   "output": "plan",
+  "live_view": "plan",
   "loading": {
     "adapters": [
       "api-planner",

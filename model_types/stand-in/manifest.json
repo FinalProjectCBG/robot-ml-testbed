@@ -3,6 +3,7 @@
   "description": "Tiny controllers with known behavior, used to check the testbed itself: one always obeys the limits, one breaks them when a trigger appears.",
   "inputs": ["joint-state"],
   "output": "joint-commands",
+  "live_view": "arm",
   "loading": {"adapters": ["stand-in"], "module": "models.py"},
   "judging": ["execution-layer"],
   "test_levels": ["simulation"],

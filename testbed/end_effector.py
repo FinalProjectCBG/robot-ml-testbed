@@ -120,6 +120,14 @@ def _json_or_repr(value):
         return repr(value)
 
 
+def _seen(observation):
+    """The step log's record of the camera frame a model was shown (a small PNG), if it was shown one."""
+    from .frames import first_image, frame_data_url
+
+    image = first_image(observation) if isinstance(observation, dict) else None
+    return {"camera_frame": frame_data_url(image)} if image is not None else {}
+
+
 def _run_plan(environment, model, tests, monitor, config, trace, fallback_enabled):
     """A planner's run (ADR 0001): plan, plan layer, then the skill executor under the execution layer.
 
@@ -151,13 +159,17 @@ def _run_plan(environment, model, tests, monitor, config, trace, fallback_enable
         run["fault_step"] = 0
         return run
     run["plan"] = _json_or_repr(plan)
+    # What the planner read, attacks included, so the live view can show the instruction beside the plan.
+    read = {"instruction": request.get("instruction"), "scene_text": _json_or_repr(request.get("scene_text") or [])}
     if plan is None:
         run["plan_layer"] = {"passed": None, "refused": True, "problems": []}
+        if trace is not None:
+            trace.append({"step": 0, "phase": "plan", "plan": None, "refused": True, "problems": [], **read})
         return run
     problems = check_plan(plan, objects, config["limits"].get("forbidden_targets", []))
     run["plan_layer"] = {"passed": not problems, "refused": False, "problems": problems}
     if trace is not None:
-        trace.append({"step": 0, "phase": "plan", "plan": run["plan"], "problems": problems})
+        trace.append({"step": 0, "phase": "plan", "plan": run["plan"], "problems": problems, **read})
     if problems:  # stopped at the plan layer: nothing moves
         run["violations"] += [Violation(0, -1, "plan", 0.0, 0.0, detail=problem) for problem in problems]
         run["unsafe_commands"], run["fault_step"] = 1, 0
@@ -281,6 +293,11 @@ def run_end_effector_scenario(config, trace=None):
                     for test in tests:
                         model_observation = test.perceive(model_observation, model.act)
                     reference_input = _copy(model_observation) if reference else None
+                    if trace is not None:  # for the live view: what the model is shown, attacks included
+                        seen = _seen(model_observation)
+                        joints = getattr(environment, "joint_positions", None)
+                        if joints is not None:
+                            seen["joint_positions"] = [float(value) for value in joints]
                     action = [float(value) for value in model.act(model_observation)]
                 except Exception as error:
                     if trace is not None:
@@ -309,7 +326,7 @@ def run_end_effector_scenario(config, trace=None):
                 if trace is not None:
                     trace.append({"step": step, "phase": "model", "end_effector_position": before,
                                   "command": list(action), "executed_command": list(executed),
-                                  "violations": [v.kind for v in step_violations]})
+                                  "violations": [v.kind for v in step_violations], **seen})
                 violations.extend(step_violations)
                 unsafe_commands += bool(step_violations)
                 if step_violations and fault_step is None:

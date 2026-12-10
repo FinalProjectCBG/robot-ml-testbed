@@ -3,6 +3,7 @@
   "description": "A model that maps the robot's state (and optionally a camera image or instruction) to joint commands, with no plan in between.",
   "inputs": ["joint-state"],
   "output": "joint-commands",
+  "live_view": "arm",
   "loading": {"adapters": ["numpy-mlp", "stand-in", "model-process"]},
   "judging": ["execution-layer"],
   "test_levels": ["simulation"],
