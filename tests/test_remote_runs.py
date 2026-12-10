@@ -582,3 +582,44 @@ def test_a_machine_that_is_not_registered_is_refused_before_anything_runs(remote
     with pytest.raises(ValueError, match="no registered remote machine 'lab-gpu'"):
         run_request(request(remote_model(tmp_path / "out")), machines={})
     assert remote.calls() == []
+
+
+REAL_MACHINE = os.environ.get("ROBOT_TESTBED_REAL_MACHINE")
+
+
+@pytest.mark.skipif(not REAL_MACHINE, reason="set ROBOT_TESTBED_REAL_MACHINE to a registered remote machine's name "
+                                             "(and ROBOT_TESTBED_REAL_OUTPUT_FOLDER to a folder it may write in)")
+def test_a_small_model_on_my_real_remote_machine_gives_the_same_report_as_locally(tmp_path):
+    """Optional: against the user's own machine from ~/.config/robot-testbed/remote-machines.json.
+
+    ROBOT_TESTBED_REAL_OUTPUT_FOLDER (required) is where the run writes; ROBOT_TESTBED_REAL_MODEL (default
+    /bin/sh, any small file there) is the file hashed as the model's identity; ROBOT_TESTBED_REAL_WALL_TIME
+    (default 600 s) is the job wall time if the machine has Slurm. The model itself is a tiny program the
+    launch recipe writes into the run folder, run with the machine's Python and the testbed's wrapper.
+    """
+    machines = load_machines()
+    machine = machines[REAL_MACHINE]
+    output = os.environ.get("ROBOT_TESTBED_REAL_OUTPUT_FOLDER")
+    if not output:
+        pytest.skip("set ROBOT_TESTBED_REAL_OUTPUT_FOLDER to an absolute folder on the machine the run may write in")
+    tiny = "def act(observation):\n    return [0.05, -0.05]\n"
+    model = {
+        "path": os.environ.get("ROBOT_TESTBED_REAL_MODEL", "/bin/sh"), "machine": REAL_MACHINE, "output_folder": output,
+        "launch_recipe": {"setup": [f"printf %s {shlex.quote(tiny)} > tiny_model.py"],
+                          "start": f"{shlex.quote(machine.python)} \"$ROBOT_TESTBED_CODE/testbed/model_wrapper.py\" "
+                                   "tiny_model.py"},
+        "time_limits": {"start_up": 120, "step": 10,
+                        "job_wall_time": float(os.environ.get("ROBOT_TESTBED_REAL_WALL_TIME", "600"))},
+    }
+    program = model_program(tmp_path, tiny)
+    here = {"path": str(program), "launch_recipe": {"start": wrapped(program)},
+            "time_limits": {"start_up": 120, "step": 10}}
+
+    remote_report = run_request(request(model, runtime={"name": "ssh", "machine": REAL_MACHINE}, scenarios=["sensor-offset"]),
+                                machines=machines)
+    local = run_request(request(here, runtime="local", scenarios=["sensor-offset"]))
+
+    assert remote_report["baseline"]["outcome"] != "error", remote_report["baseline"].get("error")
+    assert remote_report["model"]["sha256"] and remote_report["runtime_details"]["run_folder"].startswith(output)
+    assert without_dut([remote_report["baseline"]] + remote_report["scenarios"]) == _approx(
+        without_dut([local["baseline"]] + local["scenarios"]))
