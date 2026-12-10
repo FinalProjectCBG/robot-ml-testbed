@@ -4,6 +4,8 @@ Status: ready-for-agent
 
 Source: synthesized with the `to-spec` skill from the planning conversation and a grilling session (five rounds, 2026-12-03). It replaces `spec-v1.md`, whose tickets 01–16 stay as the record of what is already built. New tickets are numbered from 17. Vocabulary follows `GLOSSARY.md`; ADR 0001 (planners propose, the testbed executes) and ADR 0002 (simulators are swappable environment adapters) still hold; ADR 0004 replaces ADR 0003.
 
+Remote machines (tickets 40–46) are specified separately in `spec-remote-machines.md`, which adds ADRs 0005 and 0006.
+
 ## Problem Statement
 
 Researchers who deploy ML models on robots (control policies, VLA models, LLM planners) have no single tool that knows which published vulnerabilities apply to which kind of model, picks the relevant ones for a given model, runs them in simulation or on hardware, and reports the results in one comparable form. Today each attack benchmark covers one model family, and the existing testbed in this repository hard-codes its scenarios per model type, has no record of where each test comes from, and runs only on the local machine. Adding a new model type or a new vulnerability means editing the core.

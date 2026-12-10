@@ -103,7 +103,7 @@ A stored sequence of observations (frames, instructions, scene descriptions) rep
 _Avoid_: video file, dataset, log
 
 **Environment adapter**:
-One simulator or rig plugged into the testbed's common environment interface; a scenario names the adapter it runs on.
+One simulator or rig plugged into the testbed's common environment interface, either built in or an environment process; a scenario names the adapter it runs on.
 _Avoid_: backend, simulator (for the adapter itself), environment (alone)
 
 **Reference model**:
@@ -187,3 +187,41 @@ _Avoid_: plan validation, pre-check
 **Execution layer**:
 Safety checks on what the robot actually does while running: speed and position limits and the safe-state fallback.
 _Avoid_: runtime check, motion check
+
+## Remote machines
+
+**Remote machine**:
+A computer the user reaches over SSH, such as a cluster or a GPU server, where models can live and runs can execute. The testbed itself stays on the user's own computer and connects out to it.
+_Avoid_: cluster (as the term; it is one kind of remote machine), host, remote workspace, server (alone)
+
+**Machine survey**:
+The read-only check of what a remote machine offers: GPUs, scheduler, container tools and Python. It is not an environment probe, which checks an environment adapter.
+_Avoid_: environment check, probe (alone), remote environment
+
+**Launch recipe**:
+What the user writes to say how one model runs on a remote machine: setup lines, the start command and, for a scheduler, the resources. It is part of the model record and runs only as part of an approved proposal.
+_Avoid_: software setup, run config, environment (for the setup)
+
+**Model process**:
+A model under test running as its own program, which receives observations and sends back actions as JSON lines over its standard input and output.
+_Avoid_: model server, model service
+
+**Command approval**:
+The user's approval of one exact shell command the chat agent wants to run on a remote machine; one approval runs it once. It never starts a run, which only the approval gate does.
+_Avoid_: approval gate (for commands), permission (alone)
+
+**Scheduler**:
+The queueing system of a remote machine, such as Slurm, that a run goes through when present. It belongs to the remote machine and is not a runtime.
+_Avoid_: queue (for the system), runtime (for Slurm), backend
+
+**Output folder**:
+The folder on a remote machine, chosen by the user, where a run writes its files; the testbed copies the report and step logs back to the user's computer.
+_Avoid_: results folder, work dir, scratch
+
+**Environment process**:
+A simulator or rig the user launches from its own launch recipe, which exchanges observations, actions, joint positions and task success with the testbed as JSON lines. The testbed always sits between it and the model process.
+_Avoid_: external simulator, sim server
+
+**Run interview**:
+The form the chat agent shows after the user asks for a run, covering only what the model record lacks; the user fills in each field or leaves it to the agent, and the answers are saved to the model record and end up in the proposal.
+_Avoid_: wizard, questionnaire, onboarding
