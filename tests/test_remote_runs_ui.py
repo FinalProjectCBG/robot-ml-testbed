@@ -282,6 +282,43 @@ def test_a_remote_request_without_a_job_wall_time_on_a_machine_with_a_scheduler_
     assert turn["proposal"] is None  # nothing to approve
 
 
+def test_a_reference_model_on_this_computer_is_refused_for_a_run_on_a_remote_machine(ui, remote, tmp_path):
+    local_reference = {"model": {"adapter": "numpy-mlp", "path": str(BC_POLICY)}, "tolerance": 0.2}
+    remote_request = request(remote_model(tmp_path / "out"), scenarios=["sensor-offset"], reference=local_reference)
+    base, app = ui(registry(tmp_path, scheduler="none"), *proposed(remote_request))
+
+    _, turn = http("POST", base + "/api/message", {"text": "Run the testbed on my cluster model."})
+
+    [tool] = turn["tools"]
+    assert tool["is_error"] and "reference model's file is on this computer" in tool["result"]
+    assert turn["proposal"] is None
+
+
+def test_rejecting_a_fetch_is_not_told_to_the_agent(ui, remote, tmp_path):
+    program = model_program(tmp_path, """\
+        with open("recording.bin", "wb") as handle:
+            handle.write(bytes(range(256)) * 1000)
+
+        def act(observation):
+            return [0.0, 0.0]
+    """)
+    model = remote_model(tmp_path / "out", path=program, setup=[], start=wrapped(program))
+    base, app = ui(registry(tmp_path, scheduler="none"), *proposed(request(model, scenarios=["sensor-offset"])),
+                   say("Noted."))
+    run_id, _ = approve(base)
+    report = wait(base, run_id, done)["report"]
+    recording = next(f for f in report["remote_files"] if f["path"].endswith("/recording.bin"))
+    _, answer = http("POST", f"{base}/api/runs/{run_id}/fetch", {"path": recording["path"]})
+
+    status, rejected = http("POST", base + "/api/commands/reject", {"command": answer["command"]["id"]})
+    http("POST", base + "/api/message", {"text": "Anything else?"})
+
+    assert status == 200 and rejected["command"]["state"] == "rejected"
+    told = app.session.llm.calls[-1]["messages"][-1]["content"]
+    assert told == "Anything else?"  # the user's own Fetch never reaches the agent, rejected or not
+    assert recording["path"] not in json.dumps(app.session.messages)
+
+
 def test_a_remote_request_without_a_job_wall_time_is_proposed_on_a_machine_without_a_scheduler(ui, remote, tmp_path):
     model = remote_model(tmp_path / "out")
     base, app = ui(registry(tmp_path), *proposed(request(model, scenarios=["sensor-offset"])))
