@@ -289,7 +289,14 @@ class ApprovalGate:
         request["metadata"] = dict(metadata, requested_by=self.requester, proposed_at=self.clock())
         identity_warnings = []
         if is_remote(request["model"]):  # what identifies the remote model, in the text the approval covers
+            self._check_job_wall_time(request["model"])
             request["metadata"]["model_identity"], identity_warnings = self._remote_identity(request["model"])
+            machine = (self.machines or {}).get(request["model"]["machine"])
+            if machine is not None:  # where the agent's read-only tools may look once this is approved
+                folders = [request["model"]["path"], request["model"]["output_folder"]]
+                request["metadata"]["joins_read_folders"] = [
+                    path for index, path in enumerate(folders)
+                    if path not in machine.allowed_folders() and path not in folders[:index]]
         text = json.dumps(request, indent=2)
         proposal = Proposal(
             id=f"P{len(self.proposals) + 1}", text=text, digest=hashlib.sha256(text.encode()).hexdigest(),
@@ -299,6 +306,21 @@ class ApprovalGate:
         )
         self.proposals[proposal.id] = proposal
         return proposal
+
+    def _check_job_wall_time(self, model):
+        """Refuse a remote model without a job wall time on a machine with a scheduler: no default decides it."""
+        machine = (self.machines or {}).get(model["machine"])
+        if machine is None or "job_wall_time" in model["time_limits"]:
+            return
+        scheduler = machine.scheduler_now()
+        if scheduler == "slurm":
+            raise ValueError(f"remote machine '{machine.name}' has a scheduler (Slurm), so the model needs "
+                             "'time_limits.job_wall_time' (seconds): the time the job asks Slurm for; there is no "
+                             "default")
+        if scheduler is None:
+            raise ValueError(f"cannot tell whether remote machine '{machine.name}' has a scheduler (it could not be "
+                             "reached), so the job wall time cannot be left out: give 'time_limits.job_wall_time' "
+                             "(seconds), or propose again once the machine can be reached")
 
     def _remote_identity(self, model):
         """A remote model's hash if a job cached it for its current fingerprint, else the fingerprint; and the
@@ -407,6 +429,10 @@ class ChatSession:
         self.tools = TOOLS + machine_tools(self.machines) + command_tool(self.machines) + (
             [INTERVIEW_TOOL] if self.interviews else [])
         self.commands = CommandApprovals(self.machines)  # proposed shell commands; only the user runs one
+        self.record_of = {}  # proposal id -> the model record whose run interview it answers
+        for name, folders in self.records.read_folders().items():  # approved earlier, kept in the model records
+            if name in self.machines:
+                self.machines[name].remember(*folders)
         self.gate = gate or ApprovalGate(requester=requester)
         if self.machines:
             self.gate.machines = self.machines
@@ -442,6 +468,8 @@ class ChatSession:
                         request = dict(request, metadata=dict(request["metadata"], scenario_history=history))
                         skip_reasons = {entry["vulnerability"]: entry["reason"] for entry in history["skipped"]}
                 proposal = self.gate.propose(request, skip_reasons)
+                if self.interview is not None:
+                    self.record_of[proposal.id] = self.interview["form"]["model"]
                 result = {
                     "proposal": proposal.id,
                     "would_run": list(proposal.picked),
@@ -502,11 +530,26 @@ class ChatSession:
             raise ValueError(f"no run interview form '{form_id}'")
         model_type = self.gate.model_types[form["model_type"]]
         checked = check_answers(form, answers, self.machines, model_type)
-        self.records.save(form["model"], {"model_type": form["model_type"], "test_level": form["test_level"],
-                                          "answers": checked})
+        kept = {key: value for key, value in self.records.get(form["model"]).items() if key == "read_folders"}
+        self.records.save(form["model"], dict(kept, model_type=form["model_type"], test_level=form["test_level"],
+                                              answers=checked))
         self.interview = {"form": form, "answers": checked,
                           "reference_limits": reference_limits(model_type, form["test_level"], self.gate.environments)}
         return self.interview
+
+    def approved(self, proposal):
+        """The user approved this proposal: a remote model's location and output folder join its machine's allowed
+        folders (the proposal listed them), and are kept in the model record whose run interview it answers."""
+        model = proposal.request.get("model")
+        if not (isinstance(model, dict) and model.get("machine") in self.machines):
+            return
+        folders = [model.get("path"), model.get("output_folder")]
+        self.machines[model["machine"]].remember(*folders)
+        if proposal.id in self.record_of:
+            try:
+                self.records.keep_read_folders(self.record_of[proposal.id], model["machine"], folders)
+            except ValueError:  # the records file broke since: they stay for this session; the interview names it
+                pass
 
     def interview_answered(self, interview):
         """Give the agent the saved answers, so that it writes the proposal."""

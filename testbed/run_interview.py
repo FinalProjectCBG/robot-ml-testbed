@@ -87,14 +87,39 @@ class ModelRecords:
         return records
 
     def get(self, name):
-        """The model's record ({} if there is none). Raises ValueError if that record is not of a record's shape;
-        another model's broken record does not matter here."""
+        """The model's record ({} if there is none): its answers and the folders its approved runs added
+        ("read_folders"). Raises ValueError if that record is not of a record's shape; another model's broken record
+        does not matter here."""
         record = self._read().get(name) or {}
         if not isinstance(record, dict) or not isinstance(record.get("answers", {}), dict) or not all(
                 isinstance(answer, dict) for answer in record.get("answers", {}).values()):
             raise ValueError(f"the record of '{name}' in the model records file {self.path} is not a record "
                              "({\"answers\": {field: {\"value\": ...} or {\"agent_decides\": true}}}): fix or remove it")
         return record
+
+    def read_folders(self):
+        """{machine: [folder]}: the model locations and output folders of approved runs, kept in the records (a
+        broken file or record adds none here; the run interview names it)."""
+        try:
+            records = self._read()
+        except ValueError:
+            return {}
+        found = {}
+        for record in records.values():
+            kept = record.get("read_folders") if isinstance(record, dict) else None
+            for machine, folders in (kept.items() if isinstance(kept, dict) else ()):
+                found.setdefault(machine, []).extend(
+                    f for f in (folders if isinstance(folders, list) else ()) if isinstance(f, str) and f.startswith("/")
+                    and f not in found[machine])
+        return found
+
+    def keep_read_folders(self, name, machine, folders):
+        """Keep an approved run's model location and output folder in the model's record."""
+        record = self.get(name)
+        kept = dict(record.get("read_folders") or {})
+        kept[machine] = list(kept.get(machine) or []) + [f for f in folders
+                                                        if isinstance(f, str) and f not in (kept.get(machine) or [])]
+        self.save(name, dict(record, read_folders=kept))
 
     def save(self, name, record):
         records = self._read()
