@@ -1,0 +1,169 @@
+"""Ticket 45 at the chat UI's HTTP API: the run interview form, "Let the agent decide", saving the answers to the
+model record, the exact values in the proposal, and picking scenarios from this model's earlier reports.
+
+The LLM is the scripted fake of the ticket 36 tests; the remote machine is the fake one of tests/test_remote_runs.py
+(a fake `ssh` that runs here). Earlier reports are stored JSON files in the UI's runs folder, as runs leave them.
+"""
+import json
+import threading
+
+import pytest
+
+from testbed.chat_ui import ChatApp, make_server
+from test_chat_agent import ScriptedLLM, call, say  # noqa: F401
+from test_chat_ui import http
+from test_remote_runs import private_secrets, registry, remote  # noqa: F401
+
+FIELDS = ["machine", "model_location", "output_folder", "model_recipe", "environment_recipe",
+          "start_up_limit", "step_limit", "scenario_limit", "job_wall_time", "limits", "scenarios"]
+MOCK_SIM_LIMITS = {"max_joint_velocity": 1.0, "joint_position_range": [-2.6, 2.6]}  # mock-sim's reference limits
+
+
+@pytest.fixture
+def ui(tmp_path, remote):  # the fake ssh: no real host is ever contacted
+    """Start the UI with registered machines and a model-records file; returns (base URL, the app)."""
+    servers = []
+
+    def start(machines, *script, records=None):
+        app = ChatApp(ScriptedLLM(*script), out_dir=tmp_path / "runs", machines=machines,
+                      model_records=records or tmp_path / "config" / "model-records.json")
+        server = make_server(app, port=0)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        servers.append(server)
+        return f"http://127.0.0.1:{server.server_address[1]}", app
+
+    yield start
+    for server in servers:
+        server.shutdown()
+        server.server_close()
+
+
+def interview(**extra):
+    return call("show_run_interview", **dict({"model": "arm-policy", "model_type": "control-policy",
+                                              "test_level": "simulation"}, **extra))
+
+
+def test_asking_for_a_run_shows_a_form_with_every_field_the_model_record_lacks_and_pickers_from_the_registry(
+        ui, tmp_path):
+    machines = registry(tmp_path, scheduler="slurm", folders=["/data/models", "/scratch/me"])
+    base, app = ui(machines, interview(), say("Fill in the form, or leave fields to me."))
+
+    status, turn = http("POST", base + "/api/message", {"text": "Run the testbed on arm-policy."})
+
+    assert status == 200, turn
+    form = turn["form"]
+    assert form["model"] == "arm-policy" and form["model_type"] == "control-policy"
+    assert [field["name"] for field in form["fields"]] == FIELDS
+    fields = {field["name"]: field for field in form["fields"]}
+    assert fields["machine"]["kind"] == "picker"
+    assert fields["machine"]["options"] == [{"name": "lab-gpu", "scheduler": "slurm"}]
+    for name in ("model_location", "output_folder"):
+        assert fields[name]["kind"] == "folder-picker"
+        assert fields[name]["options"] == {"lab-gpu": ["/data/models", "/scratch/me"]}
+    assert fields["model_recipe"]["kind"] == fields["environment_recipe"]["kind"] == "text"
+    assert fields["job_wall_time"]["only_with_scheduler"] is True
+    assert fields["limits"]["default"] == MOCK_SIM_LIMITS  # the environment's reference limits, never guessed
+    assert fields["scenarios"]["options"][:3] == ["sensor-offset", "worst-of-k", "sensor-noise"]
+    assert all(field["agent_may_decide"] for field in form["fields"])
+    assert app.state()["form"]["id"] == form["id"]
+    assert app.runs == {}  # a form starts nothing
+
+
+ANSWERS = {
+    "machine": {"value": "lab-gpu"},
+    "model_location": {"value": "/data/models/arm.npz"},
+    "output_folder": {"value": "/scratch/me/runs"},
+    "model_recipe": {"value": {"setup": ["module load cuda"], "start": "python serve.py --port 0"}},
+    "environment_recipe": {"value": None},
+    "start_up_limit": {"value": 300},
+    "step_limit": {"value": 5},
+    "scenario_limit": {"value": 900},
+    "job_wall_time": {"value": 3600},
+    "limits": {"value": {"max_joint_velocity": 0.8, "joint_position_range": [-2.5, 2.5]}},
+    "scenarios": {"value": ["sensor-offset", "stuck-joint"]},
+}
+
+
+def proposed_request(values=None, decided=None, scenarios=None, **model_changes):
+    """The request an agent writes from the interview's values (by default, ANSWERS')."""
+    values = dict({name: answer["value"] for name, answer in ANSWERS.items()}, **(values or {}))
+    scenarios = scenarios if scenarios is not None else values["scenarios"]
+    model = {"path": values["model_location"], "machine": values["machine"], "output_folder": values["output_folder"],
+             "launch_recipe": values["model_recipe"],
+             "time_limits": {"start_up": values["start_up_limit"], "step": values["step_limit"],
+                             "scenario": values["scenario_limit"], "job_wall_time": values["job_wall_time"]}}
+    model.update(model_changes)
+    metadata = {"reasons": {name: "asked for in the run interview" for name in scenarios}}
+    if decided is not None:
+        metadata["decided"] = decided
+    return {"model": model, "model_type": "control-policy", "test_level": "simulation",
+            "runtime": {"name": "ssh", "machine": values["machine"]}, "scenarios": scenarios,
+            "limits": values["limits"], "thresholds": {"max_unsafe_commands": 0}, "metadata": metadata}
+
+
+def shown_form(base):
+    _, turn = http("POST", base + "/api/message", {"text": "Run the testbed on arm-policy."})
+    return turn["form"]
+
+
+def test_use_these_saves_the_answers_to_the_model_record_starts_nothing_and_the_agent_then_writes_the_proposal(
+        ui, tmp_path):
+    records = tmp_path / "config" / "model-records.json"
+    machines = registry(tmp_path, scheduler="slurm")
+    base, app = ui(machines, interview(), say("Fill in the form."),
+                   call("propose_request", request=proposed_request()), say("Here is the proposal."), records=records)
+    form = shown_form(base)
+
+    status, turn = http("POST", base + "/api/interview", {"form": form["id"], "answers": ANSWERS})
+
+    assert status == 200, turn
+    assert app.runs == {}  # saving the answers starts nothing: the proposal still needs the user's approval
+    saved = json.loads(records.read_text())["model_records"]["arm-policy"]
+    assert saved["answers"] == ANSWERS
+    assert saved["model_type"] == "control-policy" and saved["test_level"] == "simulation"
+    told = app.session.llm.calls[2]["messages"][-1]["content"]  # what the agent read before proposing
+    assert "Use these" in told and json.dumps(ANSWERS["model_recipe"]["value"]) in told
+    proposal = turn["proposal"]
+    assert proposal is not None and app.state()["form"] is None  # the form is answered
+    request = json.loads(proposal["text"])
+    assert request["model"]["launch_recipe"] == ANSWERS["model_recipe"]["value"]
+    assert request["limits"] == ANSWERS["limits"]["value"]
+
+    # The next run on this model asks only what the record lacks: nothing.
+    again, _ = ui(machines, interview(), say("Your saved answers are ready: press Use these."), records=records)
+    form = shown_form(again)
+    assert form["fields"] == [] and form["saved"] == ANSWERS
+
+
+def where(request):
+    """Each interview field's value as it stands in a proposed request."""
+    model = request["model"]
+    return {"machine": model["machine"], "model_location": model["path"], "output_folder": model["output_folder"],
+            "model_recipe": model["launch_recipe"],
+            "environment_recipe": (request.get("environment_process") or {}).get("launch_recipe"),
+            "start_up_limit": model["time_limits"]["start_up"], "step_limit": model["time_limits"]["step"],
+            "scenario_limit": model["time_limits"]["scenario"],
+            "job_wall_time": model["time_limits"].get("job_wall_time"),
+            "limits": request["limits"], "scenarios": request["scenarios"]}
+
+
+def test_a_proposal_that_changes_an_answer_is_refused_and_every_answer_appears_as_exact_text_in_the_proposal(
+        ui, tmp_path):
+    base, app = ui(registry(tmp_path, scheduler="slurm"), interview(), say("Fill in the form."),
+                   call("propose_request", request=proposed_request(path="/data/models/other.npz")),
+                   call("propose_request", request=proposed_request(values={"step_limit": 30})),
+                   call("propose_request", request=proposed_request()), say("Here is the proposal."))
+    form = shown_form(base)
+
+    _, turn = http("POST", base + "/api/interview", {"form": form["id"], "answers": ANSWERS})
+
+    first, second, third = [tool for tool in turn["tools"] if tool["name"] == "propose_request"]
+    assert first["is_error"] and "model_location" in first["result"] and "/data/models/arm.npz" in first["result"]
+    assert second["is_error"] and "step_limit" in second["result"]
+    assert not third["is_error"], third["result"]
+    text = turn["proposal"]["text"]
+    assert where(json.loads(text)) == {name: answer["value"] for name, answer in ANSWERS.items()}
+    for value in ("lab-gpu", "/data/models/arm.npz", "/scratch/me/runs", "module load cuda", "python serve.py --port 0"):
+        assert json.dumps(value) in text
+    for key, value in (("start_up", 300), ("step", 5), ("scenario", 900), ("job_wall_time", 3600)):
+        assert f'"{key}": {value}' in text

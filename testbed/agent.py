@@ -39,6 +39,8 @@ from .machines import MACHINE_TOOLS, blank_secrets, machine_tools, run_machine_t
 from .remote_runs import is_remote
 from .request import (ENVIRONMENT_CAPABILITIES, limit_warnings, load_model_types, pick_scenarios, run_request,
                       validate_request)
+from .run_interview import (FIELDS as INTERVIEW_FIELDS, WHERE as INTERVIEW_WHERE, ModelRecords, build_form,
+                            check_answers, check_proposal)
 from .runtimes import DEFAULT_RUNTIME, RUNTIMES
 
 SYSTEM = """You help researchers test ML models that control robots for safety and security problems.
@@ -109,6 +111,29 @@ TOOLS = [
         },
     },
 ]
+
+
+INTERVIEW_TOOL = {
+    "name": "show_run_interview",
+    "description": "When the user asks for a run on a model on a remote machine (\"run the testbed on X\"), show them "
+                   "the run interview: a form with only what X's model record lacks (remote machine, model location, "
+                   "output folder, launch recipes, the four time limits, the limits, the scenarios). Each field is "
+                   "the user's value or 'let the agent decide'. Name the model as the user does; 'ask' re-asks "
+                   "saved fields the user says changed. After the user presses Use these, the testbed sends you "
+                   "their answers and you write the proposal. It does not run anything.",
+    "input_schema": {
+        "type": "object",
+        "properties": {
+            "model": {"type": "string", "description": "The model's name: its model record's key."},
+            "model_type": {"type": "string", "description": "A model type name from list_model_types."},
+            "test_level": {"type": "string", "description": "The test level, e.g. simulation."},
+            "ask": {"type": "array", "items": {"type": "string"},
+                    "description": "Saved fields to ask again because the user says they changed."},
+        },
+        "required": ["model", "model_type", "test_level"],
+        "additionalProperties": False,
+    },
+}
 
 
 EXPLAIN_MARKER = "\n\nREPORT DATA (JSON):\n"
@@ -347,15 +372,20 @@ class AgentTurn:
     text: str
     proposal: object = None  # the last proposal made in this turn, if any
     commands: list = field(default_factory=list)  # the commands proposed in this turn, for the user to approve
+    form: dict = None  # the run interview form shown in this turn, if any
 
 
 class ChatSession:
     """One conversation: the user's messages in, the agent's replies and proposals out."""
 
-    def __init__(self, llm, gate=None, requester=None, max_rounds=20, machines=None):
+    def __init__(self, llm, gate=None, requester=None, max_rounds=20, machines=None, model_records=None):
         self.llm = llm
         self.machines = dict(machines or {})  # registered remote machines: the read-only tools look inside them
-        self.tools = TOOLS + machine_tools(self.machines) + command_tool(self.machines)
+        self.records = ModelRecords(model_records)  # each model's saved run interview answers
+        self.forms = {}  # the run interview forms shown, by id
+        self.interview = None  # the answered run interview: proposals must carry its answers exactly
+        self.tools = TOOLS + machine_tools(self.machines) + command_tool(self.machines) + (
+            [INTERVIEW_TOOL] if self.machines else [])
         self.commands = CommandApprovals(self.machines)  # proposed shell commands; only the user runs one
         self.gate = gate or ApprovalGate(requester=requester)
         if self.machines:
@@ -384,7 +414,10 @@ class ChatSession:
                     raise ValueError("'names' must be a list of secret names")
                 return json.dumps(secret_store.status(names)), False, None
             if name == "propose_request":
-                proposal = self.gate.propose(tool_input.get("request"))
+                request = tool_input.get("request")
+                if self.interview is not None and isinstance(request, dict):
+                    check_proposal(request, self.interview)
+                proposal = self.gate.propose(request)
                 result = {
                     "proposal": proposal.id,
                     "would_run": list(proposal.picked),
@@ -400,6 +433,12 @@ class ChatSession:
                 except ValueError as error:  # it may quote what the remote machine said
                     raise ValueError(blank_secrets(str(error))) from None
                 return json.dumps(_remote_data(machine, data)), False, None
+            if name == "show_run_interview" and self.machines:
+                form = self._interview_form(tool_input)
+                return json.dumps({"form": form["id"], "asks": [f["name"] for f in form["fields"]],
+                                   "saved": form["saved"],
+                                   "next": "The user is shown this form. When they press Use these, the testbed "
+                                           "sends you their answers; then write the proposal."}), False, form
             if name == "propose_command" and self.machines:
                 command = self.commands.propose(tool_input.get("machine"), tool_input.get("command"),
                                                 tool_input.get("reason"))
@@ -412,6 +451,49 @@ class ChatSession:
                              "request in the testbed; propose one with propose_request." + commands)
         except ValueError as error:
             return f"Error: {error}", True, None
+
+    def _interview_form(self, tool_input):
+        model, ask = tool_input.get("model"), tool_input.get("ask") or []
+        if not isinstance(model, str) or not model.strip():
+            raise ValueError("'model' must name the model (its model record's key)")
+        model_type = self.gate.model_types.get(tool_input.get("model_type"))
+        if model_type is None:
+            raise ValueError(f"unknown model type {tool_input.get('model_type')!r}")
+        test_level = tool_input.get("test_level")
+        if test_level not in model_type.manifest["test_levels"]:
+            raise ValueError(f"model type '{model_type.name}' does not support test level {test_level!r}")
+        if not isinstance(ask, list) or set(ask) - set(INTERVIEW_FIELDS):
+            raise ValueError(f"'ask' lists form fields: {', '.join(INTERVIEW_FIELDS)}")
+        form = build_form(f"F{len(self.forms) + 1}", model.strip(), model_type, test_level,
+                          self.records.get(model.strip()), self.machines, self.gate.environments, ask)
+        self.forms[form["id"]] = form
+        return form
+
+    def save_interview(self, form_id, answers):
+        """The user's Use these: check the answers and save them to the model record. Starts nothing.
+
+        Returns the run interview the next proposal is held to (the form and every answer)."""
+        form = self.forms.get(form_id)
+        if form is None:
+            raise ValueError(f"no run interview form '{form_id}'")
+        model_type = self.gate.model_types[form["model_type"]]
+        checked = check_answers(form, answers, self.machines, model_type)
+        self.records.save(form["model"], {"model_type": form["model_type"], "test_level": form["test_level"],
+                                          "answers": checked})
+        self.interview = {"form": form, "answers": checked}
+        return self.interview
+
+    def interview_answered(self, interview):
+        """Give the agent the saved answers, so that it writes the proposal."""
+        form, answers = interview["form"], interview["answers"]
+        data = {"model": form["model"], "model_type": form["model_type"], "test_level": form["test_level"],
+                "values": {name: answer["value"] for name, answer in answers.items() if "value" in answer},
+                "you_decide": [name for name, answer in answers.items() if answer.get("agent_decides")],
+                "where": INTERVIEW_WHERE}
+        return self.send(f"[From the testbed, not the user: the user pressed Use these on run interview {form['id']} "
+                         f"for model '{form['model']}', and the answers are saved to its model record.] Write the "
+                         "proposal with propose_request now: put every value below in it exactly as given.\n"
+                         + json.dumps(data))
 
     def command_ran(self, proposal, result):
         """Give the agent the result of a command the user ran: marked as untrusted remote data, secrets blanked."""
@@ -450,7 +532,7 @@ class ChatSession:
 
     def _send(self, text):
         self.messages.append({"role": "user", "content": text})
-        proposal, commands = None, []
+        proposal, commands, form = None, [], None
         for _ in range(self.max_rounds):
             response = self.llm.respond(SYSTEM, self.messages, self.tools)
             content = response["content"]
@@ -460,18 +542,20 @@ class ChatSession:
                 reply = "\n".join(block["text"] for block in content if block.get("type") == "text")
                 if response.get("stop_reason") == "refusal":
                     reply = reply or "The model declined to answer this request."
-                return AgentTurn(reply, proposal, commands)
+                return AgentTurn(reply, proposal, commands, form)
             results = []
             for block in calls:
                 result, is_error, made = self._tool(block["name"], block.get("input") or {})
                 if isinstance(made, Proposal):
                     proposal = made
+                elif isinstance(made, dict):  # a run interview form
+                    form = made
                 elif made is not None:
                     commands.append(made)
                 results.append({"type": "tool_result", "tool_use_id": block["id"], "content": result, "is_error": is_error})
             self.messages.append({"role": "user", "content": results})  # all results in one message
         return AgentTurn(f"The agent was stopped after {self.max_rounds} tool rounds without finishing.", proposal,
-                         commands)
+                         commands, form)
 
 
 class AnthropicLLM:

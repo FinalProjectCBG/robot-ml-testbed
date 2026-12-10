@@ -51,6 +51,7 @@ TOOL_LABELS = {
     "inspect_remote_model": "inspected {path} on {machine}",
     "survey_remote_machine": "surveyed {machine}",
     "propose_command": "proposed a command for {machine}",
+    "show_run_interview": "showed the run interview for {model}",
 }
 
 
@@ -106,13 +107,15 @@ class NeedsConfirmation(Exception):
 class ChatApp:
     """One user's chat in the browser. Agent turns run one at a time."""
 
-    def __init__(self, llm, out_dir, requester=None, secret_names=(), gate=None, machines=None):
+    def __init__(self, llm, out_dir, requester=None, secret_names=(), gate=None, machines=None, model_records=None):
         self.machines = dict(machines or {})  # registered remote machines, {name: RemoteMachine}
-        self.session = ChatSession(llm, gate=gate, requester=requester, machines=self.machines)
+        self.session = ChatSession(llm, gate=gate, requester=requester, machines=self.machines,
+                                   model_records=model_records)
         self.out_dir = Path(out_dir)
         self.requester = requester
         self.secret_names = list(secret_names)
         self.latest = None  # the newest proposal: the only one the page can approve
+        self.form = None  # the newest run interview form: the only one the page can answer
         self.runs = {}
         self._turn = threading.Lock()
         self._state = threading.Lock()
@@ -140,7 +143,7 @@ class ChatApp:
         llm = self.session.llm
         agent = {"scripted": bool(getattr(llm, "scripted", False)), "label": getattr(llm, "label", None) or "LLM agent"}
         return {"requester": self.requester, "agent": agent, "secrets": secret_store.status(self.secret_names),
-                "proposal": self._proposal(self.latest), "runs": runs,
+                "proposal": self._proposal(self.latest), "runs": runs, "form": self.form,
                 "commands": [self._command(c) for c in self.session.commands.proposals.values()]}
 
     def message(self, text):
@@ -162,6 +165,22 @@ class ChatApp:
             turn = {"reply": f"The agent could not answer ({error!r}). It will read the command's result with "
                              "your next message.", "tools": [], "proposal": None, "commands": []}
         return dict(turn, command=self._command(proposal))
+
+    def use_these(self, form_id, answers):
+        """The user's Use these on the run interview form: the answers are saved to the model record, then the agent
+        writes the proposal. Nothing runs: the proposal still needs the user's approval."""
+        with self._state:  # one Use these per form: a double click saves once
+            if self.form is None or form_id != self.form["id"]:
+                raise ValueError("this is not the run interview form shown now")
+            interview = self.session.save_interview(form_id, answers)
+            self.form = None
+        try:
+            turn = self._agent_turn(lambda: self.session.interview_answered(interview))
+        except Exception as error:  # the answers are saved; the agent can write the proposal next time
+            turn = {"reply": f"Your answers are saved to the model record, but the agent could not answer "
+                             f"({error!r}). Ask it again for the proposal.", "tools": [], "proposal": None,
+                    "commands": [], "form": None}
+        return dict(turn, saved=interview["answers"])
 
     def reject_command(self, command_id):
         """The user's click on Reject: the command never runs; the agent hears so with the next message."""
@@ -185,8 +204,10 @@ class ChatApp:
         tools = [_tool_summary(block, results) for block in blocks if block.get("type") == "tool_use"]
         if turn.proposal is not None:
             self.latest = turn.proposal
+        if turn.form is not None:
+            self.form = turn.form
         return {"reply": turn.text, "tools": tools, "proposal": self._proposal(turn.proposal),
-                "commands": [self._command(c) for c in turn.commands]}
+                "commands": [self._command(c) for c in turn.commands], "form": turn.form}
 
     def approve(self, proposal_id, digest):
         """The user's click on Approve. Starts the run in the background and returns its id."""
@@ -533,6 +554,8 @@ class _Handler(BaseHTTPRequestHandler):
         try:
             if path == "/api/message":
                 return self._send(HTTPStatus.OK, self.app.message(body.get("text")))
+            if path == "/api/interview":
+                return self._send(HTTPStatus.OK, self.app.use_these(body.get("form"), body.get("answers")))
             if path == "/api/commands/run":
                 return self._send(HTTPStatus.OK, self.app.run_command(body.get("command"), body.get("digest")))
             if path == "/api/commands/reject":

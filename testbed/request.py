@@ -569,6 +569,13 @@ def limit_warnings(request, model_types, environments=None):
     return warnings
 
 
+def reference_limits(model_type, test_level, environments=None):
+    """The reference limits of the environment this model type runs in at this level, or None if it states none."""
+    environments = environments if environments is not None else ENVIRONMENT_CAPABILITIES
+    name = _pick_environment(_type_capabilities(model_type, test_level), test_level, environments)
+    return copy.deepcopy((environments.get(name) or {}).get("reference_limits"))
+
+
 def _pick_environment(needed, test_level, environments):
     """The first environment at this level that provides every needed capability, or None."""
     for name, spec in environments.items():
