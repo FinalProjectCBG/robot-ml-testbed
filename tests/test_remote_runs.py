@@ -522,6 +522,62 @@ def test_the_first_job_hashes_the_model_the_hash_is_cached_by_path_size_and_mtim
     assert any("changed since its hash was cached" in note for note in changed["notes"])
 
 
+def test_the_report_and_step_logs_are_copied_back_and_large_files_stay_on_the_machine_listed_with_path_and_size(
+        remote, tmp_path):
+    program = model_program(tmp_path, """\
+        with open("recording.bin", "wb") as handle:  # in the run folder, where the job runs
+            handle.write(b"x" * 300000)
+
+        def act(observation):
+            return [0.0, 0.0]
+    """)
+    here = tmp_path / "here"
+
+    report = run_request(request(remote_model(tmp_path / "out", path=program, setup=[], start=wrapped(program)),
+                                 scenarios=["sensor-offset"]),
+                         output_dir=here, machines=registry(tmp_path, scheduler="none"))
+
+    folder = Path(report["runtime_details"]["run_folder"])
+    listed = {Path(entry["path"]).relative_to(folder).as_posix(): entry for entry in report["remote_files"]}
+    assert listed["recording.bin"] == {"path": str(folder / "recording.bin"), "size": 300000, "machine": "lab-gpu"}
+    assert any(name.startswith("model-process/") for name in listed)
+    assert not any(name.endswith("trace.jsonl") for name in listed)  # copied back instead
+    assert sorted(p.relative_to(here).as_posix() for p in every_file_under(here)) == [
+        "report.json", "runs/00-baseline/trace.jsonl", "runs/01-sensor-offset/trace.jsonl"]
+    assert json.loads((here / "report.json").read_text())["remote_files"] == report["remote_files"]
+
+
+@pytest.mark.parametrize("entry", [{}, {"scheduler": "none"}])
+def test_a_machine_that_cannot_be_reached_gives_error_outcomes_with_the_reason(remote, tmp_path, monkeypatch, entry):
+    monkeypatch.setenv("FAKE_SSH_MODES", json.dumps({"lab-gpu": "refuse"}))
+
+    report = run_request(request(remote_model(tmp_path / "out")), output_dir=tmp_path / "here",
+                         machines=registry(tmp_path, **entry))
+
+    for scenario in [report["baseline"]] + report["scenarios"]:
+        assert scenario["outcome"] == "error"
+        assert "lab-gpu" in scenario["error"] and "reach" in scenario["error"]
+    assert (tmp_path / "here" / "report.json").is_file()
+
+
+def test_a_remote_model_that_never_starts_stops_the_run_with_the_end_of_its_standard_error_as_locally(
+        remote, tmp_path):
+    program = model_program(tmp_path, """\
+        import no_such_package_on_the_cluster
+
+        def act(observation):
+            return [0.0, 0.0]
+    """)
+
+    report = run_request(request(remote_model(tmp_path / "out", path=program, setup=[], start=wrapped(program))),
+                         machines=registry(tmp_path, scheduler="none"))
+
+    for entry in [report["baseline"]] + report["scenarios"]:
+        assert entry["outcome"] == "error"
+        assert "did not start" in entry["error"]
+        assert "No module named 'no_such_package_on_the_cluster'" in entry["error"]
+
+
 def test_a_machine_that_is_not_registered_is_refused_before_anything_runs(remote, tmp_path):
     with pytest.raises(ValueError, match="no registered remote machine 'lab-gpu'"):
         run_request(request(remote_model(tmp_path / "out")), machines={})
