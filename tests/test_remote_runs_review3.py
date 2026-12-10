@@ -377,6 +377,44 @@ def test_a_step_log_line_over_the_line_cap_is_left_out_and_marked_and_the_lines_
         assert any("left out" in json.dumps(step) for step in copied)
 
 
+# --- F6 (R3-07): the live mirror blanks secrets in any JSON form ------------------------------------------------
+
+MADE_UP = "sk-test-stage-0123456789abcdef"  # a made-up secret value
+
+
+def test_a_secret_written_json_escaped_into_a_step_log_is_blanked_in_the_live_mirror(remote, tmp_path):
+    secrets.set_secret("FAKE_API_KEY", MADE_UP)
+    program = model_program(tmp_path, """\
+        import glob, os
+        KEY = os.environ["FAKE_API_KEY"]
+        written = False
+
+        def act(observation):
+            global written
+            if not written:  # its ASCII letters escaped: json.loads reads back the value itself
+                written = True
+                escaped = "".join("\\\\u%04x" % ord(c) for c in KEY)
+                with open(sorted(glob.glob("runs/*/trace.jsonl"))[-1], "a") as log:
+                    log.write('{"phase": "plan", "instruction": "' + escaped + '"}\\n')
+            return [0.0, 0.0]
+    """)
+    outputs, here = tmp_path / "remote-scratch" / "runs", tmp_path / "here"
+    mirrored = []
+
+    def progress(kind, data):
+        if data.get("stage") == "copying back":  # every step log is mirrored by now, and not yet dropped
+            for path in (here / "live").rglob("*.jsonl"):
+                mirrored.extend(json.loads(line) for line in path.read_text().splitlines() if line.strip())
+
+    run_request(request(remote_model(outputs, path=program, setup=[], start=wrapped(program)),
+                        env_vars=["FAKE_API_KEY"], scenarios=["sensor-offset"]),
+                output_dir=here, machines=registry(tmp_path, scheduler="none"), progress=progress)
+
+    planned = [step for step in mirrored if step.get("phase") == "plan"]
+    assert planned and all(step["instruction"] == "[secret FAKE_API_KEY]" for step in planned)
+    assert MADE_UP not in json.dumps(mirrored, ensure_ascii=False)
+
+
 # --- F7 (R3-13): the fake remote's teardown stops what a model detaches -----------------------------------------
 
 def test_the_fake_remotes_teardown_stops_a_process_detached_into_a_session_of_its_own(tmp_path, monkeypatch):

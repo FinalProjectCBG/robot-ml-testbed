@@ -359,10 +359,14 @@ class MachineJob:
                                        f"out of this copy; it stays in the run folder on {self.machine.name}"}) + "\n"
             elif rest:
                 self.partial[relative] = rest
+            # Each line is blanked of secrets once decoded, as the report's steps are: a secret written in a JSON
+            # escape the text forms miss is caught too. A line that is not JSON is not a step and is not mirrored.
+            steps = [_json_or_none(line) for line in written.splitlines()]
+            written = "".join(json.dumps(self.redact(step)) + "\n" for step in steps if step is not None)
             if written:
                 path.parent.mkdir(parents=True, exist_ok=True)
                 with open(path, "a") as handle:
-                    handle.write(self.redact.text(written))
+                    handle.write(written)
 
     def _follow(self, configs, names, live_root, stage, cancel, model):
         """Poll the run folder until the job is done, lost, cancelled or over its time. Returns why it ended
