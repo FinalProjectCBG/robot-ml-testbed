@@ -37,6 +37,7 @@ import time
 from pathlib import Path
 
 from .runtimes import RuntimeFailure, ScenarioError, _record
+from .secrets import Redactor
 
 REMOTE_ROOT = '"$HOME/.cache/robot-testbed"'
 POLL_INTERVAL = 5  # seconds between polls of the run folder
@@ -152,6 +153,7 @@ class MachineJob:
         self.model = None
         self.environment = None  # what the environment process declared in its hello in the job, if there is one
         self.live_root = None
+        self.redact = Redactor({})
 
     # --- calls ---------------------------------------------------------------------
 
@@ -234,7 +236,10 @@ class MachineJob:
         self.live_shown = run_folder is not None
         live_root = Path(run_folder) / "live" if run_folder is not None else Path(tempfile.mkdtemp(prefix="robot-testbed-live-"))
         self.live_root = live_root
-        stage = lambda which, **data: progress("stage", dict(data, stage=which, machine=self.machine.name))
+        # What the run folder holds (stage names, Slurm's reasons, step logs) is blanked of secrets here, as the
+        # report is: the model there has them in its environment and can write them into that folder.
+        self.redact = Redactor(secrets)
+        stage = lambda which, **data: progress("stage", self.redact(dict(data, stage=which, machine=self.machine.name)))
         with tempfile.TemporaryDirectory(prefix="robot-testbed-ssh-") as folder:
             stage("uploading", run_folder=self.run_folder)
             self._upload(job_configs, secrets, model, folder, environment_needs)
@@ -284,7 +289,7 @@ class MachineJob:
                 continue
             path.parent.mkdir(parents=True, exist_ok=True)
             with open(path, "a") as handle:
-                handle.write(chunk["text"])
+                handle.write(self.redact.text(chunk["text"]))  # whole lines: a secret is never split between two
             offsets[relative] = chunk["to"]
 
     def _follow(self, configs, names, live_root, stage, cancel, model):

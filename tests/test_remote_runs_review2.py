@@ -181,3 +181,49 @@ def test_a_line_that_is_not_json_in_a_remote_step_log_is_skipped_and_the_report_
         assert entry["outcome"] != "error", entry.get("error")
         there = (run_folder(outputs) / entry["step_log"]).read_text().splitlines()
         assert records(here / entry["step_log"]) == [json.loads(line) for line in there if line != "model debug output"]
+
+
+# --- R2-08: what the run folder holds is blanked of secrets on this computer, during the run too --------------------
+
+MADE_UP = "sk-test-stage-0123456789abcdef"  # a made-up secret value
+
+
+def test_stage_events_and_the_live_step_log_mirror_are_blanked_of_secrets_while_the_run_goes(remote, tmp_path):
+    secrets.set_secret("FAKE_API_KEY", MADE_UP)
+    program = model_program(tmp_path, """\
+        import glob, json, os, sys, time
+        KEY = os.environ["FAKE_API_KEY"]
+        with open("stages.jsonl", "a") as history:  # the run folder's stage history, as the job writes it
+            history.write(json.dumps({"stage": "scenario", "number": 1, "of": 1, "name": "key " + KEY,
+                                      "step_log": "runs/00-baseline/trace.jsonl"}) + "\\n")
+        written = False
+
+        def act(observation):
+            global written
+            if not written:  # one step-log line holding the key, written in two parts with a poll between them
+                written = True
+                line = json.dumps({"phase": "note", "text": "key " + KEY}) + "\\n"
+                cut = line.index(KEY) + 8  # inside the key
+                with open(sorted(glob.glob("runs/*/trace.jsonl"))[-1], "a") as log:
+                    log.write(line[:cut])
+                    log.flush()
+                    time.sleep(1.5)
+                    log.write(line[cut:])
+            return [0.0, 0.0]
+    """)
+    outputs, here = tmp_path / "remote-scratch" / "runs", tmp_path / "here"
+    heard, mirrored = [], []
+
+    def progress(kind, data):
+        heard.append((kind, data))
+        if data.get("stage") == "copying back":  # every step log is mirrored by now, and not yet dropped
+            mirrored.extend(path.read_text() for path in (here / "live").rglob("*") if path.is_file())
+
+    run_request(request(remote_model(outputs, path=program, setup=[], start=wrapped(program)),
+                        env_vars=["FAKE_API_KEY"], scenarios=["sensor-offset"]),
+                output_dir=here, machines=registry(tmp_path, scheduler="none"), progress=progress)
+
+    assert any("[secret FAKE_API_KEY]" in data.get("name", "") for kind, data in heard if kind == "stage")
+    assert not [event for event in heard if MADE_UP in json.dumps(event)]
+    assert mirrored and any("[secret FAKE_API_KEY]" in text for text in mirrored)
+    assert not any(MADE_UP in text for text in mirrored)
