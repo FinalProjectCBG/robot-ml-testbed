@@ -47,11 +47,19 @@ class RemoteMachine:
         self.scheduler = entry.get("scheduler")  # None: what the machine survey detects
         self.identity_secret = entry.get("identity_secret")
         self.folders = list(entry.get("folders", []))
+        self.locations = []  # model locations and output folders of the model records run here
         self.last_survey = None
 
     def allowed_folders(self):
-        """Where the read-only tools may look. (Model locations and output folders join these later.)"""
-        return list(self.folders)
+        """Where the read-only tools may look: the folders listed for discovery, then the model locations and
+        output folders of the model records run here."""
+        return self.folders + [path for path in self.locations if path not in self.folders]
+
+    def remember(self, *paths):
+        """Add a model record's model location and output folder to the allowed folders."""
+        for path in paths:
+            if isinstance(path, str) and path and path not in self.locations:
+                self.locations.append(path)
 
     def _ssh(self, folder):
         """ssh's command line for this machine; a key from `identity_secret` is written into `folder`.

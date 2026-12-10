@@ -193,3 +193,23 @@ def test_fetch_proposes_a_command_approval_and_only_running_it_once_copies_the_r
     status, _ = http("POST", base + "/api/commands/run", {"command": card["id"], "digest": card["digest"]})
     assert status == 400  # one approval, one fetch
     assert len(app.session.llm.calls) == agent_calls  # the file never goes to the agent
+
+
+def test_the_model_location_and_output_folder_of_an_approved_run_join_the_machines_allowed_folders(
+        ui, remote, tmp_path):
+    outputs = tmp_path / "out"
+    model = remote_model(outputs)
+    base, app = ui(registry(tmp_path, scheduler="none", folders=[str(tmp_path / "discover")]),
+                   *proposed(request(model, scenarios=["sensor-offset"])),
+                   call("list_remote_folder", machine="lab-gpu", path=str(outputs)), say("Listed."))
+    _, panel = http("GET", base + "/api/machines")
+    assert panel["machines"][0]["folders"] == [str(tmp_path / "discover")]
+
+    run_id, _ = approve(base)
+    wait(base, run_id, done)
+
+    _, panel = http("GET", base + "/api/machines")
+    assert panel["machines"][0]["folders"] == [str(tmp_path / "discover"), str(BC_POLICY), str(outputs)]
+    _, turn = http("POST", base + "/api/message", {"text": "What did the run leave?"})
+    [tool] = turn["tools"]
+    assert not tool["is_error"], tool["result"]  # the read-only tools may now look in the output folder

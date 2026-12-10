@@ -196,6 +196,9 @@ class ChatApp:
             if proposal_id != self.latest.id:
                 raise ValueError("a newer proposal replaced this one; approve the request shown now")
             self.session.gate.approve(proposal_id, digest)  # raises unless the digest is that of the text shown
+            model = self.latest.request.get("model")
+            if isinstance(model, dict) and model.get("machine") in self.machines:  # its folders become looked into
+                self.machines[model["machine"]].remember(model.get("path"), model.get("output_folder"))
             proposal, self.latest = self.latest, None  # one approval, one run
             run_id = f"R{len(self.runs) + 1}"
             run = {"state": "running", "proposal": proposal.id, "events": [], "report": None, "explanation": None,
