@@ -103,10 +103,19 @@ def model_hash(path):
 
 def _hear_environment(folder, configs, needs, secrets):
     """Start the environment process once, here, to hear the capabilities it declares in its hello (kept in
-    environment.json for the testbed's picker). Returns whether it provides what the model type needs."""
+    environment.json for the testbed's picker). Returns whether the scenarios may run: False if it provides less
+    than the model type needs, or if it never became ready (then every scenario's result is why, as locally)."""
     from .environment_process import declared_capabilities
+    from .processes import StartupFailure
 
-    capabilities = declared_capabilities(configs[0]["environment_process"], secrets)
+    try:
+        capabilities = declared_capabilities(configs[0]["environment_process"], secrets)
+    except StartupFailure as failure:  # its text is already blanked of secret values
+        for index, config in enumerate(configs):
+            log = folder / step_log_folder(index, config["name"])
+            log.mkdir(parents=True, exist_ok=True)
+            _write_json(log / "result.json", {"error": str(failure)})
+        return False
     _write_json(folder / "environment.json", {"capabilities": capabilities})
     return set(needs) <= set(capabilities)
 
@@ -132,7 +141,7 @@ def run(folder):
         load_model_types()  # the model-type plugins' models are registered
         configs = job["configs"]
         if "environment_needs" in job and not _hear_environment(folder, configs, job["environment_needs"], secrets):
-            _stage(folder, {"stage": DONE})  # it lacks what the model type needs: nothing runs (the testbed says why)
+            _stage(folder, {"stage": DONE})  # the simulator did not start, or lacks what is needed: nothing runs
             return
         traces = {}
 

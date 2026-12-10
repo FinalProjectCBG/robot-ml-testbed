@@ -697,6 +697,32 @@ def test_the_picker_uses_the_capabilities_the_remote_simulator_declares_in_its_h
     assert not any(name.startswith(("runs/", "model-process/")) for name in left)  # no scenario ran, no model started
 
 
+@pytest.mark.parametrize("entry", [{"scheduler": "none"}, {}])
+def test_a_remote_simulator_that_fails_to_start_stops_the_run_before_any_scenario_with_the_end_of_its_stderr_as_locally(
+        remote, tmp_path, entry):
+    remote.with_slurm()
+    folder = tmp_path / "sim"
+    program = simulator_program(folder, before="sys.stderr.write('loading scene assets\\n'); "
+                                               "import no_such_simulator_package")
+    local = run_request(request(local_model(), runtime="local", environment_process=simulator(program)))
+    (folder / "starts.log").unlink()
+
+    report = run_request(request(remote_model(tmp_path / "out", job_wall_time=600),
+                                 environment_process=simulator(program)),
+                         output_dir=tmp_path / "here", machines=registry(tmp_path, **entry))
+
+    entries = [report["baseline"]] + report["scenarios"]
+    assert [one["error"] for one in entries] == [one["error"] for one in [local["baseline"]] + local["scenarios"]]
+    for one in entries:
+        assert one["outcome"] == "error"
+        assert "the environment process did not start" in one["error"]
+        assert "loading scene assets" in one["error"] and "no_such_simulator_package" in one["error"]
+        assert (tmp_path / "here" / one["step_log"]).read_text() == ""  # no scenario ran
+    assert starts(folder) == [str(remote.home)]  # started once, in the job, and not again
+    left = [p.relative_to(run_folder(tmp_path / "out")).as_posix() for p in every_file_under(run_folder(tmp_path / "out"))]
+    assert not any(name.startswith("model-process/") for name in left)  # the model never started
+
+
 REAL_MACHINE = os.environ.get("ROBOT_TESTBED_REAL_MACHINE")
 
 
