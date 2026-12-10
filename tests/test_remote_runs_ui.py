@@ -77,7 +77,16 @@ def done(run):
 def test_the_progress_card_hears_each_stage_and_the_live_view_follows_the_step_log_while_the_job_runs(
         ui, remote, tmp_path):
     remote.with_slurm(queue=60)  # held in Slurm until the progress card has heard it is queued
-    program = model_program(tmp_path, SLOW)
+    seen = tmp_path / "live-view-seen"  # the model holds its 10th step until the test has seen the live view
+    program = model_program(tmp_path, SLOW.replace("def act(observation):\n", f"""steps = 0
+
+def act(observation):
+    global steps
+    steps += 1
+    deadline = time.monotonic() + 4  # inside its 5 s step limit
+    while steps == 10 and not __import__("os").path.exists({str(seen)!r}) and time.monotonic() < deadline:
+        time.sleep(0.05)
+"""))
     model = remote_model(tmp_path / "out", path=program, setup=[], start=wrapped(program), job_wall_time=600)
     base, app = ui(registry(tmp_path), *proposed(request(model, scenarios=["sensor-offset"])))
 
@@ -86,9 +95,15 @@ def test_the_progress_card_hears_each_stage_and_the_live_view_follows_the_step_l
     remote.release_queue()
     running = wait(base, run_id, lambda run: any(e.get("stage") == "scenario" for e in run["events"]))
     stage = next(e for e in running["events"] if e.get("stage") == "scenario")
-    live = wait(base, run_id, lambda run: http(
-        "GET", f"{base}/api/runs/{run_id}/live?log={stage['step_log']}")[1].get("steps"))
-    status, view = http("GET", f"{base}/api/runs/{run_id}/live?log={stage['step_log']}")
+    answers = []
+
+    def drawn(run):
+        answers.append(http("GET", f"{base}/api/runs/{run_id}/live?log={stage['step_log']}"))
+        return answers[-1][1].get("steps")
+
+    wait(base, run_id, drawn)
+    status, view = answers[-1]
+    seen.write_text("")
     finished = wait(base, run_id, done)
 
     assert status == 200 and view["view"] == "arm" and len(view["steps"]) > 0  # a few seconds behind the job
