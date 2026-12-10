@@ -93,9 +93,10 @@ class RemoteMachine:
         key_file = write_key_file(identity, folder, self.identity_secret) if identity is not None else None
         return ssh_command(self.host, CONNECT_TIMEOUT, key_file=key_file)
 
-    def _limited(self, script, timeout):
+    def limited(self, script, timeout):
         """The remote command line that runs `script` with sh and stops all of it there after `timeout` (plus
-        GRACE) seconds: with `timeout` if the machine has it, else with its Python; with neither, unlimited."""
+        GRACE) seconds: with `timeout` if the machine has it, else with its Python; with neither, unlimited. Read-only
+        looks and approved commands alike run inside it."""
         seconds = str(math.ceil(timeout + GRACE))
         script = shlex.quote(script)
         python = shlex.quote(self.python)
@@ -103,16 +104,17 @@ class RemoteMachine:
                 f"elif command -v {python} >/dev/null 2>&1; then exec {python} -I -c {shlex.quote(WATCHDOG)} "
                 f"{seconds} sh -c {script}; else exec sh -c {script}; fi")
 
-    def run_command(self, command, timeout, max_bytes):
-        """Run a shell command the user approved, once. Returns (exit status, or None if it was stopped at the
-        time limit; the first `max_bytes` of its output (stdout and stderr together); whether more was cut).
-        The rest of the output is read and dropped, never kept."""
+    def run_command(self, line, timeout, max_bytes):
+        """Run the remote command line the user approved (a command inside its time limit, see `limited`), once,
+        exactly as shown. Returns (exit status, or None if it was stopped at the time limit; the first `max_bytes`
+        of its output (stdout and stderr together); whether more was cut). The rest of the output is read and
+        dropped, never kept."""
         with tempfile.TemporaryDirectory(prefix="robot-testbed-ssh-") as folder:  # private: mode 0700
             try:
                 ssh = self._ssh(folder)
             except (ValueError, RuntimeError) as error:
                 return 255, str(error).encode(), False
-            process = subprocess.Popen(ssh + ["sh -c " + shlex.quote(command)], stdin=subprocess.DEVNULL,
+            process = subprocess.Popen(ssh + [line], stdin=subprocess.DEVNULL,
                                        stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                        start_new_session=True)  # its own group, so a stop reaches all of it
             kept, cut = bytearray(), []
@@ -138,8 +140,8 @@ class RemoteMachine:
             reader.join(timeout=5)
         return code, bytes(kept), bool(cut)
 
-    def run_command_to_file(self, command, path, timeout):
-        """Run a command the user approved, once, with its standard output written to `path` (a Fetch).
+    def run_command_to_file(self, line, path, timeout):
+        """Run the remote command line the user approved, once, with its standard output written to `path` (a Fetch).
         Returns (exit status, or None if stopped at the time limit; the end of its standard error). A failed
         run leaves no file."""
         path = Path(path)
@@ -150,7 +152,7 @@ class RemoteMachine:
             except (ValueError, RuntimeError) as error:
                 partial.unlink()
                 return 255, str(error)
-            process = subprocess.Popen(ssh + ["sh -c " + shlex.quote(command)], stdin=subprocess.DEVNULL, stdout=out,
+            process = subprocess.Popen(ssh + [line], stdin=subprocess.DEVNULL, stdout=out,
                                        stderr=subprocess.PIPE, start_new_session=True)
             try:
                 _, err = process.communicate(timeout=timeout)
@@ -174,7 +176,7 @@ class RemoteMachine:
                 ssh = self._ssh(folder)
             except (ValueError, RuntimeError) as error:  # a missing secret, or one that holds no key
                 return 255, "", str(error)
-            process = subprocess.Popen(ssh + [self._limited(script, timeout)], stdin=subprocess.PIPE,
+            process = subprocess.Popen(ssh + [self.limited(script, timeout)], stdin=subprocess.PIPE,
                                        stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                        start_new_session=True)  # its own group, so a stop reaches all of it here
             try:

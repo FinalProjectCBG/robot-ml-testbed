@@ -11,3 +11,5 @@ We considered two alternatives:
 - **An open shell** was too risky. The agent reads text from the cluster that can carry prompt injection, and the cluster is shared with other people.
 
 The cost is more approval cards for the user, and a command they approve can still do anything their account can (for example submit a job the testbed doesn't track). The card states the machine, the exact command and the agent's reason, warns when the command touches anything outside the user's folders, and keeps command output marked as untrusted data with secrets blanked.
+
+An approved command runs inside the same remote time limit as the read-only looks, and the card shows that exact wrapped line, which the approval covers.

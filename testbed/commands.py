@@ -24,9 +24,10 @@ MAX_OUTPUT = 20_000  # characters of output kept, shown and given to the agent; 
 class CommandProposal:
     id: str
     machine: str
-    command: str  # the exact text the user is shown; it is also exactly what runs
+    command: str  # the exact text the agent proposed, shown to the user
     reason: str
-    digest: str  # sha256 of the machine's name and the text: approving means approving these
+    line: str  # the exact line that runs there, also shown: the command inside its remote time limit
+    digest: str  # sha256 of the machine's name and the line: approving means approving these
     folders: tuple = ()  # the machine's allowed folders when it was proposed
     state: str = "waiting"  # waiting, then running and ran (or failed, if it could not be run); or rejected; or replaced
     result: dict = field(default=None)
@@ -115,8 +116,9 @@ class CommandApprovals:
         for older in self.proposals.values():  # only the newest command can run: an approval means the card on screen
             if older.state == "waiting":
                 older.state = "replaced"
+        line = self.machines[machine].limited(command, FETCH_TIMEOUT if fetch is not None else TIMEOUT)
         proposal = CommandProposal(id=f"C{len(self.proposals) + 1}", machine=machine, command=command, reason=reason,
-                                   digest=command_digest(machine, command),
+                                   line=line, digest=command_digest(machine, line),
                                    folders=tuple(self.machines[machine].allowed_folders()), fetch=fetch)
         self.proposals[proposal.id] = proposal
         return proposal
@@ -199,7 +201,7 @@ def _fetch(proposal, machine, run_folder):
     given to the agent. Returns its result (also kept on the proposal)."""
     to = Path(run_folder) / proposal.fetch["to"]
     to.parent.mkdir(parents=True, exist_ok=True)
-    code, error = machine.run_command_to_file(proposal.command, to, timeout=FETCH_TIMEOUT)
+    code, error = machine.run_command_to_file(proposal.line, to, timeout=FETCH_TIMEOUT)
     proposal.result = {"exit_status": code, "timed_out": code is None}
     if code == 0:
         proposal.result.update(saved_to=proposal.fetch["to"], size=to.stat().st_size)
@@ -214,7 +216,7 @@ def _run(proposal, machine):
     values = [v for v in secret_store.read_all().values() if len(v) >= secret_store.MIN_LENGTH]
     # So a value at the limit is still whole when blanked, and what is dropped after the cut (below) lies past it.
     margin = 2 * max((len(v.encode()) for v in values), default=0)
-    code, raw, cut = machine.run_command(proposal.command, timeout=TIMEOUT, max_bytes=MAX_OUTPUT + margin)
+    code, raw, cut = machine.run_command(proposal.line, timeout=TIMEOUT, max_bytes=MAX_OUTPUT + margin)
     output = blank_secrets(raw.decode(errors="replace"))  # before any cut, so no part of a value shows
     if cut and values:  # a value the byte cut split was not blanked: its first part is in the last characters
         output = output[:max(0, len(output) - (max(map(len, values)) - 1))]

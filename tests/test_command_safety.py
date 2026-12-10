@@ -7,11 +7,11 @@ import time
 
 import pytest
 
-from testbed import machines, secrets
+from testbed import commands, machines, secrets
 from testbed.commands import MAX_OUTPUT
 from test_chat_agent import call, say
 from test_chat_ui import http
-from test_command_approval import FAKE_SECRET, agent_saw, propose, run_once
+from test_command_approval import FAKE_SECRET, agent_saw, propose, run_once, ssh_as_a_connection
 from test_remote_machines import machine, private_secrets, remote, ui  # noqa: F401  (fixtures)
 
 
@@ -135,6 +135,36 @@ def test_a_read_only_look_stopped_at_its_time_limit_is_stopped_on_the_machine_to
     time.sleep(8)
 
     assert took < 5 and "within 1 s" in json.dumps(llm.calls[-1]["messages"][-1])
+    assert not (remote.home / "still-ran").exists()
+
+
+def test_an_approved_command_stopped_at_its_time_limit_is_stopped_on_the_machine_too(ui, remote, tmp_path, monkeypatch):
+    as_real_ssh(tmp_path)  # stopping ssh here stops nothing there: only the remote time limit can
+    monkeypatch.setattr(commands, "TIMEOUT", 1)
+    remote.tool("stuck", "sleep 6; touch ~/still-ran\n")
+    base, _, _ = ui([machine()], propose("stuck"), say("Run it?"), say("It was stopped."))
+    _, turn = http("POST", base + "/api/message", {"text": "Run stuck."})
+
+    status, done = run_once(base, turn["commands"][0])
+    time.sleep(8)
+
+    assert status == 200 and done["command"]["result"]["timed_out"] is True
+    assert not (remote.home / "still-ran").exists()
+
+
+def test_an_approved_command_is_stopped_on_the_machine_when_ssh_hangs_up_before_its_remote_time_limit(
+        ui, remote, tmp_path, monkeypatch):
+    ssh_as_a_connection(tmp_path)
+    monkeypatch.setattr(commands, "TIMEOUT", 2)
+    monkeypatch.setattr(machines, "GRACE", 20)  # the remote time limit comes far later: only the hang-up stops it
+    remote.tool("stuck", "sleep 5; touch ~/still-ran\n")
+    base, _, _ = ui([machine()], propose("stuck"), say("Run it?"), say("It was stopped."))
+    _, turn = http("POST", base + "/api/message", {"text": "Run stuck."})
+
+    status, done = run_once(base, turn["commands"][0])
+    time.sleep(6)
+
+    assert status == 200 and done["command"]["result"]["timed_out"] is True
     assert not (remote.home / "still-ran").exists()
 
 

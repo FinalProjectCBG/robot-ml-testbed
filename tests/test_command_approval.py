@@ -5,6 +5,7 @@ Tests drive the chat UI's HTTP API with the scripted LLM (ticket 36) and the fak
 ticket 42 tests: a fake `ssh` first on PATH that runs the command here and logs what it was given.
 """
 import json
+import sys
 import time
 
 import pytest
@@ -60,7 +61,7 @@ def test_run_once_runs_that_exact_text_once_on_that_machine_and_the_agent_gets_t
     assert status == 200
     [only] = remote.calls()
     assert only["host"] == "cluster"
-    assert ran(remote) == ["sh -c 'module avail cuda 2>&1'"]
+    assert ran(remote) == [card["line"]]
     shown = done["command"]
     assert shown["state"] == "ran" and shown["command"] == "module avail cuda 2>&1"
     assert shown["result"]["exit_status"] == 0
@@ -73,6 +74,22 @@ def test_run_once_runs_that_exact_text_once_on_that_machine_and_the_agent_gets_t
     assert done["reply"] == "CUDA 12.1 and 12.4 are available."
 
 
+def test_the_card_shows_the_exact_line_that_runs_there_inside_its_time_limit_and_the_approval_covers_it(ui, remote):
+    base, _, _ = ui([machine()], propose("module avail cuda"), say("Run it?"), say("Done."))
+    _, turn = http("POST", base + "/api/message", {"text": "Which CUDA versions are there?"})
+    [card] = turn["commands"]
+
+    bare = http("POST", base + "/api/commands/run", {"command": card["id"], "digest": sha256("lab-gpu\nmodule avail cuda")})
+
+    assert card["command"] == "module avail cuda"
+    limit = 122  # a command's time limit of two minutes, and the 2 s the remote time limit waits past the one here
+    assert f"exec timeout -s KILL {limit} sh -c 'module avail cuda';" in card["line"]
+    assert f" {limit} sh -c 'module avail cuda'; else " in card["line"]  # with the machine's Python where no `timeout`
+    assert bare[0] == 400 and "does not match" in bare[1]["error"] and remote.calls() == []
+    status, _ = run_once(base, card)
+    assert status == 200 and ran(remote) == [card["line"]]
+
+
 def test_a_replayed_approval_runs_nothing(ui, remote):
     base, _, _ = ui([machine()], propose("echo hello"), say("Run it?"), say("It said hello."))
     _, turn = http("POST", base + "/api/message", {"text": "Say hello on lab-gpu."})
@@ -83,7 +100,7 @@ def test_a_replayed_approval_runs_nothing(ui, remote):
     status, body = http("POST", base + "/api/commands/run", approval)
 
     assert status == 400 and "already" in body["error"]
-    assert ran(remote) == ["sh -c 'echo hello'"]  # once
+    assert ran(remote) == [card["line"]]  # once
 
 
 def sha256(text):
@@ -123,7 +140,7 @@ def test_an_old_approval_runs_nothing_once_a_newer_command_replaced_it(ui, remot
     _, state = http("GET", base + "/api/state")
     assert [c["state"] for c in state["commands"]] == ["replaced", "waiting"]
     status, _ = http("POST", base + "/api/commands/run", {"command": new["id"], "digest": new["digest"]})
-    assert status == 200 and ran(remote) == ["sh -c 'echo second'"]
+    assert status == 200 and ran(remote) == [new["line"]] and "sh -c 'echo second'" in new["line"]
 
 
 def test_a_rejected_command_never_runs_and_the_agent_is_told_with_the_next_message(ui, remote):
@@ -209,8 +226,50 @@ def test_a_commands_output_is_capped_in_size(ui, remote):
     assert len(json.dumps(done)) < 100_000
 
 
-def test_a_command_is_stopped_at_its_time_limit(ui, remote, monkeypatch):
-    monkeypatch.setattr(commands, "TIMEOUT", 1)
+SSH_AS_A_CONNECTION = """\
+import os, subprocess, sys, threading
+remote = subprocess.Popen([sys.executable, {fake!r}, *sys.argv[1:]], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                          start_new_session=True)
+read, held = os.pipe()  # `held` stays open only in this process: the connection
+subprocess.Popen([sys.executable, "-c", {hang_up!r}, str(remote.pid)], stdin=read, start_new_session=True)
+os.close(read)
+
+def relay(source, sink):
+    for chunk in iter(lambda: source.read1(1 << 16), b""):
+        sink.write(chunk)
+        sink.flush()
+
+relays = [threading.Thread(target=relay, args=pipes) for pipes in ((remote.stdout, sys.stdout.buffer),
+                                                                    (remote.stderr, sys.stderr.buffer))]
+for thread in relays:
+    thread.start()
+code = remote.wait()
+for thread in relays:
+    thread.join()
+sys.exit(code)
+"""
+HANG_UP = """\
+import os, signal, sys
+sys.stdin.buffer.read()  # until the connection ends
+try:
+    os.killpg(int(sys.argv[1]), signal.SIGHUP)
+except OSError:
+    pass
+"""
+
+
+def ssh_as_a_connection(tmp_path):
+    """Make the fake ssh behave as a connection to sshd: the remote command runs in a session of its own, its
+    output comes through ssh (so it ends here when ssh ends), and when ssh is stopped the remote session hears a
+    hang-up (SIGHUP), as sshd sends it."""
+    relay = tmp_path / "bin" / "ssh_connection.py"
+    relay.write_text(SSH_AS_A_CONNECTION.format(fake=str(tmp_path / "bin" / "fake_ssh.py"), hang_up=HANG_UP))
+    (tmp_path / "bin" / "ssh").write_text(f'#!/bin/sh\nexec "{sys.executable}" "{relay}" "$@"\n')
+
+
+def test_a_command_is_stopped_at_its_time_limit(ui, remote, monkeypatch, tmp_path):
+    ssh_as_a_connection(tmp_path)  # so what the stopped command started does not keep ssh's output open here
+    monkeypatch.setattr(commands, "TIMEOUT", 3)  # long enough for the start-ups however loaded the machine
     remote.tool("stuck", "echo starting; sleep 20; echo never\n")
     base, llm, _ = ui([machine()], propose("stuck"), say("Run it?"), say("It hung, so it was stopped."))
     _, turn = http("POST", base + "/api/message", {"text": "Run stuck."})
@@ -223,7 +282,7 @@ def test_a_command_is_stopped_at_its_time_limit(ui, remote, monkeypatch):
     assert result["timed_out"] is True and result["exit_status"] is None
     assert result["output_start"] == "starting\n"
     seen = agent_saw(llm)
-    assert seen["timed_out"] is True and "1 s" in seen["note"]
+    assert seen["timed_out"] is True and "3 s" in seen["note"]
 
 
 @pytest.mark.parametrize("command, outside", [
