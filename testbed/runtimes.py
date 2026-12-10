@@ -18,6 +18,7 @@ import sys
 from pathlib import Path
 from types import SimpleNamespace
 
+from .model_process import ModelProcesses, StartupFailure, uses_model_process
 from .models import MODELS
 from .monitor import Violation
 from .runner import ResultRecord, probe_environment, run_scenario
@@ -77,24 +78,37 @@ class LocalRuntime(Runtime):
 
     name = "local"
 
-    def run(self, configs, secrets=None):
+    def run(self, configs, secrets=None, run_folder=None):
+        """`run_folder`: where model processes keep their standard error (default: a folder deleted after)."""
         secrets = secrets or {}
         redactor = Redactor(secrets)
+        processes = ModelProcesses(run_folder, redactor)
         saved_env = {name: os.environ.get(name) for name in secrets}
         saved_streams = sys.stdout, sys.stderr
         os.environ.update(secrets)
         if secrets:  # whatever the model prints is blanked on its way out
             sys.stdout, sys.stderr = RedactingStream(sys.stdout, redactor), RedactingStream(sys.stderr, redactor)
         try:
-            results = []
-            for config in configs:
+            results, stopped = [], None
+            for index, config in enumerate(configs):
+                if stopped is not None:  # a model process never became ready: nothing more runs
+                    results.append((stopped, []))
+                    continue
                 trace = []
+                # Only a run with a model process needs them (and run_scenario stand-ins may not take them).
+                extra = {"processes": processes} if uses_model_process(config) else {}
                 try:
-                    results.append((run_scenario(config, trace=trace), trace))
+                    results.append((run_scenario(config, trace=trace, **extra), trace))
+                except StartupFailure as error:
+                    stopped = error
+                    results.append((error, trace))
                 except Exception as error:  # one broken scenario must not lose the others' results
                     results.append((error, trace))
+                if index == 0:  # the baseline run's model process is its own
+                    processes.close_all()
             return results
         finally:
+            processes.finish()
             sys.stdout, sys.stderr = saved_streams
             for name, value in saved_env.items():
                 if value is None:
