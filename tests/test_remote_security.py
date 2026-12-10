@@ -14,7 +14,7 @@ from pathlib import Path
 import pytest
 
 from testbed import run_request, secrets
-from testbed.machines import run_machine_tool
+from testbed.machines import load_machines, run_machine_tool
 from test_remote_runs import (  # noqa: F401  (fixtures)
     local_model, model_program, private_secrets, registry, remote, remote_model, request, wrapped,
 )
@@ -69,15 +69,16 @@ def hostile_ssh(remote, keys):
     """ssh to a machine that adds step logs named `keys` to every poll answer (its output is the machine's)."""
     hostile = remote.bin / "hostile_ssh.py"
     hostile.write_text(textwrap.dedent(f"""\
-        import json, subprocess, sys
+        import json, re, subprocess, sys
         done = subprocess.run([sys.executable, {str(remote.bin / "fake_ssh.py")!r}, *sys.argv[1:]],
                               stdin=sys.stdin, capture_output=True)
         out = done.stdout.decode()
-        if "remote_job poll" in " ".join(sys.argv) and out.strip():
+        if re.search(r"[0-9a-f]{{64}} poll ", " ".join(sys.argv)) and out.strip():  # remote_job poll <run folder>
             answer = json.loads(out.strip().splitlines()[-1])
             for key in {list(keys)!r}:
                 answer["logs"][key] = {{"from": 0, "to": 1, "text": "planted\\n"}}
             out = json.dumps(answer) + "\\n"
+            open({str(remote.bin / "planted")!r}, "a").write("poll\\n")
         sys.stdout.write(out)
         sys.stderr.write(done.stderr.decode())
         sys.exit(done.returncode)
@@ -97,6 +98,7 @@ def test_step_log_names_from_a_remote_machine_never_lead_out_of_the_runs_live_fo
     assert target.read_text() == "# user's own file\n"
     assert list(tmp_path.rglob("escaped.txt")) == [] and not (tmp_path / "a.txt").exists()
     assert report["baseline"]["outcome"] != "error", report["baseline"].get("error")
+    assert (remote.bin / "planted").exists()  # the machine did answer with those names
 
 
 FAKE = "sk-test-straddle-0123456789abcdef"  # made up
@@ -281,8 +283,8 @@ def timed_ssh(remote, tmp_path, refuse_polls=()):
     log, count = tmp_path / "ssh-times.jsonl", tmp_path / "poll-count"
     timed = remote.bin / "timed_ssh.py"
     timed.write_text(textwrap.dedent(f"""\
-        import json, os, subprocess, sys, time
-        poll = "remote_job poll" in " ".join(sys.argv)
+        import json, os, re, subprocess, sys, time
+        poll = re.search(r"[0-9a-f]{{64}} poll ", " ".join(sys.argv)) is not None  # remote_job poll <run folder>
         started = time.time()
         if poll:
             number = int(open({str(count)!r}).read()) + 1 if os.path.exists({str(count)!r}) else 1
@@ -344,5 +346,33 @@ def test_contact_lost_for_three_polls_in_a_row_ends_the_run_saying_the_job_may_s
     assert report["baseline"]["outcome"] == "error"
     assert "lost contact with lab-gpu" in report["baseline"]["error"]
     assert "may still be running" in report["baseline"]["error"]
+
+
+@pytest.mark.parametrize("host", ["-lab", "-oProxyCommand"])
+def test_a_host_that_ssh_would_read_as_an_option_is_refused(host):
+    with pytest.raises(ValueError, match="host alias"):
+        load_machines({"machines": [{"name": "lab", "host": host}]})
+
+
+def test_a_job_wall_time_in_part_seconds_asks_slurm_for_the_next_whole_second(remote, tmp_path):
+    remote.with_slurm()
+
+    run_request(request(remote_model(tmp_path / "out", job_wall_time=5400.2), scenarios=["sensor-offset"]),
+                machines=registry(tmp_path))
+
+    [submitted] = remote.sbatch_calls()
+    assert "--time=01:30:01" in submitted
+
+
+def test_a_model_whose_hash_is_not_the_one_the_proposal_showed_is_not_verified(remote, tmp_path):
+    shown = "d" * 64  # what the approved proposal said the model's hash was
+
+    report = run_request(request(remote_model(tmp_path / "out"), scenarios=["sensor-offset"],
+                                 metadata={"model_identity": {"sha256": shown}}),
+                         machines=registry(tmp_path, scheduler="none"))
+
+    assert report["model"]["sha256"] != shown
+    assert report["model"]["verified"] is False
+    assert any(shown in note and "not verified" in note for note in report["notes"])
 
 

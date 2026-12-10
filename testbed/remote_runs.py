@@ -45,23 +45,39 @@ RESOURCES = {"gpus": "--gres=gpu:{}", "memory": "--mem={}", "cpus": "--cpus-per-
              "partition": "--partition={}", "account": "--account={}", "qos": "--qos={}"}
 CALL_TIMEOUT = 120  # seconds for one short call (submit, poll, collect)
 LOST_CONTACT = 3  # polls in a row that cannot reach the machine before the run is given up
-# Run THERE before the cached testbed code is used: exit 0 only if the folder holds exactly the files uploaded
-# (no more, no symlinks), each with the content sent. A model run there as the same user could change it.
+# Run THERE before the cached testbed code is used: `CODE_CHECK <folder> <digest>` exits 0 only if the folder holds
+# exactly the files uploaded (no more, no symlinks), each with the content sent; a model run there as the same user
+# could change them. `CODE_CHECK <folder> <digest> <command> <run folder>` then runs testbed.remote_job in the same
+# Python, from that folder, only if the check passed.
 CODE_CHECK = """import hashlib, os, sys
 root, want = sys.argv[1], sys.argv[2]
-if os.path.islink(root) or not os.path.isdir(root):
-    sys.exit(1)
-found = []
-for parent, folders, files in os.walk(root):
-    for name in folders + files:
-        if os.path.islink(os.path.join(parent, name)):
-            sys.exit(1)
-    found += [os.path.relpath(os.path.join(parent, name), root).replace(os.sep, "/") for name in files]
-digest = hashlib.sha256()
-for relative in sorted(found):
-    with open(os.path.join(root, relative), "rb") as handle:
-        digest.update(relative.encode() + b"\\0" + hashlib.sha256(handle.read()).hexdigest().encode() + b"\\n")
-sys.exit(0 if digest.hexdigest() == want else 1)
+
+def same():
+    if os.path.islink(root) or not os.path.isdir(root):
+        return False
+    found = []
+    for parent, folders, files in os.walk(root):
+        for name in folders + files:
+            if os.path.islink(os.path.join(parent, name)):
+                return False
+        found += [os.path.relpath(os.path.join(parent, name), root).replace(os.sep, "/") for name in files]
+    digest = hashlib.sha256()
+    for relative in sorted(found):
+        with open(os.path.join(root, relative), "rb") as handle:
+            digest.update(relative.encode() + b"\\0" + hashlib.sha256(handle.read()).hexdigest().encode() + b"\\n")
+    return digest.hexdigest() == want
+
+ok = same()
+if len(sys.argv) == 3:
+    sys.exit(0 if ok else 1)
+if not ok:
+    sys.stderr.write("the testbed code on this machine changed since it was sent; it is not run\\n")
+    sys.exit(3)
+import runpy
+sys.dont_write_bytecode = True
+sys.path.insert(0, root)
+sys.argv = ["remote_job"] + sys.argv[3:]
+runpy.run_module("testbed.remote_job", run_name="__main__", alter_sys=True)
 """
 STEP_LOG = re.compile(r"runs/[A-Za-z0-9_-][A-Za-z0-9._-]*/trace\.jsonl")
 ENDED = {"gone", "COMPLETED", "FAILED", "CANCELLED", "TIMEOUT", "NODE_FAIL", "OUT_OF_MEMORY", "PREEMPTED",
@@ -143,10 +159,7 @@ class MachineJob:
 
     def _job_call(self, command, what, data=None):
         """Call testbed/remote_job.py on the machine with `data` as JSON on stdin; returns its JSON answer."""
-        script = (f"{{ {self.code_check} || {{ echo 'the testbed code on {self.machine.name} changed since it was sent; "
-                  f"it is not run' >&2; exit 3; }}; }} && "
-                  f"cd {shlex.quote(self.run_folder)} && PYTHONPATH={self.code} PYTHONDONTWRITEBYTECODE=1 "
-                  f"exec {shlex.quote(self.machine.python)} -m testbed.remote_job {command} {shlex.quote(self.run_folder)}")
+        script = f"cd {shlex.quote(self.run_folder)} && exec {self.code_check} {command} {shlex.quote(self.run_folder)}"
         out = self._call(script, what, input=json.dumps(data or {}).encode())
         try:
             return json.loads(out.strip().splitlines()[-1])

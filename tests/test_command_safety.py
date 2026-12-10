@@ -3,12 +3,13 @@
 Tests drive the chat UI's HTTP API with the scripted LLM and the fake remote machine of the ticket 42 tests.
 """
 import json
+import time
 
 import pytest
 
-from testbed import secrets
+from testbed import machines, secrets
 from testbed.commands import MAX_OUTPUT
-from test_chat_agent import say
+from test_chat_agent import call, say
 from test_chat_ui import http
 from test_command_approval import FAKE_SECRET, agent_saw, propose, run_once
 from test_remote_machines import machine, private_secrets, remote, ui  # noqa: F401  (fixtures)
@@ -110,3 +111,64 @@ def test_one_commands_approval_never_runs_the_same_text_proposed_for_another_mac
     assert here["command"] == there["command"] and here["digest"] != there["digest"]
     assert status == 400 and "does not match" in body["error"]
     assert remote.calls() == []
+
+
+def as_real_ssh(tmp_path):
+    """Make the fake ssh run the remote command in a session of its own, as sshd does: stopping ssh here does not
+    stop it there."""
+    fake = tmp_path / "bin" / "fake_ssh.py"
+    text = fake.read_text()
+    old = 'subprocess.run(["sh", "-c", " ".join(args)], env=env)'
+    assert text.count(old) == 1
+    fake.write_text(text.replace(old, 'subprocess.run(["sh", "-c", " ".join(args)], env=env, start_new_session=True)'))
+
+
+def test_a_read_only_look_stopped_at_its_time_limit_is_stopped_on_the_machine_too(ui, remote, tmp_path, monkeypatch):
+    as_real_ssh(tmp_path)
+    monkeypatch.setattr(machines, "TIMEOUT", 1)
+    remote.tool("nvidia-smi", "sleep 6; touch ~/still-ran\n")  # a stuck GPU driver
+    base, llm, _ = ui([machine()], call("survey_remote_machine", machine="lab-gpu"), say("The survey hung."))
+
+    started = time.monotonic()
+    _, turn = http("POST", base + "/api/message", {"text": "Survey lab-gpu."})
+    took = time.monotonic() - started
+    time.sleep(8)
+
+    assert took < 5 and "within 1 s" in json.dumps(llm.calls[-1]["messages"][-1])
+    assert not (remote.home / "still-ran").exists()
+
+
+def test_secret_values_in_what_a_survey_finds_are_blanked_in_the_machines_panel(ui, remote):
+    secrets.set_secret("FAKE_API_KEY", FAKE_SECRET)
+    remote.tool("nvidia-smi", f'echo "{FAKE_SECRET}, 81920 MiB"\n')  # a driver that prints what it should not
+    base, _, _ = ui([machine()])
+
+    status, survey = http("POST", base + "/api/machines/lab-gpu/survey", {})
+    panel_status, panel = http("GET", base + "/api/machines")
+
+    assert status == panel_status == 200
+    assert "[secret FAKE_API_KEY], 81920 MiB" in json.dumps(panel)
+    assert FAKE_SECRET not in json.dumps(survey) and FAKE_SECRET not in json.dumps(panel)
+
+
+def test_secret_values_in_a_failed_survey_again_are_blanked(ui, remote):
+    secrets.set_secret("FAKE_API_KEY", FAKE_SECRET)
+    remote.tool("brokenpy", f'echo "token {FAKE_SECRET} rejected" >&2; kill -9 $PPID\n')  # the survey's shell dies
+    base, _, _ = ui([machine(python="brokenpy")])
+
+    status, answer = http("POST", base + "/api/machines/lab-gpu/survey", {})
+
+    assert status == 502 and "token [secret FAKE_API_KEY] rejected" in answer["error"]
+    assert FAKE_SECRET not in json.dumps(answer)
+
+
+def test_secret_values_in_a_read_only_tools_error_are_blanked_before_the_agent_sees_them(ui, remote):
+    secrets.set_secret("FAKE_API_KEY", FAKE_SECRET)
+    base, llm, _ = ui([machine(folders=["/data/models"])],
+                      call("list_remote_folder", machine="lab-gpu", path=f"/data/{FAKE_SECRET}"), say("Refused."))
+
+    _, turn = http("POST", base + "/api/message", {"text": "Look there."})
+
+    [result] = llm.calls[-1]["messages"][-1]["content"]
+    assert result["is_error"] and "[secret FAKE_API_KEY]" in result["content"]
+    assert FAKE_SECRET not in result["content"]  # the agent wrote the path; what came back is blanked

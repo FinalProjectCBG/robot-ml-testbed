@@ -15,6 +15,7 @@ prompting. Only `identity_secret`, for a machine with no ssh-agent, names a secr
 private key (as for the SSH runtime).
 """
 import json
+import math
 import os
 import re
 import shlex
@@ -33,6 +34,25 @@ FIELDS = ("name", "host", "python", "scheduler", "identity_secret", "folders")
 NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*$")
 CONNECT_TIMEOUT = 10
 TIMEOUT = 60  # for one read-only call
+GRACE = 2  # seconds the remote time limit waits past the local one, which normally stops a call first
+# Runs THERE around each command: it starts the command in a session of its own and, at the time limit (or when
+# ssh hangs up), stops all of it. ssh closing its end does not stop a remote command, so the limit is kept there.
+WATCHDOG = """import os, signal, subprocess, sys
+child = subprocess.Popen(sys.argv[2:], start_new_session=True)
+def stop(*_):
+    try:
+        os.killpg(child.pid, signal.SIGKILL)
+    except OSError:
+        pass
+    sys.exit(124)
+signal.signal(signal.SIGHUP, stop)
+signal.signal(signal.SIGTERM, stop)
+try:
+    code = child.wait(timeout=float(sys.argv[1]))
+except subprocess.TimeoutExpired:
+    stop()
+sys.exit(code if code >= 0 else 128 - code)
+"""
 CONTAINER_TOOLS = ("docker", "podman", "apptainer", "singularity", "enroot")
 # What ssh prints when it would have to ask for something (a password, a 2FA code, a host key).
 NEEDS_LOGIN = re.compile(r"permission denied|authentication|host key verification failed|passphrase|password",
@@ -72,6 +92,16 @@ class RemoteMachine:
         identity = secret_store.resolve([self.identity_secret])[self.identity_secret] if self.identity_secret else None
         key_file = write_key_file(identity, folder, self.identity_secret) if identity is not None else None
         return ssh_command(self.host, CONNECT_TIMEOUT, key_file=key_file)
+
+    def _limited(self, script, timeout):
+        """The remote command line that runs `script` with sh and stops all of it there after `timeout` (plus
+        GRACE) seconds: with `timeout` if the machine has it, else with its Python; with neither, unlimited."""
+        seconds = str(math.ceil(timeout + GRACE))
+        script = shlex.quote(script)
+        python = shlex.quote(self.python)
+        return (f"if command -v timeout >/dev/null 2>&1; then exec timeout -s KILL {seconds} sh -c {script}; "
+                f"elif command -v {python} >/dev/null 2>&1; then exec {python} -I -c {shlex.quote(WATCHDOG)} "
+                f"{seconds} sh -c {script}; else exec sh -c {script}; fi")
 
     def run_command(self, command, timeout, max_bytes):
         """Run a shell command the user approved, once. Returns (exit status, or None if it was stopped at the
@@ -135,19 +165,28 @@ class RemoteMachine:
             partial.unlink(missing_ok=True)
         return code, err.decode(errors="replace").strip()[-2000:]
 
-    def call(self, script, timeout=TIMEOUT, input=None):
-        """Run `script` with sh on the machine. Returns (exit status, stdout, stderr); 255 is ssh's own failure."""
+    def call(self, script, timeout=None, input=None):
+        """Run `script` with sh on the machine, stopped there too at its time limit (default TIMEOUT). Returns
+        (exit status, stdout, stderr); 255 is ssh's own failure."""
+        timeout = TIMEOUT if timeout is None else timeout
         with tempfile.TemporaryDirectory(prefix="robot-testbed-ssh-") as folder:  # private: mode 0700
             try:
                 ssh = self._ssh(folder)
             except (ValueError, RuntimeError) as error:  # a missing secret, or one that holds no key
                 return 255, "", str(error)
-            command = ssh + ["sh -c " + shlex.quote(script)]
+            process = subprocess.Popen(ssh + [self._limited(script, timeout)], stdin=subprocess.PIPE,
+                                       stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                       start_new_session=True)  # its own group, so a stop reaches all of it here
             try:
-                done = subprocess.run(command, input=input, capture_output=True, timeout=timeout)
+                out, err = process.communicate(input=input, timeout=timeout)
             except subprocess.TimeoutExpired:
+                try:
+                    os.killpg(process.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                process.communicate()
                 return 255, "", f"no answer from {self.host} within {timeout} s"
-        return done.returncode, done.stdout.decode(errors="replace"), done.stderr.decode(errors="replace").strip()[-2000:]
+        return process.returncode, out.decode(errors="replace"), err.decode(errors="replace").strip()[-2000:]
 
     def model_identity(self, path):
         """A model's fingerprint there (real path, size, modification time) and its hash if a job has cached one
