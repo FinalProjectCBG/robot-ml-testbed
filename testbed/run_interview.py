@@ -113,13 +113,34 @@ class ModelRecords:
                     and f not in found[machine])
         return found
 
-    def keep_read_folders(self, name, machine, folders):
-        """Keep an approved run's model location and output folder in the model's record."""
+    def read_folder_pins(self):
+        """{machine: {folder: real path}}: where each kept folder led on its machine when it was allowed."""
+        try:
+            records = self._read()
+        except ValueError:
+            return {}
+        found = {}
+        for record in records.values():
+            kept = record.get("read_folder_pins") if isinstance(record, dict) else None
+            for machine, pins in (kept.items() if isinstance(kept, dict) else ()):
+                for folder, real in (pins.items() if isinstance(pins, dict) else ()):
+                    if isinstance(real, str) and real:
+                        found.setdefault(machine, {}).setdefault(folder, real)
+        return found
+
+    def keep_read_folders(self, name, machine, folders, pins=None):
+        """Keep an approved run's model location and output folder in the model's record, with where they led when
+        they were allowed (`pins`: {folder: real path})."""
         record = self.get(name)
         kept = dict(record.get("read_folders") or {})
         kept[machine] = list(kept.get(machine) or []) + [f for f in folders
                                                         if isinstance(f, str) and f not in (kept.get(machine) or [])]
-        self.save(name, dict(record, read_folders=kept))
+        pinned = dict(record.get("read_folder_pins") or {})
+        pinned[machine] = dict({f: (pins or {})[f] for f in folders if isinstance(f, str) and (pins or {}).get(f)},
+                               **(pinned.get(machine) or {}))
+        if not pinned[machine]:
+            del pinned[machine]
+        self.save(name, dict(record, read_folders=kept, **({"read_folder_pins": pinned} if pinned else {})))
 
     def save(self, name, record):
         records = self._read()

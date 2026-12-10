@@ -23,6 +23,7 @@ import signal
 import subprocess
 import tempfile
 import threading
+import time
 from pathlib import Path
 
 from . import secrets as secret_store
@@ -53,10 +54,22 @@ except subprocess.TimeoutExpired:
     stop()
 sys.exit(code if code >= 0 else 128 - code)
 """
+# The exit status of a command the remote time limit stopped: the WATCHDOG's, and `timeout -s KILL`'s (128 + 9).
+STOPPED_THERE = (124, 137)
 CONTAINER_TOOLS = ("docker", "podman", "apptainer", "singularity", "enroot")
 # What ssh prints when it would have to ask for something (a password, a 2FA code, a host key).
 NEEDS_LOGIN = re.compile(r"permission denied|authentication|host key verification failed|passphrase|password",
                          re.IGNORECASE)
+
+
+def _limit_reached(code, started, timeout):
+    """`code`, or None (stopped at the time limit) if the remote time limit stopped the command. That limit counts
+    from later than the local one and runs GRACE seconds longer, so it can end a command first only once the local
+    limit has passed (a busy machine, or a slow return of ssh's answer); a 124 or 137 before then is the command's
+    own exit status."""
+    if code in STOPPED_THERE and time.monotonic() - started >= timeout:
+        return None
+    return code
 
 
 class OutsideFolders(ValueError):
@@ -72,6 +85,8 @@ class RemoteMachine:
         self.identity_secret = entry.get("identity_secret")
         self.folders = list(entry.get("folders", []))
         self.locations = []  # model locations and output folders of the model records run here
+        self.pins = {}  # each of those -> its real path there when it was allowed: it is looked in only while it leads there
+        self._resolved = {}  # paths the last folder checks (too_wide) resolved there -> their real paths
         self.last_survey = None
 
     def allowed_folders(self):
@@ -79,11 +94,16 @@ class RemoteMachine:
         output folders of the model records run here."""
         return self.folders + [path for path in self.locations if path not in self.folders]
 
-    def remember(self, *paths):
-        """Add a model record's model location and output folder to the allowed folders."""
+    def remember(self, *paths, pins=None):
+        """Add a model record's model location and output folder to the allowed folders, each pinned to the real path
+        it led to when it was allowed: `pins` ({path: real path}, as kept in the model records), else what the folder
+        check before the approval (`too_wide`) found, else what the first look finds."""
         for path in paths:
             if isinstance(path, str) and path and path not in self.locations:
                 self.locations.append(path)
+                pin = (pins or {}).get(path) or self._resolved.get(path)
+                if isinstance(pin, str) and pin:
+                    self.pins[path] = pin
 
     def _ssh(self, folder):
         """ssh's command line for this machine; a key from `identity_secret` is written into `folder`.
@@ -114,6 +134,7 @@ class RemoteMachine:
                 ssh = self._ssh(folder)
             except (ValueError, RuntimeError) as error:
                 return 255, str(error).encode(), False
+            started = time.monotonic()
             process = subprocess.Popen(ssh + [line], stdin=subprocess.DEVNULL,
                                        stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                        start_new_session=True)  # its own group, so a stop reaches all of it
@@ -129,7 +150,7 @@ class RemoteMachine:
             reader = threading.Thread(target=read, daemon=True)
             reader.start()
             try:
-                code = process.wait(timeout=timeout)
+                code = _limit_reached(process.wait(timeout=timeout), started, timeout)
             except subprocess.TimeoutExpired:
                 code = None
             try:  # ssh (and, with the fake ssh in tests, what it started) stops; the remote side gets a hang-up
@@ -143,15 +164,18 @@ class RemoteMachine:
     def run_command_to_file(self, line, path, timeout, max_bytes):
         """Run the remote command line the user approved, once, with its standard output written to `path` (a Fetch).
         Returns (exit status, or None if stopped at the time limit; the end of its standard error). A failed
-        run, or one that sends more than `max_bytes`, leaves no file."""
+        run, or one that sends more than `max_bytes`, leaves no file; nor does one whose `path` was taken meanwhile:
+        it is copied into a temporary file of its own and then linked as `path`, so no other file is overwritten."""
         path = Path(path)
-        partial = path.with_name(path.name + ".part")
-        with tempfile.TemporaryDirectory(prefix="robot-testbed-ssh-") as folder, open(partial, "wb") as out:
+        handle, partial = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name[:100]}.", suffix=".part")
+        partial = Path(partial)
+        with tempfile.TemporaryDirectory(prefix="robot-testbed-ssh-") as folder, os.fdopen(handle, "wb") as out:
             try:
                 ssh = self._ssh(folder)
             except (ValueError, RuntimeError) as error:
                 partial.unlink()
                 return 255, str(error)
+            started = time.monotonic()
             process = subprocess.Popen(ssh + [line], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                        stderr=subprocess.PIPE, start_new_session=True)
             err, over = bytearray(), []
@@ -180,7 +204,7 @@ class RemoteMachine:
             for reader in readers:
                 reader.start()
             try:
-                code = process.wait(timeout=timeout)
+                code = _limit_reached(process.wait(timeout=timeout), started, timeout)
             except subprocess.TimeoutExpired:
                 code = None
             stop()
@@ -190,9 +214,12 @@ class RemoteMachine:
         error = err.decode(errors="replace").strip()[-2000:]
         if over:
             code, error = (code or 1), f"it sent more than the {max_bytes} bytes listed, so nothing was saved"
-        if code == 0:
-            os.replace(partial, path)
-        else:
+        try:
+            if code == 0:
+                os.link(partial, path)  # never over a file already there
+        except FileExistsError:
+            code, error = 1, f"a file named {path.name} is already here, so nothing was saved (it is kept as it is)"
+        finally:
             partial.unlink(missing_ok=True)
         return code, error
 
@@ -228,10 +255,13 @@ class RemoteMachine:
 
     def too_wide(self, paths):
         """Which of `paths` may never join the allowed folders ("refused": '/', the home folder or a folder holding
-        it, and ~/.ssh with what holds it or lies in it), and which lie outside the allowed folders ("outside"), both
-        after resolving symlinks and '..' there. Nothing is read. Raises ValueError if it cannot look."""
+        it, and ~/.ssh and the other credential folders, with what holds them or lies in them), and which lie outside
+        the allowed folders ("outside"), both after resolving symlinks and '..' there. Where the others lead is kept, so
+        that `remember` pins them to it. Nothing is read. Raises ValueError if it cannot look."""
         refused = [path for path in paths if path.rstrip("/") in ("", "~")]  # known without asking
         found = self._look({"op": "too_wide", "paths": list(paths), "folders": self.allowed_folders()})
+        self._resolved.update({path: real for path, real in found.get("real", {}).items() if path not in refused
+                               and path not in found["refused"]})
         return {"refused": sorted(set(refused + found["refused"]), key=paths.index), "outside": found["outside"]}
 
     def read(self, op, path, folders=None, **options):
@@ -242,8 +272,11 @@ class RemoteMachine:
         """
         if not isinstance(path, str) or not path:
             raise ValueError("give a path on the remote machine")
+        remembered = [location for location in self.locations if location not in self.folders]
         return self._look(dict(options, op=op, path=path,
-                               folders=self.allowed_folders() if folders is None else folders))
+                               folders=self.allowed_folders() if folders is None else folders,
+                               pins={location: self.pins[location] for location in remembered if location in self.pins},
+                               pin=[location for location in remembered if location not in self.pins]))
 
     def _look(self, request):
         script = f"{shlex.quote(self.python)} -I -c {shlex.quote(READER.read_text())}"
@@ -252,6 +285,9 @@ class RemoteMachine:
             data = json.loads(out.strip().splitlines()[-1])
         except (ValueError, IndexError):
             raise ValueError(f"could not look on {self.name}: {err or f'exit status {code}'}") from None
+        for location, real in (data.pop("pinned", None) or {}).items():  # first looked in: where it leads is kept
+            if location in self.locations and isinstance(real, str):
+                self.pins.setdefault(location, real)
         if "error" in data:
             raise (OutsideFolders if data.get("outside") is True else ValueError)(data["error"])
         return data

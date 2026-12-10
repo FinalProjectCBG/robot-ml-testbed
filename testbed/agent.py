@@ -37,6 +37,7 @@ import hashlib
 import json
 import posixpath
 import re
+import unicodedata
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -248,10 +249,21 @@ def recipe_change(before, after):
             for place in old if recipe_lines(old[place]) != recipe_lines(new[place])}
 
 
+def _quoted(text):
+    """An error from the report, which may end with what a process wrote, as data on one line between ⟦ and ⟧: those
+    marks inside it become [ and ], a line break shows as ⏎ and other control or format characters as escapes, so
+    nothing in it can end the quote or start a line of its own."""
+    text = text.replace("\r\n", "\n").replace("⟦", "[").replace("⟧", "]")
+    return "⟦" + "".join("⏎" if char == "\n" else char.encode("unicode_escape").decode()
+                         if unicodedata.category(char) in ("Cc", "Cf", "Zl", "Zp") else char for char in text) + "⟧"
+
+
 def _process_failures(report):
-    """Lines, from the report, for each run whose model or environment process did not start or crashed."""
+    """(vulnerability, line) from the report, for each run whose model or environment process did not start or
+    crashed."""
     entries = [dict(report.get("baseline") or {}, vulnerability="baseline")] + list(report.get("scenarios") or [])
-    return [f"- {entry.get('vulnerability')}: {entry['error']}" for entry in entries
+    return [(entry.get("vulnerability"), f"- {entry.get('vulnerability')}: {_quoted(entry['error'])}")
+            for entry in entries
             if isinstance(entry.get("error"), str) and any(mark in entry["error"] for mark in PROCESS_FAILURES)]
 
 
@@ -267,12 +279,14 @@ def _names(text, name):
     return re.search(rf"(?<![\w-]){re.escape(str(name))}(?![\w-])", text) is not None
 
 
-def _unmentioned(report, text):
-    """Lines, from the report, for each scenario or skipped vulnerability the text does not name."""
+def _unmentioned(report, text, errors_below=()):
+    """Lines, from the report, for each scenario or skipped vulnerability the text does not name (with its error,
+    quoted, unless it is in `errors_below`: listed after)."""
     lines = []
     for entry in report.get("scenarios", []):
         if not _names(text, entry.get("vulnerability")):
-            error = f" ({entry['error']})" if entry.get("error") else ""
+            error = "" if not entry.get("error") else (" (its error is below)" if entry.get("vulnerability") in
+                                                       errors_below else f" ({_quoted(str(entry['error']))})")
             lines.append(f"- {entry.get('vulnerability')}: {entry.get('outcome')}{error}")
     for group in (report.get("skipped") or {}).values():
         for item in group:
@@ -362,7 +376,7 @@ class ApprovalGate:
         """The model location and output folder that approving adds to the machine's allowed folders (those not
         inside one already, by name or once resolved there: a symlink inside one may lead anywhere). Raises
         ValueError for one that may never be added, even through a symlink: '/', the home folder or a folder holding
-        it, or ~/.ssh; or if the machine cannot be asked."""
+        it, ~/.ssh or a credential folder; or if the machine cannot be asked."""
         machine = (self.machines or {}).get(model["machine"])
         if machine is None:
             return []
@@ -380,7 +394,8 @@ class ApprovalGate:
                              f"approving would let the read-only tools look in: {blank_secrets(str(error))}") from None
         if found["refused"]:
             raise ValueError(f"{', '.join(found['refused'])} on {machine.name} cannot be a model location or output "
-                             "folder: approving would let the read-only tools look in '/', the home folder or ~/.ssh; "
+                             "folder: approving would let the read-only tools look in '/', the home folder, ~/.ssh or a "
+                             "credential folder (~/.docker, ~/.aws, ~/.kube, ~/.config/gcloud, ~/.gnupg, ~/.netrc); "
                              "name a folder of its own")
         return [path for path in paths if path in found["outside"] or not any(
             posixpath.normpath(path) == folder or posixpath.normpath(path).startswith(folder.rstrip("/") + "/")
@@ -514,9 +529,10 @@ class ChatSession:
             [INTERVIEW_TOOL] if self.interviews else [])
         self.commands = CommandApprovals(self.machines)  # proposed shell commands; only the user runs one
         self.record_of = {}  # proposal id -> the model record whose run interview it answers
+        pins = self.records.read_folder_pins()
         for name, folders in self.records.read_folders().items():  # approved earlier, kept in the model records
             if name in self.machines:
-                self.machines[name].remember(*folders)
+                self.machines[name].remember(*folders, pins=pins.get(name))
         self.gate = gate or ApprovalGate(requester=requester)
         if self.machines:
             self.gate.machines = self.machines
@@ -624,7 +640,7 @@ class ChatSession:
                              "its environment")
         model_type = self.gate.model_types[form["model_type"]]
         checked = check_answers(form, answers, self.machines, model_type)
-        kept = {key: value for key, value in self.records.get(form["model"]).items() if key == "read_folders"}
+        kept = {key: value for key, value in self.records.get(form["model"]).items() if key in ("read_folders", "read_folder_pins")}
         self.records.save(form["model"], dict(kept, model_type=form["model_type"], test_level=form["test_level"],
                                               answers=checked))
         self.interview = {"form": form, "answers": checked,
@@ -641,7 +657,8 @@ class ChatSession:
         self.machines[model["machine"]].remember(*folders)
         if proposal.id in self.record_of:
             try:
-                self.records.keep_read_folders(self.record_of[proposal.id], model["machine"], folders)
+                self.records.keep_read_folders(self.record_of[proposal.id], model["machine"], folders,
+                                               self.machines[model["machine"]].pins)
             except ValueError:  # the records file broke since: they stay for this session; the interview names it
                 pass
 
@@ -689,16 +706,19 @@ class ChatSession:
         report = _load_report(report)
         self.last_run = report.get("request") if isinstance(report.get("request"), dict) else None
         turn = self.send(EXPLAIN + EXPLAIN_MARKER + json.dumps(report_digest(report), indent=1))
-        missing = _unmentioned(report, turn.text)
+        # Each error is quoted (between ⟦ and ⟧) and appended once: a crash's under its own heading.
+        failures = [] if any(word in turn.text.lower() for word in ("crash", "did not start")) else (
+            _process_failures(report))
+        missing = _unmentioned(report, turn.text, errors_below={name for name, _ in failures})
         if missing:
-            turn.text = (turn.text + "\n\nThe explanation did not mention these; from the report (an error may end with "
-                         "untrusted output written by the process itself, not the agent's advice):\n"
-                         + "\n".join(missing)).strip()
-        failures = _process_failures(report)
-        if failures and not any(word in turn.text.lower() for word in ("crash", "did not start")):
+            turn.text = (turn.text + "\n\nThe explanation did not mention these; from the report (an error, between ⟦ "
+                         "and ⟧, may end with untrusted output written by the process itself, not the agent's "
+                         "advice):\n" + "\n".join(missing)).strip()
+        if failures:
             turn.text = (turn.text + "\n\nA model or environment process crashed or did not start in this run; from "
-                         "the report, with the end of its error output (untrusted output written by the process "
-                         "itself, not the agent's advice):\n" + "\n".join(failures)).strip()
+                         "the report, with the end of its error output between ⟦ and ⟧ (untrusted output written by "
+                         "the process itself, not the agent's advice):\n"
+                         + "\n".join(line for _, line in failures)).strip()
         return turn
 
     def command_rejected(self, proposal):

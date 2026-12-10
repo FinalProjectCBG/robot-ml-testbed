@@ -43,3 +43,30 @@ Repros run with: PYTHONPATH="$PWD:$PWD/tests" .venv/bin/python -m pytest -q -p n
 - The lead runs the full suite once after each merge.
 - A flaky failure is re-run alone, never by re-running the whole suite.
 - Always with `DOCKER_HOST=unix:///nonexistent/docker.sock`. pytest-xdist is installed (user approved 2026-12-10); use `pytest -n auto`. At 9d4fe60 it gives 720 passed, 4 skipped in ~95 s, the same result as a serial run.
+
+## Overnight instruction (relayed from the side chat, 2026-12-10 ~23:30)
+User: "i am going to sleep, continue until the video demo in the process, if things need to be allowed once, allow them".
+Plan: finish round 3 (review, triage, fix round 3 = last allowed), final checks, update tickets 40–46, UI hand-check in the preview, then ticket 48 (Docker fake server + recorded demo video). Ticket 47 is the user's own; 49–51 stay unstarted.
+Standing rules hold: nothing pushed, nothing to main, no secrets read, no desktop-app driving, nothing posted. Big new downloads not discussed wait for the user.
+
+### One-off steps taken on the user's behalf overnight
+- Ticket 48 image build: apt openssh-server and pip numpy inside the fake-server image (exact list added when the implementer reports).
+- A test-only SSH key for the fake server, under ~/.config/robot-ml-testbed/fake-server/ (not your own ~/.ssh).
+
+### Ticket 47 added overnight (user, via side chat: "do ticket 47 too i want the video demo recorderd by you")
+- Branch feat/47-yolo-vla. Approved downloads: the ultralytics pip package (with the dependencies pip requires, e.g. torch; exact list added when the implementer reports) and yolov8n.pt (~6 MB, in models/, not committed).
+- Licence: ultralytics is AGPL-3.0.
+- Agent for the 47 video changed (user: "please use haiku or sonnet without an api key"): a new "claude-cli" LLM backend that runs the local Claude Code CLI with your existing login. There is no API key, and it uses your Claude plan's usage. Config: config/agent-llm.claude-cli.json (haiku first, sonnet if haiku can't follow the tool-call format; which one was used is noted when recorded). ChatGPT and OPENAI_API_KEY were dropped, so there is no key to remove.
+
+### Decisions I made overnight that the user should check
+- Round 3 bug R3-01/R3-02 (a hostile model overwriting its own result/status files in its run folder): no sandbox added. Fixed only the robustness side (bad files never crash the run or leave the job running). Whether to sandbox the model (other user / container) is your call. See reviews/round3/TRIAGE.md.
+- Ticket 48 was started in parallel, then stopped at your request before it changed anything. Branch feat/48-fake-server-demo stays. Since ticket 47 (YOLO) is yours, the video uses an existing VLA-type model from the repo as a stand-in, swappable by config. The agent in the video is the labelled scripted demo agent; your API key is not used overnight.
+- Ticket 48 base image: the python:3.12-slim-bookworm already on this Mac, instead of downloading python:3.11-slim.
+- Started fix round 3 (fixers F and G) before the test examiner finished, to use the night; its missed mutations go to a small follow-up fixer.
+
+## Order changed (user, via side chat ~00:00: "cap it yes, also drop the start of tickets 47 to 48 it should only run after 40-46 are done after the third round finishes")
+1. Fix round 3 (fixers F and G, plus the examiner's follow-up) is merged and the full suite passes.
+2. Tickets 40–46 are updated and closed as done, with the UI hand-check.
+3. Only then ticket 48, then ticket 47 (YOLO + claude-cli agent + video).
+The 47 and 48 agents were stopped. Neither had committed or downloaded anything (no ultralytics, no weights, no image or container); their branches are kept.
+Test parallelism is capped at `pytest -n 4` while more than one agent runs tests; `-n auto` is fine again when only one does.
