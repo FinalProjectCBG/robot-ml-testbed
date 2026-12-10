@@ -449,8 +449,9 @@ def validate_request(request, model_types):
         check_environment_process(process)
         if process["name"] in ENVIRONMENT_CAPABILITIES or process["name"] in ENVIRONMENTS:
             raise ValueError(f"'environment_process.name' '{process['name']}' is a built-in environment adapter's name")
-        if runtime != "local":
-            raise ValueError(f"an environment process runs on the local runtime for now, not the {runtime} runtime")
+        if runtime != "local" and not (runtime == "ssh" and "machine" in runtime_settings):
+            raise ValueError(f"an environment process runs on the local runtime, or in the job on the registered remote "
+                             f"machine its model lives on; not the {runtime} runtime")
     environment_options = request.get("environment_options", {})
     if not isinstance(environment_options, dict) or not all(
             isinstance(name, str) and isinstance(options, dict) for name, options in environment_options.items()):
@@ -539,6 +540,11 @@ def validate_request(request, model_types):
     if on_machine is not None and isinstance(reference_model, dict) and not is_remote(reference_model):
         raise ValueError(f"the reference model's file is on this computer, but the run is on '{on_machine}': give "
                          "the reference as a model process that lives there too ('machine' and its 'path' there)")
+    simulator_machine = (process or {}).get("machine")
+    if simulator_machine is not None and simulator_machine != on_machine:
+        raise ValueError(f"the environment process lives on '{simulator_machine}', but the model on "
+                         f"{repr(on_machine) if on_machine else 'this computer'}: the testbed runs them together, "
+                         "in one job on the model's machine, so the simulator must live where the model does")
     if _uses_model_process(request) and runtime != "local" and on_machine is None:
         raise ValueError(f"a model process runs on the local runtime or on a registered remote machine, not the "
                          f"{runtime} runtime")
@@ -785,7 +791,13 @@ def run_request(request, output_dir=None, model_types=None, environments=None, p
     process = request.get("environment_process")
     process_config = {"environment_process": process} if process is not None else {}
     startup_failure = None
-    if process is not None:  # the user's simulator is the only environment adapter; its hello says what it provides
+    # On a remote machine the simulator starts only inside the job, which hears its hello there: until then
+    # the picker assumes it provides everything, and picks again with what it declared (after the run).
+    hello_in_job = process is not None and is_remote(request["model"])
+    if hello_in_job:
+        environments = {process["name"]: {"level": PROCESS_LEVEL,
+                                          "capabilities": _every_capability(model_type, request["test_level"])}}
+    elif process is not None:  # the user's simulator is the only environment adapter; its hello says what it provides
         try:  # with the secrets the request names, as the run's processes will have them
             capabilities = declared_capabilities(process, secret_store.resolve(sorted(
                 set(request.get("env_vars", [])) | set(model_type.manifest.get("env_vars", [])))))
@@ -870,7 +882,8 @@ def run_request(request, output_dir=None, model_types=None, environments=None, p
         if startup_failure is not None:  # the environment process never became ready: nothing runs
             results = [(startup_failure, []) for _ in batch]
         elif remote_job:  # a job on a remote machine: stages, a live step log and cancel
-            results = runtime.run(batch, secret_values, run_folder=output_dir, progress=progress, cancel=cancel)
+            hello = {"environment_needs": sorted(type_needs)} if hello_in_job else {}
+            results = runtime.run(batch, secret_values, run_folder=output_dir, progress=progress, cancel=cancel, **hello)
         elif _uses_model_process(request) or process is not None:  # their standard error is kept in the run folder
             results = runtime.run(batch, secret_values, run_folder=output_dir)
         else:
@@ -878,6 +891,14 @@ def run_request(request, output_dir=None, model_types=None, environments=None, p
     except RuntimeFailure as error:  # the runtime itself broke: every run is an error, the report survives
         results = [(error, []) for _ in batch]
     results = [(outcome, redact(trace)) for outcome, trace in results]
+    heard = (runtime.job.environment if hello_in_job and runtime.job is not None else None) or {}
+    if "capabilities" in heard:  # pick again, as locally, with what the simulator declared in the job
+        environments = {process["name"]: {"level": PROCESS_LEVEL, "capabilities": set(heard["capabilities"])}}
+        if _pick_environment(type_needs, request["test_level"], environments) is None:
+            raise ValueError(f"no environment at level '{request['test_level']}' provides {sorted(type_needs)}")
+        names, skipped = pick_scenarios(model_type, request, environments)
+        kept = [index for index, (_, config, _) in enumerate(configs, 1) if config["name"] in names]
+        configs, results = [configs[index - 1] for index in kept], [results[0]] + [results[index] for index in kept]
 
     baseline, baseline_trace = _run_entry(
         {"environment": environment}, BASELINE, baseline_config, output_dir, 0, results[0]

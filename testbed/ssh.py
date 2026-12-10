@@ -331,13 +331,13 @@ class SSHRuntime(Runtime):
     def _code_id(self, code_files):
         return _hash_files(code_files)[:16]
 
-    def run(self, configs, secrets=None, run_folder=None, progress=None, cancel=None):
+    def run(self, configs, secrets=None, run_folder=None, progress=None, cancel=None, environment_needs=None):
         if self.machine_name is not None:
             if self.scheduler is None:
                 raise RuntimeFailure(f"cannot reach {self.machine.name} ({self.machine.host}) over SSH to find its "
                                      "scheduler")
             self.job = MachineJob(self, self.machine, self.scheduler, self.poll_interval, self.timeout)
-            return self.job.run(configs, dict(secrets or {}), run_folder, progress, cancel)
+            return self.job.run(configs, dict(secrets or {}), run_folder, progress, cancel, environment_needs)
         out = self._exchange(configs, secrets)
         results = parse_results(out, len(configs), "the remote run")
         for (outcome, _), config in zip(results, configs):

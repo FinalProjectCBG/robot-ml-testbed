@@ -18,6 +18,7 @@ model and environment processes there, and writes, in the run folder:
     job.json, job.sh           its input, without secrets, and the script that starts it
     status.json, stages.jsonl  the stage it is at ("starting", "scenario" n of N, "done"), and every one so far
     model.json                 the model's fingerprint and hash
+    environment.json           the capabilities the environment process declared in its hello, heard here first
     runs/NN-name/trace.jsonl   each scenario's step log, written as it runs
     runs/NN-name/result.json   each scenario's result, once it has one
     model-process/ ...         what the model and environment processes wrote to standard error
@@ -101,6 +102,25 @@ def model_hash(path):
     return dict(found, cached=False)
 
 
+def _hear_environment(folder, configs, needs, secrets):
+    """Start the environment process once, here, to hear the capabilities it declares in its hello (kept in
+    environment.json for the testbed's picker). Returns whether the scenarios may run: False if it provides less
+    than the model type needs, or if it never became ready (then every scenario's result is why, as locally)."""
+    from .environment_process import declared_capabilities
+    from .processes import StartupFailure
+
+    try:
+        capabilities = declared_capabilities(configs[0]["environment_process"], secrets)
+    except StartupFailure as failure:  # its text is already blanked of secret values
+        for index, config in enumerate(configs):
+            log = folder / step_log_folder(index, config["name"])
+            log.mkdir(parents=True, exist_ok=True)
+            _write_json(log / "result.json", {"error": str(failure)})
+        return False
+    _write_json(folder / "environment.json", {"capabilities": capabilities})
+    return set(needs) <= set(capabilities)
+
+
 def run(folder):
     """The job: hash the model, then run every scenario, writing step logs and results as they come."""
     from .processes import ProcessFailure
@@ -121,6 +141,9 @@ def run(folder):
             _write_json(folder / "model.json", model_hash(job["model_path"]))
         load_model_types()  # the model-type plugins' models are registered
         configs = job["configs"]
+        if "environment_needs" in job and not _hear_environment(folder, configs, job["environment_needs"], secrets):
+            _stage(folder, {"stage": DONE})  # the simulator did not start, or lacks what is needed: nothing runs
+            return
         traces = {}
 
         def trace_for(index, config):
@@ -236,7 +259,7 @@ def poll(folder, offsets, stages_from=0):
     return answer
 
 
-KEPT = {"job.json", "status.json", "stages.jsonl", "model.json"}  # read by the testbed; the rest is listed with its size
+KEPT = {"job.json", "status.json", "stages.jsonl", "model.json", "environment.json"}  # read by the testbed; the rest is listed with its size
 
 
 def collect(folder, count, names):
@@ -249,7 +272,8 @@ def collect(folder, count, names):
         if relative in KEPT or relative.endswith(("/trace.jsonl", "/result.json")) or relative.endswith(".tmp"):
             continue
         files.append({"path": str(path), "size": path.stat().st_size})
-    return {"results": results, "model": _read_json(folder / "model.json"), "files": files,
+    return {"results": results, "model": _read_json(folder / "model.json"),
+            "environment": _read_json(folder / "environment.json"), "files": files,
             "err_tail": _tail(folder / "job.err")}
 
 

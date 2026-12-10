@@ -6,9 +6,12 @@ An environment adapter is either built in (testbed/runner.py ENVIRONMENTS, such 
     "environment_process": {
         "name": "my-sim",                                    # how the report names the adapter
         "launch_recipe": {"setup": [...], "start": "python my_sim.py", "resources": {...}},
-        "time_limits": {"start_up": 60, "step": 2, "scenario": 600}}   # seconds; no defaults
+        "time_limits": {"start_up": 60, "step": 2, "scenario": 600},   # seconds; no defaults
+        "machine": "lab-gpu"}                                # optional: it runs where the model runs
 
-The testbed starts it from its launch recipe and always sits between it and the model, so
+It runs where the model runs: on the user's computer, or in the job on the model's remote
+machine (testbed/remote_job.py), which hears its hello there. `machine`, if given, must be
+the model's own. The testbed starts it from its launch recipe and always sits between it and the model, so
 observation, instruction and execution attacks and faults still apply. One JSON object per
 line goes each way over its standard input and output (testbed/processes.py):
 
@@ -34,7 +37,7 @@ from .processes import JsonLinesProcess, ProcessFailure, StartupFailure, check_r
 from .secrets import Redactor
 
 KIND = "environment-process"
-RECORD_FIELDS = ("name", "launch_recipe", "time_limits")
+RECORD_FIELDS = ("name", "launch_recipe", "time_limits", "machine")  # machine: optional
 TIME_LIMITS = ("start_up", "step", "scenario")
 LEVEL = "simulation"  # an environment process is a simulator
 
@@ -53,6 +56,8 @@ def check_environment_process(spec):
         raise ValueError("'environment_process' needs its 'launch_recipe'")
     check_recipe(spec["launch_recipe"])
     check_time_limits(spec.get("time_limits"), TIME_LIMITS, "an environment process")
+    if "machine" in spec and not (isinstance(spec["machine"], str) and spec["machine"]):
+        raise ValueError("'environment_process.machine' must name the registered remote machine of its model")
 
 
 def declared_capabilities(spec, secrets=None):
