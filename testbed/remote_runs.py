@@ -312,7 +312,7 @@ class MachineJob:
                 self._mirror(live_root, polled["logs"], offsets)
                 job, status = polled["job"], polled.get("status")
                 status = status if isinstance(status, dict) else {}  # status.json is in the run folder: data
-                if not status and job["state"] == "PENDING":  # waiting in the queue: say so, and again if the wait changes
+                if not status and job["state"] == "PENDING":  # waiting for Slurm to start it: say so, and again if the wait changes
                     wait = {key: job[key] for key in ("start", "reason") if key in job}
                     if wait != queued:
                         queued = wait
@@ -390,7 +390,7 @@ class MachineJob:
     def _lost(self, job):
         final = job.get("final") or (job["state"] if job["state"] != "gone" else None)
         if self.scheduler == "slurm":
-            how = f"ended as {final}" if final else "is no longer in the Slurm queue"
+            how = f"ended as {final}" if final else "is no longer known to Slurm"
             return f"Slurm job {self.job} on {self.machine.name} {how} before the run finished (lost or killed)"
         return f"the job on {self.machine.name} ({self.job}) ended before the run finished (killed or crashed)"
 

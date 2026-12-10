@@ -96,3 +96,20 @@ def test_the_fake_remotes_teardown_stops_a_process_detached_into_a_session_of_it
             os.kill(pid, 9)
         except ProcessLookupError:
             pass
+
+
+# --- F8: a Slurm job Slurm no longer knows ----------------------------------------------------------------------
+
+def test_a_slurm_job_slurm_no_longer_knows_is_said_without_calling_slurm_a_queue(remote, tmp_path):
+    remote.with_slurm()
+    slurm_tool_answers(remote, tmp_path, "squeue", "exit 0", times=range(1, 1000))  # never listed
+    slurm_tool_answers(remote, tmp_path, "sacct", "exit 0", times=range(1, 1000))  # and no accounting record
+    program = model_program(tmp_path, "import time\n\ndef act(observation):\n    time.sleep(0.2)\n    return [0.0, 0.0]\n")
+
+    report = run_request(request(remote_model(tmp_path / "out", path=program, setup=[], start=wrapped(program),
+                                              job_wall_time=600), scenarios=["sensor-offset"]),
+                         machines=registry(tmp_path, scheduler="slurm"))
+
+    error = report["baseline"]["error"]
+    assert "Slurm job 101 on lab-gpu is no longer known to Slurm" in error
+    assert "queue" not in error
