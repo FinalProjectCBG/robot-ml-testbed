@@ -11,11 +11,15 @@ A model record with a `launch_recipe` names a model that runs as its own program
 The testbed starts it with the setup lines and the start command in one shell, and the two
 exchange one JSON object per line over its standard input and output: `hello` (answered
 when the model is ready), `reset`, `observe` (observation in, action out) and `close`.
+Any model type runs so: the observation follows the type's declared inputs, camera frames
+travel as PNG images, and a planner's observation is its request and its action the plan
+(testbed/model_wrapper.py).
 What the model prints to standard error is kept in a file (see testbed/processes.py).
 """
 import os
 import time
 
+from .model_wrapper import encode_value
 from .processes import JsonLinesProcess, ProcessFailure, StartupFailure, check_recipe, check_time_limits
 
 KIND = "model-process"
@@ -25,8 +29,8 @@ TIME_LIMITS = ("start_up", "step", "scenario")
 REMOTE_FIELDS = ("machine", "output_folder")
 
 ModelProcessFailure = ProcessFailure  # a model or environment process broke
-__all__ = ["KIND", "ModelProcess", "ModelProcessFailure", "StartupFailure", "check_process_spec",
-           "is_model_process", "uses_model_process"]
+__all__ = ["KIND", "ModelProcess", "ModelProcessFailure", "PlanningModelProcess", "StartupFailure",
+           "check_process_spec", "is_model_process", "start_model_process", "uses_model_process"]
 
 
 def is_model_process(spec):
@@ -93,4 +97,17 @@ class ModelProcess(JsonLinesProcess):
         self._within_limits({"kind": "reset"})
 
     def act(self, observation):
-        return self._within_limits({"kind": "observe", "observation": observation})["action"]
+        """The model's action for `observation`; its camera frames travel as PNG images (testbed/model_wrapper.py)."""
+        return self._within_limits({"kind": "observe", "observation": encode_value(observation)})["action"]
+
+
+class PlanningModelProcess(ModelProcess):
+    """A planner as a model process: its observation is the planner's request, its action the plan."""
+
+    def plan(self, request):
+        return self.act(request)
+
+
+def start_model_process(output):
+    """How to start a model process whose model type outputs `output` ("plan" for a planner)."""
+    return PlanningModelProcess if output == "plan" else ModelProcess

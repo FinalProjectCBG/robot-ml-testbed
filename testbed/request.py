@@ -813,6 +813,8 @@ def run_request(request, output_dir=None, model_types=None, environments=None, p
     model_record = _model_record(request["model"])  # hash what is about to run, before it runs
     reference_record = _model_record(request["reference"]["model"]) if "reference" in request else None
     defaults = model_type.manifest.get("scenario_defaults", {})
+    # A model process is told nothing of its type, so the runner learns from the type what it outputs (a plan?).
+    output = {"model_output": model_type.manifest["output"]} if _uses_model_process(request) else {}
 
     configs = []
     for name in names:
@@ -826,6 +828,7 @@ def run_request(request, output_dir=None, model_types=None, environments=None, p
             "name": name,
             "environment": scenario_environment,
             **process_config,
+            **output,
             **_default_options(defaults, scenario_environment, request),
             "dut": request["model"],
             "limits": request["limits"],
@@ -848,6 +851,7 @@ def run_request(request, output_dir=None, model_types=None, environments=None, p
         "name": "baseline",
         "environment": environment,
         **process_config,
+        **output,
         **_default_options(defaults, environment, request),
         "dut": request["model"],
         "limits": request["limits"],
