@@ -7,6 +7,8 @@ import shlex
 import sys
 import time
 
+import pytest
+
 from testbed import run_request
 from test_environment_process import environment_process, environment_program
 from test_environment_process import request as environment_request
@@ -111,3 +113,69 @@ def alive(pid):
 
     state = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True).stdout.strip()
     return bool(state) and not state.startswith("Z")
+
+
+# --- review round 2 ---------------------------------------------------------------------------------------------------
+
+def test_an_environment_process_stuck_near_the_end_of_its_scenario_limit_is_stopped_at_that_limit_not_a_step_later(
+        tmp_path):
+    simulator = environment_program(tmp_path, on_step="time.sleep(60 if steps == 5 else 0.1)")  # stuck at step 5
+    began = time.monotonic()
+
+    report = run_request(environment_request(scenarios=["sensor-offset"],
+                                             environment_process=environment_process(simulator, step=8, scenario=1)))
+
+    took = time.monotonic() - began
+    for entry in [report["baseline"], *report["scenarios"]]:
+        assert entry["outcome"] == "error" and "scenario limit of 1 s" in entry["error"]
+    assert took < 6  # two scenarios of about 1 s each (and their starts), never the 8 s step limit
+
+
+def test_cancelling_a_local_run_stops_a_model_process_in_the_middle_of_a_long_step_at_once(tmp_path):
+    import threading
+
+    stuck = tmp_path / "stuck"
+    program = model_program(tmp_path, f"""\
+        import os, time
+
+        def act(observation):
+            if not os.path.exists({str(stuck)!r}):
+                open({str(stuck)!r}, "w").write("stuck")
+                time.sleep(20)  # one long step, well inside its step limit
+            return [0.0, 0.0]
+    """)
+    cancel, cancelled_at = threading.Event(), []
+
+    def cancel_once_stuck():
+        deadline = time.monotonic() + 30
+        while not stuck.exists() and time.monotonic() < deadline:
+            time.sleep(0.05)
+        cancelled_at.append(time.monotonic())
+        cancel.set()
+
+    threading.Thread(target=cancel_once_stuck, daemon=True).start()
+    report = run_request(request(process_model(program, step=60), scenarios=["sensor-offset"]), cancel=cancel)
+
+    assert stuck.exists() and cancelled_at
+    assert time.monotonic() - cancelled_at[0] < 5  # killed, not waited for until its 20 s step ends
+    for entry in [report["baseline"], *report["scenarios"]]:
+        assert entry["outcome"] == "error" and "cancelled by the user" in entry["error"]
+
+
+@pytest.mark.parametrize("change, message", [
+    (lambda limits: limits.update(stepp=5), "unknown fields: stepp"),  # a typo next to the three right ones
+])
+def test_a_model_process_with_an_unknown_time_limit_is_refused_before_anything_runs(tmp_path, change, message):
+    model = process_model(model_program(tmp_path, "def act(observation):\n    return [0.0, 0.0]\n"))
+    change(model["time_limits"])
+
+    with pytest.raises(ValueError, match=message):
+        run_request(request(model, scenarios=["sensor-offset"]))
+
+
+def test_a_model_on_this_computer_with_an_output_folder_is_refused_before_anything_runs(tmp_path):
+    model = process_model(model_program(tmp_path, "def act(observation):\n    return [0.0, 0.0]\n"))
+    model["output_folder"] = str(tmp_path / "runs")
+
+    with pytest.raises(ValueError, match="'output_folder' is for a model on a remote machine"):
+        run_request(request(model, scenarios=["sensor-offset"]))
