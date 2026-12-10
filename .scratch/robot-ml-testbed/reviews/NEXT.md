@@ -21,3 +21,5 @@ Next:
 3. Fixer, then round 3 with fresh reviewers; stop after two clean rounds (max 3 fix rounds).
 4. Then update tickets 40-46, UI hand-check, tickets 47 and 48.
 Repros run with: PYTHONPATH="$PWD:$PWD/tests" python -m pytest -q -p no:cacheprovider .scratch/robot-ml-testbed/reviews/round2/scratch/<file>
+
+Do NOT start tickets 49 (drop-in plugins) or 50 (multi-team): the user said "dont do tickets 49 and 50 yet"; both need grilling first. Their files are notes only.
