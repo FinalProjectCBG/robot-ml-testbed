@@ -484,6 +484,42 @@ def test_cancel_run_cancels_the_job_and_the_scenarios_not_run_are_errors(remote,
         assert remote.jobs()["101"]["state"] == "CANCELLED"
 
 
+def test_cancelling_a_run_with_no_scheduler_stops_its_model_process_too(remote, tmp_path):
+    import threading
+
+    pids = tmp_path / "model.pid"
+    program = model_program(tmp_path, f"""\
+        import os, time
+        open({str(pids)!r}, "a").write(str(os.getpid()) + "\\n")
+
+        def act(observation):
+            time.sleep(30)  # busy: it does not notice its input closing
+            return [0.0, 0.0]
+    """)
+    cancel = threading.Event()
+
+    run_request(request(remote_model(tmp_path / "out", path=program, setup=[], start=wrapped(program), step=60)),
+                machines=registry(tmp_path, scheduler="none"), cancel=cancel,
+                progress=lambda kind, data: cancel.set() if data.get("stage") == "scenario" else None)
+
+    deadline = time.monotonic() + 10
+    alive = [int(pid) for pid in pids.read_text().split()]
+    while alive and time.monotonic() < deadline:
+        time.sleep(0.1)
+        alive = [pid for pid in alive if _running(pid)]
+    assert alive == []
+
+
+def _running(pid):
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    import subprocess
+    state = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True).stdout.strip()
+    return bool(state) and not state.startswith("Z")
+
+
 def hash_cache(remote):
     return remote.home / ".cache" / "robot-testbed" / "model-hashes.json"
 

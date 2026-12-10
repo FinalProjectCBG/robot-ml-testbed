@@ -109,6 +109,9 @@ def run(folder):
     from .secrets import Redactor
 
     folder = Path(folder)
+    # Cancelled without a scheduler (SIGTERM to the job's process group): stop the way an error does, so the
+    # model and environment processes, each in a session of its own, are stopped too.
+    signal.signal(signal.SIGTERM, lambda number, frame: sys.exit(128 + number))
     job = _read_json(folder / "job.json")
     secrets = {name: os.environ[name] for name in job.get("secret_names", []) if name in os.environ}
     redact = Redactor(secrets)
@@ -228,7 +231,7 @@ def poll(folder, offsets, stages_from=0):
             chunk = handle.read(MAX_POLL_BYTES)
         end = chunk.rfind(b"\n") + 1  # whole lines only
         if end:
-            logs[relative] = {"from": start, "text": chunk[:end].decode(errors="replace")}
+            logs[relative] = {"from": start, "to": start + end, "text": chunk[:end].decode(errors="replace")}
     answer["logs"] = logs
     return answer
 

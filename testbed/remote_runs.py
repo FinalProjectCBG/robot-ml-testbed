@@ -209,7 +209,7 @@ class MachineJob:
             path.parent.mkdir(parents=True, exist_ok=True)
             with open(path, "a") as handle:
                 handle.write(chunk["text"])
-            offsets[relative] = chunk["from"] + len(chunk["text"].encode())
+            offsets[relative] = chunk["to"]
 
     def _follow(self, configs, names, live_root, stage, cancel, model):
         """Poll the run folder until the job is done, lost, cancelled or over its time. Returns why it ended
