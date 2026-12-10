@@ -21,6 +21,8 @@ never their values.
     python scripts/chat_ui.py          # then open http://127.0.0.1:8765
 """
 import json
+import posixpath
+import shlex
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from http import HTTPStatus
@@ -130,7 +132,7 @@ class ChatApp:
         return blank_secrets({"id": command.id, "machine": command.machine, "command": command.command,
                               "reason": command.reason, "digest": command.digest, "code": command.digest[:CODE_LENGTH],
                               "outside": command.outside, "warning": command.warning,
-                              "state": command.state, "result": command.result})
+                              "state": command.state, "result": command.result, "fetch": command.fetch})
 
     def state(self):
         with self._state:
@@ -150,6 +152,9 @@ class ChatApp:
         """The user's click on Run once: runs the command shown once, then the agent reads its result."""
         with self._state:  # one check at a time: a double click cannot run it twice
             proposal = self.session.commands.take(command_id, digest)
+        if proposal.fetch is not None:  # the user's own Fetch: the file is saved in the run's folder, not shown
+            command_approval.fetch(proposal, self.machines[proposal.machine], proposal.fetch["run_folder"])
+            return {"reply": None, "tools": [], "proposal": None, "commands": [], "command": self._command(proposal)}
         command_approval.run(proposal, self.machines[proposal.machine])
         try:
             turn = self._agent_turn(lambda: self.session.command_ran(proposal, proposal.result))
@@ -162,7 +167,8 @@ class ChatApp:
         """The user's click on Reject: the command never runs; the agent hears so with the next message."""
         with self._state:
             proposal = self.session.commands.reject(command_id)
-            self.session.command_rejected(proposal)
+            if proposal.fetch is None:  # the agent's command: it hears that it did not run
+                self.session.command_rejected(proposal)
         return {"command": self._command(proposal)}
 
     def _agent_turn(self, send):
@@ -256,6 +262,30 @@ class ChatApp:
             run["cancelling"] = True
             run["cancel"].set()
         return {"cancelling": run_id}
+
+    def fetch(self, run_id, path):
+        """The user's Fetch on a remote file a run left: a command approval for copying it here, shown to the user
+        like any other; nothing is copied until they run it once."""
+        with self._state:
+            run = self.runs.get(run_id)
+            if run is None:
+                raise KeyError(run_id)
+            files = ((run.get("report") or {}).get("remote_files") or [])
+            entry = next((f for f in files if f.get("path") == path), None)
+        if entry is None:
+            raise ValueError(f"{path!r} is not a file this run left on a remote machine")
+        name = posixpath.basename(entry["path"]) or "file"
+        to = f"fetched/{name}"
+        number = 1
+        while (Path(run["folder"]) / to).exists():  # an earlier Fetch of a same-named file is kept
+            number += 1
+            to = f"fetched/{number}-{name}"
+        command = self.session.commands.propose(
+            entry["machine"], f"cat -- {shlex.quote(entry['path'])}",
+            f"Fetch {entry['path']} ({entry['size']} bytes) from {entry['machine']} into this run's folder here, "
+            f"as {to}. It is saved, never shown to the agent.",
+            fetch={"path": entry["path"], "size": entry["size"], "to": to, "run_folder": str(run["folder"])})
+        return {"command": self._command(command)}
 
     def machines_panel(self):
         """The Machines panel: each remote machine's connection status, folders and last machine survey."""
@@ -504,6 +534,12 @@ class _Handler(BaseHTTPRequestHandler):
                 return self._send(HTTPStatus.OK, self.app.run_command(body.get("command"), body.get("digest")))
             if path == "/api/commands/reject":
                 return self._send(HTTPStatus.OK, self.app.reject_command(body.get("command")))
+            if path.startswith("/api/runs/") and path.endswith("/fetch"):
+                try:
+                    return self._send(HTTPStatus.OK, self.app.fetch(path[len("/api/runs/"):-len("/fetch")],
+                                                                    body.get("path")))
+                except KeyError:
+                    return self._error(HTTPStatus.NOT_FOUND, "no such run")
             if path.startswith("/api/runs/") and path.endswith("/cancel"):
                 try:
                     return self._send(HTTPStatus.OK, self.app.cancel(path[len("/api/runs/"):-len("/cancel")],

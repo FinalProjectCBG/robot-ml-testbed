@@ -9,11 +9,13 @@ import hashlib
 import posixpath
 import shlex
 from dataclasses import dataclass, field
+from pathlib import Path
 
 from . import secrets as secret_store
 from .machines import blank_secrets
 
 TIMEOUT = 120  # seconds a command may take
+FETCH_TIMEOUT = 3600  # seconds a Fetch of a large file may take
 OUTPUT_START = 400  # characters of output the collapsed card shows
 MAX_OUTPUT = 20_000  # characters of output kept, shown and given to the agent; the rest is dropped
 
@@ -28,6 +30,7 @@ class CommandProposal:
     folders: tuple = ()  # the machine's allowed folders when it was proposed
     state: str = "waiting"  # waiting, then running and ran; or rejected; or replaced (by a newer command)
     result: dict = field(default=None)
+    fetch: dict = None  # a Fetch of a run's remote file: {"path", "size", "to", "run_folder"}; its output is saved, never shown
 
     @property
     def outside(self):
@@ -95,8 +98,10 @@ class CommandApprovals:
         self.machines = machines
         self.proposals = {}
 
-    def propose(self, machine, command, reason):
-        """Keep a proposed command for the user to see. Raises ValueError naming the problem."""
+    def propose(self, machine, command, reason, fetch=None):
+        """Keep a proposed command for the user to see. Raises ValueError naming the problem.
+
+        `fetch` ({"path", "size", "to"}) marks the Fetch of a run's remote file: its output is saved to `to`."""
         if machine not in self.machines:
             raise ValueError(f"no remote machine {machine!r} (registered: {', '.join(sorted(self.machines))})")
         if not isinstance(command, str) or not command.strip():
@@ -113,7 +118,7 @@ class CommandApprovals:
                 older.state = "replaced"
         proposal = CommandProposal(id=f"C{len(self.proposals) + 1}", machine=machine, command=command, reason=reason,
                                    digest=command_digest(machine, command),
-                                   folders=tuple(self.machines[machine].allowed_folders()))
+                                   folders=tuple(self.machines[machine].allowed_folders()), fetch=fetch)
         self.proposals[proposal.id] = proposal
         return proposal
 
@@ -167,6 +172,21 @@ def command_tool(machines):
             "additionalProperties": False,
         },
     }]
+
+
+def fetch(proposal, machine, run_folder):
+    """Run an approved Fetch once: its output (the remote file) is saved into the run's folder, never shown or
+    given to the agent. Returns its result (also kept on the proposal)."""
+    to = Path(run_folder) / proposal.fetch["to"]
+    to.parent.mkdir(parents=True, exist_ok=True)
+    code, error = machine.run_command_to_file(proposal.command, to, timeout=FETCH_TIMEOUT)
+    proposal.result = {"exit_status": code, "timed_out": code is None}
+    if code == 0:
+        proposal.result.update(saved_to=proposal.fetch["to"], size=to.stat().st_size)
+    else:
+        proposal.result["note"] = blank_secrets(error or ("stopped at the time limit" if code is None else "it failed"))
+    proposal.state = "ran"
+    return proposal.result
 
 
 def run(proposal, machine):

@@ -7,6 +7,7 @@ are those of tests/test_remote_runs.py.
 import json
 import threading
 import time
+import urllib.request
 from pathlib import Path
 
 import pytest
@@ -153,3 +154,42 @@ def test_the_proposal_shows_the_models_fingerprint_until_a_job_hashed_it_then_it
     changed = json.loads(turn["proposal"]["text"])["metadata"]["model_identity"]
     assert changed["sha256"] is None and changed["changed"] is True
     assert any("not verified" in warning for warning in turn["proposal"]["warnings"])
+
+
+def test_fetch_proposes_a_command_approval_and_only_running_it_once_copies_the_remote_file_here(ui, remote, tmp_path):
+    program = model_program(tmp_path, """\
+        with open("recording.bin", "wb") as handle:
+            handle.write(bytes(range(256)) * 1000)
+
+        def act(observation):
+            return [0.0, 0.0]
+    """)
+    model = remote_model(tmp_path / "out", path=program, setup=[], start=wrapped(program))
+    base, app = ui(registry(tmp_path, scheduler="none"), *proposed(request(model, scenarios=["sensor-offset"])))
+    run_id, _ = approve(base)
+    report = wait(base, run_id, done)["report"]
+    recording = next(f for f in report["remote_files"] if f["path"].endswith("/recording.bin"))
+    agent_calls = len(app.session.llm.calls)
+
+    status, refused = http("POST", f"{base}/api/runs/{run_id}/fetch", {"path": "/etc/passwd"})
+    assert status == 400 and "not a file this run left" in refused["error"]
+
+    status, answer = http("POST", f"{base}/api/runs/{run_id}/fetch", {"path": recording["path"]})
+    card = answer["command"]
+    assert status == 200 and card["machine"] == "lab-gpu" and card["state"] == "waiting"
+    assert recording["path"] in card["command"] and str(recording["size"]) in card["reason"]
+    folder = Path(app.runs[run_id]["folder"])
+    assert not (folder / "fetched").exists()  # nothing is copied until the user runs it
+
+    status, _ = http("POST", base + "/api/commands/run", {"command": card["id"], "digest": "0" * 64})
+    assert status == 400 and not (folder / "fetched").exists()
+
+    status, ran = http("POST", base + "/api/commands/run", {"command": card["id"], "digest": card["digest"]})
+    assert status == 200 and ran["command"]["state"] == "ran"
+    saved = ran["command"]["result"]["saved_to"]
+    assert (folder / saved).read_bytes() == Path(recording["path"]).read_bytes()
+    with urllib.request.urlopen(f"{base}/runs/{run_id}/{saved}", timeout=30) as served:  # binary: read as bytes
+        assert served.read() == Path(recording["path"]).read_bytes()
+    status, _ = http("POST", base + "/api/commands/run", {"command": card["id"], "digest": card["digest"]})
+    assert status == 400  # one approval, one fetch
+    assert len(app.session.llm.calls) == agent_calls  # the file never goes to the agent

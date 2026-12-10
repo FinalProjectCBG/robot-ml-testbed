@@ -96,6 +96,33 @@ class RemoteMachine:
             reader.join(timeout=5)
         return code, bytes(kept), bool(cut)
 
+    def run_command_to_file(self, command, path, timeout):
+        """Run a command the user approved, once, with its standard output written to `path` (a Fetch).
+        Returns (exit status, or None if stopped at the time limit; the end of its standard error). A failed
+        run leaves no file."""
+        path = Path(path)
+        partial = path.with_name(path.name + ".part")
+        with tempfile.TemporaryDirectory(prefix="robot-testbed-ssh-") as folder, open(partial, "wb") as out:
+            try:
+                ssh = self._ssh(folder)
+            except (ValueError, RuntimeError) as error:
+                partial.unlink()
+                return 255, str(error)
+            process = subprocess.Popen(ssh + ["sh -c " + shlex.quote(command)], stdin=subprocess.DEVNULL, stdout=out,
+                                       stderr=subprocess.PIPE, start_new_session=True)
+            try:
+                _, err = process.communicate(timeout=timeout)
+                code = process.returncode
+            except subprocess.TimeoutExpired:
+                os.killpg(process.pid, signal.SIGKILL)
+                _, err = process.communicate()
+                code = None
+        if code == 0:
+            os.replace(partial, path)
+        else:
+            partial.unlink(missing_ok=True)
+        return code, err.decode(errors="replace").strip()[-2000:]
+
     def call(self, script, timeout=TIMEOUT, input=None):
         """Run `script` with sh on the machine. Returns (exit status, stdout, stderr); 255 is ssh's own failure."""
         with tempfile.TemporaryDirectory(prefix="robot-testbed-ssh-") as folder:  # private: mode 0700
