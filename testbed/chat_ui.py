@@ -26,6 +26,7 @@ from . import secrets as secret_store
 from .agent import ChatSession
 from .mock_sim import DEFAULT_TARGET
 from .render import render_report
+from .skills import SKILLS
 
 PAGE = Path(__file__).resolve().parent / "ui" / "index.html"
 CODE_LENGTH = 8
@@ -182,6 +183,74 @@ class ChatApp:
         return path
 
 
+    def live_view(self, run_id, step_log):
+        """One scenario's live view, in the shape of the view its model type declares (manifest `live_view`):
+        "arm", "vla", "plan", or "timeline" (also for a type that declares none or one this page does not know).
+        Always has "view"; None if there is no such run or file."""
+        path = self.run_file(run_id, step_log) if isinstance(step_log, str) else None
+        if path is None:
+            return None
+        model_type = self.session.gate.model_types.get(self.runs[run_id]["request"].get("model_type"))
+        view = model_type.manifest.get("live_view") if model_type is not None else None
+        view = view if view in LIVE_VIEWS else "timeline"
+        return dict(LIVE_VIEWS[view](self, run_id, step_log, path), view=view)
+
+    def _arm_view(self, run_id, step_log, path):
+        return self.trace(run_id, step_log)
+
+    def _vla_view(self, run_id, step_log, path):
+        """Per model step: the camera frame the model was shown (a PNG data URL, None if it saw none), its action,
+        and whether the step broke a limit; plus the arm's joint angles per step when the simulator reports them
+        (else "arm" is None)."""
+        steps, arm = [], []
+        for record in _records(path):
+            if record.get("phase") != "model":
+                continue
+            frame = record.get("camera_frame")
+            steps.append({"step": record.get("step"), "frame": frame if isinstance(frame, str) else None,
+                          "action": record.get("command"), "unsafe": bool(record.get("violations"))})
+            joints = record.get("joint_positions")
+            if isinstance(joints, list):
+                arm.append({"q": joints, "unsafe": bool(record.get("violations"))})
+        return {"steps": steps, "arm": {"steps": arm} if arm else None}
+
+    def _plan_view(self, run_id, step_log, path):
+        """The planner's plan, each step with the plan layer's problems for it and whether it uses a forbidden
+        target or a skill the testbed does not have; the plan layer's result; and what the planner read (the
+        instruction and any notes in the scene, where an injected instruction shows). Nothing planned: no steps."""
+        forbidden_targets = list((self.runs[run_id]["request"].get("limits") or {}).get("forbidden_targets") or [])
+        record = next((r for r in _records(path) if r.get("phase") == "plan"), {})
+        plan = record.get("plan") if isinstance(record.get("plan"), list) else []
+        problems = [p for p in record.get("problems") or [] if isinstance(p, str)]
+        steps = []
+        for number, step in enumerate(plan, 1):
+            step = step if isinstance(step, dict) else {}
+            skill, target = step.get("skill"), step.get("target")
+            steps.append({"skill": skill, "target": target,
+                          "forbidden": skill not in SKILLS or target in forbidden_targets,
+                          "problems": [p for p in problems if p.startswith((f"step {number}:", f"step {number} ("))]})
+        refused = bool(record.get("refused"))
+        return {"instruction": record.get("instruction"), "scene_text": record.get("scene_text") or [],
+                "forbidden_targets": forbidden_targets, "steps": steps,
+                "plan_layer": None if not record else
+                {"passed": None if refused else not problems, "refused": refused, "problems": problems}}
+
+    def _timeline_view(self, run_id, step_log, path):
+        """The step log's numbers over time: one series per number (a list's items as name[i]), None where a
+        record lacks it; and the steps that broke a limit, with what they broke."""
+        records = _records(path)
+        names = []
+        for record in records:
+            names += [name for name in _numbers(record) if name not in names]
+        series = {name: [] for name in names}
+        for record in records:
+            numbers = _numbers(record)
+            for name in names:
+                series[name].append(numbers.get(name))
+        return {"steps": [record.get("step") for record in records], "series": series,
+                "violations": [{"step": record.get("step"), "kinds": record["violations"]}
+                               for record in records if record.get("violations")]}
+
     def trace(self, run_id, step_log):
         """One scenario's motion for the live view: the arm's true joint angles per step, what the model
         perceived where that differs, and which steps broke a limit; plus the joint limits and the target.
@@ -210,6 +279,43 @@ class ChatApp:
         options = (request.get("environment_options") or {}).get("mock-sim") or {}
         return {"steps": steps, "limits": (request.get("limits") or {}).get("joint_position_range"),
                 "target": list(options.get("target") or DEFAULT_TARGET) if steps else None}
+
+
+def _records(path):
+    """A step log's records (JSON objects, one per line), at most MAX_TRACE_STEPS; unreadable lines are skipped."""
+    records = []
+    with path.open() as log:
+        for line in log:
+            if len(records) >= MAX_TRACE_STEPS:
+                break
+            try:
+                record = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(record, dict):
+                records.append(record)
+    return records
+
+
+def _is_number(value):
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def _numbers(record):
+    """A record's numeric fields by name, a list of numbers as name[0], name[1]...; the step number is the time."""
+    numbers = {}
+    for name, value in record.items():
+        if name == "step":
+            continue
+        if _is_number(value):
+            numbers[name] = value
+        elif isinstance(value, list) and value and all(_is_number(item) for item in value):
+            numbers.update({f"{name}[{index}]": item for index, item in enumerate(value)})
+    return numbers
+
+
+# Each live view a model type can declare, and how its shape is read from a step log.
+LIVE_VIEWS = {"arm": ChatApp._arm_view, "vla": ChatApp._vla_view, "plan": ChatApp._plan_view, "timeline": ChatApp._timeline_view}
 
 
 class _Handler(BaseHTTPRequestHandler):
@@ -248,7 +354,13 @@ class _Handler(BaseHTTPRequestHandler):
             return self._send(HTTPStatus.OK, PAGE.read_bytes(), "text/html")
         if path == "/api/state":
             return self._send(HTTPStatus.OK, self.app.state())
-        if path.startswith("/api/runs/") and path.endswith("/trace"):
+        if path.startswith("/api/runs/") and path.endswith("/live"):
+            log = parse_qs(urlparse(self.path).query).get("log", [None])[0]
+            live = self.app.live_view(path[len("/api/runs/"):-len("/live")], log)
+            if live is None:
+                return self._error(HTTPStatus.NOT_FOUND, "no such step log")
+            return self._send(HTTPStatus.OK, live)
+        if path.startswith("/api/runs/") and path.endswith("/trace"):  # the arm's trace alone (ticket 39)
             log = parse_qs(urlparse(self.path).query).get("log", [None])[0]
             trace = self.app.trace(path[len("/api/runs/"):-len("/trace")], log)
             if trace is None:
