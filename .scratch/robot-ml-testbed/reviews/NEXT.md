@@ -37,3 +37,9 @@ TESTEXAM.md was NOT written yet.
 Do NOT start tickets 49 (drop-in plugins) or 50 (multi-team): the user said "dont do tickets 49 and 50 yet"; both need grilling first.
 
 Repros run with: PYTHONPATH="$PWD:$PWD/tests" .venv/bin/python -m pytest -q -p no:cacheprovider .scratch/robot-ml-testbed/reviews/round2/scratch/<file>
+
+## Test-run rule for the rest of the review loop (user, 2026-12-10)
+- Fixers run only the test files related to their change while working, and the full suite once, just before they report done.
+- The lead runs the full suite once after each merge.
+- A flaky failure is re-run alone, never by re-running the whole suite.
+- Always with `DOCKER_HOST=unix:///nonexistent/docker.sock`. pytest-xdist is installed (user approved 2026-12-10); use `pytest -n auto`. At 9d4fe60 it gives 720 passed, 4 skipped in ~95 s, the same result as a serial run.

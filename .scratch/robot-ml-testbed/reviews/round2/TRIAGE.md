@@ -22,8 +22,26 @@ Files mostly: testbed/remote_read.py, testbed/commands.py, testbed/machines.py, 
 - E6 = USER decision (USER_DECISIONS.md, B04): approved commands (run_command / Fetch) run inside the remote time limit wrapper (`_limited`); the card shows the exact wrapped line and the approval digest covers it. Update the existing exact-line assertion to the wrapped form only. Add a line to ADR 0005.
 - E7 = STANDARDS judgement 1 promoted (user-facing wrong text): agent.py:425 card text and machines.py:192 docstring say the fingerprint is (path, size, modification time); it is now also inode and ctime.
 
-## Must-fix — test gaps
-(from TESTEXAM.md when it reports; missed mutations go to the fixer owning that file)
+## Must-fix — test gaps (TESTEXAM.md, REAL GAP mutations; ids are in results_verify2.jsonl)
+Fixer D:
+- remote_runs.py: N-RU3 (fullmatch->match, step-log name leaves live folder), N-RU4 (out-of-order live chunks), N-RU5 (code check allows symlinks), N-RU7 (job.sh code check -> true), N-RU10/N-RU14 (one "gone" ends the run), N-RU11 (unsure-poll counter never reset), N-RU19 (POLL_INTERVAL default unpinned).
+- remote_job.py: X-J1 (per-poll byte cap), N-J1 (sacct-alive check), X-J3 (Slurm "(null)" reason), N-J6 (partial lines returned).
+- environment_process.py N-E2 (scenario limit shorter than a step); processes.py N-P3 (stop_all kills nothing), N-P7 (unknown limit names); model_process.py N-MP4 (output_folder on a local model).
+- frames.py X-F2 (alpha/extra channels), X-F3 (non-uint8 arrays).
+- chat_ui.py N-U3 (PNG-only regex), N-U4 (MAX_TRACE_STEPS), N-U12 (Cancel accepted on runtimes it cannot stop).
+- run_interview.py:341 R1-I7 (narrow-margin boundary < vs <=).
+- Flaky: test_remote_runs_ui::test_the_progress_card_hears_each_stage (queued window), test_remote_runs::test_with_slurm_..._progress_names_each_stage (under load), test_cancel_run_cancels_the_job[entry0] (under load).
+- tests/test_remote_runs.py:201 `remote` fixture: teardown that cancels jobs / kills their process groups.
+Fixer E:
+- agent.py:369 N-A5 (folder prefix without '/'), agent.py:377 N-A6 (too_wide refusal not blanked).
+- chat_ui.py N-U11 (command card not blanked), N-U9 (second Fetch overwrites the first).
+- commands.py R1-C16 (TIMEOUT default unpinned), Y-C1 (Fetch not wrapped in _or_failed), R1-C11 (Fetch failure note not blanked).
+- machines.py:48 Y-W1 (watchdog SIGHUP handler).
+- remote_read.py N-RR1 (O_NOFOLLOW), N-RR3 (find opens by path), N-RR4 (inspect opens by path), N-RR10 (folder ctime in fingerprint), N-RR12 (old-format cache entry), N-RR19 (listing cap).
+- secrets.py:149 X-S2 (longer secret blanked first), secrets.py:162 X-S3 (dict keys blanked).
+- Tautological: test_a_folder_swapped_for_a_symlink_after_its_check_never_shows_what_is_outside passes whatever the code does (the fake swaps while the watchdog imports and crashes it). Rewrite so it exercises remote_read; prove with N-RR1 planted.
+- Flaky: test_command_approval::test_a_command_is_stopped_at_its_time_limit (1 s limit vs two Python start-ups).
+Not code (for the report): the docker tests run real Docker whenever it is up (test_docker_smoke_test_matches_the_local_report ran and errored during mutation runs); page-only criteria of tickets 42/43/44/46 go to the UI hand-check; ticket 45 "chat memory is never used" has no test (Fixer E may add one if cheap); dead `err_tail` stays on the judgement list.
 
 ## Judgement (to the user, not into code)
 - Duplicated "path inside folder" check (4 places); duplicated secret refusal (3 places); 4th MIN_LENGTH secret filter.
