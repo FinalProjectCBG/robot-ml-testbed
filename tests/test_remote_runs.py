@@ -224,7 +224,10 @@ class Remote:
         while time.monotonic() < deadline and _signal_groups(groups, 0):
             time.sleep(0.05)
         _signal_groups(groups, signal.SIGKILL)
-        listed = subprocess.run(["ps", "-axo", "pid=,command="], capture_output=True, text=True).stdout
+        try:  # by its full path: a test may have left PATH without it
+            listed = subprocess.run(["/bin/ps", "-axo", "pid=,command="], capture_output=True, text=True).stdout
+        except OSError:
+            listed = ""
         for line in listed.splitlines():
             pid, _, command = line.strip().partition(" ")
             if str(root) in command and pid.isdigit() and int(pid) != os.getpid():
