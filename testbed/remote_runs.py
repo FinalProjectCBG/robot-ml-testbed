@@ -21,10 +21,12 @@ open: the job's state, its stage, and the new lines of each step log, which are 
 are copied back, and the other files are listed with their remote path and size. Secrets
 reach the job only through its environment, on stdin of the submit call.
 """
+import hashlib
 import io
 import json
 import math
 import posixpath
+import re
 import secrets as random
 import shlex
 import shutil
@@ -43,6 +45,25 @@ RESOURCES = {"gpus": "--gres=gpu:{}", "memory": "--mem={}", "cpus": "--cpus-per-
              "partition": "--partition={}", "account": "--account={}", "qos": "--qos={}"}
 CALL_TIMEOUT = 120  # seconds for one short call (submit, poll, collect)
 LOST_CONTACT = 3  # polls in a row that cannot reach the machine before the run is given up
+# Run THERE before the cached testbed code is used: exit 0 only if the folder holds exactly the files uploaded
+# (no more, no symlinks), each with the content sent. A model run there as the same user could change it.
+CODE_CHECK = """import hashlib, os, sys
+root, want = sys.argv[1], sys.argv[2]
+if os.path.islink(root) or not os.path.isdir(root):
+    sys.exit(1)
+found = []
+for parent, folders, files in os.walk(root):
+    for name in folders + files:
+        if os.path.islink(os.path.join(parent, name)):
+            sys.exit(1)
+    found += [os.path.relpath(os.path.join(parent, name), root).replace(os.sep, "/") for name in files]
+digest = hashlib.sha256()
+for relative in sorted(found):
+    with open(os.path.join(root, relative), "rb") as handle:
+        digest.update(relative.encode() + b"\\0" + hashlib.sha256(handle.read()).hexdigest().encode() + b"\\n")
+sys.exit(0 if digest.hexdigest() == want else 1)
+"""
+STEP_LOG = re.compile(r"runs/[A-Za-z0-9_-][A-Za-z0-9._-]*/trace\.jsonl")
 ENDED = {"gone", "COMPLETED", "FAILED", "CANCELLED", "TIMEOUT", "NODE_FAIL", "OUT_OF_MEMORY", "PREEMPTED",
          "BOOT_FAIL", "DEADLINE", "REVOKED", "SPECIAL_EXIT"}
 
@@ -58,6 +79,22 @@ def job_dut(spec):
     spec = {key: value for key, value in spec.items() if key not in LOCATION_FIELDS}
     spec["time_limits"] = {key: value for key, value in spec["time_limits"].items() if key != "job_wall_time"}
     return spec
+
+
+def code_digest(code_files):
+    """The digest CODE_CHECK computes there, of the code files as they are sent."""
+    digest = hashlib.sha256()
+    for relative, path in sorted((Path(relative).as_posix(), path) for path, relative in code_files):
+        digest.update(relative.encode() + b"\0" + hashlib.sha256(Path(path).read_bytes()).hexdigest().encode() + b"\n")
+    return digest.hexdigest()
+
+
+def live_path(live_root, relative):
+    """Where a step log the machine names is mirrored: only runs/<scenario folder>/trace.jsonl (as
+    remote_job.step_log_folder names them) inside `live_root`, else None. The name is the machine's: not trusted."""
+    if not (isinstance(relative, str) and STEP_LOG.fullmatch(relative)):
+        return None
+    return Path(live_root) / relative
 
 
 def wall_time(seconds):
@@ -106,7 +143,9 @@ class MachineJob:
 
     def _job_call(self, command, what, data=None):
         """Call testbed/remote_job.py on the machine with `data` as JSON on stdin; returns its JSON answer."""
-        script = (f"cd {shlex.quote(self.run_folder)} && PYTHONPATH={self.code} PYTHONDONTWRITEBYTECODE=1 "
+        script = (f"{{ {self.code_check} || {{ echo 'the testbed code on {self.machine.name} changed since it was sent; "
+                  f"it is not run' >&2; exit 3; }}; }} && "
+                  f"cd {shlex.quote(self.run_folder)} && PYTHONPATH={self.code} PYTHONDONTWRITEBYTECODE=1 "
                   f"exec {shlex.quote(self.machine.python)} -m testbed.remote_job {command} {shlex.quote(self.run_folder)}")
         out = self._call(script, what, input=json.dumps(data or {}).encode())
         try:
@@ -121,7 +160,10 @@ class MachineJob:
         code_files = self.runtime._code_files()
         code_id = self.runtime._code_id(code_files)
         self.code = f"\"$HOME/.cache/robot-testbed/code/{code_id}\""
-        missing = self._call(f"root={REMOTE_ROOT}; [ -e \"$root/code/{code_id}\" ] || echo missing", "connection check")
+        self.code_check = (f"{shlex.quote(self.machine.python)} -I -c {shlex.quote(CODE_CHECK)} {self.code} "
+                           f"{code_digest(code_files)}")
+        # The copy there is used only if it is still exactly what was sent; else it is sent again.
+        missing = self._call(f"{self.code_check} || echo missing", "connection check")
         if missing.strip():
             bundle = Path(folder) / "code.tar.gz"
             with tarfile.open(bundle, "w:gz") as tar:
@@ -130,7 +172,9 @@ class MachineJob:
             script = (
                 f"set -e; root={REMOTE_ROOT}; mkdir -p \"$root/code\"; "
                 "stage=$(mktemp -d \"$root/.upload.XXXXXX\"); trap 'rm -rf \"$stage\"' EXIT; tar -xzf - -C \"$stage\"; "
-                f"if [ ! -e \"$root/code/{code_id}\" ]; then mv \"$stage/code/{code_id}\" \"$root/code/{code_id}\"; fi"
+                f"if ! {self.code_check}; then old=$(mktemp -d \"$root/.old.XXXXXX\"); "
+                f"if [ -e \"$root/code/{code_id}\" ]; then mv \"$root/code/{code_id}\" \"$old/\"; fi; "
+                f"mv \"$stage/code/{code_id}\" \"$root/code/{code_id}\"; rm -rf \"$old\"; fi"
             )
             self._call(script, "upload", input=bundle.read_bytes(), timeout=self.timeout)
         job = {"configs": configs, "secret_names": sorted(secret_names), "model_path": model["path"],
@@ -140,6 +184,7 @@ class MachineJob:
         script = "\n".join([
             "#!/bin/sh",
             f"cd {shlex.quote(self.run_folder)} || exit 1",
+            f"{self.code_check} || {{ echo 'the testbed code on this machine changed since it was sent' >&2; exit 1; }}",
             f"ROBOT_TESTBED_CODE={self.code}; export ROBOT_TESTBED_CODE",
             f"PYTHONPATH={self.code} PYTHONDONTWRITEBYTECODE=1 exec {shlex.quote(self.machine.python)} "
             f"-m testbed.remote_job run {shlex.quote(self.run_folder)}", ""])
@@ -206,9 +251,10 @@ class MachineJob:
 
     def _mirror(self, live_root, logs, offsets):
         for relative, chunk in logs.items():
-            if chunk["from"] != offsets.get(relative, 0):
+            path = live_path(live_root, relative)
+            if path is None or not isinstance(chunk, dict) or not isinstance(chunk.get("text"), str) \
+                    or not isinstance(chunk.get("to"), int) or chunk.get("from") != offsets.get(relative, 0):
                 continue
-            path = live_root / relative
             path.parent.mkdir(parents=True, exist_ok=True)
             with open(path, "a") as handle:
                 handle.write(chunk["text"])
