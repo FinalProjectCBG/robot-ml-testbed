@@ -67,13 +67,29 @@ class ModelRecords:
         self.path = Path(path) if path else DEFAULT_RECORDS
 
     def _read(self):
+        """Every record by name. Raises ValueError naming the file if it is not of the records file's shape (it is
+        then never overwritten)."""
         if not self.path.is_file():
             return {}
-        records = json.loads(self.path.read_text()).get("model_records", {})
-        return records if isinstance(records, dict) else {}
+        try:
+            content = json.loads(self.path.read_text())
+        except ValueError as error:
+            raise ValueError(f"the model records file {self.path} is not JSON ({error}): fix or remove it") from None
+        records = content.get("model_records", {}) if isinstance(content, dict) else None
+        if not isinstance(records, dict):
+            raise ValueError(f"the model records file {self.path} must be {{\"model_records\": {{model name: "
+                             "record}}: fix or remove it")
+        return records
 
     def get(self, name):
-        return self._read().get(name) or {}
+        """The model's record ({} if there is none). Raises ValueError if that record is not of a record's shape;
+        another model's broken record does not matter here."""
+        record = self._read().get(name) or {}
+        if not isinstance(record, dict) or not isinstance(record.get("answers", {}), dict) or not all(
+                isinstance(answer, dict) for answer in record.get("answers", {}).values()):
+            raise ValueError(f"the record of '{name}' in the model records file {self.path} is not a record "
+                             "({\"answers\": {field: {\"value\": ...} or {\"agent_decides\": true}}}): fix or remove it")
+        return record
 
     def save(self, name, record):
         records = self._read()
@@ -88,10 +104,16 @@ def _positive(value):
     return isinstance(value, (int, float)) and not isinstance(value, bool) and value > 0
 
 
+def _machine(answer, machines):
+    """The registered remote machine a machine answer names, or None."""
+    value = answer.get("value") if isinstance(answer, dict) else None
+    return machines.get(value) if isinstance(value, str) else None
+
+
 def _check_value(name, value, machines, model_type):
     """Raise ValueError if `value` is not a possible answer for field `name`."""
     if name == "machine":
-        if value not in machines:
+        if not isinstance(value, str) or value not in machines:
             raise ValueError(f"'machine' must be a registered remote machine ({', '.join(sorted(machines))})")
     elif name in ("model_location", "output_folder"):
         if not (isinstance(value, str) and value.startswith("/")):
@@ -125,8 +147,11 @@ def check_answers(form, answers, machines, model_type):
     extra = set(answers) - set(fields)
     if extra:
         raise ValueError(f"the form did not ask for {', '.join(sorted(extra))}")
+    for name, answer in answers.items():
+        if not (answer == {"agent_decides": True} or (isinstance(answer, dict) and set(answer) == {"value"})):
+            raise ValueError(f"answer '{name}': give {{\"value\": ...}} or tick Let the agent decide")
     checked = dict(form["saved"])
-    chosen = machines.get(((answers.get("machine") or checked.get("machine")) or {}).get("value"))
+    chosen = _machine(answers.get("machine") or checked.get("machine"), machines)
     for name, field in fields.items():
         answer = answers.get(name)
         if name == "job_wall_time" and answer is None and chosen is not None and scheduler_of(chosen) == "none":

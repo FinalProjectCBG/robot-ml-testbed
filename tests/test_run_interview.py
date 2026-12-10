@@ -347,3 +347,188 @@ def test_a_model_not_hashed_yet_matches_no_earlier_report_so_every_scenario_coun
     assert history["reports"] == [] and history["model_sha256"] is None
     assert [entry["vulnerability"] for entry in history["propose"]] == every
     assert "not been hashed" in history["note"]
+
+
+# --- review round 1: answers that are refused, the scenario order, a changed model, a bad records file --------------
+
+def test_an_older_form_cannot_be_answered_once_a_newer_one_is_shown(ui, tmp_path):
+    base, app = ui(registry(tmp_path, scheduler="slurm"), interview(), say("Fill in the form."),
+                   interview(), say("Here it is again."))
+    older = shown_form(base)
+    newer = shown_form(base)
+    assert older["id"] != newer["id"]
+
+    status, answer = http("POST", base + "/api/interview", {"form": older["id"], "answers": ANSWERS})
+
+    assert status == 400 and "not the run interview form shown now" in answer["error"]
+    assert not (tmp_path / "config" / "model-records.json").exists()  # nothing saved
+    assert app.state()["form"]["id"] == newer["id"]
+
+
+@pytest.mark.parametrize("name, value, message", [
+    ("machine", "other-gpu", "registered remote machine"),  # not registered
+    ("machine", ["lab-gpu"], "registered remote machine"),  # not a name at all
+    ("model_location", "models/arm.npz", "absolute path"),
+    ("output_folder", "runs", "absolute path"),
+    ("step_limit", 0, "positive number"),
+    ("scenario_limit", -5, "positive number"),
+    ("start_up_limit", True, "positive number"),
+    ("limits", {"max_joint_velocity": 1.0}, "'limits' must give"),
+    ("scenarios", ["no-such-vulnerability"], "'scenarios' must be"),
+])
+def test_an_answer_that_is_not_a_possible_value_is_refused_with_the_reason_and_nothing_is_saved(
+        ui, tmp_path, name, value, message):
+    base, app = ui(registry(tmp_path, scheduler="slurm"), interview(), say("Fill in the form."))
+    form = shown_form(base)
+
+    status, answer = http("POST", base + "/api/interview",
+                          {"form": form["id"], "answers": dict(ANSWERS, **{name: {"value": value}})})
+
+    assert status == 400 and message in answer["error"], answer
+    assert not (tmp_path / "config" / "model-records.json").exists()
+    assert app.state()["form"]["id"] == form["id"]  # the form stays to be fixed
+
+
+def test_an_answer_to_a_field_the_form_did_not_ask_is_refused(ui, tmp_path):
+    records = tmp_path / "config" / "model-records.json"
+    machines = registry(tmp_path, scheduler="slurm")
+    first, _ = ui(machines, interview(), say("Fill in the form."), say("(no proposal needed here)"), records=records)
+    http("POST", first + "/api/interview", {"form": shown_form(first)["id"], "answers": ANSWERS})
+    base, app = ui(machines, interview(ask=["output_folder"]), say("Pick the new output folder."), records=records)
+    form = shown_form(base)
+
+    status, answer = http("POST", base + "/api/interview", {"form": form["id"], "answers": {
+        "output_folder": {"value": "/scratch/me/new"}, "step_limit": {"value": 1}}})
+
+    assert status == 400 and "did not ask for step_limit" in answer["error"]
+    assert json.loads(records.read_text())["model_records"]["arm-policy"]["answers"] == ANSWERS  # unchanged
+
+
+@pytest.mark.parametrize("answers", [
+    {"machine": "lab-gpu"},  # an answer that is not an object
+    ["machine"],  # answers that are not an object
+    dict(ANSWERS, machine={"value": {"name": "lab-gpu"}}),  # an unhashable machine value
+])
+def test_answers_of_the_wrong_shape_are_refused_with_a_clear_400(ui, tmp_path, answers):
+    base, app = ui(registry(tmp_path, scheduler="slurm"), interview(), say("Fill in the form."))
+    form = shown_form(base)
+
+    status, answer = http("POST", base + "/api/interview", {"form": form["id"], "answers": answers})
+
+    assert status == 400, answer
+    assert app.state()["form"]["id"] == form["id"]
+
+
+@pytest.mark.parametrize("content", [[], {"model_records": []}, {"model_records": {"arm-policy": "oops"}},
+                                     {"model_records": {"arm-policy": {"answers": ["x"]}}}])
+def test_a_records_file_of_the_wrong_shape_is_named_to_the_agent_and_does_not_break_the_chat(ui, tmp_path, content):
+    records = tmp_path / "config" / "model-records.json"
+    records.parent.mkdir()
+    records.write_text(json.dumps(content))
+    base, app = ui(registry(tmp_path, scheduler="slurm"), interview(), say("Your model records file is broken."),
+                   records=records)
+
+    status, turn = http("POST", base + "/api/message", {"text": "Run the testbed on arm-policy."})
+
+    assert status == 200, turn
+    [tool] = turn["tools"]
+    assert tool["is_error"] and str(records) in tool["result"]
+    assert turn["form"] is None
+    assert json.loads(records.read_text()) == content  # never overwritten
+
+
+def test_a_broken_record_of_one_model_does_not_block_the_run_interview_of_another(ui, tmp_path):
+    records = tmp_path / "config" / "model-records.json"
+    records.parent.mkdir()
+    records.write_text(json.dumps({"model_records": {"other-policy": "oops"}}))
+    base, app = ui(registry(tmp_path, scheduler="slurm"), interview(), say("Fill in the form."),
+                   call("propose_request", request=proposed_request()), say("Here is the proposal."), records=records)
+
+    form = shown_form(base)
+    status, turn = http("POST", base + "/api/interview", {"form": form["id"], "answers": ANSWERS})
+
+    assert status == 200, turn
+    saved = json.loads(records.read_text())["model_records"]
+    assert saved["other-policy"] == "oops" and saved["arm-policy"]["answers"] == ANSWERS
+
+
+def test_where_the_environment_states_no_reference_limits_the_limits_cannot_be_left_to_the_agent(ui, tmp_path):
+    base, app = ui(registry(tmp_path, scheduler="slurm"),
+                   interview(model="pick-vla", model_type="vla"), say("Fill in the form."))
+    form = shown_form(base)
+    fields = {field["name"]: field for field in form["fields"]}
+    assert fields["limits"]["default"] is None and fields["limits"]["agent_may_decide"] is False
+    answers = dict(ANSWERS, limits={"agent_decides": True}, scenarios={"agent_decides": True})
+
+    status, answer = http("POST", base + "/api/interview", {"form": form["id"], "answers": answers})
+
+    assert status == 400 and "'limits' cannot be left to the agent" in answer["error"]
+    assert not (tmp_path / "config" / "model-records.json").exists()
+
+
+def test_scenarios_left_to_the_agent_must_come_in_the_order_of_the_history_not_only_as_the_same_set(
+        ui, remote, tmp_path):
+    model = hashed_model(tmp_path, remote)
+    earlier_report(tmp_path, "R1-11111111", ARM_HASH, {"sensor-offset": ("fail", -0.4), "sensor-noise": ("pass", 0.05),
+                                                       "worst-of-k": ("pass", 0.9), "target-shift": ("pass", 0.9),
+                                                       "stuck-joint": ("pass", 0.9)}, when=1_000_000)
+    history = ["sensor-offset", "action-delay", "sensor-noise"]  # failures, then never run, then narrow passes
+    values = {"model_location": model}
+    decided = {"scenarios": "picked from this model's earlier reports"}
+    base, app = ui(registry(tmp_path, scheduler="slurm"), interview(), say("Fill in the form."),
+                   call("propose_request", request=proposed_request(
+                       values=values, decided=decided, scenarios=list(reversed(history)))),
+                   call("propose_request", request=proposed_request(values=values, decided=decided, scenarios=history)),
+                   say("Here is the proposal."))
+    form = shown_form(base)
+    answers = dict(ANSWERS, model_location={"value": model}, scenarios={"agent_decides": True})
+
+    _, turn = http("POST", base + "/api/interview", {"form": form["id"], "answers": answers})
+
+    reordered, kept = [tool for tool in turn["tools"] if tool["name"] == "propose_request"]
+    assert reordered["is_error"] and "in this order" in reordered["result"]
+    assert not kept["is_error"], kept["result"]
+    assert turn["proposal"]["would_run"] == history
+
+
+def test_a_model_that_changed_since_its_hash_was_cached_does_not_draw_on_the_old_hashs_reports(ui, remote, tmp_path):
+    model = hashed_model(tmp_path, remote)
+    with open(model, "ab") as handle:
+        handle.write(b" retrained")  # another size: not the model the cached hash and the reports are of
+    earlier_report(tmp_path, "R1-11111111", ARM_HASH, {"sensor-offset": ("pass", 0.9)}, when=1_000_000)
+    every = ["sensor-offset", "worst-of-k", "sensor-noise", "target-shift", "stuck-joint", "action-delay"]
+    base, app = ui(registry(tmp_path, scheduler="slurm"), interview(), say("Fill in the form."),
+                   call("propose_request", request=proposed_request(
+                       values={"model_location": model}, scenarios=every,
+                       decided={"scenarios": "every scenario: no earlier report of this version of the model"})),
+                   say("Here is the proposal."))
+    form = shown_form(base)
+    answers = dict(ANSWERS, model_location={"value": model}, scenarios={"agent_decides": True})
+
+    _, turn = http("POST", base + "/api/interview", {"form": form["id"], "answers": answers})
+
+    history = json.loads(turn["proposal"]["text"])["metadata"]["scenario_history"]
+    assert history["reports"] == [] and history["model_sha256"] is None
+    assert [entry["vulnerability"] for entry in history["propose"]] == every
+    assert "changed" in history["note"]
+
+
+def test_the_environment_processs_time_limits_must_be_the_answers_too(ui, tmp_path):
+    simulator = {"setup": [], "start": "python my_sim.py"}
+    answers = dict(ANSWERS, environment_recipe={"value": simulator})
+
+    def with_simulator(step):
+        request = proposed_request(values={"environment_recipe": simulator})
+        request["environment_process"] = {"name": "my-sim", "machine": "lab-gpu", "launch_recipe": simulator,
+                                          "time_limits": {"start_up": 300, "step": step, "scenario": 900}}
+        return request
+
+    base, app = ui(registry(tmp_path, scheduler="slurm"), interview(), say("Fill in the form."),
+                   call("propose_request", request=with_simulator(step=30)), say("Here is the proposal."))
+    form = shown_form(base)
+
+    _, turn = http("POST", base + "/api/interview", {"form": form["id"], "answers": answers})
+
+    [tool] = [tool for tool in turn["tools"] if tool["name"] == "propose_request"]
+    assert tool["is_error"] and "environment_process.time_limits.step" in tool["result"]
+    assert turn["proposal"] is None
