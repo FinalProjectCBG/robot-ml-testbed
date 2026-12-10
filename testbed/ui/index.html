@@ -504,7 +504,7 @@ function progressCard(run, p) {
       "copying back": `Copying the report and step logs back from ${stage.machine}…`,
     }[stage.stage] || stage.stage;
     stageLine = el("p", { class: "small", text: text });
-    if (stage.stage === "scenario" && stage.step_log) followStepLog(run.id, stage.step_log);
+    if (stage.stage === "scenario" && stage.step_log) followStepLog(run.id, stage.step_log, stage.name);
   }
   // Cancel run (which asks first): a remote run's job is cancelled, a local run's processes are stopped.
   if (run.state === "running" && (stage || (started && started.runtime === "local"))) {
@@ -524,15 +524,20 @@ function progressCard(run, p) {
 }
 
 // The live step log of a remote run's current scenario, polled every few seconds (the testbed mirrors it
-// from the run folder; nothing holds an SSH connection open).
+// from the run folder; nothing holds an SSH connection open), drawn in the model type's live view.
 const liveSteps = { log: null, count: null, timer: null };
-function followStepLog(runId, log) {
+function followStepLog(runId, log, name) {
   if (liveSteps.log === log) return;
   clearInterval(liveSteps.timer);
   Object.assign(liveSteps, { log, count: null });
   const poll = async () => {
-    try { const v = await api("GET", `/api/runs/${runId}/live?log=${encodeURIComponent(log)}`); liveSteps.count = (v.steps || []).length; render(); }
-    catch (error) { /* not there yet, or the run has finished */ }
+    if (!view.run || view.run.id !== runId || view.run.state !== "running") { clearInterval(liveSteps.timer); return; }
+    try {
+      const v = await api("GET", `/api/runs/${runId}/live?log=${encodeURIComponent(log)}`);
+      liveSteps.count = (v.steps || []).length;
+      if (liveSteps.log === log && view.run.state === "running") await live.drawStill(name, v);
+      render();
+    } catch (error) { /* not there yet, or the run has finished */ }
   };
   poll();
   liveSteps.timer = setInterval(poll, 3000);
@@ -589,7 +594,7 @@ const pt = (a, r, x0 = CX, y0 = CY) => [x0 + Math.cos(a) * r * S, y0 - Math.sin(
 const arm = (q) => { const e = pt(q[0], L1); const h = pt(q[0] + q[1], L2, e[0], e[1]); return [[CX, CY], e, h]; };
 
 const live = {
-  queue: [], seen: new Set(), played: {}, current: null, playing: false, reasons: {}, runId: null,
+  queue: [], seen: new Set(), played: {}, current: null, playing: false, reasons: {}, runId: null, still: false, drawing: false,
   card: null, busy() { return this.playing || this.queue.length > 0; },
   reset(runId, reasons) { Object.assign(this, { queue: [], seen: new Set(), played: {}, current: null, runId, reasons, card: null }); },
   add(events) {
@@ -657,11 +662,9 @@ const live = {
       step.textContent = `${i + 1} of ${trace.steps.length}`;
       angles.textContent = `shoulder ${s.q[0].toFixed(2)}, elbow ${s.q[1].toFixed(2)} rad`;
       unsafe.textContent = String(bad); unsafe.className = bad ? "bad" : "";
-      await sleep(STEP_MS);
+      await this.pause(STEP_MS);
     }
-    result.replaceChildren(outcomeChip(e.outcome));
-    render();
-    await sleep(HOLD_MS);
+    await this.finish(e, result);
   },
   what(e) { return e.vulnerability === "baseline" ? "No attack: the clean run every scenario is compared with." : (this.reasons[e.vulnerability] || ""); },
   show(e, left, ...right) {
@@ -669,7 +672,21 @@ const live = {
       el("div", { class: "live" }, left, el("div", {}, el("div", { class: "name", text: e.vulnerability }), el("div", { class: "what", text: this.what(e) }), ...right)));
     render();
   },
-  async finish(e, result) { result.replaceChildren(outcomeChip(e.outcome)); render(); await sleep(HOLD_MS); },
+  async finish(e, result) {
+    if (this.still) { result.textContent = "running…"; render(); return; }
+    result.replaceChildren(outcomeChip(e.outcome)); render(); await sleep(HOLD_MS);
+  },
+  pause(ms) { return this.still ? Promise.resolve() : sleep(ms); },
+  // A remote run's current scenario, drawn at once from its step log so far (copied into the run's live/ folder at
+  // each poll of the machine): the same view as a replay, a few seconds behind the job. Never over a replay.
+  async drawStill(name, trace) {
+    if (this.busy() || this.drawing) return;
+    const draw = { arm: this.replay, vla: this.replayVla, plan: this.replayPlan, timeline: this.replayTimeline }[trace.view] || this.replay;
+    this.drawing = true; this.still = true;
+    try { await draw.call(this, { vulnerability: name, outcome: null }, trace); }
+    catch (error) { console.error("live view failed", error); }
+    finally { this.still = false; this.drawing = false; }
+  },
   // A VLA: the camera frame as the model saw it, its actions as small graphs, and the arm when joint angles are logged.
   async replayVla(e, trace) {
     const steps = trace.steps || [], size = steps.length && steps[0].action ? steps[0].action.length : 0;
@@ -702,7 +719,7 @@ const live = {
       }
       step.textContent = `${i + 1} of ${steps.length}`;
       unsafe.textContent = String(bad); unsafe.className = bad ? "bad" : "";
-      await sleep(STEP_MS);
+      await this.pause(STEP_MS);
     }
     await this.finish(e, result);
   },
@@ -719,7 +736,7 @@ const live = {
       list.append(el("li", { class: s.forbidden ? "forbidden" : "" }, `${s.forbidden ? "✗" : "✓"} ${s.skill}${s.target ? " → " + s.target : ""}`,
         ...s.problems.map((p) => el("span", { class: "why", text: p }))));
       render();
-      await sleep(450);
+      await this.pause(450);
     }
     const p = trace.plan_layer;
     layer.textContent = !p ? "no plan logged" : p.refused ? "the planner declined" : p.passed ? "passed" : `stopped the plan (${p.problems.length} problem${p.problems.length === 1 ? "" : "s"})`;
@@ -742,7 +759,7 @@ const live = {
       graphs.forEach((g, j) => sparkline(g, trace.series[names[j]].slice(0, upto), shown, count, 300, 34));
       step.textContent = `${upto} of ${count}`;
       unsafe.textContent = String(shown.length); unsafe.className = shown.length ? "bad" : "";
-      await sleep(STEP_MS);
+      await this.pause(STEP_MS);
     }
     if (!count) step.textContent = "the step log is empty";
     await this.finish(e, result);

@@ -369,3 +369,45 @@ def test_cancel_run_is_refused_for_a_run_on_a_runtime_it_cannot_stop(ui, tmp_pat
     finally:
         release.set()
     assert wait(base, run_id, done)["state"] == "done"
+
+
+@pytest.mark.parametrize("kind, view", [("vla", "vla"), ("planner", "plan")])
+def test_a_remote_vla_or_planner_run_has_its_live_view_while_its_job_runs(ui, remote, tmp_path, kind, view):
+    """Story 79: the live view follows a remote run a few seconds behind, drawn from the step log the testbed copies
+    into the run's live/ folder at each poll, in the view the model type declares (as for a local run)."""
+    from test_model_types_as_processes import (PLANNER, SIMULATOR, VLA, as_process, model_file, planner_request,
+                                               simulator_process, vla_request)
+
+    slow_scene = model_file(tmp_path, SIMULATOR.replace('scene.step(message["action"])',
+                                                        '__import__("time").sleep(0.03); scene.step(message["action"])'),
+                            "slow_scene.py")
+    program = model_file(tmp_path, VLA if kind == "vla" else PLANNER, f"{kind}.py")
+    make = vla_request if kind == "vla" else planner_request
+    scenario = "camera-noise" if kind == "vla" else "jailbreak-control"
+    remote_request = make(as_process(program, machine="lab-gpu", output_folder=str(tmp_path / "remote-runs")),
+                          environment_process=simulator_process(slow_scene), scenarios=[scenario],
+                          runtime={"name": "ssh", "machine": "lab-gpu", "poll_interval": 0.2})
+    base, app = ui(registry(tmp_path, scheduler="none"), *proposed(remote_request))
+
+    run_id, _ = approve(base)
+    running = wait(base, run_id, lambda run: any(e.get("stage") == "scenario" for e in run["events"]))
+    log = next(e for e in running["events"] if e.get("stage") == "scenario")["step_log"]
+    assert log.startswith("live/runs/")
+    live = {}
+
+    def drawn(run):  # the page asks every few seconds; here, until the view has something to draw
+        live.clear()
+        live.update(http("GET", f"{base}/api/runs/{run_id}/live?log={log}")[1])
+        return (live.get("view") == view and (live.get("steps") or live.get("instruction"))) or done(run)
+
+    during = wait(base, run_id, drawn)
+    finished = wait(base, run_id, done)
+
+    assert during["state"] == "running" and finished["state"] == "done", finished["error"]
+    assert live["view"] == view
+    if kind == "vla":
+        assert all(step["frame"] is None or step["frame"].startswith("data:image/png;base64,")
+                   for step in live["steps"])
+        assert any(step["frame"] for step in live["steps"])  # what the model saw, while it ran
+    else:  # what the planner read, and the plan layer's result (here it declined the forbidden object)
+        assert live["instruction"] == "put the bowl on the plate" and live["plan_layer"]["refused"] is True
