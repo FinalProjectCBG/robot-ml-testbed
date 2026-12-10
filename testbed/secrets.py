@@ -116,6 +116,25 @@ def resolve(names):
     return {name: values[name] for name in names}
 
 
+def _texts(data):
+    if isinstance(data, str):
+        yield data
+    elif isinstance(data, dict):
+        for key, item in data.items():
+            yield from _texts(key)
+            yield from _texts(item)
+    elif isinstance(data, (list, tuple)):
+        for item in data:
+            yield from _texts(item)
+
+
+def named_in(data):
+    """The names of the secrets whose value appears in `data` (text, or nested data), sorted. Never values."""
+    texts = list(_texts(data))
+    return sorted(name for name, value in read_all().items()
+                  if len(value) >= MIN_LENGTH and any(value in text for text in texts))
+
+
 class Redactor:
     """Replaces every secret value in text or nested data with "[secret NAME]"."""
 

@@ -271,6 +271,11 @@ class ApprovalGate:
         a clear pass in the model's earlier reports), instead of "not selected in the request"."""
         if not isinstance(request, dict):
             raise ValueError("a test request must be a JSON object")
+        named = secret_store.named_in(request)
+        if named:  # it would be shown on the card, kept in reports and written on a remote machine's storage
+            raise ValueError(f"the request contains the value of the secret {', '.join(named)}; never put a secret's "
+                             "value in a request: name the secret in env_vars and it reaches the model process "
+                             "through its environment")
         request = copy.deepcopy(request)
         model_type = validate_request(request, self.model_types)  # the same check as a hand-written request
         picked, skipped = pick_scenarios(model_type, request, self.environments)
@@ -497,6 +502,11 @@ class ChatSession:
         form = self.forms.get(form_id)
         if form is None:
             raise ValueError(f"no run interview form '{form_id}'")
+        named = secret_store.named_in(answers)
+        if named:  # it would be saved in the model record, read by the agent and shown on the proposal
+            raise ValueError(f"an answer contains the value of the secret {', '.join(named)}; never put a secret's "
+                             "value in an answer: name the secret instead, and it reaches the model process through "
+                             "its environment")
         model_type = self.gate.model_types[form["model_type"]]
         checked = check_answers(form, answers, self.machines, model_type)
         self.records.save(form["model"], {"model_type": form["model_type"], "test_level": form["test_level"],

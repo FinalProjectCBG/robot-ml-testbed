@@ -108,8 +108,7 @@ class CommandApprovals:
             raise ValueError("give the exact shell command to run")
         if not isinstance(reason, str) or not reason.strip():
             raise ValueError("give the reason for running this command")
-        named = sorted(name for name, value in secret_store.read_all().items()
-                       if len(value) >= secret_store.MIN_LENGTH and value in command)
+        named = secret_store.named_in(command)
         if named:  # it would end up in shell history and logs there
             raise ValueError(f"the command contains the value of the secret {', '.join(named)}; never put a secret's "
                              "value in a command")
