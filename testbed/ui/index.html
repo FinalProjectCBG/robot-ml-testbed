@@ -257,7 +257,7 @@ function drawCommand(node, c) {
   if (c.state !== "waiting") {
     node.className = "cmd rejected";
     node.replaceChildren(head, el("code", { text: c.command }),
-      el("div", { class: "small", text: c.state === "rejected" ? "Rejected: it did not run." : c.state === "replaced" ? "Replaced by a newer command: it did not run." : "Running…" }));
+      el("div", { class: "small", text: c.state === "rejected" ? "Rejected: it did not run." : c.state === "replaced" ? "Replaced by a newer command: it did not run." : c.state === "failed" ? "It could not be run: " + ((c.result || {}).note || "") : "Running…" }));
     return;
   }
   const run = el("button", { type: "button", class: "run", text: "Run once" });

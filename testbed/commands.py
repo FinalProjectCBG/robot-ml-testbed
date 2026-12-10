@@ -28,7 +28,7 @@ class CommandProposal:
     reason: str
     digest: str  # sha256 of the machine's name and the text: approving means approving these
     folders: tuple = ()  # the machine's allowed folders when it was proposed
-    state: str = "waiting"  # waiting, then running and ran; or rejected; or replaced (by a newer command)
+    state: str = "waiting"  # waiting, then running and ran (or failed, if it could not be run); or rejected; or replaced
     result: dict = field(default=None)
     fetch: dict = None  # a Fetch of a run's remote file: {"path", "size", "to", "run_folder"}; its output is saved, never shown
 
@@ -174,6 +174,27 @@ def command_tool(machines):
 
 
 def fetch(proposal, machine, run_folder):
+    """Run an approved Fetch once (see `_fetch`). If it cannot even be started, it is marked failed, with why."""
+    return _or_failed(proposal, lambda: _fetch(proposal, machine, run_folder))
+
+
+def run(proposal, machine):
+    """Run an approved command once (see `_run`). If it cannot even be started, it is marked failed, with why:
+    it never stays "running", and it cannot run or be rejected after."""
+    return _or_failed(proposal, lambda: _run(proposal, machine))
+
+
+def _or_failed(proposal, attempt):
+    try:
+        return attempt()
+    except Exception as error:  # e.g. no ssh here
+        proposal.result = {"exit_status": None, "output": "", "output_start": "", "truncated": False,
+                           "timed_out": False, "note": blank_secrets(f"it could not be run: {error}")}
+        proposal.state = "failed"
+        return proposal.result
+
+
+def _fetch(proposal, machine, run_folder):
     """Run an approved Fetch once: its output (the remote file) is saved into the run's folder, never shown or
     given to the agent. Returns its result (also kept on the proposal)."""
     to = Path(run_folder) / proposal.fetch["to"]
@@ -188,7 +209,7 @@ def fetch(proposal, machine, run_folder):
     return proposal.result
 
 
-def run(proposal, machine):
+def _run(proposal, machine):
     """Run an approved command once on its machine. Returns its result (also kept on the proposal)."""
     values = [v for v in secret_store.read_all().values() if len(v) >= secret_store.MIN_LENGTH]
     # So a value at the limit is still whole when blanked, and what is dropped after the cut (below) lies past it.
