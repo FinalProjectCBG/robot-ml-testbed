@@ -18,6 +18,7 @@ model and environment processes there, and writes, in the run folder:
     job.json, job.sh           its input, without secrets, and the script that starts it
     status.json, stages.jsonl  the stage it is at ("starting", "scenario" n of N, "done"), and every one so far
     model.json                 the model's fingerprint and hash
+    environment.json           the capabilities the environment process declared in its hello, heard here first
     runs/NN-name/trace.jsonl   each scenario's step log, written as it runs
     runs/NN-name/result.json   each scenario's result, once it has one
     model-process/ ...         what the model and environment processes wrote to standard error

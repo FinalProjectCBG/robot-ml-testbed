@@ -540,6 +540,11 @@ def validate_request(request, model_types):
     if on_machine is not None and isinstance(reference_model, dict) and not is_remote(reference_model):
         raise ValueError(f"the reference model's file is on this computer, but the run is on '{on_machine}': give "
                          "the reference as a model process that lives there too ('machine' and its 'path' there)")
+    simulator_machine = (process or {}).get("machine")
+    if simulator_machine is not None and simulator_machine != on_machine:
+        raise ValueError(f"the environment process lives on '{simulator_machine}', but the model on "
+                         f"{repr(on_machine) if on_machine else 'this computer'}: the testbed runs them together, "
+                         "in one job on the model's machine, so the simulator must live where the model does")
     if _uses_model_process(request) and runtime != "local" and on_machine is None:
         raise ValueError(f"a model process runs on the local runtime or on a registered remote machine, not the "
                          f"{runtime} runtime")

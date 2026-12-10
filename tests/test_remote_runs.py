@@ -660,8 +660,10 @@ def test_a_simulator_on_the_models_machine_starts_inside_the_job_and_gives_the_s
                         output_dir=tmp_path / "local")
     program = simulator_program(tmp_path / "remote-sim")
 
+    where = {} if entry else {"machine": "lab-gpu"}  # it runs where the model runs, named or not
+
     report = run_request(request(remote_model(tmp_path / "out", job_wall_time=600),
-                                 environment_process=simulator(program)),
+                                 environment_process=simulator(program, **where)),
                          output_dir=tmp_path / "here", machines=registry(tmp_path, **entry))
 
     assert report["environment"] == local["environment"] == "my-sim"
@@ -721,6 +723,25 @@ def test_a_remote_simulator_that_fails_to_start_stops_the_run_before_any_scenari
     assert starts(folder) == [str(remote.home)]  # started once, in the job, and not again
     left = [p.relative_to(run_folder(tmp_path / "out")).as_posix() for p in every_file_under(run_folder(tmp_path / "out"))]
     assert not any(name.startswith("model-process/") for name in left)  # the model never started
+
+
+@pytest.mark.parametrize("where, message", [
+    ("other-gpu", "environment process lives on 'other-gpu', but the model on 'lab-gpu'"),
+    ("here", "environment process lives on 'lab-gpu', but the model on this computer"),
+])
+def test_a_simulator_on_another_machine_than_its_model_is_refused_before_anything_runs(
+        remote, tmp_path, where, message):
+    folder = tmp_path / "sim"
+    if where == "here":
+        bad = request(local_model(), runtime="local",
+                      environment_process=simulator(simulator_program(folder), machine="lab-gpu"))
+    else:
+        bad = request(remote_model(tmp_path / "out"),
+                      environment_process=simulator(simulator_program(folder), machine=where))
+
+    with pytest.raises(ValueError, match=message):
+        run_request(bad, machines=registry(tmp_path, scheduler="none"))
+    assert remote.calls() == [] and starts(folder) == []
 
 
 REAL_MACHINE = os.environ.get("ROBOT_TESTBED_REAL_MACHINE")
