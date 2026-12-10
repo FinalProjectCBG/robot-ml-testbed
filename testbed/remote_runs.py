@@ -47,6 +47,7 @@ LOCATION_FIELDS = ("machine", "output_folder")
 RESOURCES = {"gpus": "--gres=gpu:{}", "memory": "--mem={}", "cpus": "--cpus-per-task={}",
              "partition": "--partition={}", "account": "--account={}", "qos": "--qos={}"}
 CALL_TIMEOUT = 120  # seconds for one short call (submit, poll, collect)
+DRAIN_PAUSE = 0.2  # seconds between the polls that copy the step logs back once the job has ended
 LOST_CONTACT = 3  # polls in a row that cannot reach the machine before the run is given up
 # Run THERE before the cached testbed code is used: `CODE_CHECK <folder> <digest>` exits 0 only if the folder holds
 # exactly the files uploaded (no more, no symlinks), each with the content sent; a model run there as the same user
@@ -171,6 +172,7 @@ class MachineJob:
         self.live_root = None
         self.redact = Redactor({})
         self.over = False  # the job is known to have ended, or was sent cancel
+        self.cancel = threading.Event()  # Cancel run
 
     # --- calls ---------------------------------------------------------------------
 
@@ -241,7 +243,7 @@ class MachineJob:
     def run(self, configs, secrets, run_folder=None, progress=None, cancel=None, environment_needs=None):
         """Run the batch on the machine. Returns (record or exception, step log) per configuration."""
         progress = progress or (lambda kind, data: None)
-        cancel = cancel or threading.Event()
+        cancel = self.cancel = cancel or threading.Event()
         model = configs[0]["dut"]
         self.run_folder = posixpath.join(model["output_folder"], self.run_id)
         job_configs = [dict(config, dut=job_dut(config["dut"]),
@@ -394,9 +396,11 @@ class MachineJob:
             cancel.wait(self.poll_interval)
 
     def _drain(self, live_root, offsets):
-        """The job has ended: poll on, without waiting, until no step log has new lines (a poll sends about
-        MAX_POLL_BYTES of each), so the step logs copied back are whole."""
-        failures = 0
+        """The job has ended: poll on until each step log is copied up to the size it had at the first of these polls
+        (a poll sends about MAX_POLL_BYTES of each), so the step logs copied back are whole. A process the model left
+        behind may still write to them: what it adds later is not waited for. A short pause comes between polls, and
+        Cancel run stops the copy."""
+        failures, ends = 0, None
         while True:
             try:
                 polled = self._job_call("poll", "copy back of the step logs", {"offsets": offsets, "stages_from": 0})
@@ -404,11 +408,18 @@ class MachineJob:
                 failures += 1
                 if failures >= LOST_CONTACT:
                     raise
-                time.sleep(self.poll_interval)
+                if self.cancel.wait(self.poll_interval):
+                    return
                 continue
             failures, before = 0, dict(offsets)
+            if ends is None:
+                sizes = polled.get("sizes")
+                ends = {key: value for key, value in sizes.items() if isinstance(value, int)} \
+                    if isinstance(sizes, dict) else {}
             self._mirror(live_root, polled["logs"], offsets)
-            if offsets == before:
+            if offsets == before or all(offsets.get(relative, 0) >= end for relative, end in ends.items()):
+                return
+            if self.cancel.wait(DRAIN_PAUSE):
                 return
 
     def _cancel_quietly(self):

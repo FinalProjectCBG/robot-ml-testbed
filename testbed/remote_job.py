@@ -250,7 +250,7 @@ def job_state(folder):
 
 def poll(folder, offsets, stages_from=0):
     """The job's state (asked first, so a job that ends meanwhile has its status written), its stage, the
-    stages it went through since the first `stages_from`, and the new part of each step log."""
+    stages it went through since the first `stages_from`, the new part of each step log, and the size of each."""
     folder = Path(folder)
     answer = {"job": job_state(folder), "status": _read_json(folder / "status.json")}
     try:
@@ -262,10 +262,14 @@ def poll(folder, offsets, stages_from=0):
     # "stages_to" counts every line read, so the next poll starts after it.
     answer["stages"] = [entry for entry in map(_json_or_none, lines[stages_from:]) if isinstance(entry, dict)]
     answer["stages_to"] = len(lines)
-    logs = {}
+    logs, sizes = {}, {}
     for log in sorted(folder.glob("runs/*/trace.jsonl")):
         relative = log.relative_to(folder).as_posix()
         start = int(offsets.get(relative, 0))
+        try:
+            sizes[relative] = log.stat().st_size  # how far the copy back goes once the job has ended
+        except OSError:
+            continue
         with open(log, "rb") as handle:
             handle.seek(start)
             chunk = handle.read(MAX_POLL_BYTES)
@@ -279,7 +283,7 @@ def poll(folder, offsets, stages_from=0):
                 chunk += more
         if end:
             logs[relative] = {"from": start, "to": start + end, "text": chunk[:end].decode(errors="replace")}
-    answer["logs"] = logs
+    answer["logs"], answer["sizes"] = logs, sizes
     return answer
 
 

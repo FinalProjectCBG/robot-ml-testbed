@@ -161,6 +161,116 @@ def test_a_job_still_running_when_following_it_ends_is_cancelled_before_the_run_
     assert _gone_within(job_pid(outputs), 10)
 
 
+# --- F3 (R3-03): the copy back of the step logs after the job ends is bounded, paced and stops on Cancel ------------
+
+LEAVES_A_WRITER = """\
+import subprocess, sys
+WRITER = '''
+import time
+end = time.time() + 60
+while time.time() < end:
+    with open("runs/00-baseline/trace.jsonl", "a") as log:
+        log.write("{}\\\\n")
+    time.sleep(0.1)
+'''
+started = [False]
+
+def act(observation):
+    if not started[0]:
+        started[0] = True
+        subprocess.Popen([sys.executable, "-c", WRITER], start_new_session=True,
+                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    return [0.0, 0.0]
+"""
+
+
+def test_a_step_log_that_keeps_growing_after_the_job_ended_does_not_keep_the_run_going(remote, tmp_path):
+    program = model_program(tmp_path, LEAVES_A_WRITER)
+    outputs = tmp_path / "remote-scratch" / "runs"
+    ended = []
+
+    def progress(kind, data):
+        if kind == "stage" and data["stage"] == "copying back":
+            ended.append(time.monotonic())
+
+    started = time.monotonic()
+    report = run_request(request(remote_model(outputs, path=program, setup=[], start=wrapped(program)),
+                                 scenarios=["sensor-offset"]),
+                         output_dir=tmp_path / "here", machines=registry(tmp_path, scheduler="none"),
+                         progress=progress)
+
+    assert time.monotonic() - started < 30  # the writer goes on for 60 s
+    assert ended and all(entry["outcome"] != "error" for entry in all_entries(report))
+
+
+class _Waits(threading.Event):
+    """A Cancel run event that records each pause taken on it."""
+
+    def __init__(self):
+        super().__init__()
+        self.waits = []
+
+    def wait(self, timeout=None):
+        self.waits.append(timeout)
+        return self.is_set()
+
+
+def _draining_job(answer_for):
+    job = remote_runs.MachineJob.__new__(remote_runs.MachineJob)
+    job.redact = secrets.Redactor({})
+    job.poll_interval = 0.2
+    job.calls = []
+
+    def job_call(command, what, data=None):
+        job.calls.append(command)
+        if len(job.calls) > 50:
+            raise AssertionError("the copy back of the step logs went on and on")
+        return answer_for(len(job.calls), data)
+
+    job._job_call = job_call
+    return job
+
+
+def growing(log_size):
+    """A poll answer for a step log that has one more line each time it is polled, of `log_size(n)` bytes in all."""
+    relative = "runs/00-baseline/trace.jsonl"
+
+    def answer(n, data):
+        start = data["offsets"].get(relative, 0)
+        line = "{}\n"
+        return {"job": {"state": "gone"}, "status": {"stage": "done"}, "stages": [], "stages_to": 0,
+                "logs": {relative: {"from": start, "to": start + len(line), "text": line}},
+                "sizes": {relative: log_size(n)}}
+    return answer
+
+
+def test_cancel_run_stops_the_copy_back_of_the_step_logs_and_each_poll_of_it_is_paced(tmp_path):
+    cancel = _Waits()
+    much = growing(lambda n: 10 ** 9)  # far more to copy than the test will wait for
+
+    def answer(n, data):
+        if n == 3:
+            cancel.set()  # the user presses Cancel run during the copy back
+        return much(n, data)
+
+    job = _draining_job(answer)
+    job.cancel = cancel
+
+    job._drain(tmp_path, {})
+
+    assert len(job.calls) <= 3
+    assert len(cancel.waits) >= len(job.calls) - 1 and all(wait and wait > 0 for wait in cancel.waits)
+
+
+def test_the_copy_back_of_the_step_logs_stops_at_what_they_held_when_the_job_ended(tmp_path):
+    job = _draining_job(growing(lambda n: 3 * n))  # a writer the model left adds a line before each poll
+    job.cancel = _Waits()
+
+    job._drain(tmp_path, {})
+
+    assert len(job.calls) <= 3
+
+
 # --- F7 (R3-13): the fake remote's teardown stops what a model detaches -----------------------------------------
 
 def test_the_fake_remotes_teardown_stops_a_process_detached_into_a_session_of_its_own(tmp_path, monkeypatch):
