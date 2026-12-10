@@ -295,7 +295,7 @@ def test_scenarios_left_to_the_agent_come_from_this_models_earlier_reports_failu
     history = ["sensor-offset", "action-delay", "worst-of-k", "target-shift", "sensor-noise"]
     values = {"model_location": model}
     decided = {"scenarios": "picked from this model's earlier reports"}
-    base, app = ui(registry(tmp_path, scheduler="slurm"),
+    base, app = ui(registry(tmp_path, scheduler="slurm", folders=[str(tmp_path / "models")]),
                    say("Noted."), interview(), say("Fill in the form."),
                    call("propose_request", request=proposed_request(  # what the chat said, not what the reports say
                        values=values, decided=decided, scenarios=history + ["stuck-joint"])),
@@ -333,7 +333,8 @@ def test_a_model_not_hashed_yet_matches_no_earlier_report_so_every_scenario_coun
     model.write_bytes(b"weights")  # no job has hashed it on the machine yet
     earlier_report(tmp_path, "R1-11111111", ARM_HASH, {"sensor-offset": ("pass", 0.9)}, when=1_000_000)
     every = ["sensor-offset", "worst-of-k", "sensor-noise", "target-shift", "stuck-joint", "action-delay"]
-    base, app = ui(registry(tmp_path, scheduler="slurm"), interview(), say("Fill in the form."),
+    base, app = ui(registry(tmp_path, scheduler="slurm", folders=[str(model.parent)]),
+                   interview(), say("Fill in the form."),
                    call("propose_request", request=proposed_request(
                        values={"model_location": str(model)}, scenarios=every,
                        decided={"scenarios": "every scenario: no earlier report of this model"})),

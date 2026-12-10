@@ -133,7 +133,7 @@ def test_the_proposal_shows_the_models_fingerprint_until_a_job_hashed_it_then_it
     copy.parent.mkdir()
     shutil.copy(BC_POLICY, copy)
     remote_request = request(remote_model(tmp_path / "out", path=copy), scenarios=["sensor-offset"])
-    base, app = ui(registry(tmp_path, scheduler="none"), *proposed(dict(remote_request)),
+    base, app = ui(registry(tmp_path, scheduler="none", folders=[str(copy.parent)]), *proposed(dict(remote_request)),
                    *proposed(dict(remote_request)), *proposed(dict(remote_request)))
 
     run_id, first = approve(base)

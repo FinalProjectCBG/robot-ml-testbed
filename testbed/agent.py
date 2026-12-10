@@ -34,6 +34,7 @@ response {"stop_reason": ..., "content": [blocks]}; tests use a scripted fake, a
 import copy
 import hashlib
 import json
+import posixpath
 import re
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -41,7 +42,7 @@ from pathlib import Path
 
 from . import secrets as secret_store
 from .commands import CommandApprovals, command_tool
-from .machines import MACHINE_TOOLS, blank_secrets, machine_tools, run_machine_tool
+from .machines import MACHINE_TOOLS, OutsideFolders, blank_secrets, machine_tools, run_machine_tool
 from .remote_runs import is_remote
 from .request import (ENVIRONMENT_CAPABILITIES, limit_warnings, load_model_types, pick_scenarios, reference_limits,
                       run_request, validate_request)
@@ -292,7 +293,12 @@ class ApprovalGate:
         request["metadata"] = dict(metadata, requested_by=self.requester, proposed_at=self.clock())
         identity_warnings = []
         if is_remote(request["model"]):  # what identifies the remote model, in the text the approval covers
+            added = self._read_folders_added(request["model"])  # refuses folders that must never be looked in
             request["metadata"]["model_identity"], identity_warnings = self._remote_identity(request["model"])
+            if added:  # approving the text approves these too
+                request["metadata"]["read_folders_added"] = {"machine": request["model"]["machine"], "folders": added}
+                identity_warnings.append(f"approving adds {', '.join(added)} on {request['model']['machine']} to the "
+                                         "folders the agent's read-only tools may look in")
         text = json.dumps(request, indent=2)
         proposal = Proposal(
             id=f"P{len(self.proposals) + 1}", text=text, digest=hashlib.sha256(text.encode()).hexdigest(),
@@ -303,6 +309,32 @@ class ApprovalGate:
         self.proposals[proposal.id] = proposal
         return proposal
 
+    def _read_folders_added(self, model):
+        """The model location and output folder that approving adds to the machine's allowed folders (those not
+        inside one already). Raises ValueError for one that may never be added: '/', the home folder or a folder
+        holding it, or ~/.ssh; or if the machine cannot be asked."""
+        machine = (self.machines or {}).get(model["machine"])
+        if machine is None:
+            return []
+        allowed = [posixpath.normpath(folder) for folder in machine.allowed_folders()]
+        added = []
+        for path in (model.get("path"), model.get("output_folder")):
+            if isinstance(path, str) and path and path not in added and not any(
+                    posixpath.normpath(path) == folder or posixpath.normpath(path).startswith(folder.rstrip("/") + "/")
+                    for folder in allowed):
+                added.append(path)
+        if added:
+            try:
+                refused = machine.too_wide(added)
+            except ValueError as error:
+                raise ValueError(f"could not check the model location and output folder on {machine.name}, which "
+                                 f"approving would let the read-only tools look in: {blank_secrets(str(error))}") from None
+            if refused:
+                raise ValueError(f"{', '.join(refused)} on {machine.name} cannot be a model location or output folder: "
+                                 "approving would let the read-only tools look in '/', the home folder or ~/.ssh; "
+                                 "name a folder of its own")
+        return added
+
     def _remote_identity(self, model):
         """A remote model's hash if a job cached it for its current fingerprint, else the fingerprint; and the
         proposal's warnings about it."""
@@ -312,6 +344,10 @@ class ApprovalGate:
                 f"remote machine '{model['machine']}' is not registered, so the model could not be identified"]
         try:
             found = blank_secrets(machine.model_identity(model["path"]))
+        except OutsideFolders:  # never looked at: the proposal says so, and approving adds the folder (listed)
+            return {"machine": machine.name, "path": model["path"], "error": "not checked: outside your folders"}, [
+                f"the model at {model['path']} on {machine.name} is not checked: outside your folders "
+                f"({', '.join(machine.allowed_folders()) or 'none set'}), so it is not identified"]
         except ValueError as error:
             reason = blank_secrets(str(error))
             return {"machine": machine.name, "path": model["path"], "error": reason}, [

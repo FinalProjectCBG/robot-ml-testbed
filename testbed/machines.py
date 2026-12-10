@@ -39,6 +39,10 @@ NEEDS_LOGIN = re.compile(r"permission denied|authentication|host key verificatio
                          re.IGNORECASE)
 
 
+class OutsideFolders(ValueError):
+    """A path outside the machine's allowed folders (after resolving symlinks and '..' there)."""
+
+
 class RemoteMachine:
     def __init__(self, entry):
         self.name = entry["name"]
@@ -148,25 +152,37 @@ class RemoteMachine:
     def model_identity(self, path):
         """A model's fingerprint there (real path, size, modification time) and its hash if a job has cached one
         for exactly that; "changed" if a hash was cached for the path but the model changed since. Read-only:
-        it stats the model and reads the testbed's hash cache. Raises ValueError if it cannot look."""
-        return self.read("fingerprint", path, folders=[path])
+        it stats the model and reads the testbed's hash cache. Only inside the allowed folders: raises
+        OutsideFolders for a model outside them (never looked at), ValueError if it cannot look."""
+        return self.read("fingerprint", path)
+
+    def too_wide(self, paths):
+        """Which of `paths` may never join the allowed folders: '/', the home folder or a folder holding it, and
+        ~/.ssh (with what holds it or lies in it), after resolving there. Nothing is read. Raises ValueError if it
+        cannot look."""
+        refused = [path for path in paths if path.rstrip("/") in ("", "~")]  # known without asking
+        return sorted(set(refused + self._look({"op": "too_wide", "paths": list(paths)})["refused"]), key=paths.index)
 
     def read(self, op, path, folders=None, **options):
         """One read-only look (op: list, find or inspect) at `path`, checked against the allowed folders there.
 
-        Returns the answer's data; raises ValueError for a refused path or a failed look.
+        Returns the answer's data; raises ValueError for a refused path or a failed look (OutsideFolders for a path
+        outside the allowed folders).
         """
         if not isinstance(path, str) or not path:
             raise ValueError("give a path on the remote machine")
+        return self._look(dict(options, op=op, path=path,
+                               folders=self.allowed_folders() if folders is None else folders))
+
+    def _look(self, request):
         script = f"{shlex.quote(self.python)} -I -c {shlex.quote(READER.read_text())}"
-        request = dict(options, op=op, path=path, folders=self.allowed_folders() if folders is None else folders)
         code, out, err = self.call(script, input=json.dumps(request).encode())
         try:
             data = json.loads(out.strip().splitlines()[-1])
         except (ValueError, IndexError):
             raise ValueError(f"could not look on {self.name}: {err or f'exit status {code}'}") from None
         if "error" in data:
-            raise ValueError(data["error"])
+            raise (OutsideFolders if data.get("outside") is True else ValueError)(data["error"])
         return data
 
     def survey(self):
