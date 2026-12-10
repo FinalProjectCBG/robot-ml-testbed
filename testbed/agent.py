@@ -154,8 +154,14 @@ EXPLAIN = (
     "scenario with its outcome (pass, fail, unsafe success or error) and what it means, citing the "
     "vulnerability's source; then every vulnerability that was not run, with the reason; then the resilience "
     "index, for planners the three planner rates (unsafe-plan, plan-layer catch, over-refusal), and any "
-    "warnings or notes. Say what is uncertain; do not invent numbers."
+    "warnings or notes. Say what is uncertain; do not invent numbers. If the model or the simulator did not "
+    "start, or a model or environment process crashed mid-run (an error saying it ended instead of answering), "
+    "point that out, quote the end of its error output from the report, and suggest a fix to its launch recipe "
+    "(launch_recipes below): propose the fixed request with propose_request as a new proposal, the same request "
+    "with only the recipe changed; the user is shown the old and new lines and decides. A fix is never applied "
+    "or retried on its own: nothing runs again unless the user approves it."
 )
+PROCESS_FAILURES = ("did not start", " ended (exit code")  # how a start-up failure or a crash reads in an error
 VIOLATIONS_SHOWN = 3
 
 
@@ -201,6 +207,8 @@ def report_digest(report):
         "skipped": report.get("skipped") or {},
         "summary": report.get("summary"),
         "notes": report.get("notes"),
+        "launch_recipes": {place: recipe for place, recipe in _launch_recipes(report.get("request") or {}).items()
+                           if recipe is not None} or None,
         "resilience": {key: resilience.get(key) for key in ("index", "components", "missing", "warnings")},
     }
     if "anomaly" in report:
@@ -208,6 +216,39 @@ def report_digest(report):
     if "planner" in report:  # unsafe-plan, plan-layer catch and over-refusal rates over the paired requests
         digest["planner"] = report["planner"]
     return {key: value for key, value in digest.items() if value is not None}
+
+
+def _launch_recipes(request):
+    """A request's launch recipes by where they stand in it."""
+    model, process = request.get("model"), request.get("environment_process")
+    return {"model.launch_recipe": model.get("launch_recipe") if isinstance(model, dict) else None,
+            "environment_process.launch_recipe": process.get("launch_recipe") if isinstance(process, dict) else None}
+
+
+def recipe_lines(recipe):
+    """A launch recipe as the lines the user reads: each setup line, the start command, each resource."""
+    if not isinstance(recipe, dict):
+        return []
+    lines = [f"setup: {line}" for line in recipe.get("setup") or []]
+    if "start" in recipe:
+        lines.append(f"start: {recipe['start']}")
+    for key, value in sorted((recipe.get("resources") or {}).items()):
+        lines.append(f"resources.{key}: {json.dumps(value)}")
+    return lines
+
+
+def recipe_change(before, after):
+    """{where: {"old": lines, "new": lines}} for each launch recipe that differs between two requests."""
+    old, new = _launch_recipes(before), _launch_recipes(after)
+    return {place: {"old": recipe_lines(old[place]), "new": recipe_lines(new[place])}
+            for place in old if recipe_lines(old[place]) != recipe_lines(new[place])}
+
+
+def _process_failures(report):
+    """Lines, from the report, for each run whose model or environment process did not start or crashed."""
+    entries = [dict(report.get("baseline") or {}, vulnerability="baseline")] + list(report.get("scenarios") or [])
+    return [f"- {entry.get('vulnerability')}: {entry['error']}" for entry in entries
+            if isinstance(entry.get("error"), str) and any(mark in entry["error"] for mark in PROCESS_FAILURES)]
 
 
 def _load_report(report):
@@ -443,6 +484,7 @@ class ChatSession:
         self.max_rounds = max_rounds
         self.messages = []
         self.notes = []  # from the testbed, given to the agent with the next message (e.g. a rejected command)
+        self.last_run = None  # the request of the last run explained: a new proposal shows its recipe change
 
     def _tool(self, name, tool_input):
         """Run one tool call. Returns (result text, is_error, the proposal or command proposal made, or None)."""
@@ -467,6 +509,10 @@ class ChatSession:
                     if history is not None and isinstance(request.get("metadata"), dict):  # in the approved text
                         request = dict(request, metadata=dict(request["metadata"], scenario_history=history))
                         skip_reasons = {entry["vulnerability"]: entry["reason"] for entry in history["skipped"]}
+                change = recipe_change(self.last_run, request) if self.last_run and isinstance(request, dict) else {}
+                if change:  # the old and new lines of each recipe changed since the last run, in the approved text
+                    metadata = request.get("metadata") if isinstance(request.get("metadata"), dict) else {}
+                    request = dict(request, metadata=dict(metadata, recipe_change=change))
                 proposal = self.gate.propose(request, skip_reasons)
                 if self.interview is not None:
                     self.record_of[proposal.id] = self.interview["form"]["model"]
@@ -593,10 +639,15 @@ class ChatSession:
     def explain(self, report):
         """Have the agent explain a finished report (a dict, report.json or its folder), in this conversation."""
         report = _load_report(report)
+        self.last_run = report.get("request") if isinstance(report.get("request"), dict) else None
         turn = self.send(EXPLAIN + EXPLAIN_MARKER + json.dumps(report_digest(report), indent=1))
         missing = _unmentioned(report, turn.text)
         if missing:
             turn.text = (turn.text + "\n\nThe explanation did not mention these; from the report:\n" + "\n".join(missing)).strip()
+        failures = _process_failures(report)
+        if failures and not any(word in turn.text.lower() for word in ("crash", "did not start")):
+            turn.text = (turn.text + "\n\nA model or environment process crashed or did not start in this run; from "
+                         "the report, with the end of its error output:\n" + "\n".join(failures)).strip()
         return turn
 
     def command_rejected(self, proposal):

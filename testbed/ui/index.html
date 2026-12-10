@@ -451,6 +451,9 @@ function showProposal(p) {
     reasons,
     Object.keys(p.decided || {}).length ? el("div", { class: "small" }, el("b", { text: "Left to the agent (run interview):" }),
       el("ul", { class: "reasons" }, ...Object.entries(p.decided).map(([name, why]) => el("li", {}, el("b", { text: name }), ": " + why)))) : null,
+    ...Object.entries(p.recipe_change || {}).map(([where, change]) => el("div", { class: "small" },
+      el("b", { text: `Changed since the last run: ${where}` }),
+      el("pre", { text: [...change.old.map((line) => "- " + line), ...change.new.map((line) => "+ " + line)].join("\n") }))),
     ...(p.warnings || []).map((w) => el("p", { class: "warning", text: "⚠ " + w })),
     skipped.length ? el("p", { class: "small", text: "Not run: " + skipped.map((x) => `${x.vulnerability} (${x.reason})`).join("; ") }) : null,
     el("details", {}, el("summary", { text: "The exact request that will run" }), el("pre", { text: p.text })),
@@ -778,7 +781,16 @@ async function follow(runId, p) {
     view.run = run;
     live.add(run.events);
     render();
-    if ((run.state === "done" || run.state === "error") && !live.busy()) { render(); return; }
+    if ((run.state === "done" || run.state === "error") && !live.busy()) {
+      render();
+      if (run.fix) {  // the agent's suggested fix: a new proposal (old and new recipe lines), run only if approved
+        const show = el("button", { type: "button", text: `Show proposal ${run.fix.id}` });
+        show.addEventListener("click", () => showProposal(run.fix));
+        $("messages").append(el("div", { class: "msg note" },
+          `The agent suggests a fix as a new proposal, ${run.fix.id}. Nothing runs unless you approve it. `, show));
+      }
+      return;
+    }
     await sleep(500);
   }
 }
