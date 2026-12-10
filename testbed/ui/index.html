@@ -678,7 +678,7 @@ const live = {
     const values = names.map(() => []), marks = [];
     let bad = 0;
     for (const [i, s] of steps.entries()) {
-      if (s.frame) frame.src = s.frame;
+      if (typeof s.frame === "string" && /^data:image\/png;base64,[A-Za-z0-9+\/]+={0,2}$/.test(s.frame)) frame.src = s.frame;  // a PNG data URL only, never a web address
       (s.action || []).forEach((v, j) => { if (j < values.length) values[j].push(Number.isFinite(v) ? v : 0); });
       if (s.unsafe) { bad += 1; marks.push(i); }
       graphs.forEach((g, j) => sparkline(g, values[j], marks, steps.length, 200, 26));
