@@ -266,7 +266,17 @@ class MachineJob:
             if self.scheduler == "slurm":
                 order["sbatch"] = sbatch_options(model["launch_recipe"], model["time_limits"]["job_wall_time"],
                                                  self.run_folder, self.run_id)
-            submitted = self._job_call("submit", "job submission", order)
+            try:
+                submitted = self._job_call("submit", "job submission", order)
+            except BaseException as error:  # its answer was lost (the connection dropped, or it timed out): the job
+                self._cancel_quietly()  # may have started there all the same, so it is sent cancel
+                self.over = True
+                if self.live_root is not None and run_folder is None:
+                    shutil.rmtree(self.live_root, ignore_errors=True)
+                if not isinstance(error, RuntimeFailure):
+                    raise
+                raise RuntimeFailure(f"{error}; the job may have been started in {self.run_folder} on "
+                                     f"{self.machine.name} before its answer was lost: it was sent cancel") from None
         if "error" in submitted:
             raise RuntimeFailure(f"Slurm on {self.machine.name} refused the job: {submitted['error']}")
         self.job = submitted.get("job") or f"pid {submitted.get('pid')}"

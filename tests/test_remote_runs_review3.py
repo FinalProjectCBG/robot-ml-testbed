@@ -271,6 +271,32 @@ def test_the_copy_back_of_the_step_logs_stops_at_what_they_held_when_the_job_end
     assert len(job.calls) <= 3
 
 
+# --- F4 (R3-05): a submit whose answer is lost ------------------------------------------------------------------
+
+def test_a_submit_whose_answer_is_lost_cancels_any_job_it_started_and_says_so(remote, tmp_path):
+    ssh_wrapper(remote, """\
+        done = real()
+        if " submit " in " ".join(argv) + " ":  # the command ran there; then the connection dropped
+            sys.stderr.write("Connection to lab-gpu closed by remote host.\\n")
+            sys.exit(255)
+        answer(done)
+    """)
+    program = model_program(tmp_path, "import time\n\ndef act(observation):\n    time.sleep(0.2)\n    return [0.0, 0.0]\n")
+    outputs = tmp_path / "remote-scratch" / "runs"
+
+    report = run_request(request(remote_model(outputs, path=program, setup=[], start=wrapped(program)),
+                                 scenarios=["sensor-offset"]),
+                         output_dir=tmp_path / "here", machines=registry(tmp_path, scheduler="none"))
+
+    error = report["baseline"]["error"]
+    assert report["baseline"]["outcome"] == "error"
+    assert "closed by remote host" in error
+    assert "may have been started" in error and str(run_folder(outputs)) in error
+    assert called(remote, "cancel")
+    assert _gone_within(job_pid(outputs), 10)
+    assert not (tmp_path / "here" / "live").exists()
+
+
 # --- F7 (R3-13): the fake remote's teardown stops what a model detaches -----------------------------------------
 
 def test_the_fake_remotes_teardown_stops_a_process_detached_into_a_session_of_its_own(tmp_path, monkeypatch):
