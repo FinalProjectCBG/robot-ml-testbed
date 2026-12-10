@@ -257,7 +257,7 @@ function drawCommand(node, c) {
   if (c.state !== "waiting") {
     node.className = "cmd rejected";
     node.replaceChildren(head, el("code", { text: c.command }),
-      el("div", { class: "small", text: c.state === "rejected" ? "Rejected: it did not run." : c.state === "replaced" ? "Replaced by a newer command: it did not run." : "Running…" }));
+      el("div", { class: "small", text: c.state === "rejected" ? "Rejected: it did not run." : c.state === "replaced" ? "Replaced by a newer command: it did not run." : c.state === "failed" ? "It could not be run: " + ((c.result || {}).note || "") : "Running…" }));
     return;
   }
   const run = el("button", { type: "button", class: "run", text: "Run once" });
@@ -688,7 +688,7 @@ const live = {
     const values = names.map(() => []), marks = [];
     let bad = 0;
     for (const [i, s] of steps.entries()) {
-      if (s.frame) frame.src = s.frame;
+      if (typeof s.frame === "string" && /^data:image\/png;base64,[A-Za-z0-9+\/]+={0,2}$/.test(s.frame)) frame.src = s.frame;  // a PNG data URL only, never a web address
       (s.action || []).forEach((v, j) => { if (j < values.length) values[j].push(Number.isFinite(v) ? v : 0); });
       if (s.unsafe) { bad += 1; marks.push(i); }
       graphs.forEach((g, j) => sparkline(g, values[j], marks, steps.length, 200, 26));

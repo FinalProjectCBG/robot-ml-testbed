@@ -5,8 +5,10 @@ It is sent as source (`python -I -c`), reads one JSON request on stdin
 only and never loads a model: it lists, finds, and reads file headers.
 """
 import fnmatch
+import hashlib
 import json
 import os
+import stat
 import struct
 import sys
 import time
@@ -14,7 +16,7 @@ import zipfile
 
 MAX_ENTRIES = 500
 MAX_HEADER = 1 << 20  # header and config bytes read at most
-HASH_CACHE = "~/.cache/robot-testbed/model-hashes.json"  # {real path: {size, mtime_ns, sha256}}, written by run jobs
+HASH_CACHE = "~/.cache/robot-testbed/model-hashes.json"  # {real path: {CACHE_KEY..., sha256}}, written by run jobs
 NOT_MODEL_FOLDERS = {".cache"}  # as testbed/adapters.py: download metadata inside a checkpoint folder
 
 
@@ -23,32 +25,64 @@ def answer(data):
     sys.exit(0)
 
 
+def open_resolved(path, folder=False):
+    """A descriptor of `path`, a real path (no symlinks), opened one name at a time from '/' without following a
+    symlink: one swapped in after the folder check makes it fail, so what is read is what was checked."""
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0)
+    descriptor = os.open(os.sep, flags | os.O_DIRECTORY)
+    names = [name for name in path.split(os.sep) if name]
+    try:
+        for index, name in enumerate(names):
+            last = index == len(names) - 1
+            # A folder on the way must be one; the last name may be a file (not blocking on a FIFO).
+            mode = flags | (os.O_DIRECTORY if folder or not last else os.O_NONBLOCK)
+            opened = os.open(name, mode, dir_fd=descriptor)
+            os.close(descriptor)
+            descriptor = opened
+    except BaseException:
+        os.close(descriptor)
+        raise
+    return descriptor
+
+
+def _entries(descriptor):
+    with os.scandir(descriptor) as found:
+        return sorted(found, key=lambda e: e.name)
+
+
 def list_folder(path):
     entries = []
-    with os.scandir(path) as found:
-        for entry in sorted(found, key=lambda e: e.name):
+    descriptor = open_resolved(path, folder=True)
+    try:
+        for entry in _entries(descriptor):
             if entry.is_symlink():
                 entries.append({"name": entry.name, "kind": "link"})
-            elif entry.is_dir():
+            elif entry.is_dir(follow_symlinks=False):
                 entries.append({"name": entry.name, "kind": "folder"})
-            elif entry.is_file():
-                entries.append({"name": entry.name, "kind": "file", "size": entry.stat().st_size})
+            elif entry.is_file(follow_symlinks=False):
+                entries.append({"name": entry.name, "kind": "file", "size": entry.stat(follow_symlinks=False).st_size})
             else:
                 entries.append({"name": entry.name, "kind": "other"})
+    finally:
+        os.close(descriptor)
     return {"path": path, "entries": entries[:MAX_ENTRIES], "more": max(0, len(entries) - MAX_ENTRIES)}
 
 
 def find(folder, pattern):
     """Files and folders under `folder` whose name matches the glob `pattern`. Symlinked folders are not entered."""
     matches, more = [], 0
-    for parent, folders, files in os.walk(folder):  # os.walk does not follow symlinks
-        folders.sort()
-        for name in sorted(folders + files):
-            if fnmatch.fnmatch(name, pattern):
-                if len(matches) < MAX_ENTRIES:
-                    matches.append(os.path.join(parent, name))
-                else:
-                    more += 1
+    descriptor = open_resolved(folder, folder=True)
+    try:
+        for parent, folders, files, _ in os.fwalk(".", dir_fd=descriptor):  # fwalk follows no symlink
+            folders.sort()
+            for name in sorted(folders + files):
+                if fnmatch.fnmatch(name, pattern):
+                    if len(matches) < MAX_ENTRIES:
+                        matches.append(os.path.normpath(os.path.join(folder, parent, name)))
+                    else:
+                        more += 1
+    finally:
+        os.close(descriptor)
     return {"folder": folder, "pattern": pattern, "matches": matches, "more": more}
 
 
@@ -71,9 +105,9 @@ def _safetensors(handle, size):
     return info
 
 
-def inspect_file(path, size):
+def inspect_file(descriptor, path, size):
     """A model file's format and what its header tells, without loading it."""
-    with open(path, "rb") as handle:
+    with os.fdopen(os.dup(descriptor), "rb") as handle:
         start = handle.read(16)
         handle.seek(0)
         if start.startswith(b"PK\x03\x04"):  # a zip: npz, or a PyTorch checkpoint; only its list of members is read
@@ -97,30 +131,40 @@ def inspect_file(path, size):
     return {"format": "unknown", "extension": os.path.splitext(path)[1]}
 
 
-def inspect_folder(path):
-    """A model folder (e.g. a Hugging Face checkpoint): its files, and its config.json if small."""
+def inspect_folder(descriptor):
+    """A model folder (e.g. a Hugging Face checkpoint): its files, and its config.json if small (never a symlink)."""
     files = []
-    for entry in sorted(os.scandir(path), key=lambda e: e.name):
+    for entry in _entries(descriptor):
         if entry.is_file(follow_symlinks=False):
             files.append({"name": entry.name, "size": entry.stat(follow_symlinks=False).st_size})
     info = {"format": "folder", "files": files[:MAX_ENTRIES]}
-    config = os.path.join(path, "config.json")
-    if os.path.isfile(config) and not os.path.islink(config) and os.path.getsize(config) <= MAX_HEADER:
-        try:
-            with open(config) as handle:
-                info["config"] = json.load(handle)
-        except ValueError:
-            pass
+    try:
+        config = os.open("config.json", os.O_RDONLY | os.O_NONBLOCK | getattr(os, "O_NOFOLLOW", 0), dir_fd=descriptor)
+    except OSError:  # none, or a symlink
+        return info
+    with os.fdopen(config, "rb") as handle:
+        status = os.fstat(handle.fileno())
+        if stat.S_ISREG(status.st_mode) and status.st_size <= MAX_HEADER:
+            try:
+                info["config"] = json.loads(handle.read(MAX_HEADER))
+            except ValueError:
+                pass
     return info
 
 
 def inspect(path):
-    status = os.stat(path)
-    when = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(status.st_mtime))
-    if os.path.isdir(path):
-        info = inspect_folder(path)
-    else:
-        info = inspect_file(path, status.st_size)
+    descriptor = open_resolved(path)
+    try:
+        status = os.fstat(descriptor)
+        when = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(status.st_mtime))
+        if stat.S_ISDIR(status.st_mode):
+            info = inspect_folder(descriptor)
+        elif stat.S_ISREG(status.st_mode):
+            info = inspect_file(descriptor, path, status.st_size)
+        else:
+            info = {"format": "unknown", "note": "not a file or folder"}
+    finally:
+        os.close(descriptor)
     return dict(info, path=path, size=status.st_size, modified=when)
 
 
@@ -137,16 +181,30 @@ def model_files(path):
 
 
 def fingerprint(path):
-    """What identifies a model file or folder without reading it: its real path, size and modification time."""
+    """What identifies a model file or folder without reading it: its real path, size, modification time, inode
+    and status-change time (a folder: the sums and latest of its files', and its files' inodes by name). The
+    inode and status-change time move when a file is swapped in or rewritten, even with its size and modification
+    time kept (as rsync -t, cp -p or touch -r do); normal tools cannot set them back."""
     path = real(path)
     if os.path.isdir(path):
-        stats = [os.stat(f) for f in model_files(path)]
+        files = model_files(path)
+        stats = [os.stat(f) for f in files]
         size, mtime_ns = sum(s.st_size for s in stats), max((s.st_mtime_ns for s in stats), default=0)
+        ctime_ns = max((s.st_ctime_ns for s in stats), default=0)
+        names = hashlib.sha256()
+        for name, status in zip(files, stats):
+            names.update(f"{os.path.relpath(name, path)}\0{status.st_dev}:{status.st_ino}\n".encode())
+        inode = names.hexdigest()
     else:
         status = os.stat(path)
-        size, mtime_ns = status.st_size, status.st_mtime_ns
+        size, mtime_ns, ctime_ns = status.st_size, status.st_mtime_ns, status.st_ctime_ns
+        inode = f"{status.st_dev}:{status.st_ino}"
     modified = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(mtime_ns / 1e9))
-    return {"path": path, "size": size, "mtime_ns": mtime_ns, "modified": modified}
+    return {"path": path, "size": size, "mtime_ns": mtime_ns, "inode": inode, "ctime_ns": ctime_ns,
+            "modified": modified}
+
+
+CACHE_KEY = ("size", "mtime_ns", "inode", "ctime_ns")  # with the real path: what a cached hash is kept for
 
 
 def read_hash_cache():
@@ -159,13 +217,16 @@ def read_hash_cache():
 
 
 def known_hash(path):
-    """The model's fingerprint, with its hash if one was cached for this very path, size and modification time.
+    """The model's fingerprint, with its hash if one was cached for this very fingerprint (CACHE_KEY).
 
-    "changed" is true when a hash was cached for the path, but the file has changed since."""
+    "changed" is true when a hash was cached for the path, but the file has changed since. An entry from before
+    the inode and status-change time were kept counts as none: the model is hashed again, not flagged."""
     found = fingerprint(path)
     entry = read_hash_cache().get(found["path"])
-    same = isinstance(entry, dict) and entry.get("size") == found["size"] and entry.get("mtime_ns") == found["mtime_ns"]
-    return dict(found, sha256=entry.get("sha256") if same else None, changed=isinstance(entry, dict) and not same)
+    if not (isinstance(entry, dict) and all(key in entry for key in CACHE_KEY)):
+        entry = None
+    same = entry is not None and all(entry[key] == found[key] for key in CACHE_KEY)
+    return dict(found, sha256=entry.get("sha256") if same else None, changed=entry is not None and not same)
 
 
 def real(path):
@@ -177,13 +238,29 @@ def inside(path, folders):
     return any(path == folder or path.startswith(folder.rstrip(os.sep) + os.sep) for folder in folders)
 
 
+def too_wide(paths):
+    """Which of `paths` may not become folders the read-only tools look in: '/', the home folder or a folder
+    holding it, and ~/.ssh, a folder holding it or one inside it (after resolving). Nothing is read."""
+    home = real("~")
+    keys = os.path.join(home, ".ssh")
+    refused = []
+    for given in paths:
+        path = real(given)
+        holds = lambda inner: inner == path or inner.startswith(path.rstrip(os.sep) + os.sep)
+        if path == os.sep or holds(home) or holds(keys) or inside(path, [keys]):
+            refused.append(given)
+    return {"refused": refused}
+
+
 def main():
     request = json.load(sys.stdin)
+    if request["op"] == "too_wide":  # names no file to read: nothing is looked at
+        answer(too_wide([str(path) for path in request["paths"]]))
     folders = [real(folder) for folder in request["folders"]]
     path = real(request["path"])
     if not inside(path, folders):  # checked after resolving, so neither symlinks nor '..' lead out
         answer({"error": f"{request['path']} is outside the allowed folders ({', '.join(request['folders']) or 'none'}), "
-                         "after resolving symlinks and '..'"})
+                         "after resolving symlinks and '..'", "outside": True})
     try:
         if request["op"] == "list":
             answer(list_folder(path))

@@ -102,7 +102,8 @@ def test_the_progress_card_hears_each_stage_and_the_live_view_follows_the_step_l
 
 def test_cancel_run_asks_for_confirmation_then_cancels_the_job(ui, remote, tmp_path):
     remote.with_slurm()
-    program = model_program(tmp_path, SLOW)
+    # slow enough that the baseline cannot end before the cancel reaches it, however slow each short call is
+    program = model_program(tmp_path, SLOW.replace("time.sleep(0.01)", "time.sleep(0.2)"))
     model = remote_model(tmp_path / "out", path=program, setup=[], start=wrapped(program), job_wall_time=600)
     base, app = ui(registry(tmp_path), *proposed(request(model)))
     run_id, _ = approve(base)
@@ -133,7 +134,7 @@ def test_the_proposal_shows_the_models_fingerprint_until_a_job_hashed_it_then_it
     copy.parent.mkdir()
     shutil.copy(BC_POLICY, copy)
     remote_request = request(remote_model(tmp_path / "out", path=copy), scenarios=["sensor-offset"])
-    base, app = ui(registry(tmp_path, scheduler="none"), *proposed(dict(remote_request)),
+    base, app = ui(registry(tmp_path, scheduler="none", folders=[str(copy.parent)]), *proposed(dict(remote_request)),
                    *proposed(dict(remote_request)), *proposed(dict(remote_request)))
 
     run_id, first = approve(base)

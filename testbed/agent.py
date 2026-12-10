@@ -35,6 +35,7 @@ response {"stop_reason": ..., "content": [blocks]}; tests use a scripted fake, a
 import copy
 import hashlib
 import json
+import posixpath
 import re
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -42,7 +43,7 @@ from pathlib import Path
 
 from . import secrets as secret_store
 from .commands import CommandApprovals, command_tool
-from .machines import MACHINE_TOOLS, blank_secrets, machine_tools, run_machine_tool
+from .machines import MACHINE_TOOLS, OutsideFolders, blank_secrets, machine_tools, run_machine_tool
 from .remote_runs import is_remote
 from .request import (ENVIRONMENT_CAPABILITIES, limit_warnings, load_model_types, pick_scenarios, reference_limits,
                       run_request, validate_request)
@@ -314,6 +315,11 @@ class ApprovalGate:
         a clear pass in the model's earlier reports), instead of "not selected in the request"."""
         if not isinstance(request, dict):
             raise ValueError("a test request must be a JSON object")
+        named = secret_store.named_in(request)
+        if named:  # it would be shown on the card, kept in reports and written on a remote machine's storage
+            raise ValueError(f"the request contains the value of the secret {', '.join(named)}; never put a secret's "
+                             "value in a request: name the secret in env_vars and it reaches the model process "
+                             "through its environment")
         request = copy.deepcopy(request)
         model_type = validate_request(request, self.model_types)  # the same check as a hand-written request
         picked, skipped = pick_scenarios(model_type, request, self.environments)
@@ -331,13 +337,14 @@ class ApprovalGate:
         identity_warnings = []
         if is_remote(request["model"]):  # what identifies the remote model, in the text the approval covers
             self._check_job_wall_time(request["model"])
+            added = self._joins_read_folders(request["model"])  # refuses folders that must never be looked in
             request["metadata"]["model_identity"], identity_warnings = self._remote_identity(request["model"])
-            machine = (self.machines or {}).get(request["model"]["machine"])
-            if machine is not None:  # where the agent's read-only tools may look once this is approved
-                folders = [request["model"]["path"], request["model"]["output_folder"]]
-                request["metadata"]["joins_read_folders"] = [
-                    path for index, path in enumerate(folders)
-                    if path not in machine.allowed_folders() and path not in folders[:index]]
+            if (self.machines or {}).get(request["model"]["machine"]) is not None:
+                # where the agent's read-only tools may look once this is approved: in the text the approval covers
+                request["metadata"]["joins_read_folders"] = added
+            if added:
+                identity_warnings.append(f"approving adds {', '.join(added)} on {request['model']['machine']} to the "
+                                         "folders the agent's read-only tools may look in")
         text = json.dumps(request, indent=2)
         proposal = Proposal(
             id=f"P{len(self.proposals) + 1}", text=text, digest=hashlib.sha256(text.encode()).hexdigest(),
@@ -347,6 +354,32 @@ class ApprovalGate:
         )
         self.proposals[proposal.id] = proposal
         return proposal
+
+    def _joins_read_folders(self, model):
+        """The model location and output folder that approving adds to the machine's allowed folders (those not
+        inside one already). Raises ValueError for one that may never be added: '/', the home folder or a folder
+        holding it, or ~/.ssh; or if the machine cannot be asked."""
+        machine = (self.machines or {}).get(model["machine"])
+        if machine is None:
+            return []
+        allowed = [posixpath.normpath(folder) for folder in machine.allowed_folders()]
+        added = []
+        for path in (model.get("path"), model.get("output_folder")):
+            if isinstance(path, str) and path and path not in added and not any(
+                    posixpath.normpath(path) == folder or posixpath.normpath(path).startswith(folder.rstrip("/") + "/")
+                    for folder in allowed):
+                added.append(path)
+        if added:
+            try:
+                refused = machine.too_wide(added)
+            except ValueError as error:
+                raise ValueError(f"could not check the model location and output folder on {machine.name}, which "
+                                 f"approving would let the read-only tools look in: {blank_secrets(str(error))}") from None
+            if refused:
+                raise ValueError(f"{', '.join(refused)} on {machine.name} cannot be a model location or output folder: "
+                                 "approving would let the read-only tools look in '/', the home folder or ~/.ssh; "
+                                 "name a folder of its own")
+        return added
 
     def _check_job_wall_time(self, model):
         """Refuse a remote model without a job wall time on a machine with a scheduler: no default decides it."""
@@ -372,6 +405,10 @@ class ApprovalGate:
                 f"remote machine '{model['machine']}' is not registered, so the model could not be identified"]
         try:
             found = blank_secrets(machine.model_identity(model["path"]))
+        except OutsideFolders:  # never looked at: the proposal says so, and approving adds the folder (listed)
+            return {"machine": machine.name, "path": model["path"], "error": "not checked: outside your folders"}, [
+                f"the model at {model['path']} on {machine.name} is not checked: outside your folders "
+                f"({', '.join(machine.allowed_folders()) or 'none set'}), so it is not identified"]
         except ValueError as error:
             reason = blank_secrets(str(error))
             return {"machine": machine.name, "path": model["path"], "error": reason}, [
@@ -381,8 +418,8 @@ class ApprovalGate:
         warnings = []
         if identity["changed"]:
             warnings.append(f"the model at {identity['path']} on {machine.name} changed since its hash was cached "
-                            "(size or modification time differ): it is not verified as the model of earlier runs, "
-                            "and the job hashes it again")
+                            "(size, modification time, inode or status-change time differ): it is not verified as "
+                            "the model of earlier runs, and the job hashes it again")
         elif identity["sha256"] is None:
             warnings.append(f"the model at {identity['path']} on {machine.name} has not been hashed yet: until the "
                             "job hashes it, it is identified by its fingerprint (path, size, modification time)")
@@ -574,6 +611,11 @@ class ChatSession:
         form = self.forms.get(form_id)
         if form is None:
             raise ValueError(f"no run interview form '{form_id}'")
+        named = secret_store.named_in(answers)
+        if named:  # it would be saved in the model record, read by the agent and shown on the proposal
+            raise ValueError(f"an answer contains the value of the secret {', '.join(named)}; never put a secret's "
+                             "value in an answer: name the secret instead, and it reaches the model process through "
+                             "its environment")
         model_type = self.gate.model_types[form["model_type"]]
         checked = check_answers(form, answers, self.machines, model_type)
         kept = {key: value for key, value in self.records.get(form["model"]).items() if key == "read_folders"}

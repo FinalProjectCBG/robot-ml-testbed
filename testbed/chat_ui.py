@@ -26,6 +26,7 @@ never their values.
 """
 import json
 import posixpath
+import re
 import shlex
 import threading
 from concurrent.futures import ThreadPoolExecutor
@@ -44,6 +45,7 @@ from .skills import SKILLS
 
 PAGE = Path(__file__).resolve().parent / "ui" / "index.html"
 CODE_LENGTH = 8
+PNG_FRAME = re.compile(r"data:image/png;base64,[A-Za-z0-9+/]+={0,2}")  # the only camera frame the page is given
 MAX_TRACE_STEPS = 5000  # more than any scenario runs; a longer log is cut, not sent whole
 TOOL_LABELS = {
     "list_model_types": "looked up the model types",
@@ -380,7 +382,9 @@ class ChatApp:
             if record.get("phase") != "model":
                 continue
             frame = record.get("camera_frame")
-            steps.append({"step": record.get("step"), "frame": frame if isinstance(frame, str) else None,
+            # Only a PNG data URL: a step log may be written elsewhere, and any other text the page would fetch.
+            frame = frame if isinstance(frame, str) and PNG_FRAME.fullmatch(frame) else None
+            steps.append({"step": record.get("step"), "frame": frame,
                           "action": record.get("command"), "unsafe": bool(record.get("violations"))})
             joints = record.get("joint_positions")
             if isinstance(joints, list):

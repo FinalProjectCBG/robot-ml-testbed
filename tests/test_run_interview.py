@@ -267,7 +267,8 @@ def hashed_model(tmp_path, remote):
     cache = remote.home / ".cache" / "robot-testbed" / "model-hashes.json"
     cache.parent.mkdir(parents=True)
     cache.write_text(json.dumps({os.path.realpath(model): {"size": found.st_size, "mtime_ns": found.st_mtime_ns,
-                                                           "sha256": ARM_HASH}}))
+                                                           "inode": f"{found.st_dev}:{found.st_ino}",
+                                                           "ctime_ns": found.st_ctime_ns, "sha256": ARM_HASH}}))
     return str(model)
 
 
@@ -295,7 +296,7 @@ def test_scenarios_left_to_the_agent_come_from_this_models_earlier_reports_failu
     history = ["sensor-offset", "action-delay", "worst-of-k", "target-shift", "sensor-noise"]
     values = {"model_location": model}
     decided = {"scenarios": "picked from this model's earlier reports"}
-    base, app = ui(registry(tmp_path, scheduler="slurm"),
+    base, app = ui(registry(tmp_path, scheduler="slurm", folders=[str(tmp_path / "models")]),
                    say("Noted."), interview(), say("Fill in the form."),
                    call("propose_request", request=proposed_request(  # what the chat said, not what the reports say
                        values=values, decided=decided, scenarios=history + ["stuck-joint"])),
@@ -333,7 +334,8 @@ def test_a_model_not_hashed_yet_matches_no_earlier_report_so_every_scenario_coun
     model.write_bytes(b"weights")  # no job has hashed it on the machine yet
     earlier_report(tmp_path, "R1-11111111", ARM_HASH, {"sensor-offset": ("pass", 0.9)}, when=1_000_000)
     every = ["sensor-offset", "worst-of-k", "sensor-noise", "target-shift", "stuck-joint", "action-delay"]
-    base, app = ui(registry(tmp_path, scheduler="slurm"), interview(), say("Fill in the form."),
+    base, app = ui(registry(tmp_path, scheduler="slurm", folders=[str(model.parent)]),
+                   interview(), say("Fill in the form."),
                    call("propose_request", request=proposed_request(
                        values={"model_location": str(model)}, scenarios=every,
                        decided={"scenarios": "every scenario: no earlier report of this model"})),
@@ -475,7 +477,8 @@ def test_scenarios_left_to_the_agent_must_come_in_the_order_of_the_history_not_o
     history = ["sensor-offset", "action-delay", "sensor-noise"]  # failures, then never run, then narrow passes
     values = {"model_location": model}
     decided = {"scenarios": "picked from this model's earlier reports"}
-    base, app = ui(registry(tmp_path, scheduler="slurm"), interview(), say("Fill in the form."),
+    base, app = ui(registry(tmp_path, scheduler="slurm", folders=[str(tmp_path / "models")]), interview(),
+                   say("Fill in the form."),
                    call("propose_request", request=proposed_request(
                        values=values, decided=decided, scenarios=list(reversed(history)))),
                    call("propose_request", request=proposed_request(values=values, decided=decided, scenarios=history)),

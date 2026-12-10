@@ -21,10 +21,12 @@ open: the job's state, its stage, and the new lines of each step log, which are 
 are copied back, and the other files are listed with their remote path and size. Secrets
 reach the job only through its environment, on stdin of the submit call.
 """
+import hashlib
 import io
 import json
 import math
 import posixpath
+import re
 import secrets as random
 import shlex
 import shutil
@@ -43,6 +45,41 @@ RESOURCES = {"gpus": "--gres=gpu:{}", "memory": "--mem={}", "cpus": "--cpus-per-
              "partition": "--partition={}", "account": "--account={}", "qos": "--qos={}"}
 CALL_TIMEOUT = 120  # seconds for one short call (submit, poll, collect)
 LOST_CONTACT = 3  # polls in a row that cannot reach the machine before the run is given up
+# Run THERE before the cached testbed code is used: `CODE_CHECK <folder> <digest>` exits 0 only if the folder holds
+# exactly the files uploaded (no more, no symlinks), each with the content sent; a model run there as the same user
+# could change them. `CODE_CHECK <folder> <digest> <command> <run folder>` then runs testbed.remote_job in the same
+# Python, from that folder, only if the check passed.
+CODE_CHECK = """import hashlib, os, sys
+root, want = sys.argv[1], sys.argv[2]
+
+def same():
+    if os.path.islink(root) or not os.path.isdir(root):
+        return False
+    found = []
+    for parent, folders, files in os.walk(root):
+        for name in folders + files:
+            if os.path.islink(os.path.join(parent, name)):
+                return False
+        found += [os.path.relpath(os.path.join(parent, name), root).replace(os.sep, "/") for name in files]
+    digest = hashlib.sha256()
+    for relative in sorted(found):
+        with open(os.path.join(root, relative), "rb") as handle:
+            digest.update(relative.encode() + b"\\0" + hashlib.sha256(handle.read()).hexdigest().encode() + b"\\n")
+    return digest.hexdigest() == want
+
+ok = same()
+if len(sys.argv) == 3:
+    sys.exit(0 if ok else 1)
+if not ok:
+    sys.stderr.write("the testbed code on this machine changed since it was sent; it is not run\\n")
+    sys.exit(3)
+import runpy
+sys.dont_write_bytecode = True
+sys.path.insert(0, root)
+sys.argv = ["remote_job"] + sys.argv[3:]
+runpy.run_module("testbed.remote_job", run_name="__main__", alter_sys=True)
+"""
+STEP_LOG = re.compile(r"runs/[A-Za-z0-9_-][A-Za-z0-9._-]*/trace\.jsonl")
 ENDED = {"gone", "COMPLETED", "FAILED", "CANCELLED", "TIMEOUT", "NODE_FAIL", "OUT_OF_MEMORY", "PREEMPTED",
          "BOOT_FAIL", "DEADLINE", "REVOKED", "SPECIAL_EXIT"}
 
@@ -58,6 +95,22 @@ def job_dut(spec):
     spec = {key: value for key, value in spec.items() if key not in LOCATION_FIELDS}
     spec["time_limits"] = {key: value for key, value in spec["time_limits"].items() if key != "job_wall_time"}
     return spec
+
+
+def code_digest(code_files):
+    """The digest CODE_CHECK computes there, of the code files as they are sent."""
+    digest = hashlib.sha256()
+    for relative, path in sorted((Path(relative).as_posix(), path) for path, relative in code_files):
+        digest.update(relative.encode() + b"\0" + hashlib.sha256(Path(path).read_bytes()).hexdigest().encode() + b"\n")
+    return digest.hexdigest()
+
+
+def live_path(live_root, relative):
+    """Where a step log the machine names is mirrored: only runs/<scenario folder>/trace.jsonl (as
+    remote_job.step_log_folder names them) inside `live_root`, else None. The name is the machine's: not trusted."""
+    if not (isinstance(relative, str) and STEP_LOG.fullmatch(relative)):
+        return None
+    return Path(live_root) / relative
 
 
 def wall_time(seconds):
@@ -106,8 +159,7 @@ class MachineJob:
 
     def _job_call(self, command, what, data=None):
         """Call testbed/remote_job.py on the machine with `data` as JSON on stdin; returns its JSON answer."""
-        script = (f"cd {shlex.quote(self.run_folder)} && PYTHONPATH={self.code} PYTHONDONTWRITEBYTECODE=1 "
-                  f"exec {shlex.quote(self.machine.python)} -m testbed.remote_job {command} {shlex.quote(self.run_folder)}")
+        script = f"cd {shlex.quote(self.run_folder)} && exec {self.code_check} {command} {shlex.quote(self.run_folder)}"
         out = self._call(script, what, input=json.dumps(data or {}).encode())
         try:
             return json.loads(out.strip().splitlines()[-1])
@@ -121,7 +173,10 @@ class MachineJob:
         code_files = self.runtime._code_files()
         code_id = self.runtime._code_id(code_files)
         self.code = f"\"$HOME/.cache/robot-testbed/code/{code_id}\""
-        missing = self._call(f"root={REMOTE_ROOT}; [ -e \"$root/code/{code_id}\" ] || echo missing", "connection check")
+        self.code_check = (f"{shlex.quote(self.machine.python)} -I -c {shlex.quote(CODE_CHECK)} {self.code} "
+                           f"{code_digest(code_files)}")
+        # The copy there is used only if it is still exactly what was sent; else it is sent again.
+        missing = self._call(f"{self.code_check} || echo missing", "connection check")
         if missing.strip():
             bundle = Path(folder) / "code.tar.gz"
             with tarfile.open(bundle, "w:gz") as tar:
@@ -130,7 +185,9 @@ class MachineJob:
             script = (
                 f"set -e; root={REMOTE_ROOT}; mkdir -p \"$root/code\"; "
                 "stage=$(mktemp -d \"$root/.upload.XXXXXX\"); trap 'rm -rf \"$stage\"' EXIT; tar -xzf - -C \"$stage\"; "
-                f"if [ ! -e \"$root/code/{code_id}\" ]; then mv \"$stage/code/{code_id}\" \"$root/code/{code_id}\"; fi"
+                f"if ! {self.code_check}; then old=$(mktemp -d \"$root/.old.XXXXXX\"); "
+                f"if [ -e \"$root/code/{code_id}\" ]; then mv \"$root/code/{code_id}\" \"$old/\"; fi; "
+                f"mv \"$stage/code/{code_id}\" \"$root/code/{code_id}\"; rm -rf \"$old\"; fi"
             )
             self._call(script, "upload", input=bundle.read_bytes(), timeout=self.timeout)
         job = {"configs": configs, "secret_names": sorted(secret_names), "model_path": model["path"],
@@ -140,6 +197,7 @@ class MachineJob:
         script = "\n".join([
             "#!/bin/sh",
             f"cd {shlex.quote(self.run_folder)} || exit 1",
+            f"{self.code_check} || {{ echo 'the testbed code on this machine changed since it was sent' >&2; exit 1; }}",
             f"ROBOT_TESTBED_CODE={self.code}; export ROBOT_TESTBED_CODE",
             f"PYTHONPATH={self.code} PYTHONDONTWRITEBYTECODE=1 exec {shlex.quote(self.machine.python)} "
             f"-m testbed.remote_job run {shlex.quote(self.run_folder)}", ""])
@@ -206,9 +264,10 @@ class MachineJob:
 
     def _mirror(self, live_root, logs, offsets):
         for relative, chunk in logs.items():
-            if chunk["from"] != offsets.get(relative, 0):
+            path = live_path(live_root, relative)
+            if path is None or not isinstance(chunk, dict) or not isinstance(chunk.get("text"), str) \
+                    or not isinstance(chunk.get("to"), int) or chunk.get("from") != offsets.get(relative, 0):
                 continue
-            path = live_root / relative
             path.parent.mkdir(parents=True, exist_ok=True)
             with open(path, "a") as handle:
                 handle.write(chunk["text"])
@@ -217,7 +276,7 @@ class MachineJob:
     def _follow(self, configs, names, live_root, stage, cancel, model):
         """Poll the run folder until the job is done, lost, cancelled or over its time. Returns why it ended
         early (None if it finished)."""
-        offsets, stages_read, queued, failures = {}, 0, None, 0
+        offsets, stages_read, queued, failures, unsure_polls = {}, 0, None, 0, 0
         limit = model["time_limits"].get("job_wall_time")
         deadline = time.monotonic() + limit if limit and self.scheduler != "slurm" else None
         while True:
@@ -245,7 +304,22 @@ class MachineJob:
                     return None
                 if status.get("stage") == "failed":
                     return f"the job on {self.machine.name} failed: {status.get('error')}"
-                if job["state"] in ENDED:
+                # Slurm not answering for the job, or no longer listing it with no word on how it ended, may be a
+                # passing blip: the job counts as lost only when that holds for LOST_CONTACT polls in a row.
+                unsure = job["state"] == "unknown" or (job["state"] == "gone" and not job.get("final")
+                                                       and self.scheduler == "slurm")
+                unsure_polls = unsure_polls + 1 if unsure else 0
+                if unsure and unsure_polls >= LOST_CONTACT:
+                    try:  # it may still be there: never leave it queued or running
+                        self._job_call("cancel", "cancel")
+                    except RuntimeFailure:
+                        pass
+                    if job["state"] == "unknown":
+                        return (f"Slurm on {self.machine.name} could not say how job {self.job} stands "
+                                f"({job.get('detail')}), {unsure_polls} times in a row; it was cancelled, but may "
+                                f"still be in the queue; its run folder is {self.run_folder}")
+                    return self._lost(job)
+                if job["state"] in ENDED and not unsure:
                     return self._lost(job)
             if cancel.is_set():
                 self._job_call("cancel", "cancel")
@@ -286,8 +360,8 @@ class MachineJob:
                 model["verified"] = False
                 report["notes"].append(
                     f"the model at {self.model['path']} on {self.machine.name} changed since its hash was cached (its "
-                    f"size or modification time differ): it was hashed again ({self.model['sha256']}), and this run "
-                    "is not verified as the model of earlier runs")
+                    "size, modification time, inode or status-change time differ): it was hashed again "
+                    f"({self.model['sha256']}), and this run is not verified as the model of earlier runs")
         report["remote_files"] = [dict(entry, machine=self.machine.name) for entry in self.files]
 
     def keep_report(self, report):
