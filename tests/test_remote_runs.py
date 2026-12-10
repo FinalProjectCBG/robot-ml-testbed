@@ -197,10 +197,55 @@ class Remote:
     def jobs(self):
         return {p.stem: json.loads(p.read_text()) for p in self.slurm.glob("*.json")}
 
+    def stop_everything(self, root):
+        """After a test, however it ended (failed, interrupted): nothing it started on the fake machine is left
+        running. Fake Slurm keepers are killed first (they start no job after that); each job, in a session of its
+        own, gets SIGTERM, which it turns into stopping its model and environment processes; then whatever is still
+        running from this test's folder `root` (jobs, model and environment programs, fake tools) is killed."""
+        import signal
+        import subprocess
+
+        keepers, groups = [], []
+        for state in self.jobs().values():
+            keepers += [state["keeper"]] if isinstance(state.get("keeper"), int) else []
+            groups += [state["group"]] if isinstance(state.get("group"), int) else []
+        for job_id in Path(root).rglob("job-id"):
+            text = job_id.read_text(errors="replace").strip()
+            if text.startswith("pid:") and text[4:].isdigit():
+                groups.append(int(text[4:]))
+        _signal_groups(keepers, signal.SIGKILL)
+        _signal_groups(groups, signal.SIGTERM)
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline and _signal_groups(groups, 0):
+            time.sleep(0.05)
+        _signal_groups(groups, signal.SIGKILL)
+        listed = subprocess.run(["ps", "-axo", "pid=,command="], capture_output=True, text=True).stdout
+        for line in listed.splitlines():
+            pid, _, command = line.strip().partition(" ")
+            if str(root) in command and pid.isdigit() and int(pid) != os.getpid():
+                try:
+                    os.kill(int(pid), signal.SIGKILL)
+                except (ProcessLookupError, PermissionError):
+                    pass
+
+
+def _signal_groups(groups, number):
+    """Send `number` to each process group; returns those that were there."""
+    there = []
+    for group in groups:
+        try:
+            os.killpg(group, number)
+            there.append(group)
+        except (ProcessLookupError, PermissionError):
+            pass
+    return there
+
 
 @pytest.fixture
 def remote(tmp_path, monkeypatch):
-    return Remote(tmp_path, monkeypatch)
+    machine = Remote(tmp_path, monkeypatch)
+    yield machine
+    machine.stop_everything(tmp_path)
 
 
 def registry(tmp_path, **entry):
