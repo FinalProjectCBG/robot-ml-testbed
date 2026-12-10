@@ -164,10 +164,12 @@ class RemoteMachine:
     def run_command_to_file(self, line, path, timeout, max_bytes):
         """Run the remote command line the user approved, once, with its standard output written to `path` (a Fetch).
         Returns (exit status, or None if stopped at the time limit; the end of its standard error). A failed
-        run, or one that sends more than `max_bytes`, leaves no file."""
+        run, or one that sends more than `max_bytes`, leaves no file; nor does one whose `path` was taken meanwhile:
+        it is copied into a temporary file of its own and then linked as `path`, so no other file is overwritten."""
         path = Path(path)
-        partial = path.with_name(path.name + ".part")
-        with tempfile.TemporaryDirectory(prefix="robot-testbed-ssh-") as folder, open(partial, "wb") as out:
+        handle, partial = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name[:100]}.", suffix=".part")
+        partial = Path(partial)
+        with tempfile.TemporaryDirectory(prefix="robot-testbed-ssh-") as folder, os.fdopen(handle, "wb") as out:
             try:
                 ssh = self._ssh(folder)
             except (ValueError, RuntimeError) as error:
@@ -212,9 +214,12 @@ class RemoteMachine:
         error = err.decode(errors="replace").strip()[-2000:]
         if over:
             code, error = (code or 1), f"it sent more than the {max_bytes} bytes listed, so nothing was saved"
-        if code == 0:
-            os.replace(partial, path)
-        else:
+        try:
+            if code == 0:
+                os.link(partial, path)  # never over a file already there
+        except FileExistsError:
+            code, error = 1, f"a file named {path.name} is already here, so nothing was saved (it is kept as it is)"
+        finally:
             partial.unlink(missing_ok=True)
         return code, error
 

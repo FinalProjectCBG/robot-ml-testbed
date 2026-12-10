@@ -316,15 +316,18 @@ class ChatApp:
         name = posixpath.basename(entry["path"]) or "file"
         to = f"fetched/{name}"
         number = 1
-        while (Path(run["folder"]) / to).exists():  # an earlier Fetch of a same-named file is kept
-            number += 1
-            to = f"fetched/{number}-{name}"
-        command = self.session.commands.propose(
-            entry["machine"], command_approval.fetch_command(self.machines[entry["machine"]].python, entry["path"],
-                                                             entry["size"]),
-            f"Fetch {entry['path']} ({entry['size']} bytes) from {entry['machine']} into this run's folder here, "
-            f"as {to}. It is saved, never shown to the agent.",
-            fetch={"path": entry["path"], "size": entry["size"], "to": to, "run_folder": str(run["folder"])})
+        with self._state:  # a name another Fetch was given (still copying, or not run yet) is taken too
+            taken = {p.fetch["to"] for p in self.session.commands.proposals.values()
+                     if p.fetch is not None and p.fetch["run_folder"] == str(run["folder"])}
+            while to in taken or (Path(run["folder"]) / to).exists():  # an earlier Fetch of a same-named file is kept
+                number += 1
+                to = f"fetched/{number}-{name}"
+            command = self.session.commands.propose(
+                entry["machine"], command_approval.fetch_command(self.machines[entry["machine"]].python, entry["path"],
+                                                                 entry["size"]),
+                f"Fetch {entry['path']} ({entry['size']} bytes) from {entry['machine']} into this run's folder here, "
+                f"as {to}. It is saved, never shown to the agent.",
+                fetch={"path": entry["path"], "size": entry["size"], "to": to, "run_folder": str(run["folder"])})
         return {"command": self._command(command)}
 
     def machines_panel(self):
