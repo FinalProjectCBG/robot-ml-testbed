@@ -414,6 +414,76 @@ def test_a_remote_model_must_name_its_machine_output_folder_and_limits_correctly
     assert remote.calls() == []
 
 
+SLOW = """\
+import time
+
+def act(observation):
+    time.sleep(0.02)
+    return [0.0, 0.0]
+"""
+
+
+def test_a_slurm_job_that_is_killed_ends_the_run_with_an_error_outcome_that_says_why(remote, tmp_path):
+    remote.with_slurm(kill_after=0.5, kill_as="NODE_FAIL")
+    program = model_program(tmp_path, SLOW)
+    started = time.monotonic()
+
+    report = run_request(request(remote_model(tmp_path / "out", path=program, setup=[], start=wrapped(program),
+                                              job_wall_time=600)),
+                         machines=registry(tmp_path))
+
+    assert time.monotonic() - started < 30
+    for entry in [report["baseline"]] + report["scenarios"]:
+        assert entry["outcome"] == "error"
+        assert "Slurm job 101 on lab-gpu ended as NODE_FAIL before the run finished" in entry["error"]
+
+
+def test_a_direct_job_that_is_killed_ends_the_run_with_an_error_outcome_that_says_why(remote, tmp_path):
+    program = model_program(tmp_path, """\
+        import os, signal
+
+        def act(observation):
+            job = open("job-id").read()  # the model runs in the run folder; this kills its whole job
+            os.killpg(int(job[len("pid:"):]), signal.SIGKILL)
+    """)
+
+    report = run_request(request(remote_model(tmp_path / "out", path=program, setup=[], start=wrapped(program))),
+                         machines=registry(tmp_path, scheduler="none"))
+
+    for entry in [report["baseline"]] + report["scenarios"]:
+        assert entry["outcome"] == "error"
+        assert "the job on lab-gpu" in entry["error"] and "ended before the run finished" in entry["error"]
+
+
+@pytest.mark.parametrize("entry", [{}, {"scheduler": "none"}])
+def test_cancel_run_cancels_the_job_and_the_scenarios_not_run_are_errors(remote, tmp_path, entry):
+    import threading
+
+    remote.with_slurm()
+    program = model_program(tmp_path, SLOW)
+    cancel = threading.Event()
+
+    def progress(kind, data):
+        if kind == "stage" and data["stage"] == "scenario":
+            cancel.set()
+
+    report = run_request(request(remote_model(tmp_path / "out", path=program, setup=[], start=wrapped(program),
+                                              job_wall_time=600)),
+                         machines=registry(tmp_path, **entry), progress=progress, cancel=cancel)
+
+    for scenario in [report["baseline"]] + report["scenarios"]:
+        assert scenario["outcome"] == "error"
+        assert "cancelled by the user" in scenario["error"]
+    if entry:  # no scheduler: the job's processes were stopped
+        time.sleep(0.5)
+        job = (run_folder(tmp_path / "out") / "job-id").read_text()
+        with pytest.raises(ProcessLookupError):
+            os.kill(int(job[len("pid:"):]), 0)
+    else:
+        assert (remote.slurm / "scancel.log").read_text().split() == ["101"]
+        assert remote.jobs()["101"]["state"] == "CANCELLED"
+
+
 def test_a_machine_that_is_not_registered_is_refused_before_anything_runs(remote, tmp_path):
     with pytest.raises(ValueError, match="no registered remote machine 'lab-gpu'"):
         run_request(request(remote_model(tmp_path / "out")), machines={})
