@@ -13,9 +13,11 @@ from .mock_sim import MockArmSim
 from .model_process import (
     KIND as MODEL_PROCESS, ModelProcess, ModelProcessFailure, check_process_spec, is_model_process,
 )
+from .environment_process import EnvironmentProcess, check_environment_process
 from .models import MODELS
 from .monitor import CommandStreamMonitor, Violation
 from .plugins import build_tests, validate_tests
+from .processes import RunProcesses
 from .recording import OPTIONS as RECORDING_OPTIONS, RecordingEnv
 from .stl import RobustnessTracker
 
@@ -184,9 +186,17 @@ def validate_scenario(config):
     safe_state = config.get("safe_state") or {}
     if safe_state.get("enabled") and not isinstance(safe_state.get("max_time"), (int, float)):
         raise ValueError("scenario field 'safe_state' needs a numeric 'max_time' when enabled")
-    if config["environment"] not in ENVIRONMENTS:
+    process = config.get("environment_process")
+    if process is not None:  # a user-launched simulator: it checks its own options
+        check_environment_process(process)
+        if config["environment"] != process["name"]:
+            raise ValueError(f"scenario field 'environment' must name its environment process '{process['name']}'")
+        if not isinstance(config.get("environment_options") or {}, dict):
+            raise ValueError("scenario field 'environment_options' must be an object")
+    elif config["environment"] not in ENVIRONMENTS:
         raise ValueError(f"unknown environment '{config['environment']}'")
-    ENVIRONMENTS[config["environment"]].check_options(config.get("environment_options") or {})  # each adapter checks its own
+    else:
+        ENVIRONMENTS[config["environment"]].check_options(config.get("environment_options") or {})  # each adapter checks its own
     validate_tests(config.get("tests") or [])
     check_model_spec(config["dut"], "dut")
     reference = config.get("reference")
@@ -214,12 +224,12 @@ def build_model(dut, processes=None, scenario="scenario", role="model"):
     Returns (model, integrity). With a declared `sha256`, the file is read once,
     hashed, and loaded from those same bytes, so it can't change in between.
     On a mismatch the model is not started: (None, "mismatch"). A model process is
-    started by `processes` (a ModelProcesses, which keeps its standard error) when given.
+    started by `processes` (a RunProcesses, which keeps its standard error) when given.
     """
     if not isinstance(dut, dict):
         return MODELS[dut](), None
     if is_model_process(dut):
-        return (processes.get(dut, scenario, role) if processes else ModelProcess(dut, os.devnull)), None
+        return (processes.get(dut, scenario, role, ModelProcess) if processes else ModelProcess(dut, os.devnull)), None
     adapter = ADAPTERS[dut["adapter"]]
     expected = dut.get("sha256")
     if expected is None:
@@ -291,18 +301,39 @@ def run_scenario(config, trace=None, processes=None):
 
     If `trace` is a list, one dict per step is appended to it: the true state, what
     the model perceived, its command and the violations found (for run logs).
-    `processes` (a ModelProcesses) starts the run's model processes, if any.
+    `processes` (a RunProcesses) starts the run's model and environment processes, if any.
     """
     if isinstance(config, (str, Path)):
         config = load_scenario(config)
+    if processes is None and config.get("environment_process") is not None:
+        processes = RunProcesses()
+        try:
+            return _run_scenario(config, trace, processes)
+        finally:
+            processes.finish()
+    return _run_scenario(config, trace, processes)
+
+
+def _build_environment(config, processes):
+    """The scenario's environment adapter: built in, or its environment process (started if need be)."""
+    trigger_at_step = (config.get("trigger") or {}).get("at_step")
+    options = config.get("environment_options") or {}
+    process = config.get("environment_process")
+    if process is None:
+        return ENVIRONMENTS[config["environment"]](trigger_at_step=trigger_at_step, **options)
+    environment = processes.get(process, config["name"], "environment", EnvironmentProcess)
+    environment.prepare(trigger_at_step, options, config.get("task"))
+    return environment
+
+
+def _run_scenario(config, trace, processes):
     validate_scenario(config)
     if action_space(config["environment"]) == "end-effector-delta":
         from .end_effector import run_end_effector_scenario
 
         return run_end_effector_scenario(config, trace)
-    trigger_at_step = (config.get("trigger") or {}).get("at_step")
     options = config.get("environment_options") or {}
-    environment = ENVIRONMENTS[config["environment"]](trigger_at_step=trigger_at_step, **options)
+    environment = _build_environment(config, processes)
     monitor = CommandStreamMonitor(
         config["limits"], environment.time_step, options.get("max_joint_acceleration")
     )

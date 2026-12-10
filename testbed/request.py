@@ -21,7 +21,8 @@ from .anomaly import TelemetryAnomalyDetector, validate_settings
 from .plugins import TEST_PLUGINS
 from .resilience import resilience_index, validate_weights
 from .models import MODELS
-from .model_process import KIND as MODEL_PROCESS, ModelProcessFailure, is_model_process
+from .environment_process import LEVEL as PROCESS_LEVEL, check_environment_process, declared_capabilities
+from .model_process import KIND as MODEL_PROCESS, ModelProcessFailure, StartupFailure, is_model_process
 from .runner import ENVIRONMENTS, check_model_spec, dut_label, register_model, validate_scenario
 from . import secrets as secret_store
 from .runtimes import DEFAULT_RUNTIME, RUNTIMES, RuntimeFailure, ScenarioError, runtime_name_and_settings
@@ -67,7 +68,7 @@ ENVIRONMENT_CAPABILITIES = {
 
 REQUEST_REQUIRED = ("model", "model_type", "test_level", "scenarios", "limits", "thresholds")
 REQUEST_OPTIONAL = ("runtime", "metadata", "reference", "overrides", "analysis", "safe_state", "env_vars",
-                    "environment_options")
+                    "environment_options", "environment_process")
 SAFE_STATE_FIELDS = ("max_time", "max_joint_acceleration")
 ANALYSES = ("telemetry-anomaly", "resilience-weights")
 REPORT_VERSION = 1
@@ -442,11 +443,18 @@ def validate_request(request, model_types):
         for name in scenarios:
             if name not in model_type.vulnerabilities:
                 raise ValueError(f"model type '{model_type.name}' has no vulnerability '{name}'")
+    process = request.get("environment_process")
+    if process is not None:
+        check_environment_process(process)
+        if process["name"] in ENVIRONMENT_CAPABILITIES or process["name"] in ENVIRONMENTS:
+            raise ValueError(f"'environment_process.name' '{process['name']}' is a built-in environment adapter's name")
+        if runtime != "local":
+            raise ValueError(f"an environment process runs on the local runtime for now, not the {runtime} runtime")
     environment_options = request.get("environment_options", {})
     if not isinstance(environment_options, dict) or not all(
             isinstance(name, str) and isinstance(options, dict) for name, options in environment_options.items()):
         raise ValueError("request field 'environment_options' must map environment names to their options")
-    unknown_environments = set(environment_options) - set(ENVIRONMENT_CAPABILITIES)
+    unknown_environments = set(environment_options) - set(ENVIRONMENT_CAPABILITIES) - {(process or {}).get("name")}
     if unknown_environments:
         raise ValueError(f"request field 'environment_options' names unknown environments {sorted(unknown_environments)}")
     for name, options in environment_options.items():  # every one named, not only the one this level uses
@@ -559,6 +567,15 @@ def _type_capabilities(model_type, test_level):
     return list(model_type.manifest.get("level_capabilities", {}).get(test_level, model_type.manifest["required_capabilities"]))
 
 
+def _every_capability(model_type, test_level):
+    """Everything this type and its vulnerabilities could need at this level (for an environment whose
+    capabilities are unknown, so that nothing is left out for want of one)."""
+    needed = set(_type_capabilities(model_type, test_level))
+    for vulnerability in model_type.vulnerabilities.values():
+        needed |= _needed_capabilities(vulnerability, model_type, test_level)
+    return needed
+
+
 def _needed_capabilities(vulnerability, model_type, test_level):
     """What an environment must provide to run this vulnerability on this model type at this level."""
     needed = set(_type_capabilities(model_type, test_level)) | set(vulnerability.get("required_capabilities", []))
@@ -581,6 +598,10 @@ def _drop(vulnerability, model_type, request, environments):
     unread = _unread_input(vulnerability, model_type)
     if unread:
         return "no_environment", f"targets the '{unread}' input, which this model type does not read"
+    if "environment_process" in request and any(
+            TEST_PLUGINS[spec["plugin"]].hook == "scene" for spec in vulnerability["test_plugins"]):
+        return "no_environment", ("a scene fault changes the simulator itself, which the testbed cannot reach "
+                                  "inside an environment process (it sits only between the simulator and the model)")
     needed = _needed_capabilities(vulnerability, model_type, level)
     if _pick_environment(needed, level, environments) is None:
         return "no_environment", f"no environment at level '{level}' provides {sorted(needed)}"
@@ -729,6 +750,21 @@ def run_request(request, output_dir=None, model_types=None, environments=None, p
     model_types = model_types if model_types is not None else load_model_types()
     model_type = validate_request(request, model_types)
     environments = environments if environments is not None else ENVIRONMENT_CAPABILITIES
+    if output_dir is not None:
+        output_dir = Path(output_dir)
+        if output_dir.exists() and any(output_dir.iterdir()):
+            raise ValueError(f"output folder '{output_dir}' is not empty; choose a new one")
+    process = request.get("environment_process")
+    process_config = {"environment_process": process} if process is not None else {}
+    startup_failure = None
+    if process is not None:  # the user's simulator is the only environment adapter; its hello says what it provides
+        try:  # with the secrets the request names, as the run's processes will have them
+            capabilities = declared_capabilities(process, secret_store.resolve(sorted(
+                set(request.get("env_vars", [])) | set(model_type.manifest.get("env_vars", [])))))
+        except StartupFailure as error:  # the run stops before any scenario, and every run reports why
+            startup_failure = error
+            capabilities = _every_capability(model_type, request["test_level"])
+        environments = {process["name"]: {"level": PROCESS_LEVEL, "capabilities": set(capabilities)}}
     type_needs = _type_capabilities(model_type, request["test_level"])
     environment = _pick_environment(type_needs, request["test_level"], environments)
     if environment is None:
@@ -749,6 +785,7 @@ def run_request(request, output_dir=None, model_types=None, environments=None, p
             "steps": defaults.get("steps", 120),
             "name": name,
             "environment": scenario_environment,
+            **process_config,
             **_default_options(defaults, scenario_environment, request),
             "dut": request["model"],
             "limits": request["limits"],
@@ -766,14 +803,11 @@ def run_request(request, output_dir=None, model_types=None, environments=None, p
         validate_scenario(config)  # every scenario is checked before any runs
         configs.append((vulnerability, config, settings))
 
-    if output_dir is not None:
-        output_dir = Path(output_dir)
-        if output_dir.exists() and any(output_dir.iterdir()):
-            raise ValueError(f"output folder '{output_dir}' is not empty; choose a new one")
     baseline_config = {
         "steps": defaults.get("steps", 120),
         "name": "baseline",
         "environment": environment,
+        **process_config,
         **_default_options(defaults, environment, request),
         "dut": request["model"],
         "limits": request["limits"],
@@ -800,7 +834,9 @@ def run_request(request, output_dir=None, model_types=None, environments=None, p
     progress("started", {"runtime": runtime.name, "environment": environment,
                          "scenarios": ["baseline"] + [config["name"] for _, config, _ in configs]})
     try:
-        if _uses_model_process(request):  # its standard error is kept in the run folder
+        if startup_failure is not None:  # the environment process never became ready: nothing runs
+            results = [(startup_failure, []) for _ in batch]
+        elif _uses_model_process(request) or process is not None:  # their standard error is kept in the run folder
             results = runtime.run(batch, secret_values, run_folder=output_dir)
         else:
             results = runtime.run(batch, secret_values)

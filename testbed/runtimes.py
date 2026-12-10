@@ -18,7 +18,8 @@ import sys
 from pathlib import Path
 from types import SimpleNamespace
 
-from .model_process import ModelProcesses, StartupFailure, uses_model_process
+from .model_process import StartupFailure, uses_model_process
+from .processes import RunProcesses
 from .models import MODELS
 from .monitor import Violation
 from .runner import ResultRecord, probe_environment, run_scenario
@@ -79,10 +80,10 @@ class LocalRuntime(Runtime):
     name = "local"
 
     def run(self, configs, secrets=None, run_folder=None):
-        """`run_folder`: where model processes keep their standard error (default: a folder deleted after)."""
+        """`run_folder`: where model and environment processes keep their standard error (default: a folder deleted after)."""
         secrets = secrets or {}
         redactor = Redactor(secrets)
-        processes = ModelProcesses(run_folder, redactor)
+        processes = RunProcesses(run_folder, redactor)
         saved_env = {name: os.environ.get(name) for name in secrets}
         saved_streams = sys.stdout, sys.stderr
         os.environ.update(secrets)
@@ -91,12 +92,13 @@ class LocalRuntime(Runtime):
         try:
             results, stopped = [], None
             for index, config in enumerate(configs):
-                if stopped is not None:  # a model process never became ready: nothing more runs
+                if stopped is not None:  # a model or environment process never became ready: nothing more runs
                     results.append((stopped, []))
                     continue
                 trace = []
-                # Only a run with a model process needs them (and run_scenario stand-ins may not take them).
-                extra = {"processes": processes} if uses_model_process(config) else {}
+                # Only a run with a model or environment process needs them (and run_scenario stand-ins may not take them).
+                uses_process = uses_model_process(config) or config.get("environment_process") is not None
+                extra = {"processes": processes} if uses_process else {}
                 try:
                     results.append((run_scenario(config, trace=trace, **extra), trace))
                 except StartupFailure as error:
@@ -104,7 +106,7 @@ class LocalRuntime(Runtime):
                     results.append((error, trace))
                 except Exception as error:  # one broken scenario must not lose the others' results
                     results.append((error, trace))
-                if index == 0:  # the baseline run's model process is its own
+                if index == 0:  # the baseline run's processes are its own
                     processes.close_all()
             return results
         finally:
