@@ -167,3 +167,50 @@ def test_a_proposal_that_changes_an_answer_is_refused_and_every_answer_appears_a
         assert json.dumps(value) in text
     for key, value in (("start_up", 300), ("step", 5), ("scenario", 900), ("job_wall_time", 3600)):
         assert f'"{key}": {value}' in text
+
+
+def test_fields_left_to_the_agent_come_back_with_a_reason_each_and_limits_left_to_it_are_the_reference_limits(
+        ui, tmp_path):
+    answers = dict(ANSWERS, step_limit={"agent_decides": True}, scenario_limit={"agent_decides": True},
+                   limits={"agent_decides": True})
+    reasons = {"step_limit": "the policy answers in under 50 ms on a GPU; 2 s leaves room for a slow node",
+               "scenario_limit": "120 steps at 2 s each is 240 s; 600 s covers resets as well"}
+    decided = {"step_limit": 2, "scenario_limit": 600}
+    base, app = ui(registry(tmp_path, scheduler="slurm"), interview(), say("Fill in the form."),
+                   call("propose_request", request=proposed_request(values=decided)),  # no reasons
+                   call("propose_request", request=proposed_request(  # looser than mock-sim's own limits
+                       values=dict(decided, limits={"max_joint_velocity": 2.0, "joint_position_range": [-3, 3]}),
+                       decided=dict(reasons, limits="mock-sim's reference limits"))),
+                   call("propose_request", request=proposed_request(
+                       values=dict(decided, limits=MOCK_SIM_LIMITS),
+                       decided=dict(reasons, limits="mock-sim's reference limits"))),
+                   say("Here is the proposal."))
+    form = shown_form(base)
+
+    _, turn = http("POST", base + "/api/interview", {"form": form["id"], "answers": answers})
+
+    told = app.session.llm.calls[2]["messages"][-1]["content"]
+    assert '"you_decide": ["step_limit", "scenario_limit", "limits"]' in told
+    assert json.dumps(MOCK_SIM_LIMITS) in told  # the limits it must start from
+    first, second, third = [tool for tool in turn["tools"] if tool["name"] == "propose_request"]
+    assert first["is_error"] and "metadata.decided" in first["result"] and "step_limit" in first["result"]
+    assert second["is_error"] and "reference limits" in second["result"]
+    assert not third["is_error"], third["result"]
+    proposal = turn["proposal"]
+    assert proposal["decided"] == dict(reasons, limits="mock-sim's reference limits")  # shown on the card
+    assert json.loads(proposal["text"])["metadata"]["decided"] == proposal["decided"]  # and in the approved text
+    saved = json.loads((tmp_path / "config" / "model-records.json").read_text())["model_records"]["arm-policy"]
+    assert saved["answers"]["step_limit"] == {"agent_decides": True}
+
+
+def test_limits_cannot_be_left_to_the_agent_where_there_are_no_reference_limits_to_start_from(ui, tmp_path):
+    base, app = ui(registry(tmp_path, scheduler="slurm"), interview(), say("Fill in the form."))
+    form = shown_form(base)
+    answers = dict(ANSWERS, environment_recipe={"value": {"start": "python my_sim.py"}},
+                   limits={"agent_decides": True})
+
+    status, answer = http("POST", base + "/api/interview", {"form": form["id"], "answers": answers})
+
+    assert status == 400 and "reference limits" in answer["error"]
+    assert not (tmp_path / "config" / "model-records.json").exists()  # nothing saved
+    assert app.state()["form"]["id"] == form["id"]  # the form stays to be fixed

@@ -37,8 +37,8 @@ from . import secrets as secret_store
 from .commands import CommandApprovals, command_tool
 from .machines import MACHINE_TOOLS, blank_secrets, machine_tools, run_machine_tool
 from .remote_runs import is_remote
-from .request import (ENVIRONMENT_CAPABILITIES, limit_warnings, load_model_types, pick_scenarios, run_request,
-                      validate_request)
+from .request import (ENVIRONMENT_CAPABILITIES, limit_warnings, load_model_types, pick_scenarios, reference_limits,
+                      run_request, validate_request)
 from .run_interview import (FIELDS as INTERVIEW_FIELDS, WHERE as INTERVIEW_WHERE, ModelRecords, build_form,
                             check_answers, check_proposal)
 from .runtimes import DEFAULT_RUNTIME, RUNTIMES
@@ -480,7 +480,8 @@ class ChatSession:
         checked = check_answers(form, answers, self.machines, model_type)
         self.records.save(form["model"], {"model_type": form["model_type"], "test_level": form["test_level"],
                                           "answers": checked})
-        self.interview = {"form": form, "answers": checked}
+        self.interview = {"form": form, "answers": checked,
+                          "reference_limits": reference_limits(model_type, form["test_level"], self.gate.environments)}
         return self.interview
 
     def interview_answered(self, interview):
@@ -490,6 +491,11 @@ class ChatSession:
                 "values": {name: answer["value"] for name, answer in answers.items() if "value" in answer},
                 "you_decide": [name for name, answer in answers.items() if answer.get("agent_decides")],
                 "where": INTERVIEW_WHERE}
+        if data["you_decide"]:
+            data["how_to_decide"] = ("choose each value in you_decide yourself and give a one-line reason for it in "
+                                     "metadata.decided {field: reason}")
+        if "limits" in data["you_decide"]:
+            data["reference_limits"] = interview["reference_limits"]  # where limits start; never guessed
         return self.send(f"[From the testbed, not the user: the user pressed Use these on run interview {form['id']} "
                          f"for model '{form['model']}', and the answers are saved to its model record.] Write the "
                          "proposal with propose_request now: put every value below in it exactly as given.\n"

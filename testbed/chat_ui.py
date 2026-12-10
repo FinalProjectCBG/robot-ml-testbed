@@ -127,6 +127,7 @@ class ChatApp:
         return {"id": proposal.id, "text": proposal.text, "digest": proposal.digest, "code": proposal.digest[:CODE_LENGTH],
                 "would_run": list(proposal.picked), "skipped": proposal.skipped, "warnings": list(proposal.warnings),
                 "reasons": (request.get("metadata") or {}).get("reasons") or {},
+                "decided": (request.get("metadata") or {}).get("decided") or {},  # the agent's run interview values
                 "summary": {key: request.get(key) for key in ("model_type", "test_level", "runtime", "model")}}
 
     def _command(self, command):

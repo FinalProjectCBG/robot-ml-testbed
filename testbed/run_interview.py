@@ -136,6 +136,10 @@ def check_answers(form, answers, machines, model_type):
         else:
             raise ValueError(f"answer '{name}': give {{\"value\": ...}} or tick Let the agent decide")
         checked[name] = answer
+    environment = (checked.get("environment_recipe") or {}).get("value")
+    if checked.get("limits") == {"agent_decides": True} and environment is not None:
+        raise ValueError("'limits' cannot be left to the agent with an environment process: it has no reference "
+                         "limits to start from, and limits are never guessed; give them")
     return checked
 
 
@@ -167,7 +171,18 @@ def _places(name, request):
 
 
 def check_proposal(request, interview):
-    """Raise ValueError unless the request carries every answer of the run interview exactly."""
+    """Raise ValueError unless the request carries every answer of the run interview exactly, and a reason in
+    metadata.decided for each field left to the agent; limits left to the agent are the reference limits."""
+    decide = [name for name, answer in interview["answers"].items() if answer.get("agent_decides")]
+    decided = _dig(request, "metadata", "decided")
+    decided = decided if isinstance(decided, dict) else {}
+    missing = [name for name in decide if not (isinstance(decided.get(name), str) and decided[name].strip())]
+    if missing:
+        raise ValueError(f"metadata.decided needs a one-line reason for each field the user left to you; missing: "
+                         f"{', '.join(missing)}")
+    if "limits" in decide and request.get("limits") != interview["reference_limits"]:
+        raise ValueError(f"the user left the limits to you: use the environment's reference limits "
+                         f"{json.dumps(interview['reference_limits'])} exactly; limits are never guessed")
     for name, answer in interview["answers"].items():
         if "value" not in answer:
             continue
