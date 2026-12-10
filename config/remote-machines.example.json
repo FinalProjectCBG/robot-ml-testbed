@@ -1,0 +1,17 @@
+{
+  "machines": [
+    {
+      "name": "lab-gpu",
+      "host": "lab-gpu",
+      "python": "python3",
+      "folders": ["/data/models"]
+    },
+    {
+      "name": "cluster",
+      "host": "cluster-login",
+      "python": "/opt/conda/bin/python",
+      "scheduler": "slurm",
+      "folders": ["~/models", "/scratch/me/runs"]
+    }
+  ]
+}

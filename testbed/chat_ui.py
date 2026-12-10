@@ -17,6 +17,7 @@ never their values.
 """
 import json
 import threading
+from concurrent.futures import ThreadPoolExecutor
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -24,6 +25,7 @@ from urllib.parse import parse_qs, unquote, urlparse
 
 from . import secrets as secret_store
 from .agent import ChatSession
+from .machines import blank_secrets
 from .mock_sim import DEFAULT_TARGET
 from .render import render_report
 
@@ -35,12 +37,26 @@ TOOL_LABELS = {
     "list_vulnerabilities": "read the vulnerabilities of {model_type}",
     "secret_status": "checked which secrets are set",
     "propose_request": "proposed a test request",
+    "list_remote_folder": "listed {path} on {machine}",
+    "find_remote_files": "looked for {pattern} in {folder} on {machine}",
+    "inspect_remote_model": "inspected {path} on {machine}",
+    "survey_remote_machine": "surveyed {machine}",
 }
 
 
-def _tool_summary(block):
+class _Blank(dict):
+    def __missing__(self, key):
+        return "?"
+
+
+def _tool_summary(block, results):
+    """One quiet line in the chat for a tool call, with what it returned (the page shows it collapsed)."""
     label = TOOL_LABELS.get(block.get("name"), "called {name}")
-    return {"name": block.get("name"), "label": label.format(name=block.get("name"), **(block.get("input") or {}))}
+    fields = _Blank({key: value for key, value in (block.get("input") or {}).items() if isinstance(value, (str, int, float))})
+    fields["name"] = block.get("name")
+    result = results.get(block.get("id")) or {}
+    return {"name": block.get("name"), "label": label.format_map(fields),
+            "result": result.get("content"), "is_error": bool(result.get("is_error"))}
 
 
 def summarize(report):
@@ -72,8 +88,9 @@ def summarize(report):
 class ChatApp:
     """One user's chat in the browser. Agent turns run one at a time."""
 
-    def __init__(self, llm, out_dir, requester=None, secret_names=(), gate=None):
-        self.session = ChatSession(llm, gate=gate, requester=requester)
+    def __init__(self, llm, out_dir, requester=None, secret_names=(), gate=None, machines=None):
+        self.machines = dict(machines or {})  # registered remote machines, {name: RemoteMachine}
+        self.session = ChatSession(llm, gate=gate, requester=requester, machines=self.machines)
         self.out_dir = Path(out_dir)
         self.requester = requester
         self.secret_names = list(secret_names)
@@ -110,8 +127,9 @@ class ChatApp:
                 del self.session.messages[before:]  # a failed turn leaves no half of itself in the conversation
                 raise
             new = self.session.messages[before:]
-        tools = [_tool_summary(block) for message in new if message["role"] == "assistant"
-                 and isinstance(message["content"], list) for block in message["content"] if block.get("type") == "tool_use"]
+        blocks = [block for message in new if isinstance(message["content"], list) for block in message["content"]]
+        results = {block.get("tool_use_id"): block for block in blocks if block.get("type") == "tool_result"}
+        tools = [_tool_summary(block, results) for block in blocks if block.get("type") == "tool_use"]
         if turn.proposal is not None:
             self.latest = turn.proposal
         return {"reply": turn.text, "tools": tools, "proposal": self._proposal(turn.proposal)}
@@ -169,6 +187,26 @@ class ChatApp:
                 raise KeyError(run_id)
             shown = {key: value for key, value in run.items() if key not in ("folder", "request")}
             return dict(shown, events=list(run["events"]), id=run_id)
+
+    def machines_panel(self):
+        """The Machines panel: each remote machine's connection status, folders and last machine survey."""
+        machines = list(self.machines.values())
+        with ThreadPoolExecutor(max_workers=max(1, min(8, len(machines)))) as pool:  # an unreachable one waits alone
+            checks = list(pool.map(lambda m: m.check(), machines))
+        return blank_secrets({"machines": [
+            dict({"name": m.name, "host": m.host, "python": m.python, "scheduler": m.scheduler,
+                  "folders": m.allowed_folders(), "survey": m.last_survey}, **check)
+            for m, check in zip(machines, checks)]})
+
+    def survey(self, name):
+        """Survey again: run the machine survey of one registered remote machine (RuntimeError if unreachable)."""
+        machine = self.machines.get(name)
+        if machine is None:
+            raise KeyError(name)
+        try:
+            return blank_secrets(machine.survey())
+        except RuntimeError as error:
+            raise RuntimeError(blank_secrets(str(error))) from None
 
     def run_file(self, run_id, relative):
         """A file inside one run's folder (report, step log), or None."""
@@ -248,6 +286,8 @@ class _Handler(BaseHTTPRequestHandler):
             return self._send(HTTPStatus.OK, PAGE.read_bytes(), "text/html")
         if path == "/api/state":
             return self._send(HTTPStatus.OK, self.app.state())
+        if path == "/api/machines":
+            return self._send(HTTPStatus.OK, self.app.machines_panel())
         if path.startswith("/api/runs/") and path.endswith("/trace"):
             log = parse_qs(urlparse(self.path).query).get("log", [None])[0]
             trace = self.app.trace(path[len("/api/runs/"):-len("/trace")], log)
@@ -282,6 +322,13 @@ class _Handler(BaseHTTPRequestHandler):
                 return self._send(HTTPStatus.OK, self.app.message(body.get("text")))
             if path == "/api/approve":
                 return self._send(HTTPStatus.OK, {"run": self.app.approve(body.get("proposal"), body.get("digest"))})
+            if path.startswith("/api/machines/") and path.endswith("/survey"):
+                try:
+                    return self._send(HTTPStatus.OK, self.app.survey(unquote(path[len("/api/machines/"):-len("/survey")])))
+                except KeyError:
+                    return self._error(HTTPStatus.NOT_FOUND, "no such remote machine")
+                except RuntimeError as error:
+                    return self._error(HTTPStatus.BAD_GATEWAY, str(error))
         except ValueError as error:
             return self._error(HTTPStatus.BAD_REQUEST, str(error))
         except Exception as error:  # e.g. the LLM's API is unreachable: say so on the page

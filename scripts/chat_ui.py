@@ -9,6 +9,9 @@ config/agent-llm.json (or --llm-config). The key is never in the repository, and
 never shows it: set your own with `python scripts/manage_secrets.py set ANTHROPIC_API_KEY`
 (or the name the config gives). The agent can only propose a request; the run starts when you
 press Approve under the exact request shown, as in the terminal chat (scripts/chat.py).
+
+Remote machines (the header's Machines panel, and the agent's read-only tools) come from
+~/.config/robot-testbed/remote-machines.json or --machines; see config/remote-machines.example.json.
 """
 import argparse
 import json
@@ -21,6 +24,7 @@ sys.path.insert(0, str(ROOT))
 
 from testbed.agent import DEFAULT_LLM_CONFIG, load_llm  # noqa: E402
 from testbed.chat_ui import ChatApp, make_server  # noqa: E402
+from testbed.machines import DEFAULT_CONFIG as DEFAULT_MACHINES, load_machines  # noqa: E402
 
 
 def main(argv=None):
@@ -30,6 +34,8 @@ def main(argv=None):
     parser.add_argument("--requester", default=None, help="your name, recorded in the request's metadata")
     parser.add_argument("--llm-config", default=None, help="LLM config file (default: config/agent-llm.json)")
     parser.add_argument("--open", action="store_true", help="open the page in your browser")
+    parser.add_argument("--machines", default=None,
+                        help=f"remote machines config file (default: {DEFAULT_MACHINES}, if it exists)")
     args = parser.parse_args(argv)
     config_path = Path(args.llm_config) if args.llm_config else DEFAULT_LLM_CONFIG
     try:
@@ -38,7 +44,13 @@ def main(argv=None):
     except (ValueError, OSError, ImportError) as error:
         print(f"Cannot start the agent's LLM: {error}")
         return 1
-    app = ChatApp(llm, out_dir=args.out, requester=args.requester, secret_names=[secret_name] if secret_name else [])
+    try:
+        machines = load_machines(args.machines)
+    except (ValueError, OSError) as error:
+        print(f"Cannot read the remote machines config: {error}")
+        return 1
+    app = ChatApp(llm, out_dir=args.out, requester=args.requester, secret_names=[secret_name] if secret_name else [],
+                  machines=machines)
     server = make_server(app, port=args.port)
     url = f"http://127.0.0.1:{server.server_address[1]}"
     print(f"Chat UI at {url}  (Ctrl-C to stop)")

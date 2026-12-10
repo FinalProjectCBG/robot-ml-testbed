@@ -31,6 +31,21 @@ section > h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .06em
 .msg.note { align-self: center; color: var(--muted); font-size: 12px; background: none; padding: 0; }
 .tools { align-self: flex-start; display: flex; flex-direction: column; gap: 3px; font-size: 12px; color: var(--muted); }
 .tools span::before { content: "⚙ "; }
+.tools details.tool summary { color: var(--muted); font-size: 12px; margin: 0; }
+.tools details.tool summary::before { content: "⚙ "; }
+.tools details.error-tool summary { color: var(--warn); }
+.tools details.tool pre { max-width: 520px; max-height: 200px; margin-top: 4px; font-size: 11px; }
+#machines-button { height: 30px; padding: 0 12px; font-size: 13px; background: var(--soft); color: var(--accent); }
+#machines { position: fixed; top: 64px; right: 20px; width: min(560px, calc(100vw - 40px)); max-height: calc(100vh - 90px); overflow-y: auto; background: var(--panel); border: 1px solid var(--line); border-radius: 12px; box-shadow: 0 12px 32px rgba(0,0,0,.15); padding: 14px 16px; display: flex; flex-direction: column; gap: 12px; z-index: 10; }
+#machines[hidden] { display: none; }
+#machines .top { display: flex; align-items: center; justify-content: space-between; }
+#machines .top h3 { margin: 0; font-size: 15px; }
+#machines .top button { height: 28px; padding: 0 10px; font-size: 13px; background: var(--line); color: var(--ink); }
+.machine button { height: 30px; font-size: 13px; padding: 0 12px; }
+.m-connected { background: var(--pass-bg); color: var(--pass); }
+.m-needs-login { background: var(--warn-bg); color: var(--warn); }
+.m-unreachable { background: var(--fail-bg); color: var(--fail); }
+.hint { font-family: ui-monospace, Menlo, monospace; background: var(--bg); padding: 1px 6px; border-radius: 4px; }
 form { display: flex; gap: 8px; padding: 12px; border-top: 1px solid var(--line); }
 textarea { flex: 1; resize: none; height: 54px; padding: 10px; border: 1px solid var(--line); border-radius: 10px; font: inherit; font-size: 14px; }
 button { font: inherit; font-size: 14px; font-weight: 600; border: 0; border-radius: 10px; padding: 0 18px; background: var(--accent); color: var(--accent-ink); cursor: pointer; }
@@ -92,7 +107,9 @@ a { color: var(--accent); }
     <div class="sub">Describe what to test. The agent proposes a request; nothing runs until you approve it.</div>
   </div>
   <div class="secrets" id="secrets"></div>
+  <button id="machines-button" type="button">Machines</button>
 </header>
+<div id="machines" hidden></div>
 <main>
   <section>
     <h2>Chat</h2>
@@ -146,9 +163,15 @@ function say(kind, text) {
   return node;
 }
 
+// Each tool call: one quiet line, which opens to show what the tool returned (as text, never HTML).
 function showTools(tools) {
   if (!tools.length) return;
-  $("messages").append(el("div", { class: "tools" }, ...tools.map((t) => el("span", { text: "Agent " + t.label }))));
+  $("messages").append(el("div", { class: "tools" }, ...tools.map((t) => {
+    let shown = t.result || "";
+    try { shown = JSON.stringify(JSON.parse(shown), null, 1); } catch (error) { /* plain text, e.g. an error */ }
+    return el("details", { class: t.is_error ? "tool error-tool" : "tool" },
+      el("summary", { text: "Agent " + t.label + (t.is_error ? " (refused or failed)" : "") }), el("pre", { text: shown }));
+  })));
 }
 
 async function loadState() {
@@ -378,6 +401,54 @@ $("form").addEventListener("submit", async (event) => {
 $("input").addEventListener("keydown", (event) => {
   if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); $("form").requestSubmit(); }
 });
+// ---- the Machines panel: each remote machine's status, folders and last machine survey -----
+function surveyLines(s) {
+  if (!s) return [el("p", { class: "small", text: "Not surveyed yet." })];
+  const py = s.python || {};
+  const scheduler = s.scheduler === s.scheduler_detected ? s.scheduler : `${s.scheduler} (set in its entry; the survey found ${s.scheduler_detected})`;
+  return [el("dl", { class: "kv" },
+      el("dt", { text: "GPUs" }), el("dd", { text: s.gpus.length ? s.gpus.join("; ") : "none" }),
+      el("dt", { text: "Scheduler" }), el("dd", { text: scheduler }),
+      el("dt", { text: "Container tools" }), el("dd", { text: s.container_tools.join(", ") || "none" }),
+      el("dt", { text: "Python" }), el("dd", { text: `${py.command} ${py.version || "(does not run)"} · numpy ${py.numpy || "missing"}` })),
+    ...(s.problems || []).map((p) => el("p", { class: "warning", text: "⚠ " + p }))];
+}
+
+function machineCard(m) {
+  const status = el("span", { class: "outcome m-" + m.status.replace(" ", "-"), text: m.status });
+  const button = el("button", { type: "button", text: "Survey again" });
+  const survey = el("div", {}, ...surveyLines(m.survey));
+  button.addEventListener("click", async () => {
+    button.disabled = true;
+    try { survey.replaceChildren(...surveyLines(await api("POST", `/api/machines/${encodeURIComponent(m.name)}/survey`, {}))); }
+    catch (error) { survey.replaceChildren(el("p", { class: "error", text: "Survey failed: " + error.message })); }
+    finally { button.disabled = false; }
+  });
+  return el("div", { class: "card machine" },
+    el("h3", {}, m.name + " ", status),
+    el("p", { class: "small", text: `ssh host alias: ${m.host}` }),
+    m.status === "needs login" ? el("p", { class: "warning" }, "Log in once in a terminal: ", el("span", { class: "hint", text: m.hint })) : null,
+    m.status === "unreachable" ? el("p", { class: "small", text: m.detail || "" }) : null,
+    el("p", { class: "small", text: "Folders the agent may look in: " + (m.folders.join(", ") || "none") }),
+    survey, button);
+}
+
+async function openMachines() {
+  const box = $("machines");
+  const close = el("button", { type: "button", text: "Close" });
+  close.addEventListener("click", () => { box.hidden = true; });
+  box.replaceChildren(el("div", { class: "top" }, el("h3", { text: "Remote machines" }), close), el("p", { class: "small", text: "Checking the connections…" }));
+  box.hidden = false;
+  try {
+    const { machines } = await api("GET", "/api/machines");
+    box.replaceChildren(box.firstChild, ...(machines.length ? machines.map(machineCard) :
+      [el("p", { class: "empty", text: "No remote machines are registered. Add them to the config file (see config/remote-machines.example.json); they are never added on this page." })]));
+  } catch (error) {
+    box.replaceChildren(box.firstChild, el("p", { class: "error", text: "Cannot list the machines: " + error.message }));
+  }
+}
+$("machines-button").addEventListener("click", () => { if ($("machines").hidden) openMachines(); else $("machines").hidden = true; });
+
 loadState().catch((error) => say("note", "Cannot reach the testbed: " + error.message));
 </script>
 </body>

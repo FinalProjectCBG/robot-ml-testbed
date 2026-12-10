@@ -77,6 +77,34 @@ def _hash_files(files):
     return digest.hexdigest()
 
 
+def ssh_command(host, connect_timeout, port=None, key_file=None):
+    """ssh in batch mode (it never prompts for a password, code or host key) to `host`; the remote command follows."""
+    args = [
+        "ssh", "-T", "-o", "BatchMode=yes", "-o", f"ConnectTimeout={math.ceil(connect_timeout)}",
+        "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=4",
+    ]
+    if port is not None:
+        args += ["-p", str(port)]
+    if key_file is not None:
+        args += ["-i", str(key_file), "-o", "IdentitiesOnly=yes"]
+    return args + ["--", host]
+
+
+def write_key_file(value, folder, secret_name):
+    """Write the private key held (base64) in a secret to a mode-0600 file in `folder`, for ssh only."""
+    try:
+        key = base64.b64decode("".join(value.split()), validate=True)
+    except (binascii.Error, ValueError):
+        key = b""
+    if b"PRIVATE KEY" not in key:
+        raise RuntimeFailure(f"the secret {secret_name} must hold a private key, base64-encoded on one line")
+    path = Path(folder) / "identity"
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, "wb") as handle:
+        handle.write(key)
+    return path
+
+
 class SSHRuntime(Runtime):
     name = "ssh"
 
@@ -172,15 +200,7 @@ class SSHRuntime(Runtime):
     # --- talking to the remote machine -----------------------------------------------
 
     def _ssh(self, key_file):
-        args = [
-            "ssh", "-T", "-o", "BatchMode=yes", "-o", f"ConnectTimeout={math.ceil(self.connect_timeout)}",
-            "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=4",
-        ]
-        if self.port is not None:
-            args += ["-p", str(self.port)]
-        if key_file is not None:
-            args += ["-i", str(key_file), "-o", "IdentitiesOnly=yes"]
-        return args + ["--", self.host]
+        return ssh_command(self.host, self.connect_timeout, self.port, key_file)
 
     def _call(self, ssh, script, what, stdin=None, input=None):
         command = ssh + ["sh -c " + shlex.quote(script)]  # sh, whatever the remote login shell is
@@ -196,17 +216,7 @@ class SSHRuntime(Runtime):
         return done.stdout.decode(errors="replace")
 
     def _key_file(self, value, folder):
-        try:
-            key = base64.b64decode("".join(value.split()), validate=True)
-        except (binascii.Error, ValueError):
-            key = b""
-        if b"PRIVATE KEY" not in key:
-            raise RuntimeFailure(f"the secret {self.identity_secret} must hold a private key, base64-encoded on one line")
-        path = Path(folder) / "identity"
-        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-        with os.fdopen(fd, "wb") as handle:
-            handle.write(key)
-        return path
+        return write_key_file(value, folder, self.identity_secret)
 
     def _upload(self, ssh, code_id, code_files, models, missing, folder):
         bundle = Path(folder) / "upload.tar.gz"
