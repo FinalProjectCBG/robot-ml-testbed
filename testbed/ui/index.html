@@ -502,10 +502,14 @@ function progressCard(run, p) {
     }[stage.stage] || stage.stage;
     stageLine = el("p", { class: "small", text: text });
     if (stage.stage === "scenario" && stage.step_log) followStepLog(run.id, stage.step_log);
+  }
+  // Cancel run (which asks first): a remote run's job is cancelled, a local run's processes are stopped.
+  if (run.state === "running" && (stage || (started && started.runtime === "local"))) {
+    const what = stage ? `Its job on ${stage.machine} is cancelled` : "Its model and environment processes are stopped";
     cancel = el("button", { type: "button", class: "cancel", text: run.cancelling ? "Cancelling…" : "Cancel run" });
     cancel.disabled = !!run.cancelling;
     cancel.addEventListener("click", async () => {
-      if (!window.confirm(`Cancel run ${run.id}? Its job on ${stage.machine} is cancelled and the scenarios not finished end as errors.`)) return;
+      if (!window.confirm(`Cancel run ${run.id}? ${what} and the scenarios not finished end as errors.`)) return;
       cancel.disabled = true;
       try { await api("POST", `/api/runs/${run.id}/cancel`, { confirm: true }); } catch (error) { say("note", "Not cancelled: " + error.message); }
     });

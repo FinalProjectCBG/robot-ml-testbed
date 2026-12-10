@@ -169,10 +169,13 @@ class RunProcesses:
         self._redact = redact
         self._started = 0
         self._running = {}  # (role, record) -> running process
+        self.stopped = False  # the run was cancelled: no process starts any more
 
     def get(self, spec, scenario, role, start):
         """The running process for this record, started with `start(spec, stderr_path, redact)` if there is none."""
         key = (role, json.dumps(spec, sort_keys=True))
+        if self.stopped:
+            raise ProcessFailure("the run was cancelled by the user: no process starts any more")
         if key not in self._running:
             if self.root is None:
                 self._temporary = tempfile.TemporaryDirectory()
@@ -183,6 +186,13 @@ class RunProcesses:
             name = re.sub(r"[^A-Za-z0-9._-]", "-", scenario)
             self._running[key] = start(spec, folder / f"{self._started:02d}-{name}.stderr.log", self._redact)
         return _Kept(self, key)
+
+    def stop_all(self):
+        """The user cancelled the run: kill every running process now (from another thread) and start none after.
+        A scenario waiting on one hears that it ended."""
+        self.stopped = True
+        for process in list(self._running.values()):
+            process._kill()
 
     def close_all(self):
         for process in self._running.values():

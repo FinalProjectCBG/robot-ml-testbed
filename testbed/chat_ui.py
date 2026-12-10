@@ -272,8 +272,9 @@ class ChatApp:
             return dict(shown, events=list(run["events"]), id=run_id)
 
     def cancel(self, run_id, confirm=False):
-        """The user's Cancel run: only once confirmed (the page asks first), the run's job is cancelled. A run on
-        a remote machine ends with every scenario not finished as an error saying so."""
+        """The user's Cancel run: only once confirmed (the page asks first), the run's job is cancelled, or, for a
+        run on this computer's local runtime, its model and environment processes are stopped. The run ends with
+        every scenario not finished as an error saying so."""
         with self._state:
             run = self.runs.get(run_id)
             if run is None:
@@ -281,11 +282,14 @@ class ChatApp:
             if run["state"] != "running":
                 raise ValueError(f"run {run_id} is not running ({run['state']}): there is nothing to cancel")
             runtime = run["request"].get("runtime")
-            if not (isinstance(runtime, dict) and runtime.get("machine")):
-                raise ValueError("only a run on a remote machine can be cancelled for now (its job is cancelled)")
+            remote = isinstance(runtime, dict) and runtime.get("machine")
+            local = (runtime.get("name") if isinstance(runtime, dict) else runtime) == "local"
+            if not (remote or local):
+                raise ValueError("only a run on a remote machine (its job is cancelled) or on the local runtime (its "
+                                 "processes are stopped) can be cancelled")
             if confirm is not True:
-                raise NeedsConfirmation(f"cancel run {run_id}? Its job is stopped and the scenarios not finished "
-                                        "end as errors; send confirm: true to cancel it")
+                raise NeedsConfirmation(f"cancel run {run_id}? Its {'job' if remote else 'processes'} are stopped and "
+                                        "the scenarios not finished end as errors; send confirm: true to cancel it")
             run["cancelling"] = True
             run["cancel"].set()
         return {"cancelling": run_id}

@@ -15,6 +15,7 @@ import json
 import os
 import subprocess
 import sys
+import threading
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -79,8 +80,11 @@ class LocalRuntime(Runtime):
 
     name = "local"
 
-    def run(self, configs, secrets=None, run_folder=None, trace_for=None, finished=None):
+    def run(self, configs, secrets=None, run_folder=None, trace_for=None, finished=None, cancel=None):
         """`run_folder`: where model and environment processes keep their standard error (default: a folder deleted after).
+
+        `cancel` (a threading.Event), once set, stops the run: its model and environment processes are killed, the
+        scenario they were in and every one after it end as errors saying the user cancelled the run.
 
         `trace_for(index, config)`, if given, returns the list each scenario's step log goes into (e.g. one that is also
         written to a file as it grows); `finished(index, config, record or exception)` hears each scenario's end."""
@@ -89,6 +93,15 @@ class LocalRuntime(Runtime):
         secrets = secrets or {}
         redactor = Redactor(secrets)
         processes = RunProcesses(run_folder, redactor)
+        finished_all = threading.Event()
+        if cancel is not None:
+            def stop_when_cancelled():
+                while not finished_all.is_set():
+                    if cancel.wait(0.1):
+                        processes.stop_all()
+                        return
+
+            threading.Thread(target=stop_when_cancelled, daemon=True).start()
         saved_env = {name: os.environ.get(name) for name in secrets}
         saved_streams = sys.stdout, sys.stderr
         os.environ.update(secrets)
@@ -98,6 +111,10 @@ class LocalRuntime(Runtime):
             results, stopped = [], None
             for index, config in enumerate(configs):
                 trace = trace_for(index, config)
+                if cancel is not None and cancel.is_set():  # nothing more runs once the user cancelled
+                    results.append((ScenarioError("the run was cancelled by the user before this scenario ran"), trace))
+                    finished(index, config, results[-1][0])
+                    continue
                 if stopped is not None:  # a model or environment process never became ready: nothing more runs
                     results.append((stopped, trace))
                     finished(index, config, stopped)
@@ -112,11 +129,15 @@ class LocalRuntime(Runtime):
                     results.append((error, trace))
                 except Exception as error:  # one broken scenario must not lose the others' results
                     results.append((error, trace))
+                if cancel is not None and cancel.is_set() and isinstance(results[-1][0], Exception):
+                    results[-1] = (ScenarioError(f"the run was cancelled by the user, which stopped this scenario's "
+                                                 f"processes ({results[-1][0]})"), trace)
                 finished(index, config, results[-1][0])
                 if index == 0:  # the baseline run's processes are its own
                     processes.close_all()
             return results
         finally:
+            finished_all.set()
             processes.finish()
             sys.stdout, sys.stderr = saved_streams
             for name, value in saved_env.items():

@@ -199,3 +199,53 @@ def test_when_only_the_explanation_fails_the_run_is_done_with_its_report(tmp_pat
     run = app.run_status(run_id)
     assert run["state"] == "done" and run["report"]["scenarios"]
     assert "could not explain" in run["explanation"]
+
+
+def test_cancel_run_on_a_local_run_asks_first_then_stops_its_model_processes(ui, tmp_path):
+    """Story 78: Cancel run stops the processes of a run on this computer, as it cancels a remote job."""
+    import os
+    import shlex
+    import sys
+    from pathlib import Path
+
+    pids = tmp_path / "pids"
+    program = tmp_path / "slow_model.py"
+    program.write_text(f"import os, time\nopen({str(pids)!r}, 'a').write(f'{{os.getpid()}}\\n')\n"
+                       "def act(observation):\n    time.sleep(0.05)\n    return [0.0, 0.0]\n")
+    wrapper = Path(__file__).resolve().parent.parent / "testbed" / "model_wrapper.py"
+    model = {"path": str(program), "time_limits": {"start_up": 20, "step": 5, "scenario": 600},
+             "launch_recipe": {"start": f"{shlex.quote(sys.executable)} {shlex.quote(str(wrapper))} "
+                                        f"{shlex.quote(str(program))}"}}
+    base, llm, app = ui(call("propose_request", request=request(model=model)), say("Approve to run."),
+                        say("Explained."))
+    _, turn = http("POST", base + "/api/message", {"text": "Test my policy."})
+    proposal = turn["proposal"]
+    _, started = http("POST", base + "/api/approve", {"proposal": proposal["id"], "digest": proposal["digest"]})
+    run_id = started["run"]
+    deadline = time.time() + 30
+    while not (pids.exists() and pids.read_text().strip()) and time.time() < deadline:
+        time.sleep(0.05)  # the baseline's model process is running (120 steps of 0.05 s each)
+
+    status, asked = http("POST", f"{base}/api/runs/{run_id}/cancel", {})
+    assert status == 409 and "confirm" in asked["error"]
+    status, answer = http("POST", f"{base}/api/runs/{run_id}/cancel", {"confirm": True})
+    began = time.time()
+    run = wait_for_run(base, run_id)
+
+    assert status == 200 and answer["cancelling"] == run_id
+    assert time.time() - began < 5  # stopped, not left to finish its 3 x 6 s of steps
+    assert run["state"] == "done", run["error"]
+    entries = [run["report"]["baseline"]] + run["report"]["scenarios"]
+    assert all(e["outcome"] == "error" and "cancelled by the user" in e["error"] for e in entries), entries
+    for pid in map(int, pids.read_text().split()):  # every model process it started is stopped
+        deadline = time.time() + 5
+        while time.time() < deadline:
+            try:
+                os.kill(pid, 0)
+            except ProcessLookupError:
+                break
+            time.sleep(0.05)
+        else:
+            raise AssertionError(f"model process {pid} still runs")
+    status, again = http("POST", f"{base}/api/runs/{run_id}/cancel", {"confirm": True})
+    assert status == 400  # it has finished: nothing left to cancel
