@@ -192,9 +192,12 @@ def fetch(proposal, machine, run_folder):
 def run(proposal, machine):
     """Run an approved command once on its machine. Returns its result (also kept on the proposal)."""
     values = [v for v in secret_store.read_all().values() if len(v) >= secret_store.MIN_LENGTH]
-    margin = max((len(v.encode()) for v in values), default=0)  # so a value at the cut is still whole when blanked
+    # So a value at the limit is still whole when blanked, and what is dropped after the cut (below) lies past it.
+    margin = 2 * max((len(v.encode()) for v in values), default=0)
     code, raw, cut = machine.run_command(proposal.command, timeout=TIMEOUT, max_bytes=MAX_OUTPUT + margin)
     output = blank_secrets(raw.decode(errors="replace"))  # before any cut, so no part of a value shows
+    if cut and values:  # a value the byte cut split was not blanked: its first part is in the last characters
+        output = output[:max(0, len(output) - (max(map(len, values)) - 1))]
     truncated = cut or len(output) > MAX_OUTPUT
     output = output[:MAX_OUTPUT]
     proposal.result = {"exit_status": code, "output": output, "output_start": output[:OUTPUT_START],
