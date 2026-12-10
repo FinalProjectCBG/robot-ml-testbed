@@ -42,6 +42,21 @@ def test_a_secret_cut_by_the_end_of_the_captured_output_shows_no_part_of_its_val
     assert no_part_of_the_secret(done, seen)
 
 
+ESCAPABLE = "ÄÖÜßäöüé-pw"  # made up; a JSON file Python writes holds it escaped, in 51 characters
+ESCAPED = json.dumps(ESCAPABLE)[1:-1]
+
+
+@pytest.mark.parametrize("offset", [0, 17, 34])
+def test_a_secret_whose_escaped_form_is_cut_by_the_end_of_the_captured_output_shows_no_part_of_it(ui, remote, offset):
+    secrets.set_secret("FAKE_DB_PASSWORD", ESCAPABLE)
+
+    done, seen = run_cat(ui, remote, "x" * offset + ESCAPED * 1000 + "\n")  # wherever the byte cut falls, it splits one
+
+    assert done["command"]["result"]["truncated"] is True and seen["truncated"] is True
+    shown = json.dumps([done, seen], ensure_ascii=False).replace("\\\\", "\\")
+    assert not any(form[:n] in shown for form in (ESCAPED, ESCAPABLE) for n in range(6, len(form) + 1))
+
+
 def test_a_secret_just_before_the_shown_limit_is_blanked_whole_and_the_output_is_shown_up_to_the_limit(ui, remote):
     secrets.set_secret("FAKE_API_KEY", FAKE_SECRET)
 
@@ -215,3 +230,27 @@ def test_a_secret_value_in_the_agents_reason_is_blanked_on_the_card(ui, remote):
     [card] = turn["commands"]
     assert card["reason"] == "the key [secret FAKE_API_KEY] is set, so check the GPUs"
     assert FAKE_SECRET not in json.dumps(turn) and FAKE_SECRET not in json.dumps(state)
+
+
+def test_a_secret_whose_value_holds_another_secrets_value_is_blanked_whole(ui, remote):
+    secrets.set_secret("FAKE_API_KEY", FAKE_SECRET)
+    secrets.set_secret("FAKE_SIGNED_KEY", FAKE_SECRET + "-signed-9876")  # made up; holds the other value
+
+    done, seen = run_cat(ui, remote, f"key={FAKE_SECRET}-signed-9876\n")
+
+    assert done["command"]["result"]["output"] == seen["output"] == "key=[secret FAKE_SIGNED_KEY]\n"
+
+
+def test_a_secret_value_as_a_name_in_what_a_read_only_tool_found_is_blanked(ui, remote):
+    secrets.set_secret("FAKE_API_KEY", FAKE_SECRET)
+    model = remote.home / "models" / "policy"
+    model.mkdir(parents=True)
+    (model / "config.json").write_text(json.dumps({FAKE_SECRET: "the key, as a name"}))
+    base, llm, _ = ui([machine(folders=[str(remote.home / "models")])],
+                      call("inspect_remote_model", machine="lab-gpu", path=str(model)), say("A config."))
+
+    _, turn = http("POST", base + "/api/message", {"text": "What is it?"})
+
+    [result] = llm.calls[-1]["messages"][-1]["content"]
+    assert not result["is_error"] and '"[secret FAKE_API_KEY]": "the key, as a name"' in result["content"]
+    assert FAKE_SECRET not in json.dumps(llm.calls) and FAKE_SECRET not in json.dumps(turn)
