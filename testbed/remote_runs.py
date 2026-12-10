@@ -272,6 +272,12 @@ class MachineJob:
         if self.model:
             model["sha256"] = self.model["sha256"]
             model["fingerprint"] = {key: self.model[key] for key in ("size", "mtime_ns", "modified")}
+            if self.model.get("changed"):  # a hash was cached for this path, but the file is not the one hashed then
+                model["verified"] = False
+                report["notes"].append(
+                    f"the model at {self.model['path']} on {self.machine.name} changed since its hash was cached (its "
+                    f"size or modification time differ): it was hashed again ({self.model['sha256']}), and this run "
+                    "is not verified as the model of earlier runs")
         report["remote_files"] = [dict(entry, machine=self.machine.name) for entry in self.files]
 
     def keep_report(self, report):

@@ -484,6 +484,44 @@ def test_cancel_run_cancels_the_job_and_the_scenarios_not_run_are_errors(remote,
         assert remote.jobs()["101"]["state"] == "CANCELLED"
 
 
+def hash_cache(remote):
+    return remote.home / ".cache" / "robot-testbed" / "model-hashes.json"
+
+
+def test_the_first_job_hashes_the_model_the_hash_is_cached_by_path_size_and_mtime_and_a_change_is_flagged(
+        remote, tmp_path):
+    import hashlib
+    import shutil
+
+    copy = tmp_path / "models" / "policy.npz"
+    copy.parent.mkdir()
+    shutil.copy(BC_POLICY, copy)
+    real = hashlib.sha256(copy.read_bytes()).hexdigest()
+    machines = registry(tmp_path, scheduler="none")
+    one = lambda: run_request(request(remote_model(tmp_path / "out", path=copy), scenarios=["sensor-offset"]),
+                              machines=machines)
+
+    first = one()
+
+    assert first["model"]["sha256"] == real
+    assert first["model"]["fingerprint"]["size"] == copy.stat().st_size
+    assert first["model"].get("verified") is not False
+    cache = json.loads(hash_cache(remote).read_text())
+    entry = cache[str(copy.resolve())]
+    assert entry == {"size": copy.stat().st_size, "mtime_ns": copy.stat().st_mtime_ns, "sha256": real}
+
+    entry["sha256"] = "c" * 64  # the next job takes the cached hash while path, size and mtime match
+    hash_cache(remote).write_text(json.dumps(cache))
+    assert one()["model"]["sha256"] == "c" * 64
+
+    os.utime(copy, ns=(copy.stat().st_atime_ns, copy.stat().st_mtime_ns + 10**9))  # the model changed
+    changed = one()
+
+    assert changed["model"]["sha256"] == real  # hashed again
+    assert changed["model"]["verified"] is False
+    assert any("changed since its hash was cached" in note for note in changed["notes"])
+
+
 def test_a_machine_that_is_not_registered_is_refused_before_anything_runs(remote, tmp_path):
     with pytest.raises(ValueError, match="no registered remote machine 'lab-gpu'"):
         run_request(request(remote_model(tmp_path / "out")), machines={})
