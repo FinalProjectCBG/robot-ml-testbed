@@ -6,11 +6,14 @@ import json
 import shlex
 import sys
 import textwrap
+import threading
+import time
 from pathlib import Path
 
 import pytest
 
 from testbed import run_request, secrets
+from testbed.machines import run_machine_tool
 from test_remote_runs import (  # noqa: F401  (fixtures)
     local_model, model_program, private_secrets, registry, remote, remote_model, request, wrapped,
 )
@@ -127,3 +130,65 @@ def test_a_secret_in_a_non_json_answer_is_blanked_before_the_answer_is_quoted(re
     assert "not a JSON object" in report["baseline"]["error"]
     assert no_part_of(FAKE, tmp_path / "here", *([tmp_path / "out"] if where == "remote" else []),
                       text=json.dumps(report))
+
+
+# The remote machine's Python, with someone who may write in an allowed folder racing the look: just after the
+# folder check, at the reader's first file system access, the checked folder is swapped for a symlink out of it.
+RACING_PYTHON = """\
+import fnmatch, json, os, stat, struct, sys, time, zipfile  # imported now, so later file access is the reader's own
+SUB, OUTSIDE = {sub!r}, {outside!r}
+swapped = []
+
+def swap_at_first_access(event, args):
+    if event in ("open", "os.scandir", "os.listdir") and not swapped:
+        swapped.append(event)
+        os.rmdir(SUB)
+        os.symlink(OUTSIDE, SUB)
+
+source = sys.argv[sys.argv.index("-c") + 1]
+sys.argv = ["-c"]
+sys.addaudithook(swap_at_first_access)
+exec(compile(source, "<remote_read>", "exec"), {{"__name__": "__main__"}})
+"""
+
+
+@pytest.mark.parametrize("tool", ["list_remote_folder", "find_remote_files", "inspect_remote_model"])
+def test_a_folder_swapped_for_a_symlink_after_its_check_never_shows_what_is_outside(remote, tmp_path, tool):
+    allowed, outside = remote.home / "models", remote.home / "private"
+    allowed.mkdir()
+    outside.mkdir()
+    (outside / "SECRET-NOTES.txt").write_text("x")
+    sub = allowed / "sub"
+    sub.mkdir()
+    racing = tmp_path / "racing_python.py"
+    racing.write_text(RACING_PYTHON.format(sub=str(sub), outside=str(outside)))
+    python = tmp_path / "python"
+    python.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{racing}" "$@"\n')
+    python.chmod(0o755)
+    machines = registry(tmp_path, folders=[str(allowed)], python=str(python))
+    inputs = {"list_remote_folder": {"path": str(sub)}, "inspect_remote_model": {"path": str(sub)},
+              "find_remote_files": {"folder": str(sub), "pattern": "*"}}[tool]
+
+    try:
+        answer = json.dumps(run_machine_tool(machines, tool, dict(inputs, machine="lab-gpu"))[1])
+    except ValueError as refused:
+        answer = str(refused)
+
+    assert sub.is_symlink()  # the swap happened during the look
+    assert "SECRET-NOTES" not in answer
+
+
+def test_a_model_folders_config_json_that_is_a_symlink_out_of_the_allowed_folders_is_not_read(remote, tmp_path):
+    allowed, outside = remote.home / "models", remote.home / "private"
+    (allowed / "policy").mkdir(parents=True)
+    outside.mkdir()
+    (outside / "settings.json").write_text('{"token_file": "SECRET-NOTES"}')
+    (allowed / "policy" / "config.json").symlink_to(outside / "settings.json")
+    machines = registry(tmp_path, folders=[str(allowed)])
+
+    _, answer = run_machine_tool(machines, "inspect_remote_model", {"machine": "lab-gpu", "path": str(allowed / "policy")})
+
+    assert answer["format"] == "folder" and "config" not in answer
+    assert "SECRET-NOTES" not in json.dumps(answer)
+
+

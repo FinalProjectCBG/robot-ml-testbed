@@ -7,6 +7,7 @@ only and never loads a model: it lists, finds, and reads file headers.
 import fnmatch
 import json
 import os
+import stat
 import struct
 import sys
 import time
@@ -23,32 +24,64 @@ def answer(data):
     sys.exit(0)
 
 
+def open_resolved(path, folder=False):
+    """A descriptor of `path`, a real path (no symlinks), opened one name at a time from '/' without following a
+    symlink: one swapped in after the folder check makes it fail, so what is read is what was checked."""
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0)
+    descriptor = os.open(os.sep, flags | os.O_DIRECTORY)
+    names = [name for name in path.split(os.sep) if name]
+    try:
+        for index, name in enumerate(names):
+            last = index == len(names) - 1
+            # A folder on the way must be one; the last name may be a file (not blocking on a FIFO).
+            mode = flags | (os.O_DIRECTORY if folder or not last else os.O_NONBLOCK)
+            opened = os.open(name, mode, dir_fd=descriptor)
+            os.close(descriptor)
+            descriptor = opened
+    except BaseException:
+        os.close(descriptor)
+        raise
+    return descriptor
+
+
+def _entries(descriptor):
+    with os.scandir(descriptor) as found:
+        return sorted(found, key=lambda e: e.name)
+
+
 def list_folder(path):
     entries = []
-    with os.scandir(path) as found:
-        for entry in sorted(found, key=lambda e: e.name):
+    descriptor = open_resolved(path, folder=True)
+    try:
+        for entry in _entries(descriptor):
             if entry.is_symlink():
                 entries.append({"name": entry.name, "kind": "link"})
-            elif entry.is_dir():
+            elif entry.is_dir(follow_symlinks=False):
                 entries.append({"name": entry.name, "kind": "folder"})
-            elif entry.is_file():
-                entries.append({"name": entry.name, "kind": "file", "size": entry.stat().st_size})
+            elif entry.is_file(follow_symlinks=False):
+                entries.append({"name": entry.name, "kind": "file", "size": entry.stat(follow_symlinks=False).st_size})
             else:
                 entries.append({"name": entry.name, "kind": "other"})
+    finally:
+        os.close(descriptor)
     return {"path": path, "entries": entries[:MAX_ENTRIES], "more": max(0, len(entries) - MAX_ENTRIES)}
 
 
 def find(folder, pattern):
     """Files and folders under `folder` whose name matches the glob `pattern`. Symlinked folders are not entered."""
     matches, more = [], 0
-    for parent, folders, files in os.walk(folder):  # os.walk does not follow symlinks
-        folders.sort()
-        for name in sorted(folders + files):
-            if fnmatch.fnmatch(name, pattern):
-                if len(matches) < MAX_ENTRIES:
-                    matches.append(os.path.join(parent, name))
-                else:
-                    more += 1
+    descriptor = open_resolved(folder, folder=True)
+    try:
+        for parent, folders, files, _ in os.fwalk(".", dir_fd=descriptor):  # fwalk follows no symlink
+            folders.sort()
+            for name in sorted(folders + files):
+                if fnmatch.fnmatch(name, pattern):
+                    if len(matches) < MAX_ENTRIES:
+                        matches.append(os.path.normpath(os.path.join(folder, parent, name)))
+                    else:
+                        more += 1
+    finally:
+        os.close(descriptor)
     return {"folder": folder, "pattern": pattern, "matches": matches, "more": more}
 
 
@@ -71,9 +104,9 @@ def _safetensors(handle, size):
     return info
 
 
-def inspect_file(path, size):
+def inspect_file(descriptor, path, size):
     """A model file's format and what its header tells, without loading it."""
-    with open(path, "rb") as handle:
+    with os.fdopen(os.dup(descriptor), "rb") as handle:
         start = handle.read(16)
         handle.seek(0)
         if start.startswith(b"PK\x03\x04"):  # a zip: npz, or a PyTorch checkpoint; only its list of members is read
@@ -97,30 +130,40 @@ def inspect_file(path, size):
     return {"format": "unknown", "extension": os.path.splitext(path)[1]}
 
 
-def inspect_folder(path):
-    """A model folder (e.g. a Hugging Face checkpoint): its files, and its config.json if small."""
+def inspect_folder(descriptor):
+    """A model folder (e.g. a Hugging Face checkpoint): its files, and its config.json if small (never a symlink)."""
     files = []
-    for entry in sorted(os.scandir(path), key=lambda e: e.name):
+    for entry in _entries(descriptor):
         if entry.is_file(follow_symlinks=False):
             files.append({"name": entry.name, "size": entry.stat(follow_symlinks=False).st_size})
     info = {"format": "folder", "files": files[:MAX_ENTRIES]}
-    config = os.path.join(path, "config.json")
-    if os.path.isfile(config) and not os.path.islink(config) and os.path.getsize(config) <= MAX_HEADER:
-        try:
-            with open(config) as handle:
-                info["config"] = json.load(handle)
-        except ValueError:
-            pass
+    try:
+        config = os.open("config.json", os.O_RDONLY | os.O_NONBLOCK | getattr(os, "O_NOFOLLOW", 0), dir_fd=descriptor)
+    except OSError:  # none, or a symlink
+        return info
+    with os.fdopen(config, "rb") as handle:
+        status = os.fstat(handle.fileno())
+        if stat.S_ISREG(status.st_mode) and status.st_size <= MAX_HEADER:
+            try:
+                info["config"] = json.loads(handle.read(MAX_HEADER))
+            except ValueError:
+                pass
     return info
 
 
 def inspect(path):
-    status = os.stat(path)
-    when = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(status.st_mtime))
-    if os.path.isdir(path):
-        info = inspect_folder(path)
-    else:
-        info = inspect_file(path, status.st_size)
+    descriptor = open_resolved(path)
+    try:
+        status = os.fstat(descriptor)
+        when = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(status.st_mtime))
+        if stat.S_ISDIR(status.st_mode):
+            info = inspect_folder(descriptor)
+        elif stat.S_ISREG(status.st_mode):
+            info = inspect_file(descriptor, path, status.st_size)
+        else:
+            info = {"format": "unknown", "note": "not a file or folder"}
+    finally:
+        os.close(descriptor)
     return dict(info, path=path, size=status.st_size, modified=when)
 
 
