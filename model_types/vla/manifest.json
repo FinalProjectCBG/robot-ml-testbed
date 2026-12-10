@@ -11,7 +11,8 @@
   "loading": {
     "adapters": [
       "smolvla",
-      "stand-in"
+      "stand-in",
+      "model-process"
     ],
     "module": "adapters.py"
   },

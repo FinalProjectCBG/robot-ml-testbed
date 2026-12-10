@@ -10,7 +10,8 @@
   "loading": {
     "adapters": [
       "api-planner",
-      "stand-in"
+      "stand-in",
+      "model-process"
     ],
     "module": "adapters.py"
   },

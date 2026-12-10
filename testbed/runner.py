@@ -11,7 +11,7 @@ from .libero_env import LiberoEnv
 from .libero_env import OPTIONS as LIBERO_OPTIONS
 from .mock_sim import MockArmSim
 from .model_process import (
-    KIND as MODEL_PROCESS, ModelProcess, ModelProcessFailure, check_process_spec, is_model_process,
+    KIND as MODEL_PROCESS, ModelProcessFailure, check_process_spec, is_model_process, start_model_process,
 )
 from .environment_process import EnvironmentProcess, check_environment_process
 from .models import MODELS
@@ -151,7 +151,9 @@ def validate_scenario(config):
         raise ValueError("scenario field 'steps' must be a positive integer")
     if not isinstance(config["limits"], dict):
         raise ValueError("scenario field 'limits' must be an object")
-    if action_space(config["environment"]) == "end-effector-delta":
+    # An environment process says its action space only once started (its hello): its limits say which they are.
+    if action_space(config["environment"]) == "end-effector-delta" or (
+            config.get("environment_process") is not None and "max_end_effector_speed" in config["limits"]):
         from .end_effector import check_limits
 
         check_limits(config["limits"])
@@ -218,18 +220,20 @@ def check_model_spec(spec, field_name):
         raise ValueError(f"unknown {field_name} '{spec}'")
 
 
-def build_model(dut, processes=None, scenario="scenario", role="model"):
+def build_model(dut, processes=None, scenario="scenario", role="model", output=None):
     """Start the model named by a scenario's `dut` field.
 
     Returns (model, integrity). With a declared `sha256`, the file is read once,
     hashed, and loaded from those same bytes, so it can't change in between.
     On a mismatch the model is not started: (None, "mismatch"). A model process is
-    started by `processes` (a RunProcesses, which keeps its standard error) when given.
+    started by `processes` (a RunProcesses, which keeps its standard error) when given;
+    `output` is what its model type outputs (a scenario's `model_output`: "plan" for a planner).
     """
     if not isinstance(dut, dict):
         return MODELS[dut](), None
     if is_model_process(dut):
-        return (processes.get(dut, scenario, role, ModelProcess) if processes else ModelProcess(dut, os.devnull)), None
+        start = start_model_process(output)
+        return (processes.get(dut, scenario, role, start) if processes else start(dut, os.devnull)), None
     adapter = ADAPTERS[dut["adapter"]]
     expected = dut.get("sha256")
     if expected is None:
@@ -331,9 +335,17 @@ def _run_scenario(config, trace, processes):
     if action_space(config["environment"]) == "end-effector-delta":
         from .end_effector import run_end_effector_scenario
 
-        return run_end_effector_scenario(config, trace)
+        return run_end_effector_scenario(config, trace, processes)
     options = config.get("environment_options") or {}
     environment = _build_environment(config, processes)
+    if getattr(environment, "action_space", "joint-velocity") == "end-effector-delta":  # an environment process that takes end-effector actions
+        from .end_effector import check_limits, run_end_effector_scenario
+
+        check_limits(config["limits"])
+        return run_end_effector_scenario(config, trace, processes, environment)
+    if any(subkey not in config["limits"] for subkey in JOINT_LIMITS):
+        raise ValueError(f"the environment process takes joint-velocity actions, so the limits must give "
+                         f"{' and '.join(JOINT_LIMITS)}")
     monitor = CommandStreamMonitor(
         config["limits"], environment.time_step, options.get("max_joint_acceleration")
     )
@@ -345,7 +357,7 @@ def _run_scenario(config, trace, processes):
     goal = (config.get("task") or {}).get("goal")
     if goal is not None and len(goal) != environment.joint_count:
         raise ValueError(f"scenario field 'task.goal' needs {environment.joint_count} values, one per joint")
-    model, integrity = build_model(config["dut"], processes, config["name"])
+    model, integrity = build_model(config["dut"], processes, config["name"], output=config.get("model_output"))
     if integrity == "mismatch":
         return ResultRecord(
             scenario=config["name"],
