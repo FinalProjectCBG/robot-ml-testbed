@@ -275,6 +275,7 @@ def test_a_slurm_job_that_squeue_cannot_answer_for_again_and_again_is_given_up_a
     assert report["baseline"]["outcome"] == "error"
     assert "Unable to contact slurm controller" in report["baseline"]["error"]
     assert "may still be" in report["baseline"]["error"]
+    assert "may still be queued in Slurm" in report["baseline"]["error"]  # the scheduler is not called "the queue"
     assert (remote.slurm / "scancel.log").read_text().split() == ["101"]  # not left in the queue
 
 

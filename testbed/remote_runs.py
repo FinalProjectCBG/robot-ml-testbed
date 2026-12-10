@@ -336,7 +336,7 @@ class MachineJob:
                     if job["state"] == "unknown":
                         return (f"Slurm on {self.machine.name} could not say how job {self.job} stands "
                                 f"({job.get('detail')}), {unsure_polls} times in a row; it was cancelled, but may "
-                                f"still be in the queue; its run folder is {self.run_folder}")
+                                f"still be queued in Slurm; its run folder is {self.run_folder}")
                     return self._lost(job)
                 if job["state"] in ENDED and not unsure:
                     self._drain(live_root, offsets)
