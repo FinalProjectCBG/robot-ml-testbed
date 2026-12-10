@@ -48,6 +48,7 @@ RESOURCES = {"gpus": "--gres=gpu:{}", "memory": "--mem={}", "cpus": "--cpus-per-
              "partition": "--partition={}", "account": "--account={}", "qos": "--qos={}"}
 CALL_TIMEOUT = 120  # seconds for one short call (submit, poll, collect)
 DRAIN_PAUSE = 0.2  # seconds between the polls that copy the step logs back once the job has ended
+MAX_LINE_BYTES = 16 << 20  # a step-log line longer than this (sent in pieces) is left out of the copy, and marked
 LOST_CONTACT = 3  # polls in a row that cannot reach the machine before the run is given up
 # Run THERE before the cached testbed code is used: `CODE_CHECK <folder> <digest>` exits 0 only if the folder holds
 # exactly the files uploaded (no more, no symlinks), each with the content sent; a model run there as the same user
@@ -86,6 +87,9 @@ runpy.run_module("testbed.remote_job", run_name="__main__", alter_sys=True)
 STEP_LOG = re.compile(r"runs/[A-Za-z0-9_-][A-Za-z0-9._-]*/trace\.jsonl")
 ENDED = {"gone", "COMPLETED", "FAILED", "CANCELLED", "TIMEOUT", "NODE_FAIL", "OUT_OF_MEMORY", "PREEMPTED",
          "BOOT_FAIL", "DEADLINE", "REVOKED", "SPECIAL_EXIT"}
+
+
+SKIPPING = object()  # MachineJob.partial: the rest of an over-long line is being skipped
 
 
 def _json_or_none(text):
@@ -173,6 +177,7 @@ class MachineJob:
         self.redact = Redactor({})
         self.over = False  # the job is known to have ended, or was sent cancel
         self.cancel = threading.Event()  # Cancel run
+        self.partial = {}  # per step log: the start of a line sent in pieces, until its end comes
 
     # --- calls ---------------------------------------------------------------------
 
@@ -337,10 +342,27 @@ class MachineJob:
             if path is None or not isinstance(chunk, dict) or not isinstance(chunk.get("text"), str) \
                     or not isinstance(chunk.get("to"), int) or chunk.get("from") != offsets.get(relative, 0):
                 continue
-            path.parent.mkdir(parents=True, exist_ok=True)
-            with open(path, "a") as handle:
-                handle.write(self.redact.text(chunk["text"]))  # whole lines: a secret is never split between two
             offsets[relative] = chunk["to"]
+            # A line longer than a poll sends comes in pieces: they are joined here, and only whole lines are written
+            # (a secret is never split between two). One longer than MAX_LINE_BYTES is left out, with a note.
+            text = chunk["text"]
+            if self.partial.get(relative) is SKIPPING:
+                if "\n" not in text:
+                    continue
+                text = text[text.index("\n") + 1:]
+                self.partial.pop(relative)
+            lines, _, rest = (self.partial.pop(relative, "") + text).rpartition("\n")
+            written = lines + "\n" if _ else ""
+            if len(rest) > MAX_LINE_BYTES:
+                self.partial[relative] = SKIPPING
+                written += json.dumps({"phase": "note", "note": f"a step-log line over {MAX_LINE_BYTES} bytes was left "
+                                       f"out of this copy; it stays in the run folder on {self.machine.name}"}) + "\n"
+            elif rest:
+                self.partial[relative] = rest
+            if written:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                with open(path, "a") as handle:
+                    handle.write(self.redact.text(written))
 
     def _follow(self, configs, names, live_root, stage, cancel, model):
         """Poll the run folder until the job is done, lost, cancelled or over its time. Returns why it ended

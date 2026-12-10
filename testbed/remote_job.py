@@ -273,18 +273,23 @@ def poll(folder, offsets, stages_from=0):
         with open(log, "rb") as handle:
             handle.seek(start)
             chunk = handle.read(MAX_POLL_BYTES)
-            end = chunk.rfind(b"\n") + 1  # whole lines only
-            while not end:  # a line longer than MAX_POLL_BYTES: sent alone, once it is whole
-                more = handle.read(MAX_POLL_BYTES)
-                if not more:
-                    break
-                if b"\n" in more:
-                    end = len(chunk) + more.index(b"\n") + 1
-                chunk += more
+        end = chunk.rfind(b"\n") + 1  # whole lines only
+        if not end and len(chunk) == MAX_POLL_BYTES:  # a line longer than MAX_POLL_BYTES: sent in pieces, which
+            end = _whole_characters(chunk)  # the testbed joins (never more than MAX_POLL_BYTES in one poll)
         if end:
             logs[relative] = {"from": start, "to": start + end, "text": chunk[:end].decode(errors="replace")}
     answer["logs"], answer["sizes"] = logs, sizes
     return answer
+
+
+def _whole_characters(chunk):
+    """How much of `chunk` ends on a whole UTF-8 character: a piece of a long line never splits one."""
+    lead = len(chunk) - 1
+    while lead > 0 and len(chunk) - lead < 4 and chunk[lead] & 0xC0 == 0x80:  # back over continuation bytes
+        lead -= 1
+    first = chunk[lead]
+    size = 1 if first < 0x80 else 2 if first >> 5 == 0b110 else 3 if first >> 4 == 0b1110 else 4 if first >> 3 == 0b11110 else 1
+    return len(chunk) if lead + size <= len(chunk) else lead
 
 
 KEPT = {"job.json", "status.json", "stages.jsonl", "model.json", "environment.json"}  # read by the testbed; the rest is listed with its size

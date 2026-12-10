@@ -13,6 +13,7 @@ import textwrap
 import threading
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -216,9 +217,8 @@ class _Waits(threading.Event):
 
 
 def _draining_job(answer_for):
-    job = remote_runs.MachineJob.__new__(remote_runs.MachineJob)
-    job.redact = secrets.Redactor({})
-    job.poll_interval = 0.2
+    machine = SimpleNamespace(name="lab-gpu", host="lab-gpu")
+    job = remote_runs.MachineJob(None, machine, "none", poll_interval=0.2, timeout=10)
     job.calls = []
 
     def job_call(command, what, data=None):
@@ -295,6 +295,86 @@ def test_a_submit_whose_answer_is_lost_cancels_any_job_it_started_and_says_so(re
     assert called(remote, "cancel")
     assert _gone_within(job_pid(outputs), 10)
     assert not (tmp_path / "here" / "live").exists()
+
+
+# --- F5 (R3-06): one poll answer is bounded --------------------------------------------------------------------
+
+def test_one_poll_answer_sends_at_most_max_poll_bytes_of_a_step_log_however_long_its_line(tmp_path):
+    log = tmp_path / "runs" / "00-baseline" / "trace.jsonl"
+    log.parent.mkdir(parents=True)
+    log.write_bytes(b'{"step": 0, "pad": "' + b"x" * (3 << 20) + b'"}\n')
+
+    answer = remote_job.poll(tmp_path, {})
+
+    assert len(answer["logs"]["runs/00-baseline/trace.jsonl"]["text"]) <= remote_job.MAX_POLL_BYTES
+    assert len(json.dumps(answer)) <= 2 * remote_job.MAX_POLL_BYTES
+
+
+def test_a_step_log_line_still_being_written_is_not_read_to_its_end_on_every_poll(tmp_path, monkeypatch):
+    log = tmp_path / "runs" / "00-baseline" / "trace.jsonl"
+    log.parent.mkdir(parents=True)
+    log.write_bytes(b"x" * (3 << 20))  # no newline yet
+    reads = []
+    real_open = open
+
+    class Counting:
+        def __init__(self, handle):
+            self.handle = handle
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            self.handle.close()
+
+        def seek(self, *args):
+            return self.handle.seek(*args)
+
+        def read(self, size=-1):
+            data = self.handle.read(size)
+            reads.append(len(data))
+            return data
+
+    monkeypatch.setattr(remote_job, "open", lambda path, mode="r", *a, **k: Counting(real_open(path, mode, *a, **k)),
+                        raising=False)
+    for _ in range(3):
+        remote_job.poll(tmp_path, {})
+
+    assert sum(reads) <= 3 * remote_job.MAX_POLL_BYTES
+
+
+LONG_LINES = """\
+import glob, json
+written = False
+
+def act(observation):
+    global written
+    if not written:
+        written = True
+        log = sorted(glob.glob("runs/*/trace.jsonl"))[-1]  # the scenario running now
+        with open(log, "a") as handle:
+            for size in {sizes!r}:
+                handle.write(json.dumps({{"phase": "note", "pad": "x" * size}}) + "\\n")
+    return [0.0, 0.0]
+"""
+
+
+def test_a_step_log_line_over_the_line_cap_is_left_out_and_marked_and_the_lines_around_it_are_copied(
+        remote, tmp_path, monkeypatch):
+    monkeypatch.setattr(remote_runs, "MAX_LINE_BYTES", 2 << 20)  # kept small here; the lines around it are copied
+    program = model_program(tmp_path, LONG_LINES.format(sizes=[100, 3 << 20, 200]))
+    outputs, here = tmp_path / "remote-scratch" / "runs", tmp_path / "here"
+
+    report = run_request(request(remote_model(outputs, path=program, setup=[], start=wrapped(program)),
+                                 scenarios=["sensor-offset"]),
+                         output_dir=here, machines=registry(tmp_path, scheduler="none"))
+
+    for entry in all_entries(report):
+        assert entry["outcome"] != "error", entry.get("error")
+        copied = [json.loads(line) for line in (here / entry["step_log"]).read_text().splitlines()]
+        pads = [len(step["pad"]) for step in copied if "pad" in step]
+        assert pads == [100, 200]
+        assert any("left out" in json.dumps(step) for step in copied)
 
 
 # --- F7 (R3-13): the fake remote's teardown stops what a model detaches -----------------------------------------
