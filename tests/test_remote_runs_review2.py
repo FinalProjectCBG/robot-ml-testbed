@@ -81,6 +81,7 @@ def test_when_following_a_job_breaks_on_this_computer_the_job_is_cancelled(remot
         time.sleep(0.1)
     assert not _alive(pid)
     assert any(" cancel " in " ".join(call["argv"]) + " " for call in remote.calls())
+    assert not (tmp_path / "here" / "live").exists()  # nor its live mirror
 
 
 # --- R2-01: step logs copied back whole --------------------------------------------------------------------------
@@ -154,3 +155,29 @@ def test_a_step_log_line_over_a_mebibyte_does_not_stop_the_copy_of_the_lines_aft
 
     for entry in [report["baseline"]] + report["scenarios"]:
         assert records(tmp_path / "here" / entry["step_log"]) == records(run_folder(outputs) / entry["step_log"])
+
+
+# --- R2-07: a line in a step log that is not JSON -----------------------------------------------------------------
+
+def test_a_line_that_is_not_json_in_a_remote_step_log_is_skipped_and_the_report_is_still_written(remote, tmp_path):
+    program = model_program(tmp_path, """\
+        import glob
+
+        def act(observation):
+            with open(sorted(glob.glob("runs/*/trace.jsonl"))[-1], "a") as log:  # the scenario running now
+                log.write("model debug output\\n")
+            return [0.0, 0.0]
+    """)
+    outputs, here = tmp_path / "remote-scratch" / "runs", tmp_path / "here"
+
+    report = run_request(request(remote_model(outputs, path=program, setup=[], start=wrapped(program)),
+                                 scenarios=["sensor-offset"]),
+                         output_dir=here, machines=registry(tmp_path, scheduler="none"))
+
+    assert json.loads((here / "report.json").read_text())["summary"] == report["summary"]
+    assert (run_folder(outputs) / "report.json").is_file()  # kept on the machine too
+    assert not (here / "live").exists()  # the live mirror is dropped as after any run
+    for entry in [report["baseline"]] + report["scenarios"]:
+        assert entry["outcome"] != "error", entry.get("error")
+        there = (run_folder(outputs) / entry["step_log"]).read_text().splitlines()
+        assert records(here / entry["step_log"]) == [json.loads(line) for line in there if line != "model debug output"]

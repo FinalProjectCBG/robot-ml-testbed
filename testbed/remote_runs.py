@@ -84,6 +84,13 @@ ENDED = {"gone", "COMPLETED", "FAILED", "CANCELLED", "TIMEOUT", "NODE_FAIL", "OU
          "BOOT_FAIL", "DEADLINE", "REVOKED", "SPECIAL_EXIT"}
 
 
+def _json_or_none(text):
+    try:
+        return json.loads(text)
+    except ValueError:
+        return None
+
+
 def is_remote(spec):
     return isinstance(spec, dict) and "machine" in spec
 
@@ -243,6 +250,7 @@ class MachineJob:
             ended = self._follow(configs, names, live_root, stage, cancel, model)
         except BaseException:  # following it broke here (a disk error, an interrupt): never leave the job running
             self._cancel_quietly()
+            shutil.rmtree(live_root, ignore_errors=True)
             raise
         stage("copying back")
         collected = self._job_call("collect", "copy back", {"count": len(configs), "names": names})
@@ -264,7 +272,9 @@ class MachineJob:
         path = live_root / step_log_folder(index, name) / "trace.jsonl"
         if not path.exists():
             return []
-        return [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
+        # The step log is in the run folder, which the model can write: a line that is not a step is skipped.
+        steps = [_json_or_none(line) for line in path.read_text().splitlines()]
+        return [step for step in steps if isinstance(step, dict)]
 
     def _mirror(self, live_root, logs, offsets):
         for relative, chunk in logs.items():
