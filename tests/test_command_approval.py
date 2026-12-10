@@ -5,6 +5,7 @@ Tests drive the chat UI's HTTP API with the scripted LLM (ticket 36) and the fak
 ticket 42 tests: a fake `ssh` first on PATH that runs the command here and logs what it was given.
 """
 import json
+import subprocess
 import sys
 import time
 
@@ -269,15 +270,26 @@ def ssh_as_a_connection(tmp_path):
 
 def test_a_command_is_stopped_at_its_time_limit(ui, remote, monkeypatch, tmp_path):
     ssh_as_a_connection(tmp_path)  # so what the stopped command started does not keep ssh's output open here
-    monkeypatch.setattr(commands, "TIMEOUT", 3)  # long enough for the start-ups however loaded the machine
-    remote.tool("stuck", "echo starting; sleep 20; echo never\n")
+    monkeypatch.setattr(commands, "TIMEOUT", 3)
+    begun = tmp_path / "begun"
+    remote.tool("stuck", f"echo starting; touch {begun}; sleep 20; echo never\n")
+    # The 3 s limit counts from when the command has printed "starting", not from when ssh was asked to start
+    # it, so a loaded machine (many tests at once) can be slow to start it without the test failing.
+    wait = subprocess.Popen.wait
+
+    def wait_once_begun(process, timeout=None):
+        if timeout == commands.TIMEOUT:
+            until = time.monotonic() + 60
+            while not begun.exists() and process.poll() is None and time.monotonic() < until:
+                time.sleep(0.05)
+        return wait(process, timeout)
+    monkeypatch.setattr(subprocess.Popen, "wait", wait_once_begun)
     base, llm, _ = ui([machine()], propose("stuck"), say("Run it?"), say("It hung, so it was stopped."))
     _, turn = http("POST", base + "/api/message", {"text": "Run stuck."})
 
-    started = time.monotonic()
     status, done = run_once(base, turn["commands"][0])
 
-    assert status == 200 and time.monotonic() - started < 10
+    assert status == 200 and begun.exists() and time.time() - begun.stat().st_mtime < 10
     result = done["command"]["result"]
     assert result["timed_out"] is True and result["exit_status"] is None
     assert result["output_start"] == "starting\n"
