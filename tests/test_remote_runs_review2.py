@@ -227,3 +227,178 @@ def test_stage_events_and_the_live_step_log_mirror_are_blanked_of_secrets_while_
     assert not [event for event in heard if MADE_UP in json.dumps(event)]
     assert mirrored and any("[secret FAKE_API_KEY]" in text for text in mirrored)
     assert not any(MADE_UP in text for text in mirrored)
+
+
+# --- following a Slurm job: what squeue and sacct say, now and then ------------------------------------------------
+
+def slurm_tool_answers(remote, tmp_path, tool, answer, times):
+    """The fake `tool` (squeue or sacct) answers its calls number `times` with `answer` (shell lines), the others as
+    Slurm would."""
+    script = remote.tools / tool
+    (remote.tools / f"{tool}.real").write_text(script.read_text())
+    (remote.tools / f"{tool}.real").chmod(0o755)
+    count = tmp_path / f"{tool}-count"
+    script.write_text(f'#!/bin/sh\nn=$(cat {count} 2>/dev/null || echo 0); n=$((n+1)); echo $n > {count}\n'
+                      f'case " {" ".join(map(str, times))} " in *" $n "*) {answer};; esac\n'
+                      f'exec "$(dirname "$0")/{tool}.real" "$@"\n')
+
+
+def slurm_run(remote, tmp_path, **options):
+    return run_request(request(remote_model(tmp_path / "out", job_wall_time=600), scenarios=["sensor-offset"]),
+                       machines=registry(tmp_path, scheduler="slurm"), **options)
+
+
+def test_a_slurm_job_missing_from_squeue_once_with_no_accounting_record_is_not_taken_as_ended(remote, tmp_path):
+    remote.with_slurm(queue=3)
+    slurm_tool_answers(remote, tmp_path, "squeue", "exit 0", times=[2])  # an empty answer, once
+    slurm_tool_answers(remote, tmp_path, "sacct", "exit 0", times=[1])  # and accounting has nothing yet
+
+    report = slurm_run(remote, tmp_path)
+
+    assert report["baseline"]["outcome"] != "error", report["baseline"].get("error")
+    assert remote.jobs()["101"]["state"] == "COMPLETED"
+    assert int((tmp_path / "sacct-count").read_text()) >= 1  # it was asked, and said nothing the first time
+    assert not (remote.slurm / "scancel.log").exists()
+
+
+def test_squeue_blips_with_good_answers_between_them_never_add_up_to_a_lost_job(remote, tmp_path):
+    remote.with_slurm(queue=4)
+    slurm_tool_answers(remote, tmp_path, "squeue", "echo 'squeue: error: Socket timed out' >&2; exit 1",
+                       times=[2, 4, 6, 8])
+
+    report = slurm_run(remote, tmp_path)
+
+    for entry in [report["baseline"]] + report["scenarios"]:
+        assert entry["outcome"] != "error", entry.get("error")
+    assert not (remote.slurm / "scancel.log").exists()  # never given up as lost
+    assert int((tmp_path / "squeue-count").read_text()) >= 8  # every blip was heard
+
+
+def test_a_slurm_job_squeue_leaves_out_while_accounting_still_has_it_pending_is_followed_on(remote, tmp_path):
+    remote.with_slurm(queue=3)
+    slurm_tool_answers(remote, tmp_path, "squeue", "exit 0", times=range(2, 7))  # left out, poll after poll
+
+    report = slurm_run(remote, tmp_path)
+
+    assert report["baseline"]["outcome"] != "error", report["baseline"].get("error")
+    assert int((tmp_path / "squeue-count").read_text()) >= 6
+    assert remote.jobs()["101"]["state"] == "COMPLETED"
+    assert not (remote.slurm / "scancel.log").exists()
+
+
+def test_slurms_null_reason_is_not_shown_as_why_a_job_waits(remote, tmp_path):
+    remote.with_slurm(queue=2)
+    slurm_tool_answers(remote, tmp_path, "squeue", "echo 'PENDING|(null)|N/A'; exit 0", times=[1, 2])
+    heard = []
+
+    slurm_run(remote, tmp_path, progress=lambda kind, data: heard.append((kind, data)))
+
+    queued = [data for kind, data in heard if kind == "stage" and data["stage"] == "queued"]
+    assert "wait" not in queued[0]  # Slurm gave no reason
+    assert all("(null)" not in json.dumps(data) for data in queued)
+
+
+# --- what the poll answers is data ------------------------------------------------------------------------------
+
+def replaying_ssh(remote, log, text):
+    """ssh to a machine whose poll answer, once, also sends `text` as the start of step log `log` again, when part
+    of it was copied already and the real answer has nothing new of it (a replayed or out-of-order piece)."""
+    replaying = remote.bin / "replaying_ssh.py"
+    replaying.write_text(textwrap.dedent(f"""\
+        import json, os, re, subprocess, sys
+        order = sys.stdin.buffer.read()
+        done = subprocess.run([sys.executable, {str(remote.bin / "fake_ssh.py")!r}, *sys.argv[1:]],
+                              input=order, capture_output=True)
+        out = done.stdout.decode()
+        if re.search(r"[0-9a-f]{{64}} poll ", " ".join(sys.argv)) and out.strip():
+            answer = json.loads(out.strip().splitlines()[-1])
+            copied = json.loads(order or b"{{}}").get("offsets", {{}}).get({log!r}, 0)
+            once = {str(remote.bin / "replayed")!r}
+            if copied and {log!r} not in answer["logs"] and not os.path.exists(once):
+                answer["logs"][{log!r}] = {{"from": 0, "to": {len(text)}, "text": {text!r}}}
+                open({str(remote.bin / "replayed")!r}, "a").write("poll\\n")
+            out = json.dumps(answer) + "\\n"
+        sys.stdout.write(out)
+        sys.stderr.write(done.stderr.decode())
+        sys.exit(done.returncode)
+    """))
+    (remote.bin / "ssh").write_text(f'#!/bin/sh\nexec "{sys.executable}" "{replaying}" "$@"\n')
+
+
+def test_a_piece_of_a_step_log_that_does_not_start_where_the_copy_ends_is_not_added_to_it(remote, tmp_path):
+    replaying_ssh(remote, "runs/00-baseline/trace.jsonl", json.dumps({"planted": True}) + "\n")
+    outputs, here = tmp_path / "remote-scratch" / "runs", tmp_path / "here"
+
+    report = run_request(request(remote_model(outputs), scenarios=["sensor-offset"]), output_dir=here,
+                         machines=registry(tmp_path, scheduler="none"))
+
+    assert (remote.bin / "replayed").exists()
+    assert records(here / report["baseline"]["step_log"]) == records(run_folder(outputs) / report["baseline"]["step_log"])
+
+
+# --- the testbed's code on the machine is used only as it was sent ------------------------------------------------
+
+def cached(remote, relative):
+    [path] = (remote.home / ".cache" / "robot-testbed" / "code").glob(f"*/{relative}")
+    return path
+
+
+def test_testbed_code_on_the_machine_with_a_file_swapped_for_a_symlink_is_sent_again_before_it_is_used(
+        remote, tmp_path):
+    machines = registry(tmp_path, scheduler="none")
+    one = lambda: run_request(request(remote_model(tmp_path / "out"), scenarios=["sensor-offset"]), machines=machines)
+    one()
+    job = cached(remote, "testbed/remote_job.py")
+    elsewhere = tmp_path / "elsewhere.py"  # the same content, in a file the model could change later
+    elsewhere.write_text(job.read_text())
+    job.unlink()
+    job.symlink_to(elsewhere)
+
+    report = one()
+
+    assert report["baseline"]["outcome"] != "error", report["baseline"].get("error")
+    assert not cached(remote, "testbed/remote_job.py").is_symlink()
+
+
+def test_testbed_code_changed_on_the_machine_while_the_job_waits_in_slurm_is_not_run(remote, tmp_path):
+    remote.with_slurm(queue=3)
+    marker = tmp_path / "changed-code-ran"
+
+    def progress(kind, data):
+        if data.get("stage") == "queued" and not marker.with_suffix(".planted").exists():
+            job = cached(remote, "testbed/remote_job.py")  # changed by someone there while the job waits
+            job.write_text(job.read_text() + f"\nopen({str(marker)!r}, 'w').write('ran')\n")
+            marker.with_suffix(".planted").write_text("")
+
+    report = slurm_run(remote, tmp_path, progress=progress)
+
+    deadline = time.monotonic() + 30  # the job itself: it starts after its wait in Slurm, then ends
+    while remote.jobs()["101"]["state"] in ("PENDING", "RUNNING") and time.monotonic() < deadline:
+        time.sleep(0.1)
+    assert remote.jobs()["101"]["state"] == "FAILED"
+    assert marker.with_suffix(".planted").exists() and not marker.exists()
+    assert report["baseline"]["outcome"] == "error"
+    assert "changed since it was sent" in (run_folder(tmp_path / "out") / "job.err").read_text()
+
+
+# --- the default poll interval: every few seconds -----------------------------------------------------------------
+
+def test_without_a_poll_interval_the_run_folder_is_polled_every_few_seconds(remote, tmp_path):
+    import threading
+
+    from test_remote_security import timed_ssh
+
+    log = timed_ssh(remote, tmp_path)
+    program = model_program(tmp_path, "import time\n\ndef act(observation):\n    time.sleep(0.05)\n    return [0.0, 0.0]\n")
+    cancel = threading.Event()
+    threading.Timer(30, cancel.set).start()  # a poll interval of minutes would leave the run here for them
+
+    report = run_request(request(remote_model(tmp_path / "out", path=program, setup=[], start=wrapped(program)),
+                                 runtime={"name": "ssh", "machine": "lab-gpu"}),
+                         machines=registry(tmp_path, scheduler="none"), cancel=cancel)
+
+    cancel.set()
+    polls = [json.loads(line) for line in log.read_text().splitlines() if json.loads(line)["poll"]]
+    gaps = [later["started"] - earlier["ended"] for earlier, later in zip(polls, polls[1:])]
+    assert report["baseline"]["outcome"] != "error", report["baseline"].get("error")
+    assert gaps and 3 <= max(gaps) <= 8  # remote_runs.POLL_INTERVAL: 5 s

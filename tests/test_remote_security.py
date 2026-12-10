@@ -91,7 +91,8 @@ def test_step_log_names_from_a_remote_machine_never_lead_out_of_the_runs_live_fo
     target = tmp_path / "laptop-home" / ".zshrc"
     target.parent.mkdir()
     target.write_text("# user's own file\n")
-    hostile_ssh(remote, [str(target), "../../escaped.txt", "runs/../../escaped.txt", "/" + str(tmp_path / "a.txt")])
+    hostile_ssh(remote, [str(target), "../../escaped.txt", "runs/../../escaped.txt", "/" + str(tmp_path / "a.txt"),
+                         "runs/a/trace.jsonl/../../../../escaped.txt"])  # a step log's name, then more
 
     report = run_request(request(remote_model(tmp_path / "out"), scenarios=["sensor-offset"]),
                          output_dir=tmp_path / "here", machines=registry(tmp_path, scheduler="none"))
