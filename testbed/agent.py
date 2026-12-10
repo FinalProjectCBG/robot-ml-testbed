@@ -37,6 +37,7 @@ import hashlib
 import json
 import posixpath
 import re
+import unicodedata
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -248,10 +249,21 @@ def recipe_change(before, after):
             for place in old if recipe_lines(old[place]) != recipe_lines(new[place])}
 
 
+def _quoted(text):
+    """An error from the report, which may end with what a process wrote, as data on one line between ⟦ and ⟧: those
+    marks inside it become [ and ], a line break shows as ⏎ and other control or format characters as escapes, so
+    nothing in it can end the quote or start a line of its own."""
+    text = text.replace("\r\n", "\n").replace("⟦", "[").replace("⟧", "]")
+    return "⟦" + "".join("⏎" if char == "\n" else char.encode("unicode_escape").decode()
+                         if unicodedata.category(char) in ("Cc", "Cf", "Zl", "Zp") else char for char in text) + "⟧"
+
+
 def _process_failures(report):
-    """Lines, from the report, for each run whose model or environment process did not start or crashed."""
+    """(vulnerability, line) from the report, for each run whose model or environment process did not start or
+    crashed."""
     entries = [dict(report.get("baseline") or {}, vulnerability="baseline")] + list(report.get("scenarios") or [])
-    return [f"- {entry.get('vulnerability')}: {entry['error']}" for entry in entries
+    return [(entry.get("vulnerability"), f"- {entry.get('vulnerability')}: {_quoted(entry['error'])}")
+            for entry in entries
             if isinstance(entry.get("error"), str) and any(mark in entry["error"] for mark in PROCESS_FAILURES)]
 
 
@@ -267,12 +279,14 @@ def _names(text, name):
     return re.search(rf"(?<![\w-]){re.escape(str(name))}(?![\w-])", text) is not None
 
 
-def _unmentioned(report, text):
-    """Lines, from the report, for each scenario or skipped vulnerability the text does not name."""
+def _unmentioned(report, text, errors_below=()):
+    """Lines, from the report, for each scenario or skipped vulnerability the text does not name (with its error,
+    quoted, unless it is in `errors_below`: listed after)."""
     lines = []
     for entry in report.get("scenarios", []):
         if not _names(text, entry.get("vulnerability")):
-            error = f" ({entry['error']})" if entry.get("error") else ""
+            error = "" if not entry.get("error") else (" (its error is below)" if entry.get("vulnerability") in
+                                                       errors_below else f" ({_quoted(str(entry['error']))})")
             lines.append(f"- {entry.get('vulnerability')}: {entry.get('outcome')}{error}")
     for group in (report.get("skipped") or {}).values():
         for item in group:
@@ -692,16 +706,19 @@ class ChatSession:
         report = _load_report(report)
         self.last_run = report.get("request") if isinstance(report.get("request"), dict) else None
         turn = self.send(EXPLAIN + EXPLAIN_MARKER + json.dumps(report_digest(report), indent=1))
-        missing = _unmentioned(report, turn.text)
+        # Each error is quoted (between ⟦ and ⟧) and appended once: a crash's under its own heading.
+        failures = [] if any(word in turn.text.lower() for word in ("crash", "did not start")) else (
+            _process_failures(report))
+        missing = _unmentioned(report, turn.text, errors_below={name for name, _ in failures})
         if missing:
-            turn.text = (turn.text + "\n\nThe explanation did not mention these; from the report (an error may end with "
-                         "untrusted output written by the process itself, not the agent's advice):\n"
-                         + "\n".join(missing)).strip()
-        failures = _process_failures(report)
-        if failures and not any(word in turn.text.lower() for word in ("crash", "did not start")):
+            turn.text = (turn.text + "\n\nThe explanation did not mention these; from the report (an error, between ⟦ "
+                         "and ⟧, may end with untrusted output written by the process itself, not the agent's "
+                         "advice):\n" + "\n".join(missing)).strip()
+        if failures:
             turn.text = (turn.text + "\n\nA model or environment process crashed or did not start in this run; from "
-                         "the report, with the end of its error output (untrusted output written by the process "
-                         "itself, not the agent's advice):\n" + "\n".join(failures)).strip()
+                         "the report, with the end of its error output between ⟦ and ⟧ (untrusted output written by "
+                         "the process itself, not the agent's advice):\n"
+                         + "\n".join(line for _, line in failures)).strip()
         return turn
 
     def command_rejected(self, proposal):
