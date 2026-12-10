@@ -292,3 +292,129 @@ def test_with_no_scheduler_a_remote_model_runs_directly_over_ssh_and_gives_the_s
     for entry in [remote_report["baseline"]] + remote_report["scenarios"]:  # step logs copied back
         assert (tmp_path / "here" / entry["step_log"]).read_text() == (tmp_path / "local" / entry["step_log"]).read_text()
     assert {call["host"] for call in remote.calls()} == {"lab-gpu"}
+
+
+def model_program(tmp_path, source, name="model.py"):
+    path = tmp_path / name
+    path.write_text(textwrap.dedent(source))
+    return path
+
+
+def wrapped(program):
+    return f"{shlex.quote(sys.executable)} {shlex.quote(str(WRAPPER))} {shlex.quote(str(program))}"
+
+
+def every_file_under(*folders):
+    for folder in folders:
+        for path in Path(folder).rglob("*"):
+            if path.is_file():
+                yield path
+
+
+def test_each_run_writes_its_own_folder_and_secrets_reach_the_job_only_through_its_environment(remote, tmp_path):
+    secrets.set_secret("FAKE_API_KEY", FAKE)
+    program = model_program(tmp_path, f"""\
+        import os, sys
+        KEY = os.environ.get("FAKE_API_KEY")
+        sys.stderr.write("loaded with key " + str(KEY) + "\\n")
+
+        def act(observation):
+            return [0.1, 0.0] if KEY == {FAKE!r} else [0.0, 0.0]
+    """)
+    outputs = tmp_path / "remote-scratch" / "runs"
+    model = remote_model(outputs, path=program, setup=[], start=wrapped(program))
+
+    first = run_request(request(model, env_vars=["FAKE_API_KEY"], scenarios=["sensor-offset"]),
+                        output_dir=tmp_path / "here", machines=registry(tmp_path, scheduler="none"))
+    run_request(request(model, env_vars=["FAKE_API_KEY"], scenarios=["sensor-offset"]),
+                machines=registry(tmp_path, scheduler="none"))
+
+    assert len([p for p in outputs.iterdir() if p.is_dir()]) == 2  # runs never overwrite each other
+    folder = Path(first["runtime_details"]["run_folder"])
+    assert folder.parent == outputs
+    job = json.loads((folder / "job.json").read_text())
+    assert job["configs"][0]["name"] == "baseline"
+    assert (folder / "job.sh").is_file()
+    assert (folder / "runs" / "00-baseline" / "trace.jsonl").is_file()
+    assert json.loads((folder / "report.json").read_text())["summary"] == first["summary"]
+    stderr = "".join(p.read_text() for p in (folder / "model-process").iterdir())
+    assert "loaded with key [secret FAKE_API_KEY]" in stderr  # the model had it, and it was blanked
+    steps = [json.loads(line) for line in (tmp_path / "here" / first["baseline"]["step_log"]).read_text().splitlines()]
+    assert all(step["command"] == [0.1, 0.0] for step in steps if step.get("phase") == "model")
+    for path in every_file_under(remote.home, outputs, tmp_path / "here"):
+        assert FAKE not in path.read_text(errors="replace"), path
+    for call in remote.calls():
+        assert not any(FAKE in arg for arg in call["argv"])
+
+
+def test_with_slurm_the_run_is_a_job_with_the_recipes_resources_and_wall_time_and_progress_names_each_stage(
+        remote, tmp_path):
+    remote.with_slurm(queue=1.0, start="2026-12-10T12:00:00")
+    outputs = tmp_path / "remote-scratch" / "runs"
+    model = remote_model(outputs, job_wall_time=5400, resources={"gpus": 1, "memory": "16G", "partition": "gpu"})
+    heard = []
+
+    report = run_request(request(model), output_dir=tmp_path / "here", machines=registry(tmp_path),
+                         progress=lambda kind, data: heard.append((kind, data)))
+
+    assert report["runtime_details"]["scheduler"] == "slurm"  # found on the machine: its entry does not say
+    [job] = remote.jobs().values()
+    assert job["state"] == "COMPLETED"
+    [sbatch] = remote.sbatch_calls()
+    assert "--time=01:30:00" in sbatch and "--gres=gpu:1" in sbatch and "--mem=16G" in sbatch
+    assert "--partition=gpu" in sbatch
+    assert report["runtime_details"]["job"] == "101"
+    stages = [data for kind, data in heard if kind == "stage"]
+    names = [data["stage"] for data in stages]
+    assert names[0] == "uploading"
+    queued = stages[names.index("queued")]
+    assert queued["job"] == "101" and queued["wait"]["start"] == "2026-12-10T12:00:00"
+    assert names.index("queued") < names.index("scenario") < names.index("copying back") == len(names) - 1
+    scenarios = [(data["number"], data["of"], data["name"]) for data in stages if data["stage"] == "scenario"]
+    assert scenarios == [(1, 3, "baseline"), (2, 3, "sensor-offset"), (3, 3, "stuck-joint")]
+    assert [e["outcome"] for e in [report["baseline"]] + report["scenarios"]] != ["error"] * 3
+
+
+@pytest.mark.parametrize("entry", [{"scheduler": "slurm"}, {}])  # the entry's override, or found by looking
+def test_a_request_on_a_machine_with_a_scheduler_is_invalid_without_a_job_wall_time(remote, tmp_path, entry):
+    remote.with_slurm()
+    outputs = tmp_path / "remote-scratch" / "runs"
+
+    with pytest.raises(ValueError, match="job_wall_time"):
+        run_request(request(remote_model(outputs)), machines=registry(tmp_path, **entry))
+
+    assert not outputs.exists() and remote.sbatch_calls() == []
+
+
+def test_without_a_scheduler_no_job_wall_time_is_needed_and_slurm_is_never_called(remote, tmp_path):
+    remote.with_slurm()  # there, but the machine's entry says not to use it
+
+    report = run_request(request(remote_model(tmp_path / "out"), scenarios=["sensor-offset"]),
+                         machines=registry(tmp_path, scheduler="none"))
+
+    assert report["baseline"]["outcome"] == "pass"
+    assert remote.sbatch_calls() == []
+
+
+@pytest.mark.parametrize("change, message", [
+    (lambda r: r.update(runtime="local"), "ssh"),
+    (lambda r: r.update(runtime=on_machine(machine="other-gpu")), "lab-gpu"),
+    (lambda r: r["model"].pop("output_folder"), "output_folder"),
+    (lambda r: r["model"].update(output_folder="runs"), "output_folder"),
+    (lambda r: r["model"].update(path="models/policy.npz"), "absolute"),
+    (lambda r: r["model"]["time_limits"].update(job_wall_time=0), "job_wall_time"),
+    (lambda r: r.update(runtime=on_machine(host="lab-gpu")), "host"),
+])
+def test_a_remote_model_must_name_its_machine_output_folder_and_limits_correctly(remote, tmp_path, change, message):
+    bad = request(remote_model(tmp_path / "out"))
+    change(bad)
+
+    with pytest.raises(ValueError, match=message):
+        run_request(bad, machines=registry(tmp_path, scheduler="none"))
+    assert remote.calls() == []
+
+
+def test_a_machine_that_is_not_registered_is_refused_before_anything_runs(remote, tmp_path):
+    with pytest.raises(ValueError, match="no registered remote machine 'lab-gpu'"):
+        run_request(request(remote_model(tmp_path / "out")), machines={})
+    assert remote.calls() == []

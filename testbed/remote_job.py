@@ -16,7 +16,7 @@ model in place (cached by path, size and modification time), runs the scenarios 
 model and environment processes there, and writes, in the run folder:
 
     job.json, job.sh           its input, without secrets, and the script that starts it
-    status.json                the stage it is at ("starting", "scenario" n of N, "done")
+    status.json, stages.jsonl  the stage it is at ("starting", "scenario" n of N, "done"), and every one so far
     model.json                 the model's fingerprint and hash
     runs/NN-name/trace.jsonl   each scenario's step log, written as it runs
     runs/NN-name/result.json   each scenario's result, once it has one
@@ -48,6 +48,13 @@ def _read_json(path, default=None):
         return json.loads(Path(path).read_text())
     except (OSError, ValueError):
         return default
+
+
+def _stage(folder, data):
+    """The job's stage now (status.json), also added to its history (stages.jsonl), so no poll misses one."""
+    _write_json(folder / "status.json", data)
+    with open(folder / "stages.jsonl", "a") as history:
+        history.write(json.dumps(data) + "\n")
 
 
 def step_log_folder(index, name):
@@ -105,7 +112,7 @@ def run(folder):
     job = _read_json(folder / "job.json")
     secrets = {name: os.environ[name] for name in job.get("secret_names", []) if name in os.environ}
     redact = Redactor(secrets)
-    _write_json(folder / "status.json", {"stage": "starting"})
+    _stage(folder, {"stage": "starting"})
     try:
         if job.get("model_path"):
             _write_json(folder / "model.json", model_hash(job["model_path"]))
@@ -116,7 +123,7 @@ def run(folder):
         def trace_for(index, config):
             log = folder / step_log_folder(index, config["name"])
             log.mkdir(parents=True, exist_ok=True)
-            _write_json(folder / "status.json", {"stage": "scenario", "number": index + 1, "of": len(configs),
+            _stage(folder, {"stage": "scenario", "number": index + 1, "of": len(configs),
                                                   "name": config["name"], "step_log": f"{log.relative_to(folder)}/trace.jsonl"})
             traces[index] = _StreamedTrace(log / "trace.jsonl", redact)
             return traces[index]
@@ -132,9 +139,9 @@ def run(folder):
 
         LocalRuntime(None).run(configs, secrets, run_folder=folder, trace_for=trace_for, finished=finished)
     except BaseException as error:
-        _write_json(folder / "status.json", {"stage": FAILED, "error": redact(repr(error))})
+        _stage(folder, {"stage": FAILED, "error": redact(repr(error))})
         raise
-    _write_json(folder / "status.json", {"stage": DONE})
+    _stage(folder, {"stage": DONE})
 
 
 def submit(folder, order):
@@ -202,11 +209,16 @@ def job_state(folder):
     return answer
 
 
-def poll(folder, offsets):
-    """The job's state (asked first, so a job that ends meanwhile has its status written), its stage, and
-    the new part of each step log."""
+def poll(folder, offsets, stages_from=0):
+    """The job's state (asked first, so a job that ends meanwhile has its status written), its stage, the
+    stages it went through since the first `stages_from`, and the new part of each step log."""
     folder = Path(folder)
     answer = {"job": job_state(folder), "status": _read_json(folder / "status.json")}
+    try:
+        lines = (folder / "stages.jsonl").read_text().splitlines()
+    except OSError:
+        lines = []
+    answer["stages"] = [json.loads(line) for line in lines[stages_from:] if line.strip()]
     logs = {}
     for log in sorted(folder.glob("runs/*/trace.jsonl")):
         relative = log.relative_to(folder).as_posix()
@@ -221,7 +233,7 @@ def poll(folder, offsets):
     return answer
 
 
-KEPT = {"job.json", "status.json", "model.json"}  # read by the testbed; the rest is listed with its size
+KEPT = {"job.json", "status.json", "stages.jsonl", "model.json"}  # read by the testbed; the rest is listed with its size
 
 
 def collect(folder, count, names):
@@ -269,7 +281,7 @@ def main(argv=None):
     if command == "submit":
         answer = submit(folder, order)
     elif command == "poll":
-        answer = poll(folder, order.get("offsets") or {})
+        answer = poll(folder, order.get("offsets") or {}, int(order.get("stages_from") or 0))
     elif command == "collect":
         answer = collect(folder, order["count"], order["names"])
     elif command == "cancel":

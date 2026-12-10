@@ -214,12 +214,12 @@ class MachineJob:
     def _follow(self, configs, names, live_root, stage, cancel, model):
         """Poll the run folder until the job is done, lost, cancelled or over its time. Returns why it ended
         early (None if it finished)."""
-        offsets, seen, failures = {}, None, 0
+        offsets, stages_read, queued, failures = {}, 0, None, 0
         limit = model["time_limits"].get("job_wall_time")
         deadline = time.monotonic() + limit if limit and self.scheduler != "slurm" else None
         while True:
             try:
-                polled = self._job_call("poll", "poll", {"offsets": offsets})
+                polled = self._job_call("poll", "poll", {"offsets": offsets, "stages_from": stages_read})
                 failures = 0
             except RuntimeFailure as error:
                 failures += 1
@@ -229,11 +229,15 @@ class MachineJob:
                 polled = None
             if polled is not None:
                 self._mirror(live_root, polled["logs"], offsets)
-                status, job = polled.get("status") or {}, polled["job"]
-                now = self._stage(status, job)
-                if now != seen:
-                    seen = now
-                    self._announce(stage, status, job, live_root)
+                job, status = polled["job"], polled.get("status") or {}
+                if not status and job["state"] == "PENDING":  # waiting in the queue: say so, and again if the wait changes
+                    wait = {key: job[key] for key in ("start", "reason") if key in job}
+                    if wait != queued:
+                        queued = wait
+                        stage("queued", job=self.job, **({"wait": wait} if wait else {}))
+                for entry in polled["stages"]:  # every stage the job went through, even between two polls
+                    self._announce(stage, entry)
+                stages_read += len(polled["stages"])
                 if status.get("stage") == "done":
                     return None
                 if status.get("stage") == "failed":
@@ -248,18 +252,7 @@ class MachineJob:
                 return f"the job on {self.machine.name} did not finish within its job wall time of {limit} s"
             cancel.wait(self.poll_interval)
 
-    @staticmethod
-    def _stage(status, job):
-        if not status:
-            return ("queued", job.get("state"), job.get("start"), job.get("reason"))
-        return (status.get("stage"), status.get("number"))
-
-    def _announce(self, stage, status, job, live_root):
-        if not status:
-            if job["state"] == "PENDING":
-                wait = {key: job[key] for key in ("start", "reason") if key in job}
-                stage("queued", job=self.job, **({"wait": wait} if wait else {}))
-            return
+    def _announce(self, stage, status):
         if status.get("stage") == "starting":
             stage("starting", job=self.job)
         elif status.get("stage") == "scenario":
