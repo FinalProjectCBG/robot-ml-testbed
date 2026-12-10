@@ -202,3 +202,16 @@ def test_secret_values_in_a_read_only_tools_error_are_blanked_before_the_agent_s
     [result] = llm.calls[-1]["messages"][-1]["content"]
     assert result["is_error"] and "[secret FAKE_API_KEY]" in result["content"]
     assert FAKE_SECRET not in result["content"]  # the agent wrote the path; what came back is blanked
+
+
+def test_a_secret_value_in_the_agents_reason_is_blanked_on_the_card(ui, remote):
+    secrets.set_secret("FAKE_API_KEY", FAKE_SECRET)
+    base, _, _ = ui([machine()], propose("nvidia-smi", reason=f"the key {FAKE_SECRET} is set, so check the GPUs"),
+                    say("Run it?"))
+
+    _, turn = http("POST", base + "/api/message", {"text": "Check the GPUs."})
+    _, state = http("GET", base + "/api/state")
+
+    [card] = turn["commands"]
+    assert card["reason"] == "the key [secret FAKE_API_KEY] is set, so check the GPUs"
+    assert FAKE_SECRET not in json.dumps(turn) and FAKE_SECRET not in json.dumps(state)

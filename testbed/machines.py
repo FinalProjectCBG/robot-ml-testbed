@@ -140,10 +140,10 @@ class RemoteMachine:
             reader.join(timeout=5)
         return code, bytes(kept), bool(cut)
 
-    def run_command_to_file(self, line, path, timeout):
+    def run_command_to_file(self, line, path, timeout, max_bytes):
         """Run the remote command line the user approved, once, with its standard output written to `path` (a Fetch).
         Returns (exit status, or None if stopped at the time limit; the end of its standard error). A failed
-        run leaves no file."""
+        run, or one that sends more than `max_bytes`, leaves no file."""
         path = Path(path)
         partial = path.with_name(path.name + ".part")
         with tempfile.TemporaryDirectory(prefix="robot-testbed-ssh-") as folder, open(partial, "wb") as out:
@@ -152,20 +152,49 @@ class RemoteMachine:
             except (ValueError, RuntimeError) as error:
                 partial.unlink()
                 return 255, str(error)
-            process = subprocess.Popen(ssh + [line], stdin=subprocess.DEVNULL, stdout=out,
+            process = subprocess.Popen(ssh + [line], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                        stderr=subprocess.PIPE, start_new_session=True)
+            err, over = bytearray(), []
+
+            def stop():
+                try:
+                    os.killpg(process.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+
+            def save():
+                written = 0
+                for chunk in iter(lambda: process.stdout.read1(1 << 16), b""):
+                    if written + len(chunk) > max_bytes:  # more than listed: nothing more is written, nothing kept
+                        over.append(True)
+                        return stop()
+                    out.write(chunk)
+                    written += len(chunk)
+
+            def errors():
+                for chunk in iter(lambda: process.stderr.read1(1 << 16), b""):
+                    err.extend(chunk)
+                    del err[:-4000]
+
+            readers = [threading.Thread(target=target, daemon=True) for target in (save, errors)]
+            for reader in readers:
+                reader.start()
             try:
-                _, err = process.communicate(timeout=timeout)
-                code = process.returncode
+                code = process.wait(timeout=timeout)
             except subprocess.TimeoutExpired:
-                os.killpg(process.pid, signal.SIGKILL)
-                _, err = process.communicate()
                 code = None
+            stop()
+            process.wait()
+            for reader in readers:
+                reader.join(timeout=5)
+        error = err.decode(errors="replace").strip()[-2000:]
+        if over:
+            code, error = (code or 1), f"it sent more than the {max_bytes} bytes listed, so nothing was saved"
         if code == 0:
             os.replace(partial, path)
         else:
             partial.unlink(missing_ok=True)
-        return code, err.decode(errors="replace").strip()[-2000:]
+        return code, error
 
     def call(self, script, timeout=None, input=None):
         """Run `script` with sh on the machine, stopped there too at its time limit (default TIMEOUT). Returns

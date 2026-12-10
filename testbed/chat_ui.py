@@ -27,7 +27,6 @@ never their values.
 import json
 import posixpath
 import re
-import shlex
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from http import HTTPStatus
@@ -321,7 +320,8 @@ class ChatApp:
             number += 1
             to = f"fetched/{number}-{name}"
         command = self.session.commands.propose(
-            entry["machine"], f"cat -- {shlex.quote(entry['path'])}",
+            entry["machine"], command_approval.fetch_command(self.machines[entry["machine"]].python, entry["path"],
+                                                             entry["size"]),
             f"Fetch {entry['path']} ({entry['size']} bytes) from {entry['machine']} into this run's folder here, "
             f"as {to}. It is saved, never shown to the agent.",
             fetch={"path": entry["path"], "size": entry["size"], "to": to, "run_folder": str(run["folder"])})

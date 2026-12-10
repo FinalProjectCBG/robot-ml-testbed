@@ -15,6 +15,24 @@ from . import secrets as secret_store
 from .machines import blank_secrets
 
 TIMEOUT = 120  # seconds a command may take
+# What a Fetch runs THERE, with the machine's Python: it writes the file named by its first argument to standard
+# output if it is still a regular file (a symlink is not followed) of at most the size listed (its second argument).
+FETCH_READER = """\
+import os, stat, sys
+path, size = sys.argv[1], int(sys.argv[2])
+try:
+    handle = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+except OSError as error:
+    sys.exit(f"{error.strerror}: {path} (a symlink is not followed)")
+status = os.fstat(handle)
+if not stat.S_ISREG(status.st_mode):
+    sys.exit(f"{path} is not a regular file")
+if status.st_size > size:
+    sys.exit(f"{path} is {status.st_size} bytes now, more than the {size} bytes listed")
+with os.fdopen(handle, "rb") as source:
+    for chunk in iter(lambda: source.read(1 << 20), b""):
+        sys.stdout.buffer.write(chunk)
+"""
 FETCH_TIMEOUT = 3600  # seconds a Fetch of a large file may take
 OUTPUT_START = 400  # characters of output the collapsed card shows
 MAX_OUTPUT = 20_000  # characters of output kept, shown and given to the agent; the rest is dropped
@@ -45,6 +63,11 @@ class CommandProposal:
             return None
         return (f"⚠ Touches {', '.join(self.outside)}, outside your folders on {self.machine} "
                 f"({', '.join(self.folders) or 'none set'})")
+
+
+def fetch_command(python, path, size):
+    """The command a Fetch of the remote file `path`, listed with `size` bytes, runs with the machine's `python`."""
+    return f"{shlex.quote(python)} -I -c {shlex.quote(FETCH_READER)} {shlex.quote(path)} {int(size)}"
 
 
 def command_digest(machine, command):
@@ -201,7 +224,7 @@ def _fetch(proposal, machine, run_folder):
     given to the agent. Returns its result (also kept on the proposal)."""
     to = Path(run_folder) / proposal.fetch["to"]
     to.parent.mkdir(parents=True, exist_ok=True)
-    code, error = machine.run_command_to_file(proposal.line, to, timeout=FETCH_TIMEOUT)
+    code, error = machine.run_command_to_file(proposal.line, to, timeout=FETCH_TIMEOUT, max_bytes=proposal.fetch["size"])
     proposal.result = {"exit_status": code, "timed_out": code is None}
     if code == 0:
         proposal.result.update(saved_to=proposal.fetch["to"], size=to.stat().st_size)
