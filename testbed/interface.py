@@ -14,7 +14,8 @@ framework or architecture; it only calls these methods:
 
 A model is named in a scenario's ``dut`` field either as a registered name
 (``"obeying-stand-in"``) or as an adapter plus a file
-(``{"adapter": "numpy-mlp", "path": "models/bc_policy.npz"}``).
+(``{"adapter": "numpy-mlp", "path": "models/bc_policy.npz"}``), or as a model process: a
+launch recipe and time limits that start it as its own program (see testbed/model_process.py).
 """
 from typing import Protocol
 

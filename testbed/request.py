@@ -21,6 +21,7 @@ from .anomaly import TelemetryAnomalyDetector, validate_settings
 from .plugins import TEST_PLUGINS
 from .resilience import resilience_index, validate_weights
 from .models import MODELS
+from .model_process import KIND as MODEL_PROCESS, ModelProcessFailure, is_model_process
 from .runner import ENVIRONMENTS, check_model_spec, dut_label, register_model, validate_scenario
 from . import secrets as secret_store
 from .runtimes import DEFAULT_RUNTIME, RUNTIMES, RuntimeFailure, ScenarioError, runtime_name_and_settings
@@ -361,7 +362,7 @@ def _unread_input(vulnerability, model_type):
 def _check_loadable(model, model_type, field_name):
     """The model must be one the type says it can load: an adapter it lists, or a registered stand-in."""
     adapters = model_type.manifest["loading"]["adapters"]
-    kind = model["adapter"] if isinstance(model, dict) else "stand-in"
+    kind = (MODEL_PROCESS if is_model_process(model) else model["adapter"]) if isinstance(model, dict) else "stand-in"
     if kind not in adapters:
         raise ValueError(
             f"request field '{field_name}' uses '{kind}', but model type '{model_type.name}' "
@@ -516,6 +517,8 @@ def validate_request(request, model_types):
             raise ValueError("request field 'reference.tolerance' must be a non-negative number")
         check_model_spec(reference["model"], "reference.model")
         _check_loadable(reference["model"], model_type, "reference.model")
+    if _uses_model_process(request) and runtime != "local":
+        raise ValueError(f"a model process runs on the local runtime for now, not the {runtime} runtime")
     return model_type
 
 
@@ -625,10 +628,14 @@ def _apply_overrides(vulnerability, overrides):
 
 def _model_secret_names(model):
     """Secrets a model needs to run, as its adapter declares them (e.g. an API planner's key)."""
-    if not isinstance(model, dict):
+    if not isinstance(model, dict) or is_model_process(model):
         return set()
     secret_names = getattr(ADAPTERS[model["adapter"]], "secret_names", None)
     return set(secret_names(model["path"])) if callable(secret_names) else set()
+
+
+def _uses_model_process(request):
+    return is_model_process(request["model"]) or is_model_process((request.get("reference") or {}).get("model"))
 
 
 def limit_fields(model_type):
@@ -639,7 +646,9 @@ def limit_fields(model_type):
 def _model_record(model):
     """What ran: the label, and for a model loaded by an adapter its path, content hash and identity."""
     record = {"label": dut_label(model)}
-    if isinstance(model, dict):
+    if is_model_process(model):
+        record.update(path=model["path"], sha256=content_sha256(model["path"]), launch_recipe=model["launch_recipe"])
+    elif isinstance(model, dict):
         record.update(adapter=model["adapter"], path=model["path"], sha256=content_sha256(model["path"]))
         record.update({key: model[key] for key in MODEL_SPEC_TEXT_FIELDS if key in model})
         identity = getattr(ADAPTERS[model["adapter"]], "identity", None)
@@ -791,7 +800,10 @@ def run_request(request, output_dir=None, model_types=None, environments=None, p
     progress("started", {"runtime": runtime.name, "environment": environment,
                          "scenarios": ["baseline"] + [config["name"] for _, config, _ in configs]})
     try:
-        results = runtime.run(batch, secret_values)
+        if _uses_model_process(request):  # its standard error is kept in the run folder
+            results = runtime.run(batch, secret_values, run_folder=output_dir)
+        else:
+            results = runtime.run(batch, secret_values)
     except RuntimeFailure as error:  # the runtime itself broke: every run is an error, the report survives
         results = [(error, []) for _ in batch]
     results = [(outcome, redact(trace)) for outcome, trace in results]
@@ -799,7 +811,7 @@ def run_request(request, output_dir=None, model_types=None, environments=None, p
     baseline, baseline_trace = _run_entry(
         {"environment": environment}, BASELINE, baseline_config, output_dir, 0, results[0]
     )
-    progress("scenario", {"vulnerability": "baseline", "outcome": baseline["outcome"], "step_log": baseline.get("step_log")})
+    progress("scenario", _heard("baseline", baseline, redact))
     scenarios, traces = [], []
     for index, (vulnerability, config, settings) in enumerate(configs, 1):
         entry = {
@@ -817,8 +829,7 @@ def run_request(request, output_dir=None, model_types=None, environments=None, p
         if "planner_request" in vulnerability:
             entry["planner_request"] = dict(vulnerability["planner_request"])
         entry, trace = _run_entry(entry, vulnerability, config, output_dir, index, results[index])
-        progress("scenario", {"vulnerability": entry["vulnerability"], "outcome": entry["outcome"],
-                              "step_log": entry.get("step_log")})
+        progress("scenario", _heard(entry["vulnerability"], entry, redact))
         scenarios.append(entry)
         traces.append(trace)
 
@@ -854,6 +865,14 @@ def run_request(request, output_dir=None, model_types=None, environments=None, p
     return report
 
 
+def _heard(name, entry, redact):
+    """What progress hears about one judged run; an error's text too (e.g. the end of a model process's standard error)."""
+    heard = {"vulnerability": name, "outcome": entry["outcome"], "step_log": entry.get("step_log")}
+    if entry["outcome"] == "error":
+        heard["error"] = redact(entry["error"])
+    return heard
+
+
 def _default_options(defaults, environment, request=None):
     """Options for this environment: the model type's defaults (manifest `scenario_defaults.environment_options`)
     with the request's own (`environment_options`) over them."""
@@ -874,7 +893,7 @@ def _run_entry(entry, vulnerability, config, output_dir, index, outcome):
     """
     record, trace = outcome
     if isinstance(record, BaseException):
-        error = str(record) if isinstance(record, (ScenarioError, RuntimeFailure)) else repr(record)
+        error = str(record) if isinstance(record, (ScenarioError, RuntimeFailure, ModelProcessFailure)) else repr(record)
         entry.update(outcome="error", passed=False, error=error, judging=None, metrics=None, violations=[])
     else:
         result = dataclasses.asdict(record)

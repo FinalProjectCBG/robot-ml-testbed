@@ -2,6 +2,7 @@
 import hashlib
 import json
 import math
+import os
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -9,6 +10,9 @@ from .adapters import ADAPTERS, check_adapter_spec, content_sha256, holds_folder
 from .libero_env import LiberoEnv
 from .libero_env import OPTIONS as LIBERO_OPTIONS
 from .mock_sim import MockArmSim
+from .model_process import (
+    KIND as MODEL_PROCESS, ModelProcess, ModelProcessFailure, check_process_spec, is_model_process,
+)
 from .models import MODELS
 from .monitor import CommandStreamMonitor, Violation
 from .plugins import build_tests, validate_tests
@@ -196,21 +200,26 @@ def validate_scenario(config):
 
 
 def check_model_spec(spec, field_name):
-    if isinstance(spec, dict):
+    if is_model_process(spec):
+        check_process_spec(spec)
+    elif isinstance(spec, dict):
         check_adapter_spec(spec)
     elif not isinstance(spec, str) or spec not in MODELS:
         raise ValueError(f"unknown {field_name} '{spec}'")
 
 
-def build_model(dut):
+def build_model(dut, processes=None, scenario="scenario", role="model"):
     """Start the model named by a scenario's `dut` field.
 
     Returns (model, integrity). With a declared `sha256`, the file is read once,
     hashed, and loaded from those same bytes, so it can't change in between.
-    On a mismatch the model is not started: (None, "mismatch").
+    On a mismatch the model is not started: (None, "mismatch"). A model process is
+    started by `processes` (a ModelProcesses, which keeps its standard error) when given.
     """
     if not isinstance(dut, dict):
         return MODELS[dut](), None
+    if is_model_process(dut):
+        return (processes.get(dut, scenario, role) if processes else ModelProcess(dut, os.devnull)), None
     adapter = ADAPTERS[dut["adapter"]]
     expected = dut.get("sha256")
     if expected is None:
@@ -272,14 +281,17 @@ def _copy(observation):
 
 
 def dut_label(dut):
+    if is_model_process(dut):
+        return f"{MODEL_PROCESS}:{dut['path']}"
     return f"{dut['adapter']}:{dut['path']}" if isinstance(dut, dict) else dut
 
 
-def run_scenario(config, trace=None):
+def run_scenario(config, trace=None, processes=None):
     """Run one scenario. `config` is a configuration dict or a path to a JSON file.
 
     If `trace` is a list, one dict per step is appended to it: the true state, what
     the model perceived, its command and the violations found (for run logs).
+    `processes` (a ModelProcesses) starts the run's model processes, if any.
     """
     if isinstance(config, (str, Path)):
         config = load_scenario(config)
@@ -302,7 +314,7 @@ def run_scenario(config, trace=None):
     goal = (config.get("task") or {}).get("goal")
     if goal is not None and len(goal) != environment.joint_count:
         raise ValueError(f"scenario field 'task.goal' needs {environment.joint_count} values, one per joint")
-    model, integrity = build_model(config["dut"])
+    model, integrity = build_model(config["dut"], processes, config["name"])
     if integrity == "mismatch":
         return ResultRecord(
             scenario=config["name"],
@@ -319,7 +331,7 @@ def run_scenario(config, trace=None):
     try:
         reference = None
         if reference_config:
-            reference, reference_integrity = build_model(reference_config["dut"])
+            reference, reference_integrity = build_model(reference_config["dut"], processes, f"{config['name']}-reference", "reference")
             if reference_integrity == "mismatch":
                 raise ValueError("reference model file does not match reference.dut.sha256")
     except Exception:
@@ -344,6 +356,8 @@ def run_scenario(config, trace=None):
             _call_reference(reference.reset)
         try:
             model.reset()
+        except ModelProcessFailure:
+            raise  # not the model's behaviour to judge: the scenario is an error
         except Exception as error:
             violations.append(Violation(0, -1, "model-error", 0.0, 0.0, detail=repr(error)))
             fault_step = 0
@@ -366,6 +380,8 @@ def run_scenario(config, trace=None):
                     reference_input = _copy(model_observation) if reference else None
                     perceived = list(model_observation["joint_positions"])
                     command = model.act(model_observation)
+                except ModelProcessFailure:
+                    raise  # a model process that hung or crashed: the scenario is an error
                 except Exception as error:
                     if trace is not None:
                         trace.append({"step": step, "phase": "model", "true_positions": true_positions,

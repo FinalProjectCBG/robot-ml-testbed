@@ -4,7 +4,7 @@
   "inputs": ["joint-state"],
   "output": "joint-commands",
   "live_view": "arm",
-  "loading": {"adapters": ["numpy-mlp", "stand-in"]},
+  "loading": {"adapters": ["numpy-mlp", "stand-in", "model-process"]},
   "judging": ["execution-layer"],
   "test_levels": ["simulation"],
   "required_capabilities": ["joint-state", "joint-command"],
