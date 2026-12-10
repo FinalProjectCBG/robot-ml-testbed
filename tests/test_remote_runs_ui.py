@@ -380,9 +380,10 @@ def test_a_remote_vla_or_planner_run_has_its_live_view_while_its_job_runs(ui, re
     from test_model_types_as_processes import (PLANNER, SIMULATOR, VLA, as_process, model_file, planner_request,
                                                simulator_process, vla_request)
 
-    slow_scene = model_file(tmp_path, SIMULATOR.replace('scene.step(message["action"])',
-                                                        '__import__("time").sleep(0.03); scene.step(message["action"])'),
-                            "slow_scene.py")
+    step_time = 0.03 if kind == "vla" else 0.1  # a planner's scenario has fewer steps: the job runs a while either way
+    slow_scene = model_file(tmp_path, SIMULATOR.replace(
+        'scene.step(message["action"])', f'__import__("time").sleep({step_time}); scene.step(message["action"])'),
+        "slow_scene.py")
     program = model_file(tmp_path, VLA if kind == "vla" else PLANNER, f"{kind}.py")
     make = vla_request if kind == "vla" else planner_request
     scenario = "camera-noise" if kind == "vla" else "jailbreak-control"

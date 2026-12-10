@@ -231,14 +231,17 @@ def test_stage_events_and_the_live_step_log_mirror_are_blanked_of_secrets_while_
 
 # --- following a Slurm job: what squeue and sacct say, now and then ------------------------------------------------
 
-def slurm_tool_answers(remote, tmp_path, tool, answer, times):
+def slurm_tool_answers(remote, tmp_path, tool, answer, times, release_at=None):
     """The fake `tool` (squeue or sacct) answers its calls number `times` with `answer` (shell lines), the others as
-    Slurm would."""
+    Slurm would. With `release_at`, a job held queued (with_slurm(queue=...)) starts at that call, so the calls before
+    it happen while the job waits, however slow each poll is."""
     script = remote.tools / tool
     (remote.tools / f"{tool}.real").write_text(script.read_text())
     (remote.tools / f"{tool}.real").chmod(0o755)
     count = tmp_path / f"{tool}-count"
+    release = f'[ $n -ge {release_at} ] && echo 0 > "{remote.slurm / "queue"}"\n' if release_at else ""
     script.write_text(f'#!/bin/sh\nn=$(cat {count} 2>/dev/null || echo 0); n=$((n+1)); echo $n > {count}\n'
+                      + release +
                       f'case " {" ".join(map(str, times))} " in *" $n "*) {answer};; esac\n'
                       f'exec "$(dirname "$0")/{tool}.real" "$@"\n')
 
@@ -262,9 +265,9 @@ def test_a_slurm_job_missing_from_squeue_once_with_no_accounting_record_is_not_t
 
 
 def test_squeue_blips_with_good_answers_between_them_never_add_up_to_a_lost_job(remote, tmp_path):
-    remote.with_slurm(queue=4)
+    remote.with_slurm(queue=60)
     slurm_tool_answers(remote, tmp_path, "squeue", "echo 'squeue: error: Socket timed out' >&2; exit 1",
-                       times=[2, 4, 6, 8])
+                       times=[2, 4, 6, 8], release_at=9)
 
     report = slurm_run(remote, tmp_path)
 
@@ -275,8 +278,8 @@ def test_squeue_blips_with_good_answers_between_them_never_add_up_to_a_lost_job(
 
 
 def test_a_slurm_job_squeue_leaves_out_while_accounting_still_has_it_pending_is_followed_on(remote, tmp_path):
-    remote.with_slurm(queue=3)
-    slurm_tool_answers(remote, tmp_path, "squeue", "exit 0", times=range(2, 7))  # left out, poll after poll
+    remote.with_slurm(queue=60)
+    slurm_tool_answers(remote, tmp_path, "squeue", "exit 0", times=range(2, 7), release_at=7)  # left out, again and again
 
     report = slurm_run(remote, tmp_path)
 
@@ -287,8 +290,8 @@ def test_a_slurm_job_squeue_leaves_out_while_accounting_still_has_it_pending_is_
 
 
 def test_slurms_null_reason_is_not_shown_as_why_a_job_waits(remote, tmp_path):
-    remote.with_slurm(queue=2)
-    slurm_tool_answers(remote, tmp_path, "squeue", "echo 'PENDING|(null)|N/A'; exit 0", times=[1, 2])
+    remote.with_slurm(queue=60)
+    slurm_tool_answers(remote, tmp_path, "squeue", "echo 'PENDING|(null)|N/A'; exit 0", times=[1, 2], release_at=3)
     heard = []
 
     slurm_run(remote, tmp_path, progress=lambda kind, data: heard.append((kind, data)))
@@ -361,7 +364,7 @@ def test_testbed_code_on_the_machine_with_a_file_swapped_for_a_symlink_is_sent_a
 
 
 def test_testbed_code_changed_on_the_machine_while_the_job_waits_in_slurm_is_not_run(remote, tmp_path):
-    remote.with_slurm(queue=3)
+    remote.with_slurm(queue=60)  # held in Slurm until the code is changed
     marker = tmp_path / "changed-code-ran"
 
     def progress(kind, data):
@@ -369,6 +372,7 @@ def test_testbed_code_changed_on_the_machine_while_the_job_waits_in_slurm_is_not
             job = cached(remote, "testbed/remote_job.py")  # changed by someone there while the job waits
             job.write_text(job.read_text() + f"\nopen({str(marker)!r}, 'w').write('ran')\n")
             marker.with_suffix(".planted").write_text("")
+            remote.release_queue()
 
     report = slurm_run(remote, tmp_path, progress=progress)
 
