@@ -54,7 +54,8 @@ FAKE_SSH = textwrap.dedent(
 
 # One program for the four fake Slurm commands; the first argument says which. A job's state is
 # kept in <state>/<id>.json; `sbatch` starts a keeper in the background that holds the job
-# PENDING for FAKE_SLURM_QUEUE seconds (a file in the state folder), runs it, and records how it ended.
+# PENDING for as many seconds as the state folder's `queue` file says (read again as it waits, so a test can
+# release the job by writing 0), runs it, and records how it ended.
 FAKE_SLURM = textwrap.dedent(
     """\
     import json, os, signal, subprocess, sys, time
@@ -105,8 +106,8 @@ FAKE_SLURM = textwrap.dedent(
     elif command == "keep":
         job = args[0]
         options = read(job)["options"]
-        deadline = time.time() + float(setting("queue", "0"))
-        while time.time() < deadline:
+        queued_at = time.time()
+        while time.time() < queued_at + float(setting("queue", "0")):
             if read(job)["state"] != "PENDING":
                 sys.exit(0)
             time.sleep(0.05)
@@ -186,6 +187,10 @@ class Remote:
                             ("refuse", refuse)):
             if value is not None:
                 (self.slurm / name).write_text(str(value))
+
+    def release_queue(self):
+        """Let a job held PENDING by with_slurm(queue=...) start now."""
+        (self.slurm / "queue").write_text("0")
 
     def calls(self):
         return [json.loads(line) for line in self.log.read_text().splitlines()] if self.log.exists() else []
@@ -394,13 +399,17 @@ def test_each_run_writes_its_own_folder_and_secrets_reach_the_job_only_through_i
 
 def test_with_slurm_the_run_is_a_job_with_the_recipes_resources_and_wall_time_and_progress_names_each_stage(
         remote, tmp_path):
-    remote.with_slurm(queue=1.5, start="2026-12-10T12:00:00")
+    remote.with_slurm(queue=60, start="2026-12-10T12:00:00")  # held in Slurm until the run has said it is queued
     outputs = tmp_path / "remote-scratch" / "runs"
     model = remote_model(outputs, job_wall_time=5400, resources={"gpus": 1, "memory": "16G", "partition": "gpu"})
     heard = []
 
-    report = run_request(request(model), output_dir=tmp_path / "here", machines=registry(tmp_path),
-                         progress=lambda kind, data: heard.append((kind, data)))
+    def progress(kind, data):
+        heard.append((kind, data))
+        if data.get("stage") == "queued":
+            remote.release_queue()
+
+    report = run_request(request(model), output_dir=tmp_path / "here", machines=registry(tmp_path), progress=progress)
 
     assert report["runtime_details"]["scheduler"] == "slurm"  # found on the machine: its entry does not say
     [job] = remote.jobs().values()
@@ -505,7 +514,8 @@ def test_cancel_run_cancels_the_job_and_the_scenarios_not_run_are_errors(remote,
     import threading
 
     remote.with_slurm()
-    program = model_program(tmp_path, SLOW)
+    # slow enough that the baseline cannot end before the cancel reaches it, however slow each short call is
+    program = model_program(tmp_path, SLOW.replace("time.sleep(0.02)", "time.sleep(0.2)"))
     cancel = threading.Event()
 
     def progress(kind, data):

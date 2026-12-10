@@ -76,12 +76,14 @@ def done(run):
 
 def test_the_progress_card_hears_each_stage_and_the_live_view_follows_the_step_log_while_the_job_runs(
         ui, remote, tmp_path):
-    remote.with_slurm(queue=1.5)
+    remote.with_slurm(queue=60)  # held in Slurm until the progress card has heard it is queued
     program = model_program(tmp_path, SLOW)
     model = remote_model(tmp_path / "out", path=program, setup=[], start=wrapped(program), job_wall_time=600)
     base, app = ui(registry(tmp_path), *proposed(request(model, scenarios=["sensor-offset"])))
 
     run_id, _ = approve(base)
+    wait(base, run_id, lambda run: any(e.get("stage") == "queued" for e in run["events"]))
+    remote.release_queue()
     running = wait(base, run_id, lambda run: any(e.get("stage") == "scenario" for e in run["events"]))
     stage = next(e for e in running["events"] if e.get("stage") == "scenario")
     live = wait(base, run_id, lambda run: http(
