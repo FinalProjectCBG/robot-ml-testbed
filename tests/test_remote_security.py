@@ -2,13 +2,17 @@
 
 Tests at the request seam with the fake remote machine of tests/test_remote_runs.py.
 """
+import json
+import shlex
 import sys
 import textwrap
 from pathlib import Path
 
-from testbed import run_request
+import pytest
+
+from testbed import run_request, secrets
 from test_remote_runs import (  # noqa: F401  (fixtures)
-    model_program, private_secrets, registry, remote, remote_model, request, wrapped,
+    local_model, model_program, private_secrets, registry, remote, remote_model, request, wrapped,
 )
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -89,3 +93,37 @@ def test_step_log_names_from_a_remote_machine_never_lead_out_of_the_runs_live_fo
     assert target.read_text() == "# user's own file\n"
     assert list(tmp_path.rglob("escaped.txt")) == [] and not (tmp_path / "a.txt").exists()
     assert report["baseline"]["outcome"] != "error", report["baseline"].get("error")
+
+
+FAKE = "sk-test-straddle-0123456789abcdef"  # made up
+
+
+def no_part_of(value, *folders, text=""):
+    """No piece of `value` (from 6 characters on) in `text` or any file under `folders`."""
+    texts = [text] + [p.read_text(errors="replace") for folder in folders for p in Path(folder).rglob("*") if p.is_file()]
+    return not any(value[:n] in t for t in texts for n in range(6, len(value) + 1))
+
+
+@pytest.mark.parametrize("where", ["here", "remote"])
+def test_a_secret_in_a_non_json_answer_is_blanked_before_the_answer_is_quoted(remote, tmp_path, where):
+    secrets.set_secret("FAKE_KEY", FAKE)
+    program = model_program(tmp_path, """\
+        import os, sys
+        sys.stdin.readline()
+        sys.stdout.write("x" * 190 + os.environ["FAKE_KEY"] + "\\n")  # the 200th character is inside the value
+        sys.stdout.flush()
+        sys.stdin.readline()
+    """, name="noisy.py")
+    start = f"{shlex.quote(sys.executable)} {shlex.quote(str(program))}"
+    if where == "here":
+        model = dict(local_model(), launch_recipe={"setup": [], "start": start})
+        report = run_request(request(model, runtime="local", env_vars=["FAKE_KEY"], scenarios=["sensor-offset"]),
+                             output_dir=tmp_path / "here")
+    else:
+        model = remote_model(tmp_path / "out", path=program, setup=[], start=start)
+        report = run_request(request(model, env_vars=["FAKE_KEY"], scenarios=["sensor-offset"]),
+                             output_dir=tmp_path / "here", machines=registry(tmp_path, scheduler="none"))
+
+    assert "not a JSON object" in report["baseline"]["error"]
+    assert no_part_of(FAKE, tmp_path / "here", *([tmp_path / "out"] if where == "remote" else []),
+                      text=json.dumps(report))

@@ -113,7 +113,8 @@ class JsonLinesProcess:
             answer = None
         if not isinstance(answer, dict):
             self._kill()
-            raise ProcessFailure(f"its answer to '{message['kind']}' is not a JSON object: {line[:200]!r} "
+            quoted = self._redact(line)[:200]  # blanked before the cut, so no part of a secret value is quoted
+            raise ProcessFailure(f"its answer to '{message['kind']}' is not a JSON object: {quoted!r} "
                                  f"(standard output carries only the protocol){self._stderr_tail()}")
         return answer
 
