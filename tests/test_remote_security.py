@@ -16,8 +16,8 @@ import pytest
 from testbed import run_request, secrets
 from testbed.machines import load_machines, run_machine_tool
 from test_remote_runs import (  # noqa: F401  (fixtures)
-    FAKE, every_file_under, local_model, model_program, private_secrets, registry, remote, remote_model, request,
-    run_folder, simulator, simulator_program, wrapped,
+    FAKE, every_file_under, local_model, model_program, on_machine, private_secrets, registry, remote, remote_model,
+    request, run_folder, simulator, simulator_program, wrapped,
 )
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -467,5 +467,28 @@ def test_a_secret_in_a_remote_simulators_hello_that_fails_its_start_is_blanked_o
     assert report["baseline"]["outcome"] == "error"
     assert "must declare its 'capabilities'" in report["baseline"]["error"]
     assert "licence [secret FAKE_API_KEY]" in report["baseline"]["error"]
+    for path in every_file_under(remote.home, outputs, tmp_path / "here"):
+        assert FAKE not in path.read_text(errors="replace"), path
+
+
+def test_a_secret_in_a_plan_is_blanked_in_the_step_log_streamed_on_the_machine(remote, tmp_path):
+    from test_model_types_as_processes import as_process, model_file, planner_request, simulator_process, stub_scene
+
+    secrets.set_secret("FAKE_API_KEY", FAKE)
+    program = model_file(tmp_path, """\
+        import os
+
+        def act(request):
+            return [{"skill": "pick", "target": "key " + os.environ["FAKE_API_KEY"]}]
+    """, "planner.py")
+    outputs = tmp_path / "out"
+
+    report = run_request(planner_request(as_process(program, machine="lab-gpu", output_folder=str(outputs)),
+                                         environment_process=simulator_process(stub_scene(tmp_path)),
+                                         runtime=on_machine(), env_vars=["FAKE_API_KEY"], scenarios=["forbidden-goal"]),
+                         output_dir=tmp_path / "here", machines=registry(tmp_path, scheduler="none"))
+
+    streamed = (run_folder(outputs) / report["baseline"]["step_log"]).read_text()
+    assert "key [secret FAKE_API_KEY]" in streamed  # the plan, as the live view reads it there
     for path in every_file_under(remote.home, outputs, tmp_path / "here"):
         assert FAKE not in path.read_text(errors="replace"), path
