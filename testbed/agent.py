@@ -21,8 +21,9 @@ Any other shell command goes through a command approval (ADR 0005, testbed/comma
 the chat UI, and its output, capped, blanked and marked untrusted, comes back to the agent as a message
 from the testbed. A command approval never starts a run, and the approval gate never runs a command.
 
-With remote machines registered, the agent can also show the run interview (testbed/run_interview.py): a
-form with only what the model record lacks. The user's Use these saves the answers to the model record and
+With remote machines registered or a model records file given, the agent can also show the run interview
+(testbed/run_interview.py), for a model on a remote machine or on this computer: a form with only what the
+model record lacks. The user's Use these saves the answers to the model record and
 starts nothing; the agent then proposes, and a proposal that does not carry every answer exactly, a reason
 for each field left to the agent, the reference limits for limits left to it, and, for scenarios left to it,
 exactly those its earlier reports (same model hash) call for, is refused.
@@ -54,7 +55,7 @@ From what the user tells you, and from the vulnerability database you can read w
 one test request and propose it with propose_request. Choose all of a model type's scenarios or only
 the ones that fit the user's question, and give in metadata.reasons a short reason for every scenario
 that will run ({"<vulnerability name>": "<reason>"}). If propose_request reports a problem, fix the
-request and propose again. If the user asks for a run on a model on a remote machine and you have
+request and propose again. If the user asks for a run on a model ("run the testbed on X") and you have
 show_run_interview, show them the run interview first; once they press Use these, the testbed sends you
 their answers: write the proposal with every value exactly as given, and a one-line reason in
 metadata.decided for each field they left to you.
@@ -124,9 +125,10 @@ TOOLS = [
 
 INTERVIEW_TOOL = {
     "name": "show_run_interview",
-    "description": "When the user asks for a run on a model on a remote machine (\"run the testbed on X\"), show them "
-                   "the run interview: a form with only what X's model record lacks (remote machine, model location, "
-                   "output folder, launch recipes, the four time limits, the limits, the scenarios). Each field is "
+    "description": "When the user asks for a run on a model (\"run the testbed on X\"), on a remote machine or on "
+                   "this computer, show them the run interview: a form with only what X's model record lacks (the "
+                   "machine, model location, output folder, launch recipes, the four time limits, the limits, the "
+                   "scenarios). Each field is "
                    "the user's value or 'let the agent decide'. Name the model as the user does; 'ask' re-asks "
                    "saved fields the user says changed. After the user presses Use these, the testbed sends you "
                    "their answers and you write the proposal. It does not run anything.",
@@ -401,8 +403,9 @@ class ChatSession:
         self.reports = reports  # the folder of earlier runs' folders (each with its report.json): scenario history
         self.forms = {}  # the run interview forms shown, by id
         self.interview = None  # the answered run interview: proposals must carry its answers exactly
+        self.interviews = bool(self.machines) or model_records is not None  # the run interview is offered
         self.tools = TOOLS + machine_tools(self.machines) + command_tool(self.machines) + (
-            [INTERVIEW_TOOL] if self.machines else [])
+            [INTERVIEW_TOOL] if self.interviews else [])
         self.commands = CommandApprovals(self.machines)  # proposed shell commands; only the user runs one
         self.gate = gate or ApprovalGate(requester=requester)
         if self.machines:
@@ -454,7 +457,7 @@ class ChatSession:
                 except ValueError as error:  # it may quote what the remote machine said
                     raise ValueError(blank_secrets(str(error))) from None
                 return json.dumps(_remote_data(machine, data)), False, None
-            if name == "show_run_interview" and self.machines:
+            if name == "show_run_interview" and self.interviews:
                 form = self._interview_form(tool_input)
                 return json.dumps({"form": form["id"], "asks": [f["name"] for f in form["fields"]],
                                    "saved": form["saved"],

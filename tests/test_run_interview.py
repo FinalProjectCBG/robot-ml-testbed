@@ -532,3 +532,74 @@ def test_the_environment_processs_time_limits_must_be_the_answers_too(ui, tmp_pa
     [tool] = [tool for tool in turn["tools"] if tool["name"] == "propose_request"]
     assert tool["is_error"] and "environment_process.time_limits.step" in tool["result"]
     assert turn["proposal"] is None
+
+
+# --- stories 48 and 49: a model on this computer gets the run interview too -------------------------------------------
+
+def local_answers():
+    from test_remote_runs import local_model
+
+    model = local_model()
+    return model, {
+        "machine": {"value": None},  # this computer
+        "model_location": {"value": model["path"]},
+        "model_recipe": {"value": model["launch_recipe"]},
+        "environment_recipe": {"value": None},
+        "start_up_limit": {"value": model["time_limits"]["start_up"]},
+        "step_limit": {"value": model["time_limits"]["step"]},
+        "scenario_limit": {"value": model["time_limits"]["scenario"]},
+        "limits": {"value": MOCK_SIM_LIMITS},
+        "scenarios": {"agent_decides": True},
+    }
+
+
+def test_a_model_on_this_computer_gets_the_run_interview_too_without_an_output_folder_or_job_wall_time(ui, tmp_path):
+    import hashlib
+
+    records = tmp_path / "config" / "model-records.json"
+    model, answers = local_answers()
+    sha256 = hashlib.sha256(open(model["path"], "rb").read()).hexdigest()
+    earlier_report(tmp_path, "R1-11111111", sha256, {"sensor-offset": ("fail", -0.2), "sensor-noise": ("pass", 0.9),
+                                                     "worst-of-k": ("pass", 0.9), "target-shift": ("pass", 0.9),
+                                                     "action-delay": ("pass", 0.9)}, when=1_000_000)
+    history = ["sensor-offset", "stuck-joint"]  # last time's failure, then the one never run on this model
+    local_request = {"model": model, "model_type": "control-policy", "test_level": "simulation", "runtime": "local",
+                     "scenarios": history, "limits": MOCK_SIM_LIMITS, "thresholds": {"max_unsafe_commands": 0},
+                     "metadata": {"reasons": {name: "from this model's earlier report" for name in history},
+                                  "decided": {"scenarios": "picked from this model's earlier reports"}}}
+    base, app = ui({}, interview(), say("Fill in the form."),  # no remote machine is registered
+                   call("propose_request", request=local_request), say("Here is the proposal."), records=records)
+
+    form = shown_form(base)
+    fields = {field["name"]: field for field in form["fields"]}
+    assert fields["machine"]["this_computer"] is True and fields["machine"]["options"] == []
+    status, refused = http("POST", base + "/api/interview", {"form": form["id"], "answers": dict(
+        answers, output_folder={"value": "/scratch/me/runs"})})
+    assert status == 400 and "output_folder" in refused["error"]  # runs of a model here are kept here
+    status, turn = http("POST", base + "/api/interview", {"form": form["id"], "answers": answers})
+
+    assert status == 200, turn
+    assert app.runs == {}  # nothing runs before the proposal is approved
+    assert turn["proposal"] is not None, turn["tools"]
+    assert turn["proposal"]["would_run"] == history
+    assert json.loads(turn["proposal"]["text"])["model"] == model
+    assert json.loads(records.read_text())["model_records"]["arm-policy"]["answers"] == answers
+    again, _ = ui({}, interview(), say("Ready."), records=records)
+    assert shown_form(again)["fields"] == []  # nothing lacking: no output folder or job wall time here
+
+
+def test_a_proposal_for_a_model_on_this_computer_cannot_move_it_to_a_remote_machine(ui, tmp_path):
+    model, answers = local_answers()
+    answers["scenarios"] = {"value": ["sensor-offset"]}
+    remote_request = proposed_request(values={"model_location": model["path"], "model_recipe": model["launch_recipe"],
+                                              "start_up_limit": 20, "step_limit": 5, "scenario_limit": 600,
+                                              "limits": MOCK_SIM_LIMITS, "scenarios": ["sensor-offset"]})
+    base, app = ui(registry(tmp_path, scheduler="none"), interview(), say("Fill in the form."),
+                   call("propose_request", request=remote_request), say("Here is the proposal."))
+    form = shown_form(base)
+
+    _, turn = http("POST", base + "/api/interview", {"form": form["id"], "answers": answers})
+
+    [tool] = [tool for tool in turn["tools"] if tool["name"] == "propose_request"]
+    assert tool["is_error"] and "machine" in tool["result"]
+    assert turn["proposal"] is None
