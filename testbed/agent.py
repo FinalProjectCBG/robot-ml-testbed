@@ -21,6 +21,12 @@ Any other shell command goes through a command approval (ADR 0005, testbed/comma
 the chat UI, and its output, capped, blanked and marked untrusted, comes back to the agent as a message
 from the testbed. A command approval never starts a run, and the approval gate never runs a command.
 
+With remote machines registered, the agent can also show the run interview (testbed/run_interview.py): a
+form with only what the model record lacks. The user's Use these saves the answers to the model record and
+starts nothing; the agent then proposes, and a proposal that does not carry every answer exactly, a reason
+for each field left to the agent, the reference limits for limits left to it, and, for scenarios left to it,
+exactly those its earlier reports (same model hash) call for, is refused.
+
 Any LLM works that has `respond(system, messages, tools)` returning a Messages-API-shaped
 response {"stop_reason": ..., "content": [blocks]}; tests use a scripted fake, and
 `AnthropicLLM` calls Claude. The loop keeps every block the model returns, unchanged.
@@ -48,7 +54,10 @@ From what the user tells you, and from the vulnerability database you can read w
 one test request and propose it with propose_request. Choose all of a model type's scenarios or only
 the ones that fit the user's question, and give in metadata.reasons a short reason for every scenario
 that will run ({"<vulnerability name>": "<reason>"}). If propose_request reports a problem, fix the
-request and propose again.
+request and propose again. If the user asks for a run on a model on a remote machine and you have
+show_run_interview, show them the run interview first; once they press Use these, the testbed sends you
+their answers: write the proposal with every value exactly as given, and a one-line reason in
+metadata.decided for each field they left to you.
 
 You cannot start a run, and nothing you write approves one: the testbed shows the user the exact
 request, and only the user's approval in the testbed starts it. Never say a run has started or been

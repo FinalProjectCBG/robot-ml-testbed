@@ -13,6 +13,10 @@ Run once sends the command's id and the digest of the machine and text the card 
 newest command can run, and it runs once. They are separate from proposals: neither approval can
 stand in for the other.
 
+The run interview form (testbed/run_interview.py) is answered with Use these, which sends the form's id and
+the answers: they are saved to the model record and the agent writes the proposal. Use these never starts
+a run and is not an approval: the proposal it leads to still needs Approve.
+
 The server listens on 127.0.0.1 only, answers only requests whose Host is that address (or
 localhost), refuses requests sent from other sites (their Origin), and takes JSON only, so
 another web page open in the same browser cannot drive it. Secrets show as set or missing,
