@@ -16,6 +16,7 @@ import zipfile
 
 MAX_ENTRIES = 500
 MAX_HEADER = 1 << 20  # header and config bytes read at most
+MAX_PARAMETERS = 1 << 50  # far more than any model has: a safetensors tensor with more is not counted
 HASH_CACHE = "~/.cache/robot-testbed/model-hashes.json"  # {real path: {CACHE_KEY..., sha256}}, written by run jobs
 NOT_MODEL_FOLDERS = {".cache"}  # as testbed/adapters.py: download metadata inside a checkpoint folder
 
@@ -94,9 +95,15 @@ def _safetensors(handle, size):
     metadata = header.pop("__metadata__", None)
     parameters = 0
     for tensor in header.values():
+        shape = tensor.get("shape", [])
+        # Checked before multiplying: a string or list times a large number would be built in memory here.
+        if not isinstance(shape, list) or not all(type(d) is int and d >= 0 for d in shape):
+            return {"format": "safetensors", "note": "a tensor's shape is not a list of whole numbers: not counted"}
         count = 1
-        for dimension in tensor.get("shape", []):
+        for dimension in shape:
             count *= dimension
+            if count > MAX_PARAMETERS:
+                return {"format": "safetensors", "note": "more parameters than any model has: not counted"}
         parameters += count
     info = {"format": "safetensors", "tensors": len(header), "parameters": parameters,
             "dtypes": sorted({tensor.get("dtype") for tensor in header.values()})}

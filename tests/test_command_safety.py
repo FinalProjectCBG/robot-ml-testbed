@@ -3,6 +3,7 @@
 Tests drive the chat UI's HTTP API with the scripted LLM and the fake remote machine of the ticket 42 tests.
 """
 import json
+import struct
 import time
 
 import pytest
@@ -254,3 +255,30 @@ def test_a_secret_value_as_a_name_in_what_a_read_only_tool_found_is_blanked(ui, 
     [result] = llm.calls[-1]["messages"][-1]["content"]
     assert not result["is_error"] and '"[secret FAKE_API_KEY]": "the key, as a name"' in result["content"]
     assert FAKE_SECRET not in json.dumps(llm.calls) and FAKE_SECRET not in json.dumps(turn)
+
+
+def safetensors(path, shapes):
+    header = json.dumps({f"w{i}": {"dtype": "F32", "shape": shape, "data_offsets": [0, 0]}
+                         for i, shape in enumerate(shapes)}).encode()
+    path.write_bytes(struct.pack("<Q", len(header)) + header)
+
+
+@pytest.mark.parametrize("shapes, why", [
+    ([["x", 100_000_000]], "not a list of whole numbers"),  # would build a 100 MB string there before failing
+    ([[2, 3], [[4], 5]], "not a list of whole numbers"),
+    ([[-1, 3]], "not a list of whole numbers"),
+    ([[1 << 40] * 4], "more parameters"),
+])
+def test_a_safetensors_header_with_shapes_no_model_has_is_reported_not_counted(ui, remote, shapes, why):
+    models = remote.home / "models"
+    models.mkdir()
+    safetensors(models / "planted.safetensors", shapes)
+    base, llm, _ = ui([machine(folders=[str(models)])],
+                      call("inspect_remote_model", machine="lab-gpu", path=str(models / "planted.safetensors")),
+                      say("An odd file."))
+
+    http("POST", base + "/api/message", {"text": "What is it?"})
+
+    [result] = llm.calls[-1]["messages"][-1]["content"]
+    found = json.loads(result["content"])["data"]
+    assert found["format"] == "safetensors" and "parameters" not in found and why in found["note"], found
