@@ -620,6 +620,83 @@ def test_a_machine_that_is_not_registered_is_refused_before_anything_runs(remote
     assert remote.calls() == []
 
 
+# --- an environment process on the model's remote machine (user story 33, on the cluster) --------
+
+MOCK_SIM_PROCESS = ROOT / "simulators" / "mock_sim_process.py"
+
+
+def simulator_program(folder, before=""):
+    """The mock_sim copy as an environment process that first notes where it started (its HOME) in
+    `<folder>/starts.log`; `before` runs next, before it serves (e.g. to fail to start)."""
+    folder.mkdir(exist_ok=True)
+    path = folder / "sim.py"
+    path.write_text(textwrap.dedent(f"""\
+        import os, runpy, sys
+        with open({str(folder / "starts.log")!r}, "a") as log:
+            log.write(os.environ.get("HOME", "") + "\\n")
+        {before}
+        runpy.run_path({str(MOCK_SIM_PROCESS)!r}, run_name="__main__")
+    """))
+    return path
+
+
+def simulator(program, start_up=20, step=5, scenario=120, **where):
+    return dict({"name": "my-sim",
+                 "launch_recipe": {"setup": [], "start": f"{shlex.quote(sys.executable)} {shlex.quote(str(program))}"},
+                 "time_limits": {"start_up": start_up, "step": step, "scenario": scenario}}, **where)
+
+
+def starts(folder):
+    log = folder / "starts.log"
+    return log.read_text().splitlines() if log.exists() else []
+
+
+@pytest.mark.parametrize("entry", [{"scheduler": "none"}, {}])
+def test_a_simulator_on_the_models_machine_starts_inside_the_job_and_gives_the_same_report_as_locally(
+        remote, tmp_path, entry):
+    remote.with_slurm()
+    local_sim = simulator(simulator_program(tmp_path / "local-sim"))
+    local = run_request(request(local_model(), runtime="local", environment_process=local_sim),
+                        output_dir=tmp_path / "local")
+    program = simulator_program(tmp_path / "remote-sim")
+
+    report = run_request(request(remote_model(tmp_path / "out", job_wall_time=600),
+                                 environment_process=simulator(program)),
+                         output_dir=tmp_path / "here", machines=registry(tmp_path, **entry))
+
+    assert report["environment"] == local["environment"] == "my-sim"
+    for key in ("summary", "resilience", "skipped"):
+        assert report[key] == _approx(local[key]), key
+    assert without_dut([report["baseline"]] + report["scenarios"]) == _approx(
+        without_dut([local["baseline"]] + local["scenarios"]))
+    for one in [report["baseline"]] + report["scenarios"]:
+        assert (tmp_path / "here" / one["step_log"]).read_text() == (tmp_path / "local" / one["step_log"]).read_text()
+    homes = starts(tmp_path / "remote-sim")
+    assert homes and set(homes) == {str(remote.home)}  # every start, its hello too, inside the job on the machine
+    assert len(remote.sbatch_calls()) == (0 if entry else 1)  # one job: no extra one to hear the hello
+    assert any(p.parent.name == "environment-process" for p in every_file_under(run_folder(tmp_path / "out")))
+
+
+def test_the_picker_uses_the_capabilities_the_remote_simulator_declares_in_its_hello_inside_the_job(remote, tmp_path):
+    folder = tmp_path / "sim"
+    program = simulator_program(folder, before="import json; sys.stdin.readline(); print(json.dumps({'kind': "
+                                               "'hello', 'capabilities': ['joint-state'], 'time_step': 0.05, "
+                                               "'joint_count': 2}), flush=True); sys.stdin.readline(); sys.exit(0)")
+    with pytest.raises(ValueError) as here:
+        run_request(request(local_model(), runtime="local", environment_process=simulator(program)))
+    (folder / "starts.log").unlink()
+
+    with pytest.raises(ValueError) as there:
+        run_request(request(remote_model(tmp_path / "out"), environment_process=simulator(program)),
+                    machines=registry(tmp_path, scheduler="none"))
+
+    assert str(there.value) == str(here.value)
+    assert "no environment at level 'simulation' provides" in str(there.value) and "joint-command" in str(there.value)
+    assert starts(folder) == [str(remote.home)]  # its hello, in the job; nothing on this computer
+    left = [p.relative_to(run_folder(tmp_path / "out")).as_posix() for p in every_file_under(run_folder(tmp_path / "out"))]
+    assert not any(name.startswith(("runs/", "model-process/")) for name in left)  # no scenario ran, no model started
+
+
 REAL_MACHINE = os.environ.get("ROBOT_TESTBED_REAL_MACHINE")
 
 

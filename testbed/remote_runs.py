@@ -90,6 +90,7 @@ class MachineJob:
         self.job = None
         self.files = []
         self.model = None
+        self.environment = None  # what the environment process declared in its hello in the job, if there is one
         self.live_root = None
 
     # --- calls ---------------------------------------------------------------------
@@ -115,7 +116,7 @@ class MachineJob:
 
     # --- the run -------------------------------------------------------------------
 
-    def _upload(self, configs, secret_names, model, folder):
+    def _upload(self, configs, secret_names, model, folder, environment_needs=None):
         """Send the testbed's code (once per version) and write the run folder: the job's input and script."""
         code_files = self.runtime._code_files()
         code_id = self.runtime._code_id(code_files)
@@ -134,6 +135,8 @@ class MachineJob:
             self._call(script, "upload", input=bundle.read_bytes(), timeout=self.timeout)
         job = {"configs": configs, "secret_names": sorted(secret_names), "model_path": model["path"],
                "scheduler": self.scheduler}
+        if environment_needs is not None:  # the job hears the environment process's hello before anything runs
+            job["environment_needs"] = list(environment_needs)
         script = "\n".join([
             "#!/bin/sh",
             f"cd {shlex.quote(self.run_folder)} || exit 1",
@@ -151,7 +154,7 @@ class MachineJob:
         self._call(f"set -e; mkdir -p {output}; mkdir {shlex.quote(self.run_folder)}; "
                    f"tar -xzf - -C {shlex.quote(self.run_folder)}", "run folder", input=buffer.getvalue())
 
-    def run(self, configs, secrets, run_folder=None, progress=None, cancel=None):
+    def run(self, configs, secrets, run_folder=None, progress=None, cancel=None, environment_needs=None):
         """Run the batch on the machine. Returns (record or exception, step log) per configuration."""
         progress = progress or (lambda kind, data: None)
         cancel = cancel or threading.Event()
@@ -169,7 +172,7 @@ class MachineJob:
         stage = lambda which, **data: progress("stage", dict(data, stage=which, machine=self.machine.name))
         with tempfile.TemporaryDirectory(prefix="robot-testbed-ssh-") as folder:
             stage("uploading", run_folder=self.run_folder)
-            self._upload(job_configs, secrets, model, folder)
+            self._upload(job_configs, secrets, model, folder, environment_needs)
             order = {"env": dict(secrets), "sbatch": None}
             if self.scheduler == "slurm":
                 order["sbatch"] = sbatch_options(model["launch_recipe"], model["time_limits"]["job_wall_time"],
@@ -181,7 +184,7 @@ class MachineJob:
         ended = self._follow(configs, names, live_root, stage, cancel, model)
         stage("copying back")
         collected = self._job_call("collect", "copy back", {"count": len(configs), "names": names})
-        self.files, self.model = collected["files"], collected.get("model")
+        self.files, self.model, self.environment = collected["files"], collected.get("model"), collected.get("environment")
         results = []
         for index, (config, result) in enumerate(zip(configs, collected["results"])):
             trace = self._trace(live_root, index, config["name"])

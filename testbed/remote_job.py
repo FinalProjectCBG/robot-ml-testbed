@@ -101,6 +101,16 @@ def model_hash(path):
     return dict(found, cached=False)
 
 
+def _hear_environment(folder, configs, needs, secrets):
+    """Start the environment process once, here, to hear the capabilities it declares in its hello (kept in
+    environment.json for the testbed's picker). Returns whether it provides what the model type needs."""
+    from .environment_process import declared_capabilities
+
+    capabilities = declared_capabilities(configs[0]["environment_process"], secrets)
+    _write_json(folder / "environment.json", {"capabilities": capabilities})
+    return set(needs) <= set(capabilities)
+
+
 def run(folder):
     """The job: hash the model, then run every scenario, writing step logs and results as they come."""
     from .processes import ProcessFailure
@@ -121,6 +131,9 @@ def run(folder):
             _write_json(folder / "model.json", model_hash(job["model_path"]))
         load_model_types()  # the model-type plugins' models are registered
         configs = job["configs"]
+        if "environment_needs" in job and not _hear_environment(folder, configs, job["environment_needs"], secrets):
+            _stage(folder, {"stage": DONE})  # it lacks what the model type needs: nothing runs (the testbed says why)
+            return
         traces = {}
 
         def trace_for(index, config):
@@ -236,7 +249,7 @@ def poll(folder, offsets, stages_from=0):
     return answer
 
 
-KEPT = {"job.json", "status.json", "stages.jsonl", "model.json"}  # read by the testbed; the rest is listed with its size
+KEPT = {"job.json", "status.json", "stages.jsonl", "model.json", "environment.json"}  # read by the testbed; the rest is listed with its size
 
 
 def collect(folder, count, names):
@@ -249,7 +262,8 @@ def collect(folder, count, names):
         if relative in KEPT or relative.endswith(("/trace.jsonl", "/result.json")) or relative.endswith(".tmp"):
             continue
         files.append({"path": str(path), "size": path.stat().st_size})
-    return {"results": results, "model": _read_json(folder / "model.json"), "files": files,
+    return {"results": results, "model": _read_json(folder / "model.json"),
+            "environment": _read_json(folder / "environment.json"), "files": files,
             "err_tail": _tail(folder / "job.err")}
 
 
