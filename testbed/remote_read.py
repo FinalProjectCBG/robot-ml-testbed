@@ -14,6 +14,8 @@ import zipfile
 
 MAX_ENTRIES = 500
 MAX_HEADER = 1 << 20  # header and config bytes read at most
+HASH_CACHE = "~/.cache/robot-testbed/model-hashes.json"  # {real path: {size, mtime_ns, sha256}}, written by run jobs
+NOT_MODEL_FOLDERS = {".cache"}  # as testbed/adapters.py: download metadata inside a checkpoint folder
 
 
 def answer(data):
@@ -122,6 +124,50 @@ def inspect(path):
     return dict(info, path=path, size=status.st_size, modified=when)
 
 
+def model_files(path):
+    """The files that make up a model folder, sorted by relative path (as testbed/adapters.py hashes them)."""
+    found = []
+    for parent, folders, files in os.walk(path):
+        folders[:] = sorted(f for f in folders if f not in NOT_MODEL_FOLDERS)
+        for name in files:
+            full = os.path.join(parent, name)
+            if os.path.isfile(full):
+                found.append(full)
+    return sorted(found, key=lambda f: os.path.relpath(f, path))
+
+
+def fingerprint(path):
+    """What identifies a model file or folder without reading it: its real path, size and modification time."""
+    path = real(path)
+    if os.path.isdir(path):
+        stats = [os.stat(f) for f in model_files(path)]
+        size, mtime_ns = sum(s.st_size for s in stats), max((s.st_mtime_ns for s in stats), default=0)
+    else:
+        status = os.stat(path)
+        size, mtime_ns = status.st_size, status.st_mtime_ns
+    modified = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(mtime_ns / 1e9))
+    return {"path": path, "size": size, "mtime_ns": mtime_ns, "modified": modified}
+
+
+def read_hash_cache():
+    try:
+        with open(os.path.expanduser(HASH_CACHE)) as handle:
+            cache = json.load(handle)
+        return cache if isinstance(cache, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def known_hash(path):
+    """The model's fingerprint, with its hash if one was cached for this very path, size and modification time.
+
+    "changed" is true when a hash was cached for the path, but the file has changed since."""
+    found = fingerprint(path)
+    entry = read_hash_cache().get(found["path"])
+    same = isinstance(entry, dict) and entry.get("size") == found["size"] and entry.get("mtime_ns") == found["mtime_ns"]
+    return dict(found, sha256=entry.get("sha256") if same else None, changed=isinstance(entry, dict) and not same)
+
+
 def real(path):
     """The path with '~', symlinks and '..' resolved, as this machine sees it."""
     return os.path.realpath(os.path.expanduser(path))
@@ -145,6 +191,8 @@ def main():
             answer(find(path, str(request.get("pattern") or "*")))
         if request["op"] == "inspect":
             answer(inspect(path))
+        if request["op"] == "fingerprint":
+            answer(known_hash(path))
         answer({"error": "unknown operation " + repr(request["op"])})
     except OSError as error:
         answer({"error": f"{error.strerror or error}: {request['path']}"})

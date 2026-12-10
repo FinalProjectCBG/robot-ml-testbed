@@ -20,6 +20,8 @@ from .processes import JsonLinesProcess, ProcessFailure, StartupFailure, check_r
 KIND = "model-process"
 RECORD_FIELDS = ("path", "launch_recipe", "time_limits", "source", "revision")
 TIME_LIMITS = ("start_up", "step")
+# Where a model on a remote machine lives and where its runs write (testbed/remote_runs.py).
+REMOTE_FIELDS = ("machine", "output_folder")
 
 ModelProcessFailure = ProcessFailure  # a model or environment process broke
 __all__ = ["KIND", "ModelProcess", "ModelProcessFailure", "StartupFailure", "check_process_spec",
@@ -37,13 +39,31 @@ def uses_model_process(config):
 
 def check_process_spec(spec):
     """Raise ValueError if a model-process record is incomplete."""
-    unknown = set(spec) - set(RECORD_FIELDS)
+    unknown = set(spec) - set(RECORD_FIELDS) - set(REMOTE_FIELDS)
     if unknown:
         raise ValueError(f"a model process's record has unknown fields: {', '.join(sorted(unknown))}")
-    if not (isinstance(spec.get("path"), str) and os.path.exists(spec["path"])):
+    remote = "machine" in spec
+    if remote:  # it lives on a remote machine and is read there in place: its path is checked there
+        if not (isinstance(spec["machine"], str) and spec["machine"]):
+            raise ValueError("'machine' must name the registered remote machine the model lives on")
+        if not (isinstance(spec.get("path"), str) and spec["path"].startswith("/")):
+            raise ValueError("a remote model's 'path' must be an absolute path on its machine")
+        output = spec.get("output_folder")
+        if not (isinstance(output, str) and output.startswith("/") and output.rstrip("/")):
+            raise ValueError("a remote model needs an 'output_folder': an absolute path on its machine, where each "
+                             "run writes its own folder")
+    elif "output_folder" in spec:
+        raise ValueError("'output_folder' is for a model on a remote machine ('machine')")
+    elif not (isinstance(spec.get("path"), str) and os.path.exists(spec["path"])):
         raise ValueError(f"model file not found: '{spec.get('path')}'")
     check_recipe(spec["launch_recipe"])
-    check_time_limits(spec.get("time_limits"), TIME_LIMITS, "a model process")
+    limits = spec.get("time_limits")
+    if remote and isinstance(limits, dict) and "job_wall_time" in limits:  # asked of a scheduler (only with one)
+        value = limits["job_wall_time"]
+        if not (isinstance(value, (int, float)) and not isinstance(value, bool) and value > 0):
+            raise ValueError("'time_limits.job_wall_time' must be a positive number of seconds")
+        limits = {key: value for key, value in limits.items() if key != "job_wall_time"}
+    check_time_limits(limits, TIME_LIMITS, "a model process")
 
 
 class ModelProcess(JsonLinesProcess):

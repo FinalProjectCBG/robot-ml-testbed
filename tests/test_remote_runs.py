@@ -1,0 +1,294 @@
+"""Ticket 44: a request whose model lives on a remote machine runs there, through its scheduler and output folder.
+
+Tests at the request seam. The remote machine is a fake `ssh` first on PATH (as in the ticket 25
+and 42 tests): it runs the remote command here, with HOME set to a folder standing in for the
+remote home and PATH set to a folder of fake remote tools. The fake Slurm tools (`sbatch`,
+`squeue`, `scancel`, `sacct`) keep each job's state in files and run the job script in the
+background, as a cluster would. The model is read in place: its path is on the "remote machine",
+which here is this computer's file system.
+"""
+import json
+import os
+import shlex
+import sys
+import textwrap
+import time
+from pathlib import Path
+
+import pytest
+
+from testbed import run_request, secrets
+from testbed.machines import load_machines
+
+ROOT = Path(__file__).resolve().parent.parent
+WRAPPER = ROOT / "testbed" / "model_wrapper.py"
+BC_POLICY = ROOT / "models" / "bc_policy.npz"
+FAKE = "sk-test-remote-0123456789abcdef"
+POLL = 0.2  # seconds between polls of the run folder, so the tests run fast
+
+FAKE_SSH = textwrap.dedent(
+    """\
+    import json, os, subprocess, sys
+    args, host = sys.argv[1:], None
+    while args:
+        arg = args.pop(0)
+        if arg == "--":
+            host = args.pop(0)
+            break
+        if arg in ("-p", "-i", "-o", "-l", "-F"):
+            args.pop(0)
+            continue
+        if not arg.startswith("-"):
+            host = arg
+            break
+    with open(os.environ["FAKE_SSH_LOG"], "a") as log:
+        log.write(json.dumps({"argv": sys.argv[1:], "host": host}) + "\\n")
+    mode = json.loads(os.environ.get("FAKE_SSH_MODES") or "{}").get(host, "ok")
+    if mode == "refuse":
+        sys.stderr.write("ssh: connect to host " + host + " port 22: Connection refused\\n")
+        sys.exit(255)
+    env = {"HOME": os.environ["FAKE_SSH_HOME"], "PATH": os.environ["FAKE_REMOTE_PATH"]}
+    sys.exit(subprocess.run(["sh", "-c", " ".join(args)], env=env).returncode)
+    """
+)
+
+# One program for the four fake Slurm commands; the first argument says which. A job's state is
+# kept in <state>/<id>.json; `sbatch` starts a keeper in the background that holds the job
+# PENDING for FAKE_SLURM_QUEUE seconds (a file in the state folder), runs it, and records how it ended.
+FAKE_SLURM = textwrap.dedent(
+    """\
+    import json, os, signal, subprocess, sys, time
+    STATE = sys.argv[1]
+    command, args = sys.argv[2], sys.argv[3:]
+
+    def path(job):
+        return os.path.join(STATE, job + ".json")
+
+    def read(job):
+        try:
+            with open(path(job)) as handle:
+                return json.load(handle)
+        except (OSError, ValueError):
+            return None
+
+    def write(job, **changes):
+        state = dict(read(job) or {}, **changes)
+        with open(path(job) + ".tmp", "w") as handle:
+            json.dump(state, handle)
+        os.replace(path(job) + ".tmp", path(job))
+
+    def setting(name, default=""):
+        try:
+            with open(os.path.join(STATE, name)) as handle:
+                return handle.read().strip()
+        except OSError:
+            return default
+
+    if command == "sbatch":
+        with open(os.path.join(STATE, "sbatch.log"), "a") as log:
+            log.write(json.dumps(args) + "\\n")
+        if setting("refuse"):
+            sys.stderr.write("sbatch: error: " + setting("refuse") + "\\n")
+            sys.exit(1)
+        options = {}
+        for arg in args[:-1]:
+            if arg.startswith("--") and "=" in arg:
+                key, value = arg[2:].split("=", 1)
+                options[key] = value
+        number = len([n for n in os.listdir(STATE) if n.endswith(".json")]) + 101
+        job = str(number)
+        write(job, state="PENDING", options=options, script=args[-1])
+        keeper = subprocess.Popen([sys.executable, __file__, STATE, "keep", job], start_new_session=True,
+                                  stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        write(job, keeper=keeper.pid)
+        print(job if "--parsable" in args else "Submitted batch job " + job)
+    elif command == "keep":
+        job = args[0]
+        options = read(job)["options"]
+        deadline = time.time() + float(setting("queue", "0"))
+        while time.time() < deadline:
+            if read(job)["state"] != "PENDING":
+                sys.exit(0)
+            time.sleep(0.05)
+        out = open(options.get("output", os.devnull), "a")
+        err = open(options.get("error", os.devnull), "a")
+        run = subprocess.Popen(["sh", read(job)["script"]], cwd=options.get("chdir"), stdin=subprocess.DEVNULL,
+                               stdout=out, stderr=err, start_new_session=True)
+        write(job, state="RUNNING", group=run.pid)
+        kill_after = setting("kill_after")
+        try:
+            code = run.wait(timeout=float(kill_after) if kill_after else None)
+        except subprocess.TimeoutExpired:
+            os.killpg(run.pid, signal.SIGKILL)
+            run.wait()
+            write(job, state=setting("kill_as", "NODE_FAIL"))
+            sys.exit(0)
+        if read(job)["state"] == "RUNNING":
+            write(job, state="COMPLETED" if code == 0 else "FAILED")
+    elif command == "squeue":
+        job = args[args.index("-j") + 1]
+        state = read(job)
+        if state and state["state"] in ("PENDING", "RUNNING"):
+            fmt = args[args.index("-o") + 1]
+            reason = "Priority" if state["state"] == "PENDING" else "None"
+            start = setting("start", "N/A") if state["state"] == "PENDING" else "N/A"
+            print(fmt.replace("%T", state["state"]).replace("%r", reason).replace("%S", start))
+    elif command == "scancel":
+        job = args[-1]
+        state = read(job)
+        with open(os.path.join(STATE, "scancel.log"), "a") as log:
+            log.write(job + "\\n")
+        if state and state["state"] in ("PENDING", "RUNNING"):
+            write(job, state="CANCELLED")
+            if "group" in state:
+                os.killpg(state["group"], signal.SIGTERM)
+    elif command == "sacct":
+        job = args[args.index("-j") + 1]
+        state = read(job)
+        if state:
+            print(state["state"] + "|0:9")
+    """
+)
+
+
+@pytest.fixture(autouse=True)
+def private_secrets(tmp_path, monkeypatch):
+    monkeypatch.setenv("ROBOT_TESTBED_ENV_FILE", str(tmp_path / "secrets" / ".env"))
+
+
+class Remote:
+    """The fake remote machine: its home, its tools, the ssh calls made, and its fake Slurm."""
+
+    def __init__(self, tmp_path, monkeypatch):
+        self.bin, self.home, self.tools = tmp_path / "bin", tmp_path / "remote-home", tmp_path / "remote-bin"
+        self.slurm, self.log = tmp_path / "slurm-state", tmp_path / "ssh.jsonl"
+        for folder in (self.bin, self.home, self.tools, self.slurm):
+            folder.mkdir()
+        (self.bin / "fake_ssh.py").write_text(FAKE_SSH)
+        ssh = self.bin / "ssh"
+        ssh.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{self.bin / "fake_ssh.py"}" "$@"\n')
+        ssh.chmod(0o755)
+        (self.bin / "fake_slurm.py").write_text(FAKE_SLURM)
+        self._monkeypatch = monkeypatch
+        monkeypatch.setenv("PATH", f"{self.bin}{os.pathsep}{os.environ['PATH']}")
+        monkeypatch.setenv("FAKE_SSH_HOME", str(self.home))
+        monkeypatch.setenv("FAKE_SSH_LOG", str(self.log))
+        monkeypatch.setenv("FAKE_REMOTE_PATH", f"{self.tools}{os.pathsep}/usr/bin{os.pathsep}/bin")
+
+    def with_slurm(self, queue=0, start=None, kill_after=None, kill_as=None, refuse=None):
+        """Put fake Slurm commands on the remote machine (so the survey would find a scheduler)."""
+        for name in ("sbatch", "squeue", "scancel", "sacct"):
+            tool = self.tools / name
+            tool.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{self.bin / "fake_slurm.py"}" '
+                            f'"{self.slurm}" {name} "$@"\n')
+            tool.chmod(0o755)
+        for name, value in (("queue", queue), ("start", start), ("kill_after", kill_after), ("kill_as", kill_as),
+                            ("refuse", refuse)):
+            if value is not None:
+                (self.slurm / name).write_text(str(value))
+
+    def calls(self):
+        return [json.loads(line) for line in self.log.read_text().splitlines()] if self.log.exists() else []
+
+    def sbatch_calls(self):
+        log = self.slurm / "sbatch.log"
+        return [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
+
+    def jobs(self):
+        return {p.stem: json.loads(p.read_text()) for p in self.slurm.glob("*.json")}
+
+
+@pytest.fixture
+def remote(tmp_path, monkeypatch):
+    return Remote(tmp_path, monkeypatch)
+
+
+def registry(tmp_path, **entry):
+    """The registered remote machines: one, 'lab-gpu', whose Python is this one (it has numpy)."""
+    return load_machines({"machines": [dict({"name": "lab-gpu", "host": "lab-gpu", "python": sys.executable},
+                                            **entry)]})
+
+
+def remote_model(output_folder, path=BC_POLICY, start_up=20, step=5, job_wall_time=None, machine="lab-gpu",
+                 setup=None, start=None, resources=None):
+    """bc_policy as a model process that lives on the remote machine and is read there in place."""
+    limits = {"start_up": start_up, "step": step}
+    if job_wall_time is not None:
+        limits["job_wall_time"] = job_wall_time
+    recipe = {"setup": setup if setup is not None else [f"cd {shlex.quote(str(ROOT))}"],
+              "start": start or f"{shlex.quote(sys.executable)} {shlex.quote(str(WRAPPER))} "
+                                f"models/numpy_mlp_model.py {shlex.quote(str(path))}"}
+    if resources is not None:
+        recipe["resources"] = resources
+    return {"path": str(path), "machine": machine, "output_folder": str(output_folder),
+            "launch_recipe": recipe, "time_limits": limits}
+
+
+def local_model(start_up=20, step=5):
+    return {"path": str(BC_POLICY),
+            "launch_recipe": {"setup": [f"cd {shlex.quote(str(ROOT))}"],
+                              "start": f"{shlex.quote(sys.executable)} {shlex.quote(str(WRAPPER))} "
+                                       f"models/numpy_mlp_model.py {shlex.quote(str(BC_POLICY))}"},
+            "time_limits": {"start_up": start_up, "step": step}}
+
+
+def on_machine(**options):
+    return dict({"name": "ssh", "machine": "lab-gpu", "poll_interval": POLL}, **options)
+
+
+def request(model, **extra):
+    base = {
+        "model": model,
+        "model_type": "control-policy",
+        "test_level": "simulation",
+        "runtime": on_machine(),
+        "scenarios": ["sensor-offset", "stuck-joint"],
+        "limits": {"max_joint_velocity": 1.0, "joint_position_range": [-2.6, 2.6]},
+        "thresholds": {"max_unsafe_commands": 0},
+    }
+    base.update(extra)
+    return base
+
+
+def _approx(value):
+    if isinstance(value, float):
+        return pytest.approx(value, rel=1e-9, abs=1e-12)
+    if isinstance(value, dict):
+        return {key: _approx(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_approx(item) for item in value]
+    return value
+
+
+def without_dut(entries):
+    entries = json.loads(json.dumps(entries))
+    for entry in entries:
+        if entry.get("metrics"):
+            entry["metrics"].pop("dut")
+    return entries
+
+
+def run_folder(output_folder):
+    [folder] = [p for p in Path(output_folder).iterdir() if p.is_dir()]
+    return folder
+
+
+def test_with_no_scheduler_a_remote_model_runs_directly_over_ssh_and_gives_the_same_report_as_a_local_run(
+        remote, tmp_path):
+    outputs = tmp_path / "remote-scratch" / "runs"
+
+    local = run_request(request(local_model(), runtime="local"), output_dir=tmp_path / "local")
+    remote_report = run_request(request(remote_model(outputs)), output_dir=tmp_path / "here",
+                                machines=registry(tmp_path, scheduler="none"))
+
+    assert remote_report["runtime"] == "ssh"
+    assert remote_report["runtime_details"]["machine"] == "lab-gpu"
+    assert remote_report["runtime_details"]["scheduler"] == "none"
+    for key in ("summary", "resilience", "skipped"):
+        assert remote_report[key] == _approx(local[key]), key
+    assert without_dut([remote_report["baseline"]] + remote_report["scenarios"]) == _approx(
+        without_dut([local["baseline"]] + local["scenarios"]))
+    assert remote_report["model"]["sha256"] == local["model"]["sha256"]
+    for entry in [remote_report["baseline"]] + remote_report["scenarios"]:  # step logs copied back
+        assert (tmp_path / "here" / entry["step_log"]).read_text() == (tmp_path / "local" / entry["step_log"]).read_text()
+    assert {call["host"] for call in remote.calls()} == {"lab-gpu"}

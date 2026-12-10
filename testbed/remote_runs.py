@@ -1,0 +1,291 @@
+"""A run on a registered remote machine, through its scheduler and output folder.
+
+The runtime stays SSH; the scheduler belongs to the remote machine (Slurm, or none). A request
+runs here when its model lives on a remote machine:
+
+    "model": {"path": "/data/models/policy.npz",          # on the machine, read in place, never copied
+              "machine": "lab-gpu",                        # a registered remote machine
+              "output_folder": "/scratch/me/testbed-runs", # where each run writes its own folder
+              "launch_recipe": {"setup": [...], "start": "...", "resources": {"gpus": 1, "memory": "16G"}},
+              "time_limits": {"start_up": 300, "step": 5, "job_wall_time": 3600}},
+    "runtime": {"name": "ssh", "machine": "lab-gpu"}
+
+The testbed's code is copied to the machine once (by content hash, as for the SSH runtime). Each
+run writes `<output folder>/<run id>/` there: the job's input without secrets, the step logs,
+standard error, the report and any large files (testbed/remote_job.py). With Slurm the job is
+submitted with the recipe's resources and the job wall time (required on a machine with a
+scheduler); without one it starts directly over SSH, in the background. Either way the
+testbed then polls the run folder over short SSH calls every few seconds, never one held
+open: the job's state, its stage, and the new lines of each step log, which are mirrored to
+`live/` in the local output folder for the live view. At the end the results and step logs
+are copied back, and the other files are listed with their remote path and size. Secrets
+reach the job only through its environment, on stdin of the submit call.
+"""
+import io
+import json
+import math
+import posixpath
+import secrets as random
+import shlex
+import shutil
+import tarfile
+import tempfile
+import threading
+import time
+from pathlib import Path
+
+from .runtimes import RuntimeFailure, ScenarioError, _record
+
+REMOTE_ROOT = '"$HOME/.cache/robot-testbed"'
+POLL_INTERVAL = 5  # seconds between polls of the run folder
+LOCATION_FIELDS = ("machine", "output_folder")
+RESOURCES = {"gpus": "--gres=gpu:{}", "memory": "--mem={}", "cpus": "--cpus-per-task={}",
+             "partition": "--partition={}", "account": "--account={}", "qos": "--qos={}"}
+CALL_TIMEOUT = 120  # seconds for one short call (submit, poll, collect)
+LOST_CONTACT = 3  # polls in a row that cannot reach the machine before the run is given up
+ENDED = {"gone", "COMPLETED", "FAILED", "CANCELLED", "TIMEOUT", "NODE_FAIL", "OUT_OF_MEMORY", "PREEMPTED",
+         "BOOT_FAIL", "DEADLINE", "REVOKED", "SPECIAL_EXIT"}
+
+
+def is_remote(spec):
+    return isinstance(spec, dict) and "machine" in spec
+
+
+def job_dut(spec):
+    """A model record as the job sees it: on its own machine, so without where it lives."""
+    if not is_remote(spec):
+        return spec
+    spec = {key: value for key, value in spec.items() if key not in LOCATION_FIELDS}
+    spec["time_limits"] = {key: value for key, value in spec["time_limits"].items() if key != "job_wall_time"}
+    return spec
+
+
+def wall_time(seconds):
+    """Seconds as Slurm's --time: [days-]hours:minutes:seconds."""
+    seconds = math.ceil(seconds)
+    days, rest = divmod(seconds, 86400)
+    text = f"{rest // 3600:02d}:{rest % 3600 // 60:02d}:{rest % 60:02d}"
+    return f"{days}-{text}" if days else text
+
+
+def sbatch_options(recipe, job_wall_time, run_folder, run_id):
+    resources = dict(recipe.get("resources") or {})
+    unknown = set(resources) - set(RESOURCES)
+    if unknown:
+        raise ValueError(f"launch_recipe.resources has {', '.join(sorted(unknown))}, which Slurm is not asked for "
+                         f"(resources: {', '.join(RESOURCES)}; the job wall time is time_limits.job_wall_time)")
+    options = [f"--job-name=robot-testbed-{run_id}", f"--chdir={run_folder}", f"--output={run_folder}/job.out",
+               f"--error={run_folder}/job.err", f"--time={wall_time(job_wall_time)}", "--export=ALL"]
+    return options + [RESOURCES[key].format(resources[key]) for key in RESOURCES if key in resources]
+
+
+class MachineJob:
+    """One request's run on a remote machine: upload, submit, poll, copy back."""
+
+    def __init__(self, runtime, machine, scheduler, poll_interval, timeout):
+        self.runtime, self.machine, self.scheduler = runtime, machine, scheduler
+        self.poll_interval, self.timeout = poll_interval, timeout
+        self.run_id = time.strftime("%Y%m%d-%H%M%S") + "-" + random.token_hex(3)
+        self.run_folder = None
+        self.job = None
+        self.files = []
+        self.model = None
+        self.live_root = None
+
+    # --- calls ---------------------------------------------------------------------
+
+    def _call(self, script, what, input=None, timeout=CALL_TIMEOUT):
+        code, out, err = self.machine.call(script, timeout=timeout, input=input)
+        if code == 255:
+            raise RuntimeFailure(f"cannot reach {self.machine.name} ({self.machine.host}) over SSH: "
+                                 f"{err or 'ssh exited with 255'}")
+        if code != 0:
+            raise RuntimeFailure(f"the {what} on {self.machine.name} failed: {err or f'exit status {code}'}")
+        return out
+
+    def _job_call(self, command, what, data=None):
+        """Call testbed/remote_job.py on the machine with `data` as JSON on stdin; returns its JSON answer."""
+        script = (f"cd {shlex.quote(self.run_folder)} && PYTHONPATH={self.code} PYTHONDONTWRITEBYTECODE=1 "
+                  f"exec {shlex.quote(self.machine.python)} -m testbed.remote_job {command} {shlex.quote(self.run_folder)}")
+        out = self._call(script, what, input=json.dumps(data or {}).encode())
+        try:
+            return json.loads(out.strip().splitlines()[-1])
+        except (ValueError, IndexError):
+            raise RuntimeFailure(f"the {what} on {self.machine.name} gave no answer: {out[-500:]!r}") from None
+
+    # --- the run -------------------------------------------------------------------
+
+    def _upload(self, configs, secret_names, model, folder):
+        """Send the testbed's code (once per version) and write the run folder: the job's input and script."""
+        code_files = self.runtime._code_files()
+        code_id = self.runtime._code_id(code_files)
+        self.code = f"\"$HOME/.cache/robot-testbed/code/{code_id}\""
+        missing = self._call(f"root={REMOTE_ROOT}; [ -e \"$root/code/{code_id}\" ] || echo missing", "connection check")
+        if missing.strip():
+            bundle = Path(folder) / "code.tar.gz"
+            with tarfile.open(bundle, "w:gz") as tar:
+                for path, relative in code_files:
+                    tar.add(path, arcname=f"code/{code_id}/{relative}", recursive=False)
+            script = (
+                f"set -e; root={REMOTE_ROOT}; mkdir -p \"$root/code\"; "
+                "stage=$(mktemp -d \"$root/.upload.XXXXXX\"); trap 'rm -rf \"$stage\"' EXIT; tar -xzf - -C \"$stage\"; "
+                f"if [ ! -e \"$root/code/{code_id}\" ]; then mv \"$stage/code/{code_id}\" \"$root/code/{code_id}\"; fi"
+            )
+            self._call(script, "upload", input=bundle.read_bytes(), timeout=self.timeout)
+        job = {"configs": configs, "secret_names": sorted(secret_names), "model_path": model["path"],
+               "scheduler": self.scheduler}
+        script = "\n".join([
+            "#!/bin/sh",
+            f"cd {shlex.quote(self.run_folder)} || exit 1",
+            f"ROBOT_TESTBED_CODE={self.code}; export ROBOT_TESTBED_CODE",
+            f"PYTHONPATH={self.code} PYTHONDONTWRITEBYTECODE=1 exec {shlex.quote(self.machine.python)} "
+            f"-m testbed.remote_job run {shlex.quote(self.run_folder)}", ""])
+        buffer = io.BytesIO()
+        with tarfile.open(fileobj=buffer, mode="w:gz") as tar:
+            for name, text in (("job.json", json.dumps(job, indent=2)), ("job.sh", script)):
+                data = text.encode()
+                info = tarfile.TarInfo(name)
+                info.size, info.mode, info.mtime = len(data), 0o644, int(time.time())
+                tar.addfile(info, io.BytesIO(data))
+        output = shlex.quote(posixpath.dirname(self.run_folder))
+        self._call(f"set -e; mkdir -p {output}; mkdir {shlex.quote(self.run_folder)}; "
+                   f"tar -xzf - -C {shlex.quote(self.run_folder)}", "run folder", input=buffer.getvalue())
+
+    def run(self, configs, secrets, run_folder=None, progress=None, cancel=None):
+        """Run the batch on the machine. Returns (record or exception, step log) per configuration."""
+        progress = progress or (lambda kind, data: None)
+        cancel = cancel or threading.Event()
+        model = configs[0]["dut"]
+        self.run_folder = posixpath.join(model["output_folder"], self.run_id)
+        job_configs = [dict(config, dut=job_dut(config["dut"]),
+                            **({"reference": dict(config["reference"], dut=job_dut(config["reference"]["dut"]))}
+                               if config.get("reference") else {}))
+                       for config in configs]
+        names = [config["name"] for config in configs]
+        # The step logs as they grow, for the live view: in the local output folder's live/ (or a temporary folder).
+        self.live_shown = run_folder is not None
+        live_root = Path(run_folder) / "live" if run_folder is not None else Path(tempfile.mkdtemp(prefix="robot-testbed-live-"))
+        self.live_root = live_root
+        stage = lambda which, **data: progress("stage", dict(data, stage=which, machine=self.machine.name))
+        with tempfile.TemporaryDirectory(prefix="robot-testbed-ssh-") as folder:
+            stage("uploading", run_folder=self.run_folder)
+            self._upload(job_configs, secrets, model, folder)
+            order = {"env": dict(secrets), "sbatch": None}
+            if self.scheduler == "slurm":
+                order["sbatch"] = sbatch_options(model["launch_recipe"], model["time_limits"]["job_wall_time"],
+                                                 self.run_folder, self.run_id)
+            submitted = self._job_call("submit", "job submission", order)
+        if "error" in submitted:
+            raise RuntimeFailure(f"Slurm on {self.machine.name} refused the job: {submitted['error']}")
+        self.job = submitted.get("job") or f"pid {submitted.get('pid')}"
+        ended = self._follow(configs, names, live_root, stage, cancel, model)
+        stage("copying back")
+        collected = self._job_call("collect", "copy back", {"count": len(configs), "names": names})
+        self.files, self.model = collected["files"], collected.get("model")
+        results = []
+        for index, (config, result) in enumerate(zip(configs, collected["results"])):
+            trace = self._trace(live_root, index, config["name"])
+            if result is None:
+                results.append((RuntimeFailure(ended or "the job ended before this scenario ran"), trace))
+            elif "error" in result:
+                results.append((ScenarioError(result["error"]), trace))
+            else:
+                results.append((_record(result["record"]), trace))
+        return results
+
+    def _trace(self, live_root, index, name):
+        from .remote_job import step_log_folder
+
+        path = live_root / step_log_folder(index, name) / "trace.jsonl"
+        if not path.exists():
+            return []
+        return [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
+
+    def _mirror(self, live_root, logs, offsets):
+        for relative, chunk in logs.items():
+            if chunk["from"] != offsets.get(relative, 0):
+                continue
+            path = live_root / relative
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with open(path, "a") as handle:
+                handle.write(chunk["text"])
+            offsets[relative] = chunk["from"] + len(chunk["text"].encode())
+
+    def _follow(self, configs, names, live_root, stage, cancel, model):
+        """Poll the run folder until the job is done, lost, cancelled or over its time. Returns why it ended
+        early (None if it finished)."""
+        offsets, seen, failures = {}, None, 0
+        limit = model["time_limits"].get("job_wall_time")
+        deadline = time.monotonic() + limit if limit and self.scheduler != "slurm" else None
+        while True:
+            try:
+                polled = self._job_call("poll", "poll", {"offsets": offsets})
+                failures = 0
+            except RuntimeFailure as error:
+                failures += 1
+                if failures >= LOST_CONTACT:
+                    return f"lost contact with {self.machine.name} while the job ran ({error}); the job may still " \
+                           f"be running in {self.run_folder}"
+                polled = None
+            if polled is not None:
+                self._mirror(live_root, polled["logs"], offsets)
+                status, job = polled.get("status") or {}, polled["job"]
+                now = self._stage(status, job)
+                if now != seen:
+                    seen = now
+                    self._announce(stage, status, job, live_root)
+                if status.get("stage") == "done":
+                    return None
+                if status.get("stage") == "failed":
+                    return f"the job on {self.machine.name} failed: {status.get('error')}"
+                if job["state"] in ENDED:
+                    return self._lost(job)
+            if cancel.is_set():
+                self._job_call("cancel", "cancel")
+                return f"the run was cancelled by the user (job {self.job} on {self.machine.name})"
+            if deadline is not None and time.monotonic() > deadline:
+                self._job_call("cancel", "cancel")
+                return f"the job on {self.machine.name} did not finish within its job wall time of {limit} s"
+            cancel.wait(self.poll_interval)
+
+    @staticmethod
+    def _stage(status, job):
+        if not status:
+            return ("queued", job.get("state"), job.get("start"), job.get("reason"))
+        return (status.get("stage"), status.get("number"))
+
+    def _announce(self, stage, status, job, live_root):
+        if not status:
+            if job["state"] == "PENDING":
+                wait = {key: job[key] for key in ("start", "reason") if key in job}
+                stage("queued", job=self.job, **({"wait": wait} if wait else {}))
+            return
+        if status.get("stage") == "starting":
+            stage("starting", job=self.job)
+        elif status.get("stage") == "scenario":
+            stage("scenario", number=status["number"], of=status["of"], name=status["name"],
+                  step_log=f"live/{status['step_log']}" if self.live_shown else None)
+
+    def _lost(self, job):
+        final = job.get("final") or (job["state"] if job["state"] != "gone" else None)
+        if self.scheduler == "slurm":
+            how = f"ended as {final}" if final else "is no longer in the Slurm queue"
+            return f"Slurm job {self.job} on {self.machine.name} {how} before the run finished (lost or killed)"
+        return f"the job on {self.machine.name} ({self.job}) ended before the run finished (killed or crashed)"
+
+    def complete_report(self, report):
+        """Add what only the job knows: the model's hash taken there, and the files left in the run folder."""
+        model = report.get("model") or {}
+        if self.model:
+            model["sha256"] = self.model["sha256"]
+            model["fingerprint"] = {key: self.model[key] for key in ("size", "mtime_ns", "modified")}
+        report["remote_files"] = [dict(entry, machine=self.machine.name) for entry in self.files]
+
+    def keep_report(self, report):
+        """Write the finished report into the run folder on the machine, and drop the local live mirror."""
+        try:
+            if self.job is not None:
+                self._job_call("report", "report copy", report)
+        finally:
+            if self.live_root is not None:
+                shutil.rmtree(self.live_root, ignore_errors=True)

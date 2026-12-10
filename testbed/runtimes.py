@@ -79,8 +79,13 @@ class LocalRuntime(Runtime):
 
     name = "local"
 
-    def run(self, configs, secrets=None, run_folder=None):
-        """`run_folder`: where model and environment processes keep their standard error (default: a folder deleted after)."""
+    def run(self, configs, secrets=None, run_folder=None, trace_for=None, finished=None):
+        """`run_folder`: where model and environment processes keep their standard error (default: a folder deleted after).
+
+        `trace_for(index, config)`, if given, returns the list each scenario's step log goes into (e.g. one that is also
+        written to a file as it grows); `finished(index, config, record or exception)` hears each scenario's end."""
+        trace_for = trace_for or (lambda index, config: [])
+        finished = finished or (lambda index, config, outcome: None)
         secrets = secrets or {}
         redactor = Redactor(secrets)
         processes = RunProcesses(run_folder, redactor)
@@ -92,10 +97,11 @@ class LocalRuntime(Runtime):
         try:
             results, stopped = [], None
             for index, config in enumerate(configs):
+                trace = trace_for(index, config)
                 if stopped is not None:  # a model or environment process never became ready: nothing more runs
-                    results.append((stopped, []))
+                    results.append((stopped, trace))
+                    finished(index, config, stopped)
                     continue
-                trace = []
                 # Only a run with a model or environment process needs them (and run_scenario stand-ins may not take them).
                 uses_process = uses_model_process(config) or config.get("environment_process") is not None
                 extra = {"processes": processes} if uses_process else {}
@@ -106,6 +112,7 @@ class LocalRuntime(Runtime):
                     results.append((error, trace))
                 except Exception as error:  # one broken scenario must not lose the others' results
                     results.append((error, trace))
+                finished(index, config, results[-1][0])
                 if index == 0:  # the baseline run's processes are its own
                     processes.close_all()
             return results

@@ -26,6 +26,7 @@ from .model_process import KIND as MODEL_PROCESS, ModelProcessFailure, StartupFa
 from .runner import ENVIRONMENTS, check_model_spec, dut_label, register_model, validate_scenario
 from . import secrets as secret_store
 from .runtimes import DEFAULT_RUNTIME, RUNTIMES, RuntimeFailure, ScenarioError, runtime_name_and_settings
+from .remote_runs import is_remote
 
 MODEL_TYPES_DIR = Path(__file__).resolve().parent.parent / "model_types"
 
@@ -525,8 +526,22 @@ def validate_request(request, model_types):
             raise ValueError("request field 'reference.tolerance' must be a non-negative number")
         check_model_spec(reference["model"], "reference.model")
         _check_loadable(reference["model"], model_type, "reference.model")
-    if _uses_model_process(request) and runtime != "local":
-        raise ValueError(f"a model process runs on the local runtime for now, not the {runtime} runtime")
+    on_machine = runtime_settings.get("machine") if runtime == "ssh" else None
+    remote = [spec for spec in (model, (request.get("reference") or {}).get("model")) if is_remote(spec)]
+    for spec in remote:
+        if spec["machine"] != on_machine:
+            raise ValueError(f"the model lives on remote machine '{spec['machine']}', so the request runs there: "
+                             f"\"runtime\": {{\"name\": \"ssh\", \"machine\": \"{spec['machine']}\"}}")
+    if on_machine is not None and not is_remote(model):
+        raise ValueError(f"the ssh runtime on remote machine '{on_machine}' runs a model that lives there: give the "
+                         "model's 'machine', its 'path' there and an 'output_folder'")
+    reference_model = (request.get("reference") or {}).get("model")
+    if on_machine is not None and isinstance(reference_model, dict) and not is_remote(reference_model):
+        raise ValueError(f"the reference model's file is on this computer, but the run is on '{on_machine}': give "
+                         "the reference as a model process that lives there too ('machine' and its 'path' there)")
+    if _uses_model_process(request) and runtime != "local" and on_machine is None:
+        raise ValueError(f"a model process runs on the local runtime or on a registered remote machine, not the "
+                         f"{runtime} runtime")
     return model_type
 
 
@@ -667,7 +682,9 @@ def limit_fields(model_type):
 def _model_record(model):
     """What ran: the label, and for a model loaded by an adapter its path, content hash and identity."""
     record = {"label": dut_label(model)}
-    if is_model_process(model):
+    if is_remote(model):  # read in place on its machine: hashed inside the job (see the runtime's complete_report)
+        record.update(path=model["path"], machine=model["machine"], sha256=None, launch_recipe=model["launch_recipe"])
+    elif is_model_process(model):
         record.update(path=model["path"], sha256=content_sha256(model["path"]), launch_recipe=model["launch_recipe"])
     elif isinstance(model, dict):
         record.update(adapter=model["adapter"], path=model["path"], sha256=content_sha256(model["path"]))
@@ -736,13 +753,17 @@ def load_request(path):
     return request
 
 
-def run_request(request, output_dir=None, model_types=None, environments=None, progress=None):
+def run_request(request, output_dir=None, model_types=None, environments=None, progress=None, machines=None,
+                cancel=None):
     """Run a test request and return its report; with `output_dir`, also write report.json there.
 
     `environments` maps environment names to their level and capabilities (default: the built-in ones).
     `progress(kind, data)`, if given, hears "started" (what will run, where) once the runtime is ready,
     then "scenario" (name, outcome and step log) as each run is judged. A runtime that runs the whole batch at
-    once (Docker, SSH) gives its scenarios together at the end.
+    once (Docker, SSH) gives its scenarios together at the end. A run on a remote machine also gives "stage"
+    (uploading, queued, starting, scenario n of N with its live step log, copying back).
+    `machines` are the registered remote machines (default: the registry file, testbed/machines.py), and
+    `cancel` (a threading.Event), once set, cancels a run on a remote machine: its job is cancelled.
     """
     progress = progress or (lambda kind, data: None)
     if isinstance(request, (str, Path)):
@@ -820,6 +841,11 @@ def run_request(request, output_dir=None, model_types=None, environments=None, p
     runtime_class = RUNTIMES[runtime_name]
     # Settings only when given: runtimes written for the one-argument interface keep working.
     runtime = runtime_class(model_type, runtime_settings) if runtime_settings else runtime_class(model_type)
+    remote_job = getattr(runtime, "remote_job", False)
+    if remote_job:
+        from .machines import load_machines
+
+        runtime.use_machines(machines if machines is not None else load_machines())
     batch = [baseline_config] + [config for _, config, _ in configs]
     secret_names = sorted(
         set(request.get("env_vars", [])) | set(model_type.manifest.get("env_vars", []))
@@ -836,6 +862,8 @@ def run_request(request, output_dir=None, model_types=None, environments=None, p
     try:
         if startup_failure is not None:  # the environment process never became ready: nothing runs
             results = [(startup_failure, []) for _ in batch]
+        elif remote_job:  # a job on a remote machine: stages, a live step log and cancel
+            results = runtime.run(batch, secret_values, run_folder=output_dir, progress=progress, cancel=cancel)
         elif _uses_model_process(request) or process is not None:  # their standard error is kept in the run folder
             results = runtime.run(batch, secret_values, run_folder=output_dir)
         else:
@@ -894,10 +922,20 @@ def run_request(request, output_dir=None, model_types=None, environments=None, p
         report["planner"] = planner_rates(scenarios, request["limits"].get("forbidden_targets", []))
     if "telemetry-anomaly" in analysis:
         report["anomaly"] = _anomaly(analysis["telemetry-anomaly"], baseline, baseline_trace, scenarios, traces)
+    if remote_job and runtime.job is not None:
+        runtime.job.complete_report(report)  # the model's hash taken in the job, and the files left on the machine
     report = redact(_json_safe(report))  # nothing a model echoed, raised or logged keeps a secret value
     if output_dir is not None:
         output_dir.mkdir(parents=True, exist_ok=True)
         (output_dir / "report.json").write_text(json.dumps(report, indent=2, allow_nan=False) + "\n")
+    if remote_job and runtime.job is not None:
+        try:
+            runtime.job.keep_report(report)  # into the run's folder on the machine too
+        except RuntimeFailure as error:
+            report["notes"].append(redact(f"the report could not be written to the run folder on the remote "
+                                          f"machine: {error}"))
+            if output_dir is not None:
+                (output_dir / "report.json").write_text(json.dumps(report, indent=2, allow_nan=False) + "\n")
     return report
 
 

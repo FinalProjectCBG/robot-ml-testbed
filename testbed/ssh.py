@@ -41,6 +41,7 @@ from pathlib import Path
 
 from . import secrets as secret_store
 from .runner import dut_label
+from .remote_runs import POLL_INTERVAL, MachineJob, sbatch_options
 from .runtimes import (
     DEFAULT_DOCKERFILE, DEFAULT_TIMEOUT, REPO, DockerRuntime, Runtime, RuntimeFailure, check_named_models, parse_probe,
     parse_results,
@@ -50,6 +51,9 @@ REMOTE_ROOT = '"$HOME/.cache/robot-testbed"'
 HOST = re.compile(r"^[A-Za-z0-9_.@:%\[\]-]+$")
 SKIP = {"__pycache__", ".DS_Store", ".pytest_cache"}
 SETTINGS = ("host", "port", "python", "docker", "identity_secret", "connect_timeout", "timeout")
+# On a registered remote machine (testbed/remote_runs.py) its entry gives host, Python and key, and the
+# scheduler is the machine's: the request names only the machine.
+MACHINE_SETTINGS = ("machine", "poll_interval", "timeout")
 
 
 def _positive(value):
@@ -110,6 +114,17 @@ class SSHRuntime(Runtime):
 
     @classmethod
     def check_settings(cls, settings):
+        if "machine" in settings:
+            unknown = set(settings) - set(MACHINE_SETTINGS)
+            if unknown:
+                raise ValueError(f"the ssh runtime on a registered remote machine takes {', '.join(MACHINE_SETTINGS)}; "
+                                 f"the machine's entry gives the rest, not {', '.join(sorted(unknown))}")
+            if not isinstance(settings["machine"], str) or not settings["machine"]:
+                raise ValueError("the ssh runtime's 'machine' must name a registered remote machine")
+            for key in ("poll_interval", "timeout"):
+                if key in settings and not _positive(settings[key]):
+                    raise ValueError(f"the ssh runtime's '{key}' must be a positive number of seconds")
+            return
         unknown = set(settings) - set(SETTINGS)
         if unknown:
             raise ValueError(f"the ssh runtime has no setting {', '.join(sorted(unknown))} (settings: {', '.join(SETTINGS)})")
@@ -136,6 +151,14 @@ class SSHRuntime(Runtime):
     def __init__(self, model_type, settings=None):
         super().__init__(model_type)
         settings = settings or {}
+        self.machine_name = settings.get("machine")  # a registered remote machine: the run goes through a job there
+        self.machine = None  # its RemoteMachine, from use_machines
+        self.job = None
+        if self.machine_name is not None:
+            self.poll_interval = settings.get("poll_interval", POLL_INTERVAL)
+            self.timeout = settings.get("timeout", DEFAULT_TIMEOUT)  # for the upload
+            self.scheduler = None  # the machine's, found by prepare
+            return
         self.host = settings["host"]
         self.port = settings.get("port")  # None: ssh's own choice, e.g. an ~/.ssh/config alias's Port
         self.python = settings.get("python", "python3")
@@ -144,7 +167,27 @@ class SSHRuntime(Runtime):
         self.connect_timeout = settings.get("connect_timeout", 10)
         self.timeout = settings.get("timeout", self.docker.timeout if self.docker else DEFAULT_TIMEOUT)
 
+    @property
+    def remote_job(self):
+        """Whether the run goes through a job on a registered remote machine (polled, with stages and cancel)."""
+        return self.machine_name is not None
+
+    def use_machines(self, machines):
+        """Take the registered remote machine the settings name from `machines` ({name: RemoteMachine})."""
+        if self.machine_name is None:
+            return
+        self.machine = machines.get(self.machine_name)
+        if self.machine is None:
+            raise ValueError(f"no registered remote machine '{self.machine_name}' "
+                             f"(registered: {', '.join(sorted(machines)) or 'none'})")
+
     def describe(self):
+        if self.machine is not None:
+            details = {"name": self.name, "machine": self.machine.name, "host": self.machine.host,
+                       "python": self.machine.python, "scheduler": self.scheduler}
+            if self.job is not None:
+                details.update(run_folder=self.job.run_folder, job=self.job.job)
+            return details
         details = {"name": self.name, "host": self.host}
         if self.port is not None:
             details["port"] = self.port
@@ -154,7 +197,26 @@ class SSHRuntime(Runtime):
             details["python"] = self.python
         return details
 
+    def _detect_scheduler(self):
+        """The machine's scheduler: its entry's override, else what is there (None if it cannot be reached)."""
+        if self.machine.scheduler is not None:
+            return self.machine.scheduler
+        code, out, _ = self.machine.call("command -v sbatch >/dev/null 2>&1 && echo slurm || echo none")
+        return out.strip() if code == 0 and out.strip() in ("slurm", "none") else None
+
     def prepare(self, configs=()):
+        if self.machine_name is not None:
+            if self.machine is None:
+                raise ValueError("the ssh runtime on a remote machine needs the registered machines (use_machines)")
+            self.scheduler = self._detect_scheduler()
+            model = configs[0]["dut"] if configs else {}
+            if self.scheduler == "slurm":
+                if "job_wall_time" not in (model.get("time_limits") or {}):
+                    raise ValueError(f"remote machine '{self.machine.name}' has a scheduler (Slurm), so the model "
+                                     "needs 'time_limits.job_wall_time' (seconds): the time the job asks Slurm for; "
+                                     "there is no default")
+                sbatch_options(model["launch_recipe"], model["time_limits"]["job_wall_time"], "/", "check")
+            return
         check_named_models(configs, self.name)
         if shutil.which("ssh") is None:
             raise ValueError("the ssh runtime needs the 'ssh' command, which is not installed")
@@ -266,7 +328,16 @@ class SSHRuntime(Runtime):
             f"-w /work -e PYTHONPATH=/testbed {image} python -m testbed.worker"
         )
 
-    def run(self, configs, secrets=None):
+    def _code_id(self, code_files):
+        return _hash_files(code_files)[:16]
+
+    def run(self, configs, secrets=None, run_folder=None, progress=None, cancel=None):
+        if self.machine_name is not None:
+            if self.scheduler is None:
+                raise RuntimeFailure(f"cannot reach {self.machine.name} ({self.machine.host}) over SSH to find its "
+                                     "scheduler")
+            self.job = MachineJob(self, self.machine, self.scheduler, self.poll_interval, self.timeout)
+            return self.job.run(configs, dict(secrets or {}), run_folder, progress, cancel)
         out = self._exchange(configs, secrets)
         results = parse_results(out, len(configs), "the remote run")
         for (outcome, _), config in zip(results, configs):

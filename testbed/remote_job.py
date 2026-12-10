@@ -1,0 +1,286 @@
+"""The job of a run on a remote machine. This module runs THERE, with the machine's named Python.
+
+The testbed on the user's computer (testbed/remote_runs.py) writes a run folder inside the
+model's output folder and calls this module over short SSH calls, never one held open:
+
+    python -m testbed.remote_job submit  <run folder>   # stdin: {"env": secrets, "sbatch": [options] or null}
+    python -m testbed.remote_job poll    <run folder>   # stdin: {"offsets": {step log: bytes already read}}
+    python -m testbed.remote_job collect <run folder>   # the results, the model's hash, the files left there
+    python -m testbed.remote_job cancel  <run folder>
+    python -m testbed.remote_job report  <run folder>   # stdin: the finished report, kept as report.json
+
+`submit` hands the job to Slurm (`sbatch`, which passes its environment on to the job) or, with
+no scheduler, starts it in the background in a session of its own; either way the secrets
+reach the job only through its environment, never a file. The job itself (`run`) hashes the
+model in place (cached by path, size and modification time), runs the scenarios with the
+model and environment processes there, and writes, in the run folder:
+
+    job.json, job.sh           its input, without secrets, and the script that starts it
+    status.json                the stage it is at ("starting", "scenario" n of N, "done")
+    model.json                 the model's fingerprint and hash
+    runs/NN-name/trace.jsonl   each scenario's step log, written as it runs
+    runs/NN-name/result.json   each scenario's result, once it has one
+    model-process/ ...         what the model and environment processes wrote to standard error
+    job.out, job.err           the job's own output
+"""
+import dataclasses
+import json
+import os
+import re
+import signal
+import subprocess
+import sys
+from pathlib import Path
+
+MAX_POLL_BYTES = 1 << 20  # of each step log, per poll
+DONE, FAILED = "done", "failed"
+
+
+def _write_json(path, data):
+    path = Path(path)
+    temporary = path.with_name(path.name + ".tmp")
+    temporary.write_text(json.dumps(data))
+    os.replace(temporary, path)  # a reader sees the old or the new file, never half of one
+
+
+def _read_json(path, default=None):
+    try:
+        return json.loads(Path(path).read_text())
+    except (OSError, ValueError):
+        return default
+
+
+def step_log_folder(index, name):
+    return f"runs/{index:02d}-{re.sub(r'[^A-Za-z0-9._-]', '-', str(name)).lstrip('.') or 'scenario'}"
+
+
+class _StreamedTrace(list):
+    """A scenario's step log that is also written to its file as each step is added (for the live view)."""
+
+    def __init__(self, path, redact):
+        super().__init__()
+        self._handle = open(path, "a", encoding="utf-8")
+        self._redact = redact
+
+    def append(self, step):
+        super().append(step)
+        from .request import _json_safe
+
+        self._handle.write(json.dumps(_json_safe(self._redact(step)), allow_nan=False) + "\n")
+        self._handle.flush()
+
+    def close(self):
+        self._handle.close()
+
+
+def model_hash(path):
+    """The model's fingerprint and hash, from the cache when its path, size and modification time match.
+
+    A new hash is cached; "changed" says a hash was cached for this path but the model changed since."""
+    from .adapters import content_sha256
+    from .remote_read import HASH_CACHE, known_hash, read_hash_cache
+
+    found = known_hash(path)
+    if found["sha256"] is not None:
+        return dict(found, cached=True)
+    found["sha256"] = content_sha256(found["path"])
+    cache = read_hash_cache()
+    cache[found["path"]] = {"size": found["size"], "mtime_ns": found["mtime_ns"], "sha256": found["sha256"]}
+    cache_file = Path(os.path.expanduser(HASH_CACHE))
+    cache_file.parent.mkdir(parents=True, exist_ok=True)
+    temporary = cache_file.with_name(f"{cache_file.name}.{os.getpid()}.tmp")
+    temporary.write_text(json.dumps(cache))
+    os.replace(temporary, cache_file)
+    return dict(found, cached=False)
+
+
+def run(folder):
+    """The job: hash the model, then run every scenario, writing step logs and results as they come."""
+    from .processes import ProcessFailure
+    from .request import load_model_types
+    from .runtimes import LocalRuntime
+    from .secrets import Redactor
+
+    folder = Path(folder)
+    job = _read_json(folder / "job.json")
+    secrets = {name: os.environ[name] for name in job.get("secret_names", []) if name in os.environ}
+    redact = Redactor(secrets)
+    _write_json(folder / "status.json", {"stage": "starting"})
+    try:
+        if job.get("model_path"):
+            _write_json(folder / "model.json", model_hash(job["model_path"]))
+        load_model_types()  # the model-type plugins' models are registered
+        configs = job["configs"]
+        traces = {}
+
+        def trace_for(index, config):
+            log = folder / step_log_folder(index, config["name"])
+            log.mkdir(parents=True, exist_ok=True)
+            _write_json(folder / "status.json", {"stage": "scenario", "number": index + 1, "of": len(configs),
+                                                  "name": config["name"], "step_log": f"{log.relative_to(folder)}/trace.jsonl"})
+            traces[index] = _StreamedTrace(log / "trace.jsonl", redact)
+            return traces[index]
+
+        def finished(index, config, outcome):
+            traces[index].close()
+            if isinstance(outcome, BaseException):
+                error = str(outcome) if isinstance(outcome, ProcessFailure) else repr(outcome)
+                result = {"error": redact(error)}
+            else:
+                result = {"record": redact(dataclasses.asdict(outcome))}
+            _write_json(folder / step_log_folder(index, config["name"]) / "result.json", result)
+
+        LocalRuntime(None).run(configs, secrets, run_folder=folder, trace_for=trace_for, finished=finished)
+    except BaseException as error:
+        _write_json(folder / "status.json", {"stage": FAILED, "error": redact(repr(error))})
+        raise
+    _write_json(folder / "status.json", {"stage": DONE})
+
+
+def submit(folder, order):
+    """Start the job: through Slurm with `order["sbatch"]` options, else directly in the background."""
+    folder = Path(folder)
+    os.environ.update(order.get("env") or {})  # the secrets: the job inherits them, no file holds them
+    script = str(folder / "job.sh")
+    if order.get("sbatch") is not None:
+        done = subprocess.run(["sbatch", "--parsable", *order["sbatch"], script], capture_output=True, text=True,
+                              stdin=subprocess.DEVNULL)
+        if done.returncode != 0:
+            return {"error": (done.stderr.strip() or f"sbatch exited with {done.returncode}")[-2000:]}
+        job = done.stdout.strip().split(";")[0]
+        (folder / "job-id").write_text(job)
+        return {"job": job}
+    with open(folder / "job.out", "ab") as out, open(folder / "job.err", "ab") as err:
+        process = subprocess.Popen(["sh", script], cwd=folder, stdin=subprocess.DEVNULL, stdout=out, stderr=err,
+                                   start_new_session=True, close_fds=True)
+    (folder / "job-id").write_text(f"pid:{process.pid}")
+    return {"pid": process.pid}
+
+
+def _alive(pid):
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    try:  # a finished child of nobody here may linger as a zombie: it is not running
+        state = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True).stdout.strip()
+        return not state.startswith("Z")
+    except OSError:
+        return True
+
+
+def job_state(folder):
+    """{"state": PENDING, RUNNING or "gone", and Slurm's reason, start estimate or final state when it gives them}."""
+    job = (Path(folder) / "job-id").read_text().strip() if (Path(folder) / "job-id").exists() else ""
+    if job.startswith("pid:"):
+        return {"state": "RUNNING" if _alive(int(job[4:])) else "gone"}
+    if not job:
+        return {"state": "gone"}
+    try:
+        out = subprocess.run(["squeue", "-h", "-j", job, "-o", "%T|%r|%S"], capture_output=True, text=True).stdout
+    except OSError as error:
+        return {"state": "unknown", "detail": str(error)}
+    line = next((l for l in out.splitlines() if l.strip()), "")
+    if not line:
+        state = {"state": "gone"}
+        try:  # how it ended, if Slurm's accounting keeps it
+            ended = subprocess.run(["sacct", "-j", job, "-n", "-X", "-P", "-o", "State,ExitCode"],
+                                   capture_output=True, text=True).stdout.split()
+            if ended:
+                state["final"] = ended[0].split("|")[0]
+        except OSError:
+            pass
+        return state
+    state, reason, start = (line.strip().split("|") + ["", ""])[:3]
+    answer = {"state": state}
+    if reason and reason not in ("None", "(null)"):
+        answer["reason"] = reason
+    if start and start not in ("N/A", "Unknown"):
+        answer["start"] = start
+    return answer
+
+
+def poll(folder, offsets):
+    """The job's state (asked first, so a job that ends meanwhile has its status written), its stage, and
+    the new part of each step log."""
+    folder = Path(folder)
+    answer = {"job": job_state(folder), "status": _read_json(folder / "status.json")}
+    logs = {}
+    for log in sorted(folder.glob("runs/*/trace.jsonl")):
+        relative = log.relative_to(folder).as_posix()
+        start = int(offsets.get(relative, 0))
+        with open(log, "rb") as handle:
+            handle.seek(start)
+            chunk = handle.read(MAX_POLL_BYTES)
+        end = chunk.rfind(b"\n") + 1  # whole lines only
+        if end:
+            logs[relative] = {"from": start, "text": chunk[:end].decode(errors="replace")}
+    answer["logs"] = logs
+    return answer
+
+
+KEPT = {"job.json", "status.json", "model.json"}  # read by the testbed; the rest is listed with its size
+
+
+def collect(folder, count, names):
+    """Each scenario's result (None if it has none), the model's hash, and the files that stay on the machine."""
+    folder = Path(folder)
+    results = [_read_json(folder / step_log_folder(index, names[index]) / "result.json") for index in range(count)]
+    files = []
+    for path in sorted(p for p in folder.rglob("*") if p.is_file()):
+        relative = path.relative_to(folder).as_posix()
+        if relative in KEPT or relative.endswith(("/trace.jsonl", "/result.json")) or relative.endswith(".tmp"):
+            continue
+        files.append({"path": str(path), "size": path.stat().st_size})
+    return {"results": results, "model": _read_json(folder / "model.json"), "files": files,
+            "err_tail": _tail(folder / "job.err")}
+
+
+def _tail(path, size=2000):
+    try:
+        with open(path, "rb") as handle:
+            handle.seek(0, os.SEEK_END)
+            handle.seek(max(0, handle.tell() - size))
+            return handle.read().decode(errors="replace").strip()
+    except OSError:
+        return ""
+
+
+def cancel(folder):
+    job = (Path(folder) / "job-id").read_text().strip()
+    if job.startswith("pid:"):
+        try:
+            os.killpg(int(job[4:]), signal.SIGTERM)
+        except (ProcessLookupError, PermissionError):
+            pass
+        return {"cancelled": job}
+    done = subprocess.run(["scancel", job], capture_output=True, text=True)
+    return {"cancelled": job, "error": done.stderr.strip()} if done.returncode else {"cancelled": job}
+
+
+def main(argv=None):
+    command, folder = (argv or sys.argv[1:])[:2]
+    if command == "run":
+        run(folder)
+        return
+    order = json.load(sys.stdin) if command in ("submit", "poll", "collect", "report") else {}
+    if command == "submit":
+        answer = submit(folder, order)
+    elif command == "poll":
+        answer = poll(folder, order.get("offsets") or {})
+    elif command == "collect":
+        answer = collect(folder, order["count"], order["names"])
+    elif command == "cancel":
+        answer = cancel(folder)
+    elif command == "report":
+        (Path(folder) / "report.json").write_text(json.dumps(order, indent=2) + "\n")
+        answer = {"kept": str(Path(folder) / "report.json")}
+    else:
+        raise SystemExit(f"unknown command {command!r}")
+    sys.stdout.write(json.dumps(answer) + "\n")
+
+
+if __name__ == "__main__":
+    main()
