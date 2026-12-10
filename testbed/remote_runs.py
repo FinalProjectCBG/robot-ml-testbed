@@ -306,8 +306,10 @@ class MachineJob:
                     self._announce(stage, entry)
                 stages_read = polled["stages_to"]
                 if status.get("stage") == "done":
+                    self._drain(live_root, offsets)
                     return None
                 if status.get("stage") == "failed":
+                    self._drain(live_root, offsets)
                     return f"the job on {self.machine.name} failed: {status.get('error')}"
                 # Slurm not answering for the job, or no longer listing it with no word on how it ended, may be a
                 # passing blip: the job counts as lost only when that holds for LOST_CONTACT polls in a row.
@@ -322,6 +324,7 @@ class MachineJob:
                                 f"still be in the queue; its run folder is {self.run_folder}")
                     return self._lost(job)
                 if job["state"] in ENDED and not unsure:
+                    self._drain(live_root, offsets)
                     return self._lost(job)
             if cancel.is_set():
                 self._job_call("cancel", "cancel")
@@ -330,6 +333,24 @@ class MachineJob:
                 self._job_call("cancel", "cancel")
                 return f"the job on {self.machine.name} did not finish within its job wall time of {limit} s"
             cancel.wait(self.poll_interval)
+
+    def _drain(self, live_root, offsets):
+        """The job has ended: poll on, without waiting, until no step log has new lines (a poll sends about
+        MAX_POLL_BYTES of each), so the step logs copied back are whole."""
+        failures = 0
+        while True:
+            try:
+                polled = self._job_call("poll", "copy back of the step logs", {"offsets": offsets, "stages_from": 0})
+            except RuntimeFailure:
+                failures += 1
+                if failures >= LOST_CONTACT:
+                    raise
+                time.sleep(self.poll_interval)
+                continue
+            failures, before = 0, dict(offsets)
+            self._mirror(live_root, polled["logs"], offsets)
+            if offsets == before:
+                return
 
     def _cancel_quietly(self):
         """Cancel the job if it may still be there; returns whether the machine said it was cancelled."""

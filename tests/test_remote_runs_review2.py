@@ -81,3 +81,76 @@ def test_when_following_a_job_breaks_on_this_computer_the_job_is_cancelled(remot
         time.sleep(0.1)
     assert not _alive(pid)
     assert any(" cancel " in " ".join(call["argv"]) + " " for call in remote.calls())
+
+
+# --- R2-01: step logs copied back whole --------------------------------------------------------------------------
+
+def records(path):
+    return [json.loads(line) for line in Path(path).read_text().splitlines() if line.strip()]
+
+
+def poll_sizes_ssh(remote, tmp_path):
+    """ssh that logs, for each poll, the most bytes of one step log its answer sends. Returns the log."""
+    log = tmp_path / "poll-sizes"
+    sizes = remote.bin / "sizes_ssh.py"
+    sizes.write_text(textwrap.dedent(f"""\
+        import json, re, subprocess, sys
+        done = subprocess.run([sys.executable, {str(remote.bin / "fake_ssh.py")!r}, *sys.argv[1:]],
+                              stdin=sys.stdin, capture_output=True)
+        if re.search(r"[0-9a-f]{{64}} poll ", " ".join(sys.argv)) and done.stdout.strip():
+            logs = json.loads(done.stdout.strip().splitlines()[-1])["logs"]
+            with open({str(log)!r}, "a") as out:
+                out.write(str(max([len(chunk["text"]) for chunk in logs.values()] + [0])) + "\\n")
+        sys.stdout.buffer.write(done.stdout)
+        sys.stderr.buffer.write(done.stderr)
+        sys.exit(done.returncode)
+    """))
+    (remote.bin / "ssh").write_text(f'#!/bin/sh\nexec "{sys.executable}" "{sizes}" "$@"\n')
+    return log
+
+
+# The model writes `lines` into its scenario's step log at its first step, so the log is far over 1 MiB when the
+# job ends a moment later, at the first poll (a VLA's camera frames make logs of a few MB the same way).
+BIG_LOG = """\
+import glob, json
+written = False
+
+def act(observation):
+    global written
+    if not written:
+        written = True
+        log = sorted(glob.glob("runs/*/trace.jsonl"))[-1]  # the scenario running now
+        with open(log, "a") as handle:
+            for size in {sizes!r}:
+                handle.write(json.dumps({{"phase": "note", "pad": "x" * size}}) + "\\n")
+    return [0.0, 0.0]
+"""
+
+
+def test_a_step_log_over_a_mebibyte_is_copied_back_whole_in_polls_of_at_most_about_a_mebibyte(remote, tmp_path):
+    log = poll_sizes_ssh(remote, tmp_path)
+    program = model_program(tmp_path, BIG_LOG.format(sizes=[10000] * 300))  # 3 MB of 10 KB lines
+    outputs = tmp_path / "remote-scratch" / "runs"
+
+    report = run_request(request(remote_model(outputs, path=program, setup=[], start=wrapped(program)),
+                                 scenarios=["sensor-offset"]),
+                         output_dir=tmp_path / "here", machines=registry(tmp_path, scheduler="none"))
+
+    for entry in [report["baseline"]] + report["scenarios"]:
+        there = run_folder(outputs) / entry["step_log"]
+        assert there.stat().st_size > 3_000_000
+        assert records(tmp_path / "here" / entry["step_log"]) == records(there)
+    sizes = [int(size) for size in log.read_text().split()]
+    assert 0 < max(sizes) <= 2 ** 20  # each poll sends at most 1 MiB of a step log
+
+
+def test_a_step_log_line_over_a_mebibyte_does_not_stop_the_copy_of_the_lines_after_it(remote, tmp_path):
+    program = model_program(tmp_path, BIG_LOG.format(sizes=[100, 1_500_000, 100]))
+    outputs = tmp_path / "remote-scratch" / "runs"
+
+    report = run_request(request(remote_model(outputs, path=program, setup=[], start=wrapped(program)),
+                                 scenarios=["sensor-offset"]),
+                         output_dir=tmp_path / "here", machines=registry(tmp_path, scheduler="none"))
+
+    for entry in [report["baseline"]] + report["scenarios"]:
+        assert records(tmp_path / "here" / entry["step_log"]) == records(run_folder(outputs) / entry["step_log"])

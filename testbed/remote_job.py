@@ -269,7 +269,14 @@ def poll(folder, offsets, stages_from=0):
         with open(log, "rb") as handle:
             handle.seek(start)
             chunk = handle.read(MAX_POLL_BYTES)
-        end = chunk.rfind(b"\n") + 1  # whole lines only
+            end = chunk.rfind(b"\n") + 1  # whole lines only
+            while not end:  # a line longer than MAX_POLL_BYTES: sent alone, once it is whole
+                more = handle.read(MAX_POLL_BYTES)
+                if not more:
+                    break
+                if b"\n" in more:
+                    end = len(chunk) + more.index(b"\n") + 1
+                chunk += more
         if end:
             logs[relative] = {"from": start, "to": start + end, "text": chunk[:end].decode(errors="replace")}
     answer["logs"] = logs
