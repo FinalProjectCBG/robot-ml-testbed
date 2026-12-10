@@ -16,7 +16,8 @@ import pytest
 from testbed import run_request, secrets
 from testbed.machines import load_machines, run_machine_tool
 from test_remote_runs import (  # noqa: F401  (fixtures)
-    local_model, model_program, private_secrets, registry, remote, remote_model, request, wrapped,
+    FAKE, every_file_under, local_model, model_program, private_secrets, registry, remote, remote_model, request,
+    run_folder, simulator, simulator_program, wrapped,
 )
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -376,3 +377,95 @@ def test_a_model_whose_hash_is_not_the_one_the_proposal_showed_is_not_verified(r
     assert any(shown in note and "not verified" in note for note in report["notes"])
 
 
+
+
+def test_a_secret_in_a_model_error_is_blanked_in_the_result_and_step_log_left_on_the_machine(remote, tmp_path):
+    secrets.set_secret("FAKE_API_KEY", FAKE)
+    program = model_program(tmp_path, """\
+        import os
+
+        def act(observation):
+            raise RuntimeError("rejected key " + os.environ["FAKE_API_KEY"])
+    """)
+    outputs = tmp_path / "out"
+
+    report = run_request(request(remote_model(outputs, path=program, setup=[], start=wrapped(program)),
+                                 env_vars=["FAKE_API_KEY"], scenarios=["sensor-offset"]),
+                         output_dir=tmp_path / "here", machines=registry(tmp_path, scheduler="none"))
+
+    assert report["baseline"]["outcome"] == "error"
+    assert "rejected key [secret FAKE_API_KEY]" in report["baseline"]["error"]
+    there = run_folder(outputs)
+    assert "[secret FAKE_API_KEY]" in (there / "runs" / "00-baseline" / "result.json").read_text()
+    for path in every_file_under(remote.home, outputs, tmp_path / "here"):
+        assert FAKE not in path.read_text(errors="replace"), path
+
+
+def test_a_secret_a_remote_simulator_prints_before_it_fails_to_start_is_blanked_on_the_machine(remote, tmp_path):
+    secrets.set_secret("FAKE_API_KEY", FAKE)
+    program = simulator_program(tmp_path / "sim", before="sys.stderr.write('licence ' + str(os.environ.get("
+                                                         "'FAKE_API_KEY')) + ' refused\\n'); sys.exit(1)")
+    outputs = tmp_path / "out"
+
+    report = run_request(request(remote_model(outputs), env_vars=["FAKE_API_KEY"],
+                                 environment_process=simulator(program)),
+                         output_dir=tmp_path / "here", machines=registry(tmp_path, scheduler="none"))
+
+    assert "the environment process did not start" in report["baseline"]["error"]
+    assert "licence [secret FAKE_API_KEY] refused" in report["baseline"]["error"]
+    for path in every_file_under(remote.home, outputs, tmp_path / "here"):
+        assert FAKE not in path.read_text(errors="replace"), path
+
+
+def bad_simulator(tmp_path, hello, reset):
+    """An environment process that answers 'hello' and 'reset' with `hello` and `reset`: Python expressions that may
+    use KEY, the FAKE_API_KEY it was given."""
+    path = tmp_path / "bad_sim.py"
+    path.write_text(textwrap.dedent(f"""\
+        import json, os, sys
+        KEY = os.environ.get("FAKE_API_KEY")
+        for line in sys.stdin:
+            kind = json.loads(line)["kind"]
+            if kind == "close":
+                break
+            answer = {hello} if kind == "hello" else {reset}
+            sys.stdout.write(json.dumps(dict(answer, kind=kind)) + "\\n")
+            sys.stdout.flush()
+    """))
+    return simulator(path)
+
+
+GOOD_HELLO = ('{"capabilities": ["joint-state", "joint-command", "camera", "instruction"], "time_step": 0.05, '
+              '"joint_count": 2}')
+
+
+def test_a_secret_in_a_scenario_error_is_blanked_in_the_result_left_on_the_machine(remote, tmp_path):
+    secrets.set_secret("FAKE_API_KEY", FAKE)
+    sim = bad_simulator(tmp_path, GOOD_HELLO, '{"observation": {}, "joint_positions": ["key " + str(KEY)]}')
+    outputs = tmp_path / "out"
+
+    report = run_request(request(remote_model(outputs), env_vars=["FAKE_API_KEY"], environment_process=sim,
+                                 scenarios=["sensor-offset"]),
+                         output_dir=tmp_path / "here", machines=registry(tmp_path, scheduler="none"))
+
+    assert report["baseline"]["outcome"] == "error"
+    assert "key [secret FAKE_API_KEY]" in report["baseline"]["error"]
+    assert "[secret FAKE_API_KEY]" in (run_folder(outputs) / "runs" / "00-baseline" / "result.json").read_text()
+    for path in every_file_under(remote.home, outputs, tmp_path / "here"):
+        assert FAKE not in path.read_text(errors="replace"), path
+
+
+def test_a_secret_in_a_remote_simulators_hello_that_fails_its_start_is_blanked_on_the_machine(remote, tmp_path):
+    secrets.set_secret("FAKE_API_KEY", FAKE)
+    sim = bad_simulator(tmp_path, '{"capabilities": "licence " + str(KEY)}', "{}")
+    outputs = tmp_path / "out"
+
+    report = run_request(request(remote_model(outputs), env_vars=["FAKE_API_KEY"], environment_process=sim,
+                                 scenarios=["sensor-offset"]),
+                         output_dir=tmp_path / "here", machines=registry(tmp_path, scheduler="none"))
+
+    assert report["baseline"]["outcome"] == "error"
+    assert "must declare its 'capabilities'" in report["baseline"]["error"]
+    assert "licence [secret FAKE_API_KEY]" in report["baseline"]["error"]
+    for path in every_file_under(remote.home, outputs, tmp_path / "here"):
+        assert FAKE not in path.read_text(errors="replace"), path
