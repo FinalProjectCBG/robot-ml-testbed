@@ -170,10 +170,14 @@ class RunProcesses:
         self._redact = redact
         self._started = 0
         self._running = {}  # (role, record) -> running process
+        self.stopped = False  # the run was cancelled: no process starts any more
+        self._stopping = threading.Lock()  # stop_all and a process just started never miss each other
 
     def get(self, spec, scenario, role, start):
         """The running process for this record, started with `start(spec, stderr_path, redact)` if there is none."""
         key = (role, json.dumps(spec, sort_keys=True))
+        if self.stopped:
+            raise ProcessFailure("the run was cancelled by the user: no process starts any more")
         if key not in self._running:
             if self.root is None:
                 self._temporary = tempfile.TemporaryDirectory()
@@ -182,8 +186,23 @@ class RunProcesses:
             folder.mkdir(parents=True, exist_ok=True)
             self._started += 1
             name = re.sub(r"[^A-Za-z0-9._-]", "-", scenario)
-            self._running[key] = start(spec, folder / f"{self._started:02d}-{name}.stderr.log", self._redact)
+            started = start(spec, folder / f"{self._started:02d}-{name}.stderr.log", self._redact)
+            with self._stopping:
+                if not self.stopped:
+                    self._running[key] = started
+            if key not in self._running:  # cancelled while it was starting: it never runs a step
+                started._kill()
+                raise ProcessFailure("the run was cancelled by the user while the process was starting")
         return _Kept(self, key)
+
+    def stop_all(self):
+        """The user cancelled the run: kill every running process now (from another thread) and start none after.
+        A scenario waiting on one hears that it ended."""
+        with self._stopping:
+            self.stopped = True
+            running = list(self._running.values())
+        for process in running:
+            process._kill()
 
     def close_all(self):
         for process in self._running.values():

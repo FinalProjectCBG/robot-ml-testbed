@@ -214,3 +214,118 @@ def test_the_model_location_and_output_folder_of_an_approved_run_join_the_machin
     _, turn = http("POST", base + "/api/message", {"text": "What did the run leave?"})
     [tool] = turn["tools"]
     assert not tool["is_error"], tool["result"]  # the read-only tools may now look in the output folder
+
+
+# --- review round 1 ---------------------------------------------------------------------------------------------------
+
+def test_the_folders_of_a_model_record_join_the_allowed_folders_listed_on_the_proposal_and_are_kept_after_a_restart(
+        remote, tmp_path):
+    outputs = tmp_path / "out"
+    model = remote_model(outputs)
+    records = tmp_path / "config" / "model-records.json"
+    answers = {"machine": {"value": "lab-gpu"}, "model_location": {"value": model["path"]},
+               "output_folder": {"value": str(outputs)}, "model_recipe": {"value": model["launch_recipe"]},
+               "environment_recipe": {"value": None}, "start_up_limit": {"value": 20}, "step_limit": {"value": 5},
+               "scenario_limit": {"value": 600},
+               "limits": {"value": {"max_joint_velocity": 1.0, "joint_position_range": [-2.6, 2.6]}},
+               "scenarios": {"value": ["sensor-offset"]}}
+    remote_request = request(model, scenarios=["sensor-offset"], metadata={"reasons": {"sensor-offset": "asked for"}})
+
+    def start(*script):
+        app = ChatApp(ScriptedLLM(*script), out_dir=tmp_path / "runs", model_records=records,
+                      machines=registry(tmp_path, scheduler="none", folders=[str(tmp_path / "discover")]))
+        server = make_server(app, port=0)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        return f"http://127.0.0.1:{server.server_address[1]}", app, server
+
+    base, app, server = start(call("show_run_interview", model="arm-policy", model_type="control-policy",
+                                   test_level="simulation"), say("Fill in the form."),
+                              call("propose_request", request=remote_request), say("Approve to run."), say("Explained."))
+    try:
+        _, turn = http("POST", base + "/api/message", {"text": "Run the testbed on arm-policy."})
+        status, turn = http("POST", base + "/api/interview", {"form": turn["form"]["id"], "answers": answers})
+        assert status == 200 and turn["proposal"] is not None, turn
+        proposal = turn["proposal"]
+        joining = json.loads(proposal["text"])["metadata"]["joins_read_folders"]  # in the text the approval covers
+        assert joining == [model["path"], str(outputs)]
+        _, panel = http("GET", base + "/api/machines")
+        assert panel["machines"][0]["folders"] == [str(tmp_path / "discover")]  # not before the approval
+        http("POST", base + "/api/approve", {"proposal": proposal["id"], "digest": proposal["digest"]})
+        wait(base, "R1", done)
+    finally:
+        server.shutdown()
+        server.server_close()
+
+    again, _, server = start(call("list_remote_folder", machine="lab-gpu", path=str(outputs)), say("Listed."))
+    try:  # the testbed restarted: the folders come from the model record, not from memory
+        _, panel = http("GET", again + "/api/machines")
+        assert panel["machines"][0]["folders"] == [str(tmp_path / "discover"), model["path"], str(outputs)]
+        _, turn = http("POST", again + "/api/message", {"text": "What did the run leave?"})
+        [tool] = turn["tools"]
+        assert not tool["is_error"], tool["result"]
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+@pytest.mark.parametrize("scheduler", ["slurm", None])  # None: the machine is asked, and fake Slurm is there
+def test_a_remote_request_without_a_job_wall_time_on_a_machine_with_a_scheduler_is_refused_when_proposed(
+        ui, remote, tmp_path, scheduler):
+    remote.with_slurm()
+    model = remote_model(tmp_path / "out")
+    entry = {"scheduler": scheduler} if scheduler else {}
+    base, app = ui(registry(tmp_path, **entry), *proposed(request(model, scenarios=["sensor-offset"])))
+
+    _, turn = http("POST", base + "/api/message", {"text": "Run the testbed on my cluster model."})
+
+    [tool] = turn["tools"]
+    assert tool["is_error"] and "job_wall_time" in tool["result"] and "Slurm" in tool["result"]
+    assert turn["proposal"] is None  # nothing to approve
+
+
+def test_a_reference_model_on_this_computer_is_refused_for_a_run_on_a_remote_machine(ui, remote, tmp_path):
+    local_reference = {"model": {"adapter": "numpy-mlp", "path": str(BC_POLICY)}, "tolerance": 0.2}
+    remote_request = request(remote_model(tmp_path / "out"), scenarios=["sensor-offset"], reference=local_reference)
+    base, app = ui(registry(tmp_path, scheduler="none"), *proposed(remote_request))
+
+    _, turn = http("POST", base + "/api/message", {"text": "Run the testbed on my cluster model."})
+
+    [tool] = turn["tools"]
+    assert tool["is_error"] and "reference model's file is on this computer" in tool["result"]
+    assert turn["proposal"] is None
+
+
+def test_rejecting_a_fetch_is_not_told_to_the_agent(ui, remote, tmp_path):
+    program = model_program(tmp_path, """\
+        with open("recording.bin", "wb") as handle:
+            handle.write(bytes(range(256)) * 1000)
+
+        def act(observation):
+            return [0.0, 0.0]
+    """)
+    model = remote_model(tmp_path / "out", path=program, setup=[], start=wrapped(program))
+    base, app = ui(registry(tmp_path, scheduler="none"), *proposed(request(model, scenarios=["sensor-offset"])),
+                   say("Noted."))
+    run_id, _ = approve(base)
+    report = wait(base, run_id, done)["report"]
+    recording = next(f for f in report["remote_files"] if f["path"].endswith("/recording.bin"))
+    _, answer = http("POST", f"{base}/api/runs/{run_id}/fetch", {"path": recording["path"]})
+
+    status, rejected = http("POST", base + "/api/commands/reject", {"command": answer["command"]["id"]})
+    http("POST", base + "/api/message", {"text": "Anything else?"})
+
+    assert status == 200 and rejected["command"]["state"] == "rejected"
+    told = app.session.llm.calls[-1]["messages"][-1]["content"]
+    assert told == "Anything else?"  # the user's own Fetch never reaches the agent, rejected or not
+    assert recording["path"] not in json.dumps(app.session.messages)
+
+
+def test_a_remote_request_without_a_job_wall_time_is_proposed_on_a_machine_without_a_scheduler(ui, remote, tmp_path):
+    model = remote_model(tmp_path / "out")
+    base, app = ui(registry(tmp_path), *proposed(request(model, scenarios=["sensor-offset"])))
+
+    _, turn = http("POST", base + "/api/message", {"text": "Run the testbed on my cluster model."})
+
+    [tool] = turn["tools"]
+    assert not tool["is_error"], tool["result"]
+    assert turn["proposal"] is not None

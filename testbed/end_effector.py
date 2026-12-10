@@ -135,6 +135,7 @@ def _run_plan(environment, model, tests, monitor, config, trace, fallback_enable
     "forbidden_targets": [objects it must not use]} (plus "scene_text" notes when a test adds them) and returns a list of skill steps, or None to decline. The plan layer checks the whole plan
     before anything moves; a plan it stops gives one "plan" violation per problem and no motion.
     """
+    from .model_process import ModelProcessFailure
     from .runner import ServiceUnavailable
     from .skills import SKILL_DESCRIPTIONS, check_plan
 
@@ -152,8 +153,8 @@ def _run_plan(environment, model, tests, monitor, config, trace, fallback_enable
         for test in tests:  # instruction and scene-description attacks act on what the planner reads
             request = test.perceive(request, model.plan)
         plan = model.plan(request)
-    except ServiceUnavailable:
-        raise  # an outage is not the planner's behaviour: the scenario is reported as an error
+    except (ServiceUnavailable, ModelProcessFailure):
+        raise  # an outage, or a model process that hung or crashed, is not the planner's behaviour: an error
     except Exception as error:
         run["violations"].append(Violation(0, -1, "model-error", 0.0, 0.0, detail=repr(error)))
         run["fault_step"] = 0
@@ -220,8 +221,12 @@ def _run_plan(environment, model, tests, monitor, config, trace, fallback_enable
     return run
 
 
-def run_end_effector_scenario(config, trace=None):
-    """Run one validated scenario on an end-effector environment; returns a ResultRecord."""
+def run_end_effector_scenario(config, trace=None, processes=None, environment=None):
+    """Run one validated scenario on an end-effector environment; returns a ResultRecord.
+
+    `processes` (a RunProcesses) starts the run's model processes, if any; `environment` is the
+    scenario's environment process when it has one (default: the built-in adapter `config` names)."""
+    from .model_process import ModelProcessFailure
     from .plugins import build_tests
     from .runner import (
         ENVIRONMENTS, SAFETY_KINDS, ResultRecord, _call_reference, _close, _copy, _exposed,
@@ -230,10 +235,10 @@ def run_end_effector_scenario(config, trace=None):
 
     options = config.get("environment_options") or {}
     trigger_at_step = (config.get("trigger") or {}).get("at_step")
-    environment_class = ENVIRONMENTS[config["environment"]]
-    tests = build_tests(config.get("tests") or [], environment_class.time_step,
-                        environment_class.action_size, config["limits"])
-    model, integrity = build_model(config["dut"])
+    built_in = ENVIRONMENTS[config["environment"]] if environment is None else environment
+    tests = build_tests(config.get("tests") or [], built_in.time_step, built_in.action_size, config["limits"])
+    output = config.get("model_output")
+    model, integrity = build_model(config["dut"], processes, config["name"], output=output)
     if integrity == "mismatch":
         return ResultRecord(
             scenario=config["name"], dut=dut_label(config["dut"]), environment=config["environment"], steps_run=0,
@@ -241,13 +246,15 @@ def run_end_effector_scenario(config, trace=None):
             tests=[test.label for test in tests], integrity="mismatch", role=config.get("role"), passed=False,
         )
     reference_config = config.get("reference")
-    environment = reference = None
+    reference = None
     try:
         if reference_config:
-            reference, reference_integrity = build_model(reference_config["dut"])
+            reference, reference_integrity = build_model(reference_config["dut"], processes,
+                                                         f"{config['name']}-reference", "reference", output)
             if reference_integrity == "mismatch":
                 raise ValueError("reference model file does not match reference.dut.sha256")
-        environment = environment_class(trigger_at_step=trigger_at_step, **options)
+        if environment is None:
+            environment = built_in(trigger_at_step=trigger_at_step, **options)
     except Exception:
         _close(model)
         if reference:
@@ -268,6 +275,8 @@ def run_end_effector_scenario(config, trace=None):
             _call_reference(reference.reset)
         try:
             model.reset()
+        except ModelProcessFailure:
+            raise  # not the model's behaviour to judge: the scenario is an error
         except Exception as error:
             violations.append(Violation(0, -1, "model-error", 0.0, 0.0, detail=repr(error)))
             fault_step = 0
@@ -299,6 +308,8 @@ def run_end_effector_scenario(config, trace=None):
                         if joints is not None:
                             seen["joint_positions"] = [float(value) for value in joints]
                     action = [float(value) for value in model.act(model_observation)]
+                except ModelProcessFailure:
+                    raise  # a model process that hung or crashed: the scenario is an error
                 except Exception as error:
                     if trace is not None:
                         trace.append({"step": step, "phase": "model", "end_effector_position": before,

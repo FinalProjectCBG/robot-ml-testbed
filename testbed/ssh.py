@@ -199,10 +199,7 @@ class SSHRuntime(Runtime):
 
     def _detect_scheduler(self):
         """The machine's scheduler: its entry's override, else what is there (None if it cannot be reached)."""
-        if self.machine.scheduler is not None:
-            return self.machine.scheduler
-        code, out, _ = self.machine.call("command -v sbatch >/dev/null 2>&1 && echo slurm || echo none")
-        return out.strip() if code == 0 and out.strip() in ("slurm", "none") else None
+        return self.machine.scheduler_now()
 
     def prepare(self, configs=()):
         if self.machine_name is not None:

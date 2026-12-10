@@ -270,6 +270,14 @@ class RemoteMachine:
         }
         return self.last_survey
 
+    def scheduler_now(self):
+        """The scheduler ("slurm" or "none"): the entry's override, else asked of the machine; None if it cannot be
+        reached. Read-only: it only asks whether sbatch is there."""
+        if self.scheduler is not None:
+            return self.scheduler
+        code, out, _ = self.call("command -v sbatch >/dev/null 2>&1 && echo slurm || echo none")
+        return out.strip() if code == 0 and out.strip() in ("slurm", "none") else None
+
     def check(self):
         """The connection status: connected, needs login (with the command to log in once) or unreachable."""
         try:

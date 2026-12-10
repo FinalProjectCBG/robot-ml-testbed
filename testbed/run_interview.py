@@ -1,10 +1,11 @@
 """The run interview: the form the chat agent shows when the user asks for a run on a model.
 
-The form asks only for what the model record lacks: the remote machine, the model location and
-the output folder (pickers from the registered machines and their folders), the model's and the
-environment process's launch recipes (editable text), the four time limits (job wall time only
-with a scheduler), the limits (starting from the environment's reference limits) and the
-scenarios. Each field is either a value from the user or "let the agent decide".
+The form asks only for what the model record lacks: the machine (a registered remote machine, or
+this computer), the model location and the output folder (pickers from the registered machines and
+their folders; no output folder for a model on this computer), the model's and the environment
+process's launch recipes (editable text), the four time limits (job wall time only with a
+scheduler), the limits (starting from the environment's reference limits) and the scenarios. Each
+field is either a value from the user or "let the agent decide".
 
 The answers are kept in the model records file, keyed by the model's name:
 
@@ -21,6 +22,7 @@ import json
 import os
 from pathlib import Path
 
+from .adapters import content_sha256
 from .processes import check_recipe
 from .request import limit_fields, pick_scenarios, reference_limits
 
@@ -30,11 +32,11 @@ FIELDS = ("machine", "model_location", "output_folder", "model_recipe", "environ
 TIME_LIMIT_FIELDS = {"start_up_limit": "start_up", "step_limit": "step", "scenario_limit": "scenario",
                      "job_wall_time": "job_wall_time"}
 LABELS = {
-    "machine": "Remote machine",
+    "machine": "Machine (a remote machine, or this computer)",
     "model_location": "Model location",
     "output_folder": "Output folder",
     "model_recipe": "Model launch recipe",
-    "environment_recipe": "Environment launch recipe (empty: the built-in simulator)",
+    "environment_recipe": "Environment launch recipe (empty: the built-in mock_sim environment adapter)",
     "start_up_limit": "Start-up limit (s)",
     "step_limit": "Step limit (s)",
     "scenario_limit": "Scenario limit (s)",
@@ -44,11 +46,13 @@ LABELS = {
 }
 # Where each answer goes in the request (told to the agent, and checked on its proposal).
 WHERE = {
-    "machine": "model.machine and runtime {\"name\": \"ssh\", \"machine\": ...}",
+    "machine": "model.machine and runtime {\"name\": \"ssh\", \"machine\": ...} (null: this computer, so no "
+               "model.machine and the runtime \"local\")",
     "model_location": "model.path",
-    "output_folder": "model.output_folder",
+    "output_folder": "model.output_folder (only on a remote machine)",
     "model_recipe": "model.launch_recipe",
-    "environment_recipe": "environment_process.launch_recipe (null: no environment_process, the built-in simulator)",
+    "environment_recipe": "environment_process.launch_recipe (null: no environment_process, the built-in mock_sim "
+                          "environment adapter)",
     "start_up_limit": "model.time_limits.start_up (and environment_process.time_limits.start_up)",
     "step_limit": "model.time_limits.step (and environment_process.time_limits.step)",
     "scenario_limit": "model.time_limits.scenario (and environment_process.time_limits.scenario)",
@@ -56,6 +60,7 @@ WHERE = {
     "limits": "limits",
     "scenarios": "scenarios",
 }
+REMOTE_ONLY = ("output_folder", "job_wall_time")  # never asked of a model on this computer
 KINDS = {"machine": "picker", "model_location": "folder-picker", "output_folder": "folder-picker",
          "model_recipe": "text", "environment_recipe": "text", "limits": "limits", "scenarios": "scenarios"}
 
@@ -67,13 +72,54 @@ class ModelRecords:
         self.path = Path(path) if path else DEFAULT_RECORDS
 
     def _read(self):
+        """Every record by name. Raises ValueError naming the file if it is not of the records file's shape (it is
+        then never overwritten)."""
         if not self.path.is_file():
             return {}
-        records = json.loads(self.path.read_text()).get("model_records", {})
-        return records if isinstance(records, dict) else {}
+        try:
+            content = json.loads(self.path.read_text())
+        except ValueError as error:
+            raise ValueError(f"the model records file {self.path} is not JSON ({error}): fix or remove it") from None
+        records = content.get("model_records", {}) if isinstance(content, dict) else None
+        if not isinstance(records, dict):
+            raise ValueError(f"the model records file {self.path} must be {{\"model_records\": {{model name: "
+                             "record}}: fix or remove it")
+        return records
 
     def get(self, name):
-        return self._read().get(name) or {}
+        """The model's record ({} if there is none): its answers and the folders its approved runs added
+        ("read_folders"). Raises ValueError if that record is not of a record's shape; another model's broken record
+        does not matter here."""
+        record = self._read().get(name) or {}
+        if not isinstance(record, dict) or not isinstance(record.get("answers", {}), dict) or not all(
+                isinstance(answer, dict) for answer in record.get("answers", {}).values()):
+            raise ValueError(f"the record of '{name}' in the model records file {self.path} is not a record "
+                             "({\"answers\": {field: {\"value\": ...} or {\"agent_decides\": true}}}): fix or remove it")
+        return record
+
+    def read_folders(self):
+        """{machine: [folder]}: the model locations and output folders of approved runs, kept in the records (a
+        broken file or record adds none here; the run interview names it)."""
+        try:
+            records = self._read()
+        except ValueError:
+            return {}
+        found = {}
+        for record in records.values():
+            kept = record.get("read_folders") if isinstance(record, dict) else None
+            for machine, folders in (kept.items() if isinstance(kept, dict) else ()):
+                found.setdefault(machine, []).extend(
+                    f for f in (folders if isinstance(folders, list) else ()) if isinstance(f, str) and f.startswith("/")
+                    and f not in found[machine])
+        return found
+
+    def keep_read_folders(self, name, machine, folders):
+        """Keep an approved run's model location and output folder in the model's record."""
+        record = self.get(name)
+        kept = dict(record.get("read_folders") or {})
+        kept[machine] = list(kept.get(machine) or []) + [f for f in folders
+                                                        if isinstance(f, str) and f not in (kept.get(machine) or [])]
+        self.save(name, dict(record, read_folders=kept))
 
     def save(self, name, record):
         records = self._read()
@@ -88,17 +134,29 @@ def _positive(value):
     return isinstance(value, (int, float)) and not isinstance(value, bool) and value > 0
 
 
+def _machine(answer, machines):
+    """The registered remote machine a machine answer names, or None."""
+    value = answer.get("value") if isinstance(answer, dict) else None
+    return machines.get(value) if isinstance(value, str) else None
+
+
+def _here(answer):
+    """Whether a machine answer is this computer ({"value": null})."""
+    return answer == {"value": None}
+
+
 def _check_value(name, value, machines, model_type):
     """Raise ValueError if `value` is not a possible answer for field `name`."""
     if name == "machine":
-        if value not in machines:
-            raise ValueError(f"'machine' must be a registered remote machine ({', '.join(sorted(machines))})")
+        if value is not None and not (isinstance(value, str) and value in machines):
+            raise ValueError(f"'machine' must be a registered remote machine ({', '.join(sorted(machines)) or 'none'}) "
+                             "or null for this computer")
     elif name in ("model_location", "output_folder"):
         if not (isinstance(value, str) and value.startswith("/")):
-            raise ValueError(f"'{name}' must be an absolute path on the remote machine")
+            raise ValueError(f"'{name}' must be an absolute path on its machine")
     elif name in ("model_recipe", "environment_recipe"):
         if value is None and name == "environment_recipe":
-            return  # the built-in simulator
+            return  # the built-in mock_sim environment adapter
         try:
             check_recipe(value)
         except ValueError as error:
@@ -125,10 +183,21 @@ def check_answers(form, answers, machines, model_type):
     extra = set(answers) - set(fields)
     if extra:
         raise ValueError(f"the form did not ask for {', '.join(sorted(extra))}")
+    for name, answer in answers.items():
+        if not (answer == {"agent_decides": True} or (isinstance(answer, dict) and set(answer) == {"value"})):
+            raise ValueError(f"answer '{name}': give {{\"value\": ...}} or tick Let the agent decide")
     checked = dict(form["saved"])
-    chosen = machines.get(((answers.get("machine") or checked.get("machine")) or {}).get("value"))
+    chosen = _machine(answers.get("machine") or checked.get("machine"), machines)
+    here = _here(answers.get("machine") or checked.get("machine"))
+    if here:  # a model on this computer: its runs are kept here, and there is no scheduler
+        for name in REMOTE_ONLY:
+            if name in answers:
+                raise ValueError(f"'{name}' is only for a model on a remote machine, not one on this computer")
+            checked.pop(name, None)
     for name, field in fields.items():
         answer = answers.get(name)
+        if name in REMOTE_ONLY and here:
+            continue
         if name == "job_wall_time" and answer is None and chosen is not None and scheduler_of(chosen) == "none":
             continue  # asked of a scheduler only
         if answer == {"agent_decides": True}:
@@ -208,9 +277,15 @@ NOT_PASSED = ("fail", "unsafe success", "error")
 
 
 def model_hash(answers, machines):
-    """The model's hash, as a job cached it on its remote machine for its current fingerprint; else (None, why)."""
-    machine = machines.get((answers.get("machine") or {}).get("value"))
+    """The model's hash: as a job cached it on its remote machine for its current fingerprint, or of the file itself
+    for a model on this computer; else (None, why)."""
+    machine = _machine(answers.get("machine"), machines)
     path = (answers.get("model_location") or {}).get("value")
+    if _here(answers.get("machine")) and isinstance(path, str):
+        try:
+            return content_sha256(path), None
+        except OSError as error:
+            return None, f"the model could not be read: {error.strerror or error}"
     if machine is None or not isinstance(path, str):
         return None, "the model's machine or location is not given yet"
     try:
@@ -295,16 +370,19 @@ def build_form(form_id, model, model_type, test_level, record, machines, environ
     saved = dict(record.get("answers") or {})
     folders = {name: machine.allowed_folders() for name, machine in sorted(machines.items())}
     reference = reference_limits(model_type, test_level, environments)
-    machine = machines.get((saved.get("machine") or {}).get("value"))
+    machine = _machine(saved.get("machine"), machines)
     fields = []
     for name in FIELDS:
         if name in saved and name not in ask:
             continue
+        if name in REMOTE_ONLY and _here(saved.get("machine")) and name not in ask:
+            continue  # the saved machine is this computer
         if name == "job_wall_time" and machine is not None and scheduler_of(machine) == "none" and name not in ask:
             continue  # the saved machine has no scheduler to ask for it
         field = {"name": name, "label": LABELS[name], "kind": KINDS.get(name, "seconds"), "agent_may_decide": True}
         if name == "machine":
             field["options"] = [{"name": m.name, "scheduler": scheduler_of(m)} for _, m in sorted(machines.items())]
+            field["this_computer"] = True  # or null: the model is on this computer
         elif name in ("model_location", "output_folder"):
             field["options"] = folders
         elif name == "job_wall_time":

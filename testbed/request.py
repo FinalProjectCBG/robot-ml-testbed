@@ -776,7 +776,8 @@ def run_request(request, output_dir=None, model_types=None, environments=None, p
     once (Docker, SSH) gives its scenarios together at the end. A run on a remote machine also gives "stage"
     (uploading, queued, starting, scenario n of N with its live step log, copying back).
     `machines` are the registered remote machines (default: the registry file, testbed/machines.py), and
-    `cancel` (a threading.Event), once set, cancels a run on a remote machine: its job is cancelled.
+    `cancel` (a threading.Event), once set, cancels a run on a remote machine (its job is cancelled) or on the local
+    runtime (its model and environment processes are stopped, and no scenario starts after).
     """
     progress = progress or (lambda kind, data: None)
     if isinstance(request, (str, Path)):
@@ -813,6 +814,8 @@ def run_request(request, output_dir=None, model_types=None, environments=None, p
     model_record = _model_record(request["model"])  # hash what is about to run, before it runs
     reference_record = _model_record(request["reference"]["model"]) if "reference" in request else None
     defaults = model_type.manifest.get("scenario_defaults", {})
+    # A model process is told nothing of its type, so the runner learns from the type what it outputs (a plan?).
+    output = {"model_output": model_type.manifest["output"]} if _uses_model_process(request) else {}
 
     configs = []
     for name in names:
@@ -826,6 +829,7 @@ def run_request(request, output_dir=None, model_types=None, environments=None, p
             "name": name,
             "environment": scenario_environment,
             **process_config,
+            **output,
             **_default_options(defaults, scenario_environment, request),
             "dut": request["model"],
             "limits": request["limits"],
@@ -848,6 +852,7 @@ def run_request(request, output_dir=None, model_types=None, environments=None, p
         "name": "baseline",
         "environment": environment,
         **process_config,
+        **output,
         **_default_options(defaults, environment, request),
         "dut": request["model"],
         "limits": request["limits"],
@@ -876,6 +881,7 @@ def run_request(request, output_dir=None, model_types=None, environments=None, p
     secret_values = secret_store.resolve(secret_names)  # a missing secret stops the run here, by name
     redact = secret_store.Redactor(secret_values)
     runtime.prepare(batch)  # e.g. Docker running and the image there, before anything runs
+    local_cancel = {"cancel": cancel} if cancel is not None and runtime_name == "local" else {}
     progress("started", {"runtime": runtime.name, "environment": environment,
                          "scenarios": ["baseline"] + [config["name"] for _, config, _ in configs]})
     try:
@@ -885,9 +891,9 @@ def run_request(request, output_dir=None, model_types=None, environments=None, p
             hello = {"environment_needs": sorted(type_needs)} if hello_in_job else {}
             results = runtime.run(batch, secret_values, run_folder=output_dir, progress=progress, cancel=cancel, **hello)
         elif _uses_model_process(request) or process is not None:  # their standard error is kept in the run folder
-            results = runtime.run(batch, secret_values, run_folder=output_dir)
+            results = runtime.run(batch, secret_values, run_folder=output_dir, **local_cancel)
         else:
-            results = runtime.run(batch, secret_values)
+            results = runtime.run(batch, secret_values, **local_cancel)
     except RuntimeFailure as error:  # the runtime itself broke: every run is an error, the report survives
         results = [(error, []) for _ in batch]
     results = [(outcome, redact(trace)) for outcome, trace in results]

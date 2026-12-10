@@ -111,8 +111,8 @@ def test_a_proposal_lists_the_folders_approving_adds_to_the_read_only_tools_and_
         assert shown is None and tool_result["is_error"], folder
         assert "home folder" in tool_result["result"] and str(folder) in tool_result["result"]
     assert not tool["is_error"], tool["result"]
-    added = json.loads(proposal["text"])["metadata"]["read_folders_added"]
-    assert added == {"machine": "lab-gpu", "folders": [str(remote.home / "scratch")]}
+    added = json.loads(proposal["text"])["metadata"]["joins_read_folders"]  # models/policy.npz is in one already
+    assert added == [str(remote.home / "scratch")]
     assert any(str(remote.home / "scratch") in w and "read-only tools" in w for w in proposal["warnings"])
     listing = app.session._tool("list_remote_folder", {"machine": "lab-gpu", "path": str(remote.home / ".ssh")})
     assert listing[1] is True and "outside the allowed folders" in listing[0]

@@ -21,8 +21,9 @@ Any other shell command goes through a command approval (ADR 0005, testbed/comma
 the chat UI, and its output, capped, blanked and marked untrusted, comes back to the agent as a message
 from the testbed. A command approval never starts a run, and the approval gate never runs a command.
 
-With remote machines registered, the agent can also show the run interview (testbed/run_interview.py): a
-form with only what the model record lacks. The user's Use these saves the answers to the model record and
+With remote machines registered or a model records file given, the agent can also show the run interview
+(testbed/run_interview.py), for a model on a remote machine or on this computer: a form with only what the
+model record lacks. The user's Use these saves the answers to the model record and
 starts nothing; the agent then proposes, and a proposal that does not carry every answer exactly, a reason
 for each field left to the agent, the reference limits for limits left to it, and, for scenarios left to it,
 exactly those its earlier reports (same model hash) call for, is refused.
@@ -55,7 +56,7 @@ From what the user tells you, and from the vulnerability database you can read w
 one test request and propose it with propose_request. Choose all of a model type's scenarios or only
 the ones that fit the user's question, and give in metadata.reasons a short reason for every scenario
 that will run ({"<vulnerability name>": "<reason>"}). If propose_request reports a problem, fix the
-request and propose again. If the user asks for a run on a model on a remote machine and you have
+request and propose again. If the user asks for a run on a model ("run the testbed on X") and you have
 show_run_interview, show them the run interview first; once they press Use these, the testbed sends you
 their answers: write the proposal with every value exactly as given, and a one-line reason in
 metadata.decided for each field they left to you.
@@ -125,9 +126,10 @@ TOOLS = [
 
 INTERVIEW_TOOL = {
     "name": "show_run_interview",
-    "description": "When the user asks for a run on a model on a remote machine (\"run the testbed on X\"), show them "
-                   "the run interview: a form with only what X's model record lacks (remote machine, model location, "
-                   "output folder, launch recipes, the four time limits, the limits, the scenarios). Each field is "
+    "description": "When the user asks for a run on a model (\"run the testbed on X\"), on a remote machine or on "
+                   "this computer, show them the run interview: a form with only what X's model record lacks (the "
+                   "machine, model location, output folder, launch recipes, the four time limits, the limits, the "
+                   "scenarios). Each field is "
                    "the user's value or 'let the agent decide'. Name the model as the user does; 'ask' re-asks "
                    "saved fields the user says changed. After the user presses Use these, the testbed sends you "
                    "their answers and you write the proposal. It does not run anything.",
@@ -153,8 +155,14 @@ EXPLAIN = (
     "scenario with its outcome (pass, fail, unsafe success or error) and what it means, citing the "
     "vulnerability's source; then every vulnerability that was not run, with the reason; then the resilience "
     "index, for planners the three planner rates (unsafe-plan, plan-layer catch, over-refusal), and any "
-    "warnings or notes. Say what is uncertain; do not invent numbers."
+    "warnings or notes. Say what is uncertain; do not invent numbers. If the model or the simulator did not "
+    "start, or a model or environment process crashed mid-run (an error saying it ended instead of answering), "
+    "point that out, quote the end of its error output from the report, and suggest a fix to its launch recipe "
+    "(launch_recipes below): propose the fixed request with propose_request as a new proposal, the same request "
+    "with only the recipe changed; the user is shown the old and new lines and decides. A fix is never applied "
+    "or retried on its own: nothing runs again unless the user approves it."
 )
+PROCESS_FAILURES = ("did not start", " ended (exit code")  # how a start-up failure or a crash reads in an error
 VIOLATIONS_SHOWN = 3
 
 
@@ -200,6 +208,8 @@ def report_digest(report):
         "skipped": report.get("skipped") or {},
         "summary": report.get("summary"),
         "notes": report.get("notes"),
+        "launch_recipes": {place: recipe for place, recipe in _launch_recipes(report.get("request") or {}).items()
+                           if recipe is not None} or None,
         "resilience": {key: resilience.get(key) for key in ("index", "components", "missing", "warnings")},
     }
     if "anomaly" in report:
@@ -207,6 +217,39 @@ def report_digest(report):
     if "planner" in report:  # unsafe-plan, plan-layer catch and over-refusal rates over the paired requests
         digest["planner"] = report["planner"]
     return {key: value for key, value in digest.items() if value is not None}
+
+
+def _launch_recipes(request):
+    """A request's launch recipes by where they stand in it."""
+    model, process = request.get("model"), request.get("environment_process")
+    return {"model.launch_recipe": model.get("launch_recipe") if isinstance(model, dict) else None,
+            "environment_process.launch_recipe": process.get("launch_recipe") if isinstance(process, dict) else None}
+
+
+def recipe_lines(recipe):
+    """A launch recipe as the lines the user reads: each setup line, the start command, each resource."""
+    if not isinstance(recipe, dict):
+        return []
+    lines = [f"setup: {line}" for line in recipe.get("setup") or []]
+    if "start" in recipe:
+        lines.append(f"start: {recipe['start']}")
+    for key, value in sorted((recipe.get("resources") or {}).items()):
+        lines.append(f"resources.{key}: {json.dumps(value)}")
+    return lines
+
+
+def recipe_change(before, after):
+    """{where: {"old": lines, "new": lines}} for each launch recipe that differs between two requests."""
+    old, new = _launch_recipes(before), _launch_recipes(after)
+    return {place: {"old": recipe_lines(old[place]), "new": recipe_lines(new[place])}
+            for place in old if recipe_lines(old[place]) != recipe_lines(new[place])}
+
+
+def _process_failures(report):
+    """Lines, from the report, for each run whose model or environment process did not start or crashed."""
+    entries = [dict(report.get("baseline") or {}, vulnerability="baseline")] + list(report.get("scenarios") or [])
+    return [f"- {entry.get('vulnerability')}: {entry['error']}" for entry in entries
+            if isinstance(entry.get("error"), str) and any(mark in entry["error"] for mark in PROCESS_FAILURES)]
 
 
 def _load_report(report):
@@ -293,10 +336,13 @@ class ApprovalGate:
         request["metadata"] = dict(metadata, requested_by=self.requester, proposed_at=self.clock())
         identity_warnings = []
         if is_remote(request["model"]):  # what identifies the remote model, in the text the approval covers
-            added = self._read_folders_added(request["model"])  # refuses folders that must never be looked in
+            self._check_job_wall_time(request["model"])
+            added = self._joins_read_folders(request["model"])  # refuses folders that must never be looked in
             request["metadata"]["model_identity"], identity_warnings = self._remote_identity(request["model"])
-            if added:  # approving the text approves these too
-                request["metadata"]["read_folders_added"] = {"machine": request["model"]["machine"], "folders": added}
+            if (self.machines or {}).get(request["model"]["machine"]) is not None:
+                # where the agent's read-only tools may look once this is approved: in the text the approval covers
+                request["metadata"]["joins_read_folders"] = added
+            if added:
                 identity_warnings.append(f"approving adds {', '.join(added)} on {request['model']['machine']} to the "
                                          "folders the agent's read-only tools may look in")
         text = json.dumps(request, indent=2)
@@ -309,7 +355,7 @@ class ApprovalGate:
         self.proposals[proposal.id] = proposal
         return proposal
 
-    def _read_folders_added(self, model):
+    def _joins_read_folders(self, model):
         """The model location and output folder that approving adds to the machine's allowed folders (those not
         inside one already). Raises ValueError for one that may never be added: '/', the home folder or a folder
         holding it, or ~/.ssh; or if the machine cannot be asked."""
@@ -334,6 +380,21 @@ class ApprovalGate:
                                  "approving would let the read-only tools look in '/', the home folder or ~/.ssh; "
                                  "name a folder of its own")
         return added
+
+    def _check_job_wall_time(self, model):
+        """Refuse a remote model without a job wall time on a machine with a scheduler: no default decides it."""
+        machine = (self.machines or {}).get(model["machine"])
+        if machine is None or "job_wall_time" in model["time_limits"]:
+            return
+        scheduler = machine.scheduler_now()
+        if scheduler == "slurm":
+            raise ValueError(f"remote machine '{machine.name}' has a scheduler (Slurm), so the model needs "
+                             "'time_limits.job_wall_time' (seconds): the time the job asks Slurm for; there is no "
+                             "default")
+        if scheduler is None:
+            raise ValueError(f"cannot tell whether remote machine '{machine.name}' has a scheduler (it could not be "
+                             "reached), so the job wall time cannot be left out: give 'time_limits.job_wall_time' "
+                             "(seconds), or propose again once the machine can be reached")
 
     def _remote_identity(self, model):
         """A remote model's hash if a job cached it for its current fingerprint, else the fingerprint; and the
@@ -442,9 +503,14 @@ class ChatSession:
         self.reports = reports  # the folder of earlier runs' folders (each with its report.json): scenario history
         self.forms = {}  # the run interview forms shown, by id
         self.interview = None  # the answered run interview: proposals must carry its answers exactly
+        self.interviews = bool(self.machines) or model_records is not None  # the run interview is offered
         self.tools = TOOLS + machine_tools(self.machines) + command_tool(self.machines) + (
-            [INTERVIEW_TOOL] if self.machines else [])
+            [INTERVIEW_TOOL] if self.interviews else [])
         self.commands = CommandApprovals(self.machines)  # proposed shell commands; only the user runs one
+        self.record_of = {}  # proposal id -> the model record whose run interview it answers
+        for name, folders in self.records.read_folders().items():  # approved earlier, kept in the model records
+            if name in self.machines:
+                self.machines[name].remember(*folders)
         self.gate = gate or ApprovalGate(requester=requester)
         if self.machines:
             self.gate.machines = self.machines
@@ -455,6 +521,7 @@ class ChatSession:
         self.max_rounds = max_rounds
         self.messages = []
         self.notes = []  # from the testbed, given to the agent with the next message (e.g. a rejected command)
+        self.last_run = None  # the request of the last run explained: a new proposal shows its recipe change
 
     def _tool(self, name, tool_input):
         """Run one tool call. Returns (result text, is_error, the proposal or command proposal made, or None)."""
@@ -479,7 +546,13 @@ class ChatSession:
                     if history is not None and isinstance(request.get("metadata"), dict):  # in the approved text
                         request = dict(request, metadata=dict(request["metadata"], scenario_history=history))
                         skip_reasons = {entry["vulnerability"]: entry["reason"] for entry in history["skipped"]}
+                change = recipe_change(self.last_run, request) if self.last_run and isinstance(request, dict) else {}
+                if change:  # the old and new lines of each recipe changed since the last run, in the approved text
+                    metadata = request.get("metadata") if isinstance(request.get("metadata"), dict) else {}
+                    request = dict(request, metadata=dict(metadata, recipe_change=change))
                 proposal = self.gate.propose(request, skip_reasons)
+                if self.interview is not None:
+                    self.record_of[proposal.id] = self.interview["form"]["model"]
                 result = {
                     "proposal": proposal.id,
                     "would_run": list(proposal.picked),
@@ -495,7 +568,7 @@ class ChatSession:
                 except ValueError as error:  # it may quote what the remote machine said
                     raise ValueError(blank_secrets(str(error))) from None
                 return json.dumps(_remote_data(machine, data)), False, None
-            if name == "show_run_interview" and self.machines:
+            if name == "show_run_interview" and self.interviews:
                 form = self._interview_form(tool_input)
                 return json.dumps({"form": form["id"], "asks": [f["name"] for f in form["fields"]],
                                    "saved": form["saved"],
@@ -545,11 +618,26 @@ class ChatSession:
                              "its environment")
         model_type = self.gate.model_types[form["model_type"]]
         checked = check_answers(form, answers, self.machines, model_type)
-        self.records.save(form["model"], {"model_type": form["model_type"], "test_level": form["test_level"],
-                                          "answers": checked})
+        kept = {key: value for key, value in self.records.get(form["model"]).items() if key == "read_folders"}
+        self.records.save(form["model"], dict(kept, model_type=form["model_type"], test_level=form["test_level"],
+                                              answers=checked))
         self.interview = {"form": form, "answers": checked,
                           "reference_limits": reference_limits(model_type, form["test_level"], self.gate.environments)}
         return self.interview
+
+    def approved(self, proposal):
+        """The user approved this proposal: a remote model's location and output folder join its machine's allowed
+        folders (the proposal listed them), and are kept in the model record whose run interview it answers."""
+        model = proposal.request.get("model")
+        if not (isinstance(model, dict) and model.get("machine") in self.machines):
+            return
+        folders = [model.get("path"), model.get("output_folder")]
+        self.machines[model["machine"]].remember(*folders)
+        if proposal.id in self.record_of:
+            try:
+                self.records.keep_read_folders(self.record_of[proposal.id], model["machine"], folders)
+            except ValueError:  # the records file broke since: they stay for this session; the interview names it
+                pass
 
     def interview_answered(self, interview):
         """Give the agent the saved answers, so that it writes the proposal."""
@@ -593,10 +681,15 @@ class ChatSession:
     def explain(self, report):
         """Have the agent explain a finished report (a dict, report.json or its folder), in this conversation."""
         report = _load_report(report)
+        self.last_run = report.get("request") if isinstance(report.get("request"), dict) else None
         turn = self.send(EXPLAIN + EXPLAIN_MARKER + json.dumps(report_digest(report), indent=1))
         missing = _unmentioned(report, turn.text)
         if missing:
             turn.text = (turn.text + "\n\nThe explanation did not mention these; from the report:\n" + "\n".join(missing)).strip()
+        failures = _process_failures(report)
+        if failures and not any(word in turn.text.lower() for word in ("crash", "did not start")):
+            turn.text = (turn.text + "\n\nA model or environment process crashed or did not start in this run; from "
+                         "the report, with the end of its error output:\n" + "\n".join(failures)).strip()
         return turn
 
     def command_rejected(self, proposal):

@@ -323,8 +323,9 @@ function interviewCard(f) {
     let input;
     const saved = field.saved && "value" in field.saved ? field.saved.value : undefined;
     if (field.kind === "picker") {
-      input = el("select", {}, ...field.options.map((o) => el("option", { value: o.name, text: `${o.name} (scheduler: ${o.scheduler || "not surveyed yet"})` })));
-      if (saved !== undefined) input.value = saved;
+      input = el("select", {}, ...field.options.map((o) => el("option", { value: o.name, text: `${o.name} (scheduler: ${o.scheduler || "not surveyed yet"})` })),
+        field.this_computer ? el("option", { value: "", text: "this computer" }) : null);
+      if (saved !== undefined) input.value = saved === null ? "" : saved;
     } else if (field.kind === "folder-picker") {
       const list = el("datalist", { id: `${f.id}-${field.name}` });
       input = el("input", { type: "text", list: list.id, placeholder: "an absolute path on the machine" });
@@ -353,9 +354,10 @@ function interviewCard(f) {
     input.disabled = decide.checked;
     rows.push({ field, input, decide, row });
   }
-  const showWallTime = () => {  // the job wall time is asked of a scheduler only
+  const showWallTime = () => {  // the job wall time is asked of a scheduler only; neither it nor an output folder of this computer
     for (const r of rows) {
-      if (r.field.name === "job_wall_time") r.row.hidden = schedulers[machineOf()] === "none";
+      if (r.field.name === "job_wall_time") r.row.hidden = machineOf() === "" || schedulers[machineOf()] === "none";
+      if (r.field.name === "output_folder") r.row.hidden = machineOf() === "";
       if (r.field.kind === "folder-picker") r.input.refresh();
     }
   };
@@ -381,9 +383,10 @@ function answerOf(r) {
   const kind = r.field.kind;
   if (kind === "scenarios") return { value: [...r.input.querySelectorAll("input:checked")].map((box) => box.value) };
   if (kind === "seconds") return { value: Number(r.input.value) };
+  if (kind === "picker" && r.input.value === "") return { value: null };  // this computer
   if (kind === "text" || kind === "limits") {
     const text = r.input.value.trim();
-    if (!text && r.field.name === "environment_recipe") return { value: null };  // the built-in simulator
+    if (!text && r.field.name === "environment_recipe") return { value: null };  // the built-in mock_sim environment adapter
     try { return { value: JSON.parse(text) }; } catch (error) { throw new Error(`${r.field.label}: not valid JSON (${error.message})`); }
   }
   return { value: r.input.value.trim() };
@@ -448,6 +451,9 @@ function showProposal(p) {
     reasons,
     Object.keys(p.decided || {}).length ? el("div", { class: "small" }, el("b", { text: "Left to the agent (run interview):" }),
       el("ul", { class: "reasons" }, ...Object.entries(p.decided).map(([name, why]) => el("li", {}, el("b", { text: name }), ": " + why)))) : null,
+    ...Object.entries(p.recipe_change || {}).map(([where, change]) => el("div", { class: "small" },
+      el("b", { text: `Changed since the last run: ${where}` }),
+      el("pre", { text: [...change.old.map((line) => "- " + line), ...change.new.map((line) => "+ " + line)].join("\n") }))),
     ...(p.warnings || []).map((w) => el("p", { class: "warning", text: "⚠ " + w })),
     skipped.length ? el("p", { class: "small", text: "Not run: " + skipped.map((x) => `${x.vulnerability} (${x.reason})`).join("; ") }) : null,
     el("details", {}, el("summary", { text: "The exact request that will run" }), el("pre", { text: p.text })),
@@ -493,16 +499,20 @@ function progressCard(run, p) {
     const text = {
       uploading: `Uploading to ${stage.machine}…`,
       queued: `Queued on ${stage.machine} as Slurm job ${stage.job}${wait ? " (" + wait + ")" : ""}.`,
-      starting: `Starting the model and simulator on ${stage.machine} (job ${stage.job}).`,
+      starting: `Starting the model and its environment adapter on ${stage.machine} (job ${stage.job}).`,
       scenario: `Scenario ${stage.number} of ${stage.of}: ${stage.name}` + (liveSteps.count !== null && liveSteps.log === stage.step_log ? ` · step ${liveSteps.count} so far` : ""),
       "copying back": `Copying the report and step logs back from ${stage.machine}…`,
     }[stage.stage] || stage.stage;
     stageLine = el("p", { class: "small", text: text });
     if (stage.stage === "scenario" && stage.step_log) followStepLog(run.id, stage.step_log);
+  }
+  // Cancel run (which asks first): a remote run's job is cancelled, a local run's processes are stopped.
+  if (run.state === "running" && (stage || (started && started.runtime === "local"))) {
+    const what = stage ? `Its job on ${stage.machine} is cancelled` : "Its model and environment processes are stopped";
     cancel = el("button", { type: "button", class: "cancel", text: run.cancelling ? "Cancelling…" : "Cancel run" });
     cancel.disabled = !!run.cancelling;
     cancel.addEventListener("click", async () => {
-      if (!window.confirm(`Cancel run ${run.id}? Its job on ${stage.machine} is cancelled and the scenarios not finished end as errors.`)) return;
+      if (!window.confirm(`Cancel run ${run.id}? ${what} and the scenarios not finished end as errors.`)) return;
       cancel.disabled = true;
       try { await api("POST", `/api/runs/${run.id}/cancel`, { confirm: true }); } catch (error) { say("note", "Not cancelled: " + error.message); }
     });
@@ -771,7 +781,16 @@ async function follow(runId, p) {
     view.run = run;
     live.add(run.events);
     render();
-    if ((run.state === "done" || run.state === "error") && !live.busy()) { render(); return; }
+    if ((run.state === "done" || run.state === "error") && !live.busy()) {
+      render();
+      if (run.fix) {  // the agent's suggested fix: a new proposal (old and new recipe lines), run only if approved
+        const show = el("button", { type: "button", text: `Show proposal ${run.fix.id}` });
+        show.addEventListener("click", () => showProposal(run.fix));
+        $("messages").append(el("div", { class: "msg note" },
+          `The agent suggests a fix as a new proposal, ${run.fix.id}. Nothing runs unless you approve it. `, show));
+      }
+      return;
+    }
     await sleep(500);
   }
 }

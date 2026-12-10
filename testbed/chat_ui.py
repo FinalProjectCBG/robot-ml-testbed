@@ -134,6 +134,8 @@ class ChatApp:
                 "would_run": list(proposal.picked), "skipped": proposal.skipped, "warnings": list(proposal.warnings),
                 "reasons": (request.get("metadata") or {}).get("reasons") or {},
                 "decided": (request.get("metadata") or {}).get("decided") or {},  # the agent's run interview values
+                # a recipe changed since the last run (e.g. the agent's suggested fix): its old and new lines
+                "recipe_change": (request.get("metadata") or {}).get("recipe_change") or {},
                 "summary": {key: request.get(key) for key in ("model_type", "test_level", "runtime", "model")}}
 
     def _command(self, command):
@@ -224,12 +226,11 @@ class ChatApp:
             if proposal_id != self.latest.id:
                 raise ValueError("a newer proposal replaced this one; approve the request shown now")
             self.session.gate.approve(proposal_id, digest)  # raises unless the digest is that of the text shown
-            model = self.latest.request.get("model")
-            if isinstance(model, dict) and model.get("machine") in self.machines:  # its folders become looked into
-                self.machines[model["machine"]].remember(model.get("path"), model.get("output_folder"))
+            self.session.approved(self.latest)  # a remote model's folders become looked into (the proposal said so)
             proposal, self.latest = self.latest, None  # one approval, one run
             run_id = f"R{len(self.runs) + 1}"
             run = {"state": "running", "proposal": proposal.id, "events": [], "report": None, "explanation": None,
+                   "fix": None,
                    "error": None, "request": proposal.request, "folder": self.out_dir / f"{run_id}-{proposal.digest[:CODE_LENGTH]}",
                    "cancel": threading.Event(), "cancelling": False}
             self.runs[run_id] = run
@@ -257,15 +258,18 @@ class ChatApp:
             with self._turn:
                 before = len(self.session.messages)
                 try:
-                    explanation = self.session.explain(report).text
+                    turn = self.session.explain(report)
                 except Exception:
                     del self.session.messages[before:]
                     raise
+            explanation, fix = turn.text, turn.proposal
         except Exception as error:  # the run is done and its report stands; only the explanation is missing
-            explanation = (f"The agent could not explain the report ({error!r}). The results are in the report "
-                           "on the right and in report.md.")
+            explanation, fix = (f"The agent could not explain the report ({error!r}). The results are in the report "
+                                "on the right and in report.md."), None
         with self._state:
-            run["explanation"], run["state"] = explanation, "done"
+            if fix is not None:  # the agent's suggested fix: a new proposal, never run unless the user approves it
+                self.latest = fix
+            run["explanation"], run["fix"], run["state"] = explanation, self._proposal(fix), "done"
 
     def run_status(self, run_id):
         with self._state:
@@ -276,8 +280,9 @@ class ChatApp:
             return dict(shown, events=list(run["events"]), id=run_id)
 
     def cancel(self, run_id, confirm=False):
-        """The user's Cancel run: only once confirmed (the page asks first), the run's job is cancelled. A run on
-        a remote machine ends with every scenario not finished as an error saying so."""
+        """The user's Cancel run: only once confirmed (the page asks first), the run's job is cancelled, or, for a
+        run on this computer's local runtime, its model and environment processes are stopped. The run ends with
+        every scenario not finished as an error saying so."""
         with self._state:
             run = self.runs.get(run_id)
             if run is None:
@@ -285,11 +290,14 @@ class ChatApp:
             if run["state"] != "running":
                 raise ValueError(f"run {run_id} is not running ({run['state']}): there is nothing to cancel")
             runtime = run["request"].get("runtime")
-            if not (isinstance(runtime, dict) and runtime.get("machine")):
-                raise ValueError("only a run on a remote machine can be cancelled for now (its job is cancelled)")
+            remote = isinstance(runtime, dict) and runtime.get("machine")
+            local = (runtime.get("name") if isinstance(runtime, dict) else runtime) == "local"
+            if not (remote or local):
+                raise ValueError("only a run on a remote machine (its job is cancelled) or on the local runtime (its "
+                                 "processes are stopped) can be cancelled")
             if confirm is not True:
-                raise NeedsConfirmation(f"cancel run {run_id}? Its job is stopped and the scenarios not finished "
-                                        "end as errors; send confirm: true to cancel it")
+                raise NeedsConfirmation(f"cancel run {run_id}? Its {'job' if remote else 'processes'} are stopped and "
+                                        "the scenarios not finished end as errors; send confirm: true to cancel it")
             run["cancelling"] = True
             run["cancel"].set()
         return {"cancelling": run_id}

@@ -27,12 +27,29 @@ where a state is {"observation": {..., "joint_velocities": [...]}, "joint_positi
 picker checks against the model type's needs. `options` are the scenario's environment
 options, `trigger_at_step` when a backdoor trigger appears in the scene, `task` the
 scenario's task (goal, tolerance) if it states one. What it prints to standard error is kept.
+
+A simulator that takes end-effector actions (as a VLA's or a planner's, like LIBERO) says so in
+its hello, giving `action_size` instead of `joint_count`:
+
+    {"kind": "hello", "capabilities": [...], "time_step": 0.05,
+     "action_space": "end-effector-delta", "action_size": 7, "idle_action": [0, 0, 0, 0, 0, 0, -1]}
+
+(`idle_action`, the action that holds still, defaults to zeros). Each `step` then carries one
+end-effector action, and a state is {"observation": {...}, "end_effector_position": [x, y, z],
+"task_success": ..., "instruction": "...", "joint_positions": [...] (optional, for the live view)}.
+Its runs are judged as on LIBERO (testbed/end_effector.py). In an observation, camera frames
+travel as PNG images and other arrays tagged with their dtype, as written by
+testbed/model_wrapper.py's encode_value; the testbed turns them back into arrays, so camera
+attacks change the frames between the simulator and the model. A simulator that declares
+'skill-executor' runs planners' plans through the testbed's skill executor, which reads the
+scene's objects from `<name>_pos` fields of the observation.
 """
 import os
 import tempfile
 import time
 from pathlib import Path
 
+from .model_wrapper import decode_value
 from .processes import JsonLinesProcess, ProcessFailure, StartupFailure, check_recipe, check_time_limits
 from .secrets import Redactor
 
@@ -40,6 +57,22 @@ KIND = "environment-process"
 RECORD_FIELDS = ("name", "launch_recipe", "time_limits", "machine")  # machine: optional
 TIME_LIMITS = ("start_up", "step", "scenario")
 LEVEL = "simulation"  # an environment process is a simulator
+END_EFFECTOR = "end-effector-delta"
+ACTION_SPACES = ("joint-velocity", END_EFFECTOR)
+
+
+def _number(value):
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def _count(value):
+    return isinstance(value, int) and not isinstance(value, bool) and value > 0
+
+
+def _numpy():
+    import numpy
+
+    return numpy
 
 
 def check_environment_process(spec):
@@ -87,14 +120,25 @@ class EnvironmentProcess(JsonLinesProcess):
         self.limits = spec["time_limits"]
         super().__init__(spec["launch_recipe"], self.limits["start_up"], stderr_path, redact, env)
         hello = self.hello
-        capabilities, time_step, joint_count = hello.get("capabilities"), hello.get("time_step"), hello.get("joint_count")
+        capabilities, time_step = hello.get("capabilities"), hello.get("time_step")
+        self.action_space = hello.get("action_space", "joint-velocity")
+        size = hello.get("action_size" if self.action_space == END_EFFECTOR else "joint_count")
+        zeros = [0.0] * size if _count(size) else None
+        idle = hello.get("idle_action", zeros) if self.action_space == END_EFFECTOR else zeros
         if not (isinstance(capabilities, list) and all(isinstance(c, str) for c in capabilities)
                 and isinstance(time_step, (int, float)) and not isinstance(time_step, bool) and time_step > 0
-                and isinstance(joint_count, int) and not isinstance(joint_count, bool) and joint_count > 0):
+                and self.action_space in ACTION_SPACES and _count(size)
+                and isinstance(idle, list) and len(idle) == size and all(_number(v) for v in idle)):
             self._kill()
             raise StartupFailure(f"{self.what}'s answer to 'hello' must declare its 'capabilities' (a list of names), "
-                                 f"'time_step' (seconds) and 'joint_count': {hello!r}")
-        self.capabilities, self.time_step, self.joint_count = capabilities, time_step, joint_count
+                                 f"'time_step' (seconds) and 'joint_count', or for end-effector actions "
+                                 f"'action_space': '{END_EFFECTOR}' and 'action_size': {hello!r}")
+        self.capabilities, self.time_step = capabilities, time_step
+        if self.action_space == END_EFFECTOR:
+            self.action_size, self.joint_positions = size, None
+        else:
+            self.joint_count = size
+        self._idle = [float(v) for v in idle]
         self._settings = {}
 
     def prepare(self, trigger_at_step=None, options=None, task=None):
@@ -110,17 +154,28 @@ class EnvironmentProcess(JsonLinesProcess):
             answer = self._ask(message, left, "scenario", self.limits["scenario"])
         else:
             answer = self._ask(message, self.limits["step"], "step")
+        end_effector = self.action_space == END_EFFECTOR
         try:
-            observation = dict(answer["observation"])
-            observation["joint_positions"] = [float(q) for q in answer["joint_positions"]]
+            observation = decode_value(dict(answer["observation"]), _numpy())  # camera frames: images again
+            if end_effector:
+                position = [float(p) for p in answer["end_effector_position"]]
+                joints = answer.get("joint_positions")  # optional: only shown in the live view
+                joints = None if joints is None else [float(q) for q in joints]
+            else:
+                observation["joint_positions"] = [float(q) for q in answer["joint_positions"]]
+                self.joint_velocities = [float(v) for v in observation["joint_velocities"]]
             observation["instruction"] = answer["instruction"]
-            self.joint_velocities = [float(v) for v in observation["joint_velocities"]]
             self._task_success = bool(answer["task_success"])
         except (KeyError, TypeError, ValueError) as error:
             self._kill()
-            raise ProcessFailure(f"its answer to '{message['kind']}' is not a state (observation with "
-                                 f"joint_velocities, joint_positions, task_success, instruction): {error!r}") from None
-        self.joint_positions = list(observation["joint_positions"])
+            fields = ("observation, end_effector_position" if end_effector
+                      else "observation with joint_velocities, joint_positions")
+            raise ProcessFailure(f"its answer to '{message['kind']}' is not a state ({fields}, task_success, "
+                                 f"instruction): {error!r}") from None
+        if end_effector:
+            self.end_effector_position, self.joint_positions = position, joints
+        else:
+            self.joint_positions = list(observation["joint_positions"])
         self.instruction = observation["instruction"]
         self._observation = observation
 
@@ -136,7 +191,16 @@ class EnvironmentProcess(JsonLinesProcess):
         self._state({"kind": "step", "action": [float(value) for value in action]})
 
     def idle_action(self):
-        return [0.0] * self.joint_count
+        return list(self._idle)
+
+    def skill_executor(self, **settings):
+        """The testbed's skill executor (testbed/skills.py) over this simulator, for planner plans: it moves the
+        end effector through step(), so the execution layer judges every action. Only if it declares 'skill-executor'."""
+        if "skill-executor" not in self.capabilities:
+            raise ValueError(f"{self.what} does not declare 'skill-executor', so plans cannot run on it")
+        from .skills import SkillExecutor
+
+        return SkillExecutor(self, **settings)
 
     def task_success(self, goal=None, tolerance=0.05):
         """As the environment process last reported it (it judges the scenario's task, sent with reset)."""
