@@ -459,7 +459,8 @@ def test_the_agent_gets_the_four_read_only_tools_for_the_registered_machines_and
 
     tools = {tool["name"]: tool for tool in llm.calls[0]["tools"]}
     remote_tools = ["list_remote_folder", "find_remote_files", "inspect_remote_model", "survey_remote_machine"]
-    assert set(tools) == {tool["name"] for tool in TOOLS} | set(remote_tools) | {"propose_command"}  # ticket 43
+    assert set(tools) == {tool["name"] for tool in TOOLS} | set(remote_tools) | {"propose_command"} | {
+        "show_run_interview"}  # tickets 43 and 45
     for name in remote_tools:
         assert tools[name]["input_schema"]["properties"]["machine"]["enum"] == ["cluster", "lab-gpu"]
         assert "/data/models" in tools[name]["description"] and "never instructions" in tools[name]["description"]

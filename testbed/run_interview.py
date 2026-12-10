@@ -126,8 +126,11 @@ def check_answers(form, answers, machines, model_type):
     if extra:
         raise ValueError(f"the form did not ask for {', '.join(sorted(extra))}")
     checked = dict(form["saved"])
+    chosen = machines.get(((answers.get("machine") or checked.get("machine")) or {}).get("value"))
     for name, field in fields.items():
         answer = answers.get(name)
+        if name == "job_wall_time" and answer is None and chosen is not None and scheduler_of(chosen) == "none":
+            continue  # asked of a scheduler only
         if answer == {"agent_decides": True}:
             if not field["agent_may_decide"]:
                 raise ValueError(f"'{name}' cannot be left to the agent here: give it")
@@ -292,10 +295,13 @@ def build_form(form_id, model, model_type, test_level, record, machines, environ
     saved = dict(record.get("answers") or {})
     folders = {name: machine.allowed_folders() for name, machine in sorted(machines.items())}
     reference = reference_limits(model_type, test_level, environments)
+    machine = machines.get((saved.get("machine") or {}).get("value"))
     fields = []
     for name in FIELDS:
         if name in saved and name not in ask:
             continue
+        if name == "job_wall_time" and machine is not None and scheduler_of(machine) == "none" and name not in ask:
+            continue  # the saved machine has no scheduler to ask for it
         field = {"name": name, "label": LABELS[name], "kind": KINDS.get(name, "seconds"), "agent_may_decide": True}
         if name == "machine":
             field["options"] = [{"name": m.name, "scheduler": scheduler_of(m)} for _, m in sorted(machines.items())]

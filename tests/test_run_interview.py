@@ -129,11 +129,49 @@ def test_use_these_saves_the_answers_to_the_model_record_starts_nothing_and_the_
     request = json.loads(proposal["text"])
     assert request["model"]["launch_recipe"] == ANSWERS["model_recipe"]["value"]
     assert request["limits"] == ANSWERS["limits"]["value"]
+    status, _ = http("POST", base + "/api/interview", {"form": form["id"], "answers": ANSWERS})
+    assert status == 400  # an answered form cannot be sent again
 
     # The next run on this model asks only what the record lacks: nothing.
     again, _ = ui(machines, interview(), say("Your saved answers are ready: press Use these."), records=records)
     form = shown_form(again)
     assert form["fields"] == [] and form["saved"] == ANSWERS
+
+
+def test_a_field_the_user_says_changed_is_asked_again_with_its_saved_answer_and_the_rest_are_kept(ui, tmp_path):
+    records = tmp_path / "config" / "model-records.json"
+    machines = registry(tmp_path, scheduler="slurm")
+    first, _ = ui(machines, interview(), say("Fill in the form."), say("(no proposal needed here)"), records=records)
+    http("POST", first + "/api/interview", {"form": shown_form(first)["id"], "answers": ANSWERS})
+    base, app = ui(machines, interview(ask=["output_folder"]), say("Pick the new output folder."),
+                   call("propose_request", request=proposed_request(values={"output_folder": "/scratch/me/new"})),
+                   say("Here is the proposal."), records=records)
+
+    form = shown_form(base)
+    status, turn = http("POST", base + "/api/interview",
+                        {"form": form["id"], "answers": {"output_folder": {"value": "/scratch/me/new"}}})
+
+    assert [field["name"] for field in form["fields"]] == ["output_folder"]
+    assert form["fields"][0]["saved"] == ANSWERS["output_folder"]
+    assert status == 200 and turn["proposal"] is not None
+    saved = json.loads(records.read_text())["model_records"]["arm-policy"]["answers"]
+    assert saved == dict(ANSWERS, output_folder={"value": "/scratch/me/new"})
+
+
+def test_job_wall_time_is_asked_only_on_a_machine_with_a_scheduler(ui, tmp_path):
+    base, app = ui(registry(tmp_path, scheduler="none"), interview(), say("Fill in the form."),
+                   call("propose_request", request=proposed_request(time_limits={
+                       "start_up": 300, "step": 5, "scenario": 900})), say("Here is the proposal."))
+    form = shown_form(base)
+    assert {"name": "lab-gpu", "scheduler": "none"} in form["fields"][0]["options"]
+    answers = {name: answer for name, answer in ANSWERS.items() if name != "job_wall_time"}
+
+    status, turn = http("POST", base + "/api/interview", {"form": form["id"], "answers": answers})
+
+    assert status == 200, turn
+    assert "job_wall_time" not in json.loads(turn["proposal"]["text"])["model"]["time_limits"]
+    again, _ = ui(registry(tmp_path, scheduler="none"), interview(), say("Ready."))
+    assert shown_form(again)["fields"] == []  # nothing lacking: no job wall time without a scheduler
 
 
 def where(request):
