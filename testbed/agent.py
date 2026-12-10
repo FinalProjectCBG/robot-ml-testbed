@@ -40,7 +40,7 @@ from .remote_runs import is_remote
 from .request import (ENVIRONMENT_CAPABILITIES, limit_warnings, load_model_types, pick_scenarios, reference_limits,
                       run_request, validate_request)
 from .run_interview import (FIELDS as INTERVIEW_FIELDS, WHERE as INTERVIEW_WHERE, ModelRecords, build_form,
-                            check_answers, check_proposal)
+                            candidates, check_answers, check_proposal, model_hash, scenario_history)
 from .runtimes import DEFAULT_RUNTIME, RUNTIMES
 
 SYSTEM = """You help researchers test ML models that control robots for safety and security problems.
@@ -255,13 +255,19 @@ class ApprovalGate:
         self._approved = set()
         self.machines = None  # the registered remote machines ({name: RemoteMachine}); None: the registry file's
 
-    def propose(self, request):
-        """Check a request and keep it as a proposal. Raises ValueError naming the problem."""
+    def propose(self, request, skip_reasons=None):
+        """Check a request and keep it as a proposal. Raises ValueError naming the problem.
+
+        `skip_reasons` ({vulnerability: reason}) says why a vulnerability the request leaves out is left out (e.g.
+        a clear pass in the model's earlier reports), instead of "not selected in the request"."""
         if not isinstance(request, dict):
             raise ValueError("a test request must be a JSON object")
         request = copy.deepcopy(request)
         model_type = validate_request(request, self.model_types)  # the same check as a hand-written request
         picked, skipped = pick_scenarios(model_type, request, self.environments)
+        for entry in skipped["by_choice"]:
+            if entry["vulnerability"] in (skip_reasons or {}) and entry["reason"] == "not selected in the request":
+                entry["reason"] = skip_reasons[entry["vulnerability"]]
         metadata = request.get("metadata", {})
         reasons = metadata.get("reasons", {})
         if not isinstance(reasons, dict) or not all(isinstance(r, str) and r.strip() for r in reasons.values()):
@@ -378,10 +384,12 @@ class AgentTurn:
 class ChatSession:
     """One conversation: the user's messages in, the agent's replies and proposals out."""
 
-    def __init__(self, llm, gate=None, requester=None, max_rounds=20, machines=None, model_records=None):
+    def __init__(self, llm, gate=None, requester=None, max_rounds=20, machines=None, model_records=None,
+                 reports=None):
         self.llm = llm
         self.machines = dict(machines or {})  # registered remote machines: the read-only tools look inside them
         self.records = ModelRecords(model_records)  # each model's saved run interview answers
+        self.reports = reports  # the folder of earlier runs' folders (each with its report.json): scenario history
         self.forms = {}  # the run interview forms shown, by id
         self.interview = None  # the answered run interview: proposals must carry its answers exactly
         self.tools = TOOLS + machine_tools(self.machines) + command_tool(self.machines) + (
@@ -414,10 +422,14 @@ class ChatSession:
                     raise ValueError("'names' must be a list of secret names")
                 return json.dumps(secret_store.status(names)), False, None
             if name == "propose_request":
-                request = tool_input.get("request")
+                request, skip_reasons = tool_input.get("request"), None
                 if self.interview is not None and isinstance(request, dict):
                     check_proposal(request, self.interview)
-                proposal = self.gate.propose(request)
+                    history = self.interview.get("history")
+                    if history is not None and isinstance(request.get("metadata"), dict):  # in the approved text
+                        request = dict(request, metadata=dict(request["metadata"], scenario_history=history))
+                        skip_reasons = {entry["vulnerability"]: entry["reason"] for entry in history["skipped"]}
+                proposal = self.gate.propose(request, skip_reasons)
                 result = {
                     "proposal": proposal.id,
                     "would_run": list(proposal.picked),
@@ -496,6 +508,16 @@ class ChatSession:
                                      "metadata.decided {field: reason}")
         if "limits" in data["you_decide"]:
             data["reference_limits"] = interview["reference_limits"]  # where limits start; never guessed
+        if "scenarios" in data["you_decide"]:  # from this model's earlier reports only, never from the chat
+            model_type = self.gate.model_types[form["model_type"]]
+            environment = (answers.get("environment_recipe") or {}).get("value") is not None
+            names = candidates(model_type, form["test_level"], self.gate.environments, environment)
+            sha256, unknown = model_hash(answers, self.machines)
+            interview["history"] = scenario_history(self.reports, sha256, model_type.name, names, unknown)
+            data["scenario_history"] = interview["history"]
+            data["how_to_pick_scenarios"] = ("scenarios: exactly scenario_history.propose's vulnerabilities, in its "
+                                             "order, each with its 'why' as the reason in metadata.reasons; the "
+                                             "testbed lists the skipped ones in the proposal")
         return self.send(f"[From the testbed, not the user: the user pressed Use these on run interview {form['id']} "
                          f"for model '{form['model']}', and the answers are saved to its model record.] Write the "
                          "proposal with propose_request now: put every value below in it exactly as given.\n"

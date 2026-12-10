@@ -110,7 +110,7 @@ class ChatApp:
     def __init__(self, llm, out_dir, requester=None, secret_names=(), gate=None, machines=None, model_records=None):
         self.machines = dict(machines or {})  # registered remote machines, {name: RemoteMachine}
         self.session = ChatSession(llm, gate=gate, requester=requester, machines=self.machines,
-                                   model_records=model_records)
+                                   model_records=model_records, reports=out_dir)  # each run's folder has its report
         self.out_dir = Path(out_dir)
         self.requester = requester
         self.secret_names = list(secret_names)

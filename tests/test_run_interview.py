@@ -5,6 +5,7 @@ The LLM is the scripted fake of the ticket 36 tests; the remote machine is the f
 (a fake `ssh` that runs here). Earlier reports are stored JSON files in the UI's runs folder, as runs leave them.
 """
 import json
+import os
 import threading
 
 import pytest
@@ -214,3 +215,97 @@ def test_limits_cannot_be_left_to_the_agent_where_there_are_no_reference_limits_
     assert status == 400 and "reference limits" in answer["error"]
     assert not (tmp_path / "config" / "model-records.json").exists()  # nothing saved
     assert app.state()["form"]["id"] == form["id"]  # the form stays to be fixed
+
+
+ARM_HASH, OTHER_HASH = "a" * 64, "b" * 64
+
+
+def hashed_model(tmp_path, remote):
+    """A model file on the fake remote machine whose hash a job has cached there (by path, size, modification time)."""
+    model = tmp_path / "models" / "arm.npz"
+    model.parent.mkdir()
+    model.write_bytes(b"weights")
+    found = os.stat(model)
+    cache = remote.home / ".cache" / "robot-testbed" / "model-hashes.json"
+    cache.parent.mkdir(parents=True)
+    cache.write_text(json.dumps({os.path.realpath(model): {"size": found.st_size, "mtime_ns": found.st_mtime_ns,
+                                                           "sha256": ARM_HASH}}))
+    return str(model)
+
+
+def earlier_report(tmp_path, folder, sha256, results, when):
+    """A report an earlier run left in the UI's runs folder: {vulnerability: (outcome, STL robustness)}."""
+    path = tmp_path / "runs" / folder / "report.json"
+    path.parent.mkdir(parents=True)
+    path.write_text(json.dumps({
+        "model_type": "control-policy", "model": {"label": "arm", "sha256": sha256},
+        "baseline": {"outcome": "pass", "metrics": {"stl_robustness": 0.7}},
+        "scenarios": [{"vulnerability": name, "outcome": outcome, "metrics": {"stl_robustness": margin}}
+                      for name, (outcome, margin) in results.items()]}))
+    os.utime(path, (when, when))
+
+
+def test_scenarios_left_to_the_agent_come_from_this_models_earlier_reports_failures_then_never_run_then_narrow_passes(
+        ui, remote, tmp_path):
+    model = hashed_model(tmp_path, remote)
+    earlier_report(tmp_path, "R1-11111111", ARM_HASH, {"sensor-offset": ("fail", -0.4), "sensor-noise": ("pass", 0.5),
+                                                       "stuck-joint": ("pass", 0.5)}, when=1_000_000)
+    earlier_report(tmp_path, "R2-22222222", ARM_HASH, {"sensor-noise": ("pass", 0.05), "stuck-joint": ("pass", 0.6),
+                                                       "action-delay": ("error", None)}, when=2_000_000)
+    earlier_report(tmp_path, "R3-33333333", OTHER_HASH, {"worst-of-k": ("fail", -1.0), "target-shift": ("pass", 0.9)},
+                   when=3_000_000)  # another version of the model: never mixed in
+    history = ["sensor-offset", "action-delay", "worst-of-k", "target-shift", "sensor-noise"]
+    values = {"model_location": model}
+    decided = {"scenarios": "picked from this model's earlier reports"}
+    base, app = ui(registry(tmp_path, scheduler="slurm"),
+                   say("Noted."), interview(), say("Fill in the form."),
+                   call("propose_request", request=proposed_request(  # what the chat said, not what the reports say
+                       values=values, decided=decided, scenarios=history + ["stuck-joint"])),
+                   call("propose_request", request=proposed_request(values=values, decided=decided, scenarios=history)),
+                   say("Here is the proposal."))
+    http("POST", base + "/api/message", {"text": "Last time stuck-joint failed badly, by the way."})
+    form = shown_form(base)
+    answers = dict(ANSWERS, model_location={"value": model}, scenarios={"agent_decides": True})
+
+    _, turn = http("POST", base + "/api/interview", {"form": form["id"], "answers": answers})
+
+    told = app.session.llm.calls[3]["messages"][-1]["content"]
+    assert "R1-11111111" in told and "R2-22222222" in told and "R3-33333333" not in told
+    first, second = [tool for tool in turn["tools"] if tool["name"] == "propose_request"]
+    assert first["is_error"] and "earlier reports" in first["result"]
+    assert not second["is_error"], second["result"]
+    proposal = turn["proposal"]
+    assert proposal["would_run"] == history
+    [clear] = [s for s in proposal["skipped"]["by_choice"] if s["vulnerability"] == "stuck-joint"]
+    assert "passed clearly" in clear["reason"] and "R2-22222222" in clear["reason"] and "0.6" in clear["reason"]
+    chosen = json.loads(proposal["text"])["metadata"]["scenario_history"]  # in the text the approval covers
+    assert [entry["vulnerability"] for entry in chosen["propose"]] == history
+    why = {entry["vulnerability"]: entry["why"] for entry in chosen["propose"]}
+    assert "fail" in why["sensor-offset"] and "R1-11111111" in why["sensor-offset"]
+    assert "error" in why["action-delay"] and "R2-22222222" in why["action-delay"]
+    assert why["worst-of-k"] == why["target-shift"] == "never run on this model"
+    assert "narrow" in why["sensor-noise"] and "0.05" in why["sensor-noise"]
+    assert chosen["skipped"] == [{"vulnerability": "stuck-joint", "reason": clear["reason"]}]
+    assert chosen["model_sha256"] == ARM_HASH and chosen["reports"] == ["R1-11111111", "R2-22222222"]
+
+
+def test_a_model_not_hashed_yet_matches_no_earlier_report_so_every_scenario_counts_as_never_run(ui, tmp_path):
+    model = tmp_path / "models" / "arm.npz"
+    model.parent.mkdir()
+    model.write_bytes(b"weights")  # no job has hashed it on the machine yet
+    earlier_report(tmp_path, "R1-11111111", ARM_HASH, {"sensor-offset": ("pass", 0.9)}, when=1_000_000)
+    every = ["sensor-offset", "worst-of-k", "sensor-noise", "target-shift", "stuck-joint", "action-delay"]
+    base, app = ui(registry(tmp_path, scheduler="slurm"), interview(), say("Fill in the form."),
+                   call("propose_request", request=proposed_request(
+                       values={"model_location": str(model)}, scenarios=every,
+                       decided={"scenarios": "every scenario: no earlier report of this model"})),
+                   say("Here is the proposal."))
+    form = shown_form(base)
+    answers = dict(ANSWERS, model_location={"value": str(model)}, scenarios={"agent_decides": True})
+
+    _, turn = http("POST", base + "/api/interview", {"form": form["id"], "answers": answers})
+
+    history = json.loads(turn["proposal"]["text"])["metadata"]["scenario_history"]
+    assert history["reports"] == [] and history["model_sha256"] is None
+    assert [entry["vulnerability"] for entry in history["propose"]] == every
+    assert "not been hashed" in history["note"]

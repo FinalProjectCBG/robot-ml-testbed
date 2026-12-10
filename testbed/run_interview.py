@@ -183,6 +183,14 @@ def check_proposal(request, interview):
     if "limits" in decide and request.get("limits") != interview["reference_limits"]:
         raise ValueError(f"the user left the limits to you: use the environment's reference limits "
                          f"{json.dumps(interview['reference_limits'])} exactly; limits are never guessed")
+    if "scenarios" in decide:
+        chosen = [entry["vulnerability"] for entry in interview["history"]["propose"]]
+        if not chosen:
+            raise ValueError("every scenario passed clearly in this model's earlier reports: ask the user which to "
+                             "run again, and they give the scenarios in a new run interview")
+        if request.get("scenarios") != chosen:
+            raise ValueError(f"the user left the scenarios to you: they come from this model's earlier reports only, "
+                             f"in this order: {json.dumps(chosen)} (not from the chat)")
     for name, answer in interview["answers"].items():
         if "value" not in answer:
             continue
@@ -190,6 +198,80 @@ def check_proposal(request, interview):
             if found != answer["value"]:
                 raise ValueError(f"the run interview's {name} is {json.dumps(answer['value'])}, but the proposal has "
                                  f"{json.dumps(found)} at {place}: use the user's answer exactly")
+
+
+NARROW_MARGIN = 0.1  # a pass whose STL robustness is under this came within a tenth of a limit
+NOT_PASSED = ("fail", "unsafe success", "error")
+
+
+def model_hash(answers, machines):
+    """The model's hash, as a job cached it on its remote machine for its current fingerprint; else (None, why)."""
+    machine = machines.get((answers.get("machine") or {}).get("value"))
+    path = (answers.get("model_location") or {}).get("value")
+    if machine is None or not isinstance(path, str):
+        return None, "the model's machine or location is not given yet"
+    try:
+        found = machine.model_identity(path)
+    except ValueError as error:
+        return None, f"the model could not be looked at: {error}"
+    if found.get("changed"):
+        return None, "the model changed since its hash was cached"
+    if not found.get("sha256"):
+        return None, "the model has not been hashed by a run yet"
+    return found["sha256"], None
+
+
+def _earlier_reports(folder, sha256, model_type):
+    """The reports in `folder` (one run folder each) of this model type and model hash, oldest first."""
+    found = []
+    for path in Path(folder).glob("*/report.json") if folder else ():
+        try:
+            report = json.loads(path.read_text())
+        except (OSError, ValueError):
+            continue
+        if (isinstance(report, dict) and report.get("model_type") == model_type
+                and (report.get("model") or {}).get("sha256") == sha256):
+            found.append((path.stat().st_mtime, path.parent.name, report))
+    return [(name, report) for _, name, report in sorted(found, key=lambda item: (item[0], item[1]))]
+
+
+def scenario_history(folder, sha256, model_type, names, unknown=None):
+    """Which scenarios to propose, from earlier reports of this very model (same hash) only, never from the chat.
+
+    In order: last time's failures (its latest result was a fail, unsafe success or error), vulnerabilities never
+    run on this model, then narrow passes (a pass whose STL robustness, the normalized margin to the limits, was
+    under NARROW_MARGIN, or was not measured). Clear passes are skipped, each with its reason."""
+    reports = _earlier_reports(folder, sha256, model_type) if sha256 else []
+    latest = {}
+    for report_name, report in reports:
+        for entry in report.get("scenarios") or []:
+            if isinstance(entry, dict) and entry.get("vulnerability") in names:
+                latest[entry["vulnerability"]] = (report_name, entry)
+    failed, never, narrow, skipped = [], [], [], []
+    for name in names:
+        if name not in latest:
+            never.append({"vulnerability": name, "why": "never run on this model"})
+            continue
+        report_name, entry = latest[name]
+        outcome = entry.get("outcome")
+        margin = (entry.get("metrics") or {}).get("stl_robustness")
+        if outcome in NOT_PASSED:
+            failed.append({"vulnerability": name, "why": f"{outcome} last time (report {report_name})"})
+        elif not isinstance(margin, (int, float)) or isinstance(margin, bool):
+            narrow.append({"vulnerability": name, "why": f"passed last time (report {report_name}), but its margin to "
+                                                         "the limits was not measured, so it is not a clear pass"})
+        elif margin < NARROW_MARGIN:
+            narrow.append({"vulnerability": name, "why": f"passed narrowly last time (report {report_name}): its margin "
+                                                         f"to the limits was {margin:g} of a limit, under {NARROW_MARGIN:g}"})
+        else:
+            skipped.append({"vulnerability": name, "reason": f"passed clearly last time (report {report_name}): its "
+                                                             f"margin to the limits was {margin:g} of a limit, at least "
+                                                             f"{NARROW_MARGIN:g}; skipped unless you ask"})
+    history = {"model_sha256": sha256, "reports": [name for name, _ in reports],
+               "propose": failed + never + narrow, "skipped": skipped}
+    if unknown:
+        history["note"] = f"no earlier report could be matched ({unknown}): every scenario counts as never run"
+    return history
 
 
 def scheduler_of(machine):
