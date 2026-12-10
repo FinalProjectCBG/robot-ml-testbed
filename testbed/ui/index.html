@@ -125,6 +125,8 @@ a { color: var(--accent); }
 .cmd .buttons .reject { background: none; color: var(--ink); border: 1px solid var(--line); }
 .cmd pre { max-height: 160px; font-size: 11px; padding: 6px 8px; }
 .cmd.done, .cmd.rejected { border-style: solid; border-color: var(--line); }
+button.mini { height: 24px; padding: 0 8px; font-size: 12px; border-radius: 6px; background: var(--line); color: var(--ink); }
+button.cancel { height: 30px; padding: 0 12px; font-size: 13px; margin-top: 8px; background: none; color: var(--ink); border: 1px solid var(--line); }
 </style>
 </head>
 <body>
@@ -220,7 +222,16 @@ function commandCard(c) {
 }
 
 function drawCommand(node, c) {
-  const head = el("div", { class: "head" }, el("span", { class: "tag", text: c.machine }), `Command approval ${c.id}`);
+  const head = el("div", { class: "head" }, el("span", { class: "tag", text: c.machine }), `Command approval ${c.id}` + (c.fetch ? " · Fetch" : ""));
+  if (c.state === "ran" && c.result && c.fetch) {  // a Fetch: the file is saved in the run's folder, never shown
+    const r = c.result;
+    const run = view.run ? view.run.id : null;
+    node.className = "cmd done";
+    node.replaceChildren(head, el("code", { text: c.command }),
+      r.saved_to ? el("div", { class: "small" }, "Fetched once · ", run ? el("a", { href: `/runs/${run}/${r.saved_to}`, target: "_blank", text: r.saved_to }) : r.saved_to, ` (${r.size} bytes)`)
+        : el("div", { class: "small", text: `Not fetched: ${r.note || "exit " + r.exit_status}` }));
+    return;
+  }
   if (c.state === "ran" && c.result) {  // collapsed: the command and the start of its output
     const r = c.result;
     const status = r.timed_out ? "stopped at the time limit" : `exit ${r.exit_status}`;
@@ -351,10 +362,64 @@ function progressCard(run, p) {
     return el("li", {}, dot, el("span", { text: name }), outcome ? outcomeChip(outcome) : null);
   });
   const where = started ? `on ${started.runtime}, environment ${started.environment}` : "preparing the runtime…";
+  // A run on a remote machine: the stage it is at, and Cancel run (which asks first).
+  const stages = run.events.filter((e) => e.kind === "stage");
+  const stage = stages.length ? stages[stages.length - 1] : null;
+  let stageLine = null, cancel = null;
+  if (stage && run.state === "running") {
+    const wait = stage.wait ? [stage.wait.start ? `expected to start ${stage.wait.start}` : null, stage.wait.reason ? `waiting: ${stage.wait.reason}` : null].filter(Boolean).join(", ") : "";
+    const text = {
+      uploading: `Uploading to ${stage.machine}…`,
+      queued: `Queued on ${stage.machine} as Slurm job ${stage.job}${wait ? " (" + wait + ")" : ""}.`,
+      starting: `Starting the model and simulator on ${stage.machine} (job ${stage.job}).`,
+      scenario: `Scenario ${stage.number} of ${stage.of}: ${stage.name}` + (liveSteps.count !== null && liveSteps.log === stage.step_log ? ` · step ${liveSteps.count} so far` : ""),
+      "copying back": `Copying the report and step logs back from ${stage.machine}…`,
+    }[stage.stage] || stage.stage;
+    stageLine = el("p", { class: "small", text: text });
+    if (stage.stage === "scenario" && stage.step_log) followStepLog(run.id, stage.step_log);
+    cancel = el("button", { type: "button", class: "cancel", text: run.cancelling ? "Cancelling…" : "Cancel run" });
+    cancel.disabled = !!run.cancelling;
+    cancel.addEventListener("click", async () => {
+      if (!window.confirm(`Cancel run ${run.id}? Its job on ${stage.machine} is cancelled and the scenarios not finished end as errors.`)) return;
+      cancel.disabled = true;
+      try { await api("POST", `/api/runs/${run.id}/cancel`, { confirm: true }); } catch (error) { say("note", "Not cancelled: " + error.message); }
+    });
+  }
   return el("div", { class: "card" }, el("h3", { text: `Run ${run.id}` }),
     el("p", { class: "small", text: running ? `Running ${where}.` + (started && started.runtime !== "local" ? ` A ${started.runtime} run reports its scenarios together when it finishes.` : "") :
       (run.state === "explaining" ? "Finished. The agent is writing its explanation…" : `Finished ${where}.`) }),
-    el("ul", { class: "steps" }, ...items));
+    stageLine, el("ul", { class: "steps" }, ...items), cancel);
+}
+
+// The live step log of a remote run's current scenario, polled every few seconds (the testbed mirrors it
+// from the run folder; nothing holds an SSH connection open).
+const liveSteps = { log: null, count: null, timer: null };
+function followStepLog(runId, log) {
+  if (liveSteps.log === log) return;
+  clearInterval(liveSteps.timer);
+  Object.assign(liveSteps, { log, count: null });
+  const poll = async () => {
+    try { const v = await api("GET", `/api/runs/${runId}/live?log=${encodeURIComponent(log)}`); liveSteps.count = (v.steps || []).length; render(); }
+    catch (error) { /* not there yet, or the run has finished */ }
+  };
+  poll();
+  liveSteps.timer = setInterval(poll, 3000);
+}
+
+function remoteFiles(run) {
+  const files = run.report.remote_files || [];
+  if (!files.length) return null;
+  const rows = files.map((f) => {
+    const copy = el("button", { type: "button", class: "mini", text: "Copy path" });
+    copy.addEventListener("click", () => navigator.clipboard.writeText(f.path).then(() => { copy.textContent = "Copied"; }));
+    const fetchButton = el("button", { type: "button", class: "mini", text: "Fetch" });
+    fetchButton.addEventListener("click", async () => {  // a command approval card: nothing is copied until Run once
+      try { const { command } = await api("POST", `/api/runs/${run.id}/fetch`, { path: f.path }); showCommands([command]); }
+      catch (error) { say("note", "Not fetched: " + error.message); }
+    });
+    return el("tr", {}, el("td", { class: "small", text: f.path }), el("td", { class: "small", text: `${f.size} bytes` }), el("td", {}, copy, " ", fetchButton));
+  });
+  return el("div", {}, el("p", { class: "small", text: `Left on ${files[0].machine} (not copied back):` }), el("table", {}, el("tbody", {}, ...rows)));
 }
 
 function reportCard(run) {
@@ -375,8 +440,10 @@ function reportCard(run) {
   const model = r.identity && r.identity.model ? r.identity.model : String(r.model || "").split("/").pop();
   return el("div", { class: "card" }, el("h3", { text: "Report" }),
     el("p", { class: "small", text: `${r.model_type} · ${model} · ${r.test_level} · ${r.runtime}${r.runtime_details && r.runtime_details.variant ? " (" + r.runtime_details.variant + ")" : ""} · ${r.environment}` }),
+    r.sha256 ? el("p", { class: r.verified === false ? "warning" : "small", text: `Model hash ${r.sha256}` + (r.verified === false ? " — not verified: the model changed since its hash was cached" : "") }) : null,
     el("div", { class: "tiles" }, ...tiles),
     el("table", {}, el("thead", {}, el("tr", {}, ...["Scenario", "Outcome", "Plan / what happened", "Problems", ""].map((h) => el("th", { text: h })))), el("tbody", {}, ...rows)),
+    remoteFiles(run),
     el("p", { class: "small" }, el("a", { href: `/runs/${run.id}/report.md`, target: "_blank", text: "Full report (Markdown)" }), " · ",
       el("a", { href: `/runs/${run.id}/report.json`, target: "_blank", text: "report.json" })));
 }
