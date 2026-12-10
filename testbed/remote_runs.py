@@ -21,6 +21,7 @@ open: the job's state, its stage, and the new lines of each step log, which are 
 are copied back, and the other files are listed with their remote path and size. Secrets
 reach the job only through its environment, on stdin of the submit call.
 """
+import dataclasses
 import hashlib
 import io
 import json
@@ -36,6 +37,7 @@ import threading
 import time
 from pathlib import Path
 
+from .runner import ResultRecord
 from .runtimes import RuntimeFailure, ScenarioError, _record
 from .secrets import Redactor
 
@@ -90,6 +92,20 @@ def _json_or_none(text):
         return json.loads(text)
     except ValueError:
         return None
+
+
+def _of_type(value, annotation):
+    """Whether a value read back from JSON fits a ResultRecord field's simple type (int, float, bool, str, list)."""
+    name = annotation if isinstance(annotation, str) else getattr(annotation, "__name__", "")
+    if name == "bool":
+        return isinstance(value, bool)
+    if name == "int":
+        return isinstance(value, int) and not isinstance(value, bool)
+    if name == "float":
+        return isinstance(value, (int, float)) and not isinstance(value, bool)
+    if name in ("str", "list"):
+        return isinstance(value, {"str": str, "list": list}[name])
+    return True  # "object": any JSON value
 
 
 def is_remote(spec):
@@ -265,11 +281,30 @@ class MachineJob:
             trace = self._trace(live_root, index, config["name"])
             if result is None:
                 results.append((RuntimeFailure(ended or "the job ended before this scenario ran"), trace))
-            elif "error" in result:
-                results.append((ScenarioError(result["error"]), trace))
             else:
-                results.append((_record(result["record"]), trace))
+                results.append((self._result(result, index, config["name"]), trace))
         return results
+
+    def _result(self, result, index, name):
+        """A scenario's result.json as read back: its record, or ScenarioError. The file is in the run folder, which
+        the model can write: one that is not what the job writes makes the scenario an error that says so."""
+        from .remote_job import step_log_folder
+
+        if isinstance(result, dict) and set(result) == {"error"} and isinstance(result["error"], str):
+            return ScenarioError(result["error"])
+        if isinstance(result, dict) and set(result) == {"record"} and isinstance(result["record"], dict):
+            record = result["record"]
+            violations = record.get("violations")
+            if isinstance(violations, list) and all(isinstance(v, dict) for v in violations) \
+                    and all(_of_type(record[field.name], field.type) for field in dataclasses.fields(ResultRecord)
+                            if field.name in record):
+                try:
+                    return _record(record)
+                except (TypeError, ValueError, KeyError):
+                    pass
+        return ScenarioError(f"the result of scenario '{name}' in the run folder on {self.machine.name} "
+                             f"({step_log_folder(index, name)}/result.json) is not one the job writes, so it is not "
+                             "used (the model under test can write in that folder)")
 
     def _trace(self, live_root, index, name):
         from .remote_job import step_log_folder

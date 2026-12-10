@@ -73,6 +73,43 @@ def act(observation):
 """
 
 
+# --- F1 (R3-01): a result.json that is not one the job writes -----------------------------------------------------
+
+@pytest.mark.parametrize("forged", [
+    {"record": {}},
+    {"record": "pass"},
+    {"record": {"scenario": "x", "dut": "x", "environment": "x", "steps_run": 1, "violations": "none"}},
+    {"record": {"scenario": "x", "dut": "x", "environment": "x", "steps_run": 1, "violations": [],
+                "unsafe_commands": "none", "passed": True}},
+    {"error": 5},
+    ["a", "list"],
+    "just text",
+    {},
+])
+def test_a_result_file_that_is_not_one_the_job_writes_makes_that_scenario_an_error_and_the_report_is_written(
+        remote, tmp_path, forged):
+    # Whatever wrote it (a process the model left behind), the scenario's result.json holds `forged` at the copy back.
+    ssh_wrapper(remote, f"""\
+        if " collect " in " ".join(argv) + " ":
+            for path in glob.glob({str(tmp_path / "remote-scratch" / "runs")!r} + "/*/runs/01-*/result.json"):
+                open(path, "w").write({json.dumps(forged)!r})
+        answer(real())
+    """)
+    program = model_program(tmp_path, QUICK)
+    outputs, here = tmp_path / "remote-scratch" / "runs", tmp_path / "here"
+
+    report = run_request(request(remote_model(outputs, path=program, setup=[], start=wrapped(program)),
+                                 scenarios=["sensor-offset"]),
+                         output_dir=here, machines=registry(tmp_path, scheduler="none"))
+
+    assert report["baseline"]["outcome"] == "pass"
+    [scenario] = report["scenarios"]
+    assert scenario["outcome"] == "error"
+    assert "result.json" in scenario["error"] and "sensor-offset" in scenario["error"]
+    assert json.loads((here / "report.json").read_text())["summary"] == report["summary"]
+    assert not (here / "live").exists()
+
+
 # --- F7 (R3-13): the fake remote's teardown stops what a model detaches -----------------------------------------
 
 def test_the_fake_remotes_teardown_stops_a_process_detached_into_a_session_of_its_own(tmp_path, monkeypatch):
