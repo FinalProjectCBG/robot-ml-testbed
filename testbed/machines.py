@@ -85,6 +85,8 @@ class RemoteMachine:
         self.identity_secret = entry.get("identity_secret")
         self.folders = list(entry.get("folders", []))
         self.locations = []  # model locations and output folders of the model records run here
+        self.pins = {}  # each of those -> its real path there when it was allowed: it is looked in only while it leads there
+        self._resolved = {}  # paths the last folder checks (too_wide) resolved there -> their real paths
         self.last_survey = None
 
     def allowed_folders(self):
@@ -92,11 +94,16 @@ class RemoteMachine:
         output folders of the model records run here."""
         return self.folders + [path for path in self.locations if path not in self.folders]
 
-    def remember(self, *paths):
-        """Add a model record's model location and output folder to the allowed folders."""
+    def remember(self, *paths, pins=None):
+        """Add a model record's model location and output folder to the allowed folders, each pinned to the real path
+        it led to when it was allowed: `pins` ({path: real path}, as kept in the model records), else what the folder
+        check before the approval (`too_wide`) found, else what the first look finds."""
         for path in paths:
             if isinstance(path, str) and path and path not in self.locations:
                 self.locations.append(path)
+                pin = (pins or {}).get(path) or self._resolved.get(path)
+                if isinstance(pin, str) and pin:
+                    self.pins[path] = pin
 
     def _ssh(self, folder):
         """ssh's command line for this machine; a key from `identity_secret` is written into `folder`.
@@ -243,10 +250,13 @@ class RemoteMachine:
 
     def too_wide(self, paths):
         """Which of `paths` may never join the allowed folders ("refused": '/', the home folder or a folder holding
-        it, and ~/.ssh with what holds it or lies in it), and which lie outside the allowed folders ("outside"), both
-        after resolving symlinks and '..' there. Nothing is read. Raises ValueError if it cannot look."""
+        it, and ~/.ssh and the other credential folders, with what holds them or lies in them), and which lie outside
+        the allowed folders ("outside"), both after resolving symlinks and '..' there. Where the others lead is kept, so
+        that `remember` pins them to it. Nothing is read. Raises ValueError if it cannot look."""
         refused = [path for path in paths if path.rstrip("/") in ("", "~")]  # known without asking
         found = self._look({"op": "too_wide", "paths": list(paths), "folders": self.allowed_folders()})
+        self._resolved.update({path: real for path, real in found.get("real", {}).items() if path not in refused
+                               and path not in found["refused"]})
         return {"refused": sorted(set(refused + found["refused"]), key=paths.index), "outside": found["outside"]}
 
     def read(self, op, path, folders=None, **options):
@@ -257,8 +267,11 @@ class RemoteMachine:
         """
         if not isinstance(path, str) or not path:
             raise ValueError("give a path on the remote machine")
+        remembered = [location for location in self.locations if location not in self.folders]
         return self._look(dict(options, op=op, path=path,
-                               folders=self.allowed_folders() if folders is None else folders))
+                               folders=self.allowed_folders() if folders is None else folders,
+                               pins={location: self.pins[location] for location in remembered if location in self.pins},
+                               pin=[location for location in remembered if location not in self.pins]))
 
     def _look(self, request):
         script = f"{shlex.quote(self.python)} -I -c {shlex.quote(READER.read_text())}"
@@ -267,6 +280,9 @@ class RemoteMachine:
             data = json.loads(out.strip().splitlines()[-1])
         except (ValueError, IndexError):
             raise ValueError(f"could not look on {self.name}: {err or f'exit status {code}'}") from None
+        for location, real in (data.pop("pinned", None) or {}).items():  # first looked in: where it leads is kept
+            if location in self.locations and isinstance(real, str):
+                self.pins.setdefault(location, real)
         if "error" in data:
             raise (OutsideFolders if data.get("outside") is True else ValueError)(data["error"])
         return data

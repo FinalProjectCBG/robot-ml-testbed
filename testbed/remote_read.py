@@ -245,45 +245,94 @@ def inside(path, folders):
     return any(path == folder or path.startswith(folder.rstrip(os.sep) + os.sep) for folder in folders)
 
 
+# Folders (and a file) holding credentials, in the home folder: never looked in, nor a folder holding one.
+PRIVATE = (".ssh", ".docker", ".aws", ".kube", os.path.join(".config", "gcloud"), ".gnupg", ".netrc")
+
+
+def _identity(path):
+    """(device, inode) of `path`, or None if there is nothing there."""
+    try:
+        status = os.stat(path)
+    except OSError:
+        return None
+    return status.st_dev, status.st_ino
+
+
+def _upward(path):
+    """`path` and each folder holding it, up to '/'."""
+    while True:
+        yield path
+        parent = os.path.dirname(path)
+        if parent == path:
+            return
+        path = parent
+
+
 def wide(path):
-    """Whether `path` (resolved) is '/', the home folder or a folder holding it, or ~/.ssh, a folder holding it or
-    one inside it: never a folder the read-only tools look in."""
+    """Whether `path` (resolved) is '/', the home folder or a folder holding it, or a credential folder (PRIVATE:
+    ~/.ssh, ~/.docker, ~/.aws, ...), a folder holding one or a path inside one: never a folder the read-only tools look
+    in. Names are compared ignoring case, and what is there by device and inode too, so neither a name in another case
+    (a file system that ignores case, as macOS's) nor another link to the same folder gets past."""
     home = real("~")
-    keys = os.path.join(home, ".ssh")
-    holds = lambda inner: inner == path or inner.startswith(path.rstrip(os.sep) + os.sep)
-    return path == os.sep or holds(home) or holds(keys) or inside(path, [keys])
+    private = [os.path.join(home, name) for name in PRIVATE]
+    folded = path.casefold()
+    holds = lambda inner: inner.casefold() == folded or inner.casefold().startswith(folded.rstrip(os.sep) + os.sep)
+    if path == os.sep or holds(home) or any(holds(p) for p in private) or inside(folded, [p.casefold() for p in private]):
+        return True
+    held = {_identity(folder) for p in [home, *private] for folder in _upward(p)} - {None}
+    keys = {_identity(p) for p in private} - {None}
+    return _identity(path) in held or any(_identity(folder) in keys for folder in _upward(path))
 
 
 def too_wide(paths, folders=()):
     """Which of `paths` may not become folders the read-only tools look in (see `wide`), and which lie outside
-    `folders` (the allowed folders), both after resolving symlinks and '..' here. Nothing is read."""
+    `folders` (the allowed folders), both after resolving symlinks and '..' here; and where each leads ("real"), to
+    be kept as where it led when it was allowed. Nothing is read."""
     allowed = [real(folder) for folder in folders]
     return {"refused": [given for given in paths if wide(real(given))],
-            "outside": [given for given in paths if not inside(real(given), allowed)]}
+            "outside": [given for given in paths if not inside(real(given), allowed)],
+            "real": {given: real(given) for given in paths}}
 
 
 def main():
     request = json.load(sys.stdin)
     if request["op"] == "too_wide":  # names no file to read: nothing is looked at
         answer(too_wide([str(path) for path in request["paths"]], [str(f) for f in request.get("folders", [])]))
-    # Checked on every look, so an allowed folder that has since become a symlink to one of those opens nothing.
-    folders = [folder for folder in map(real, request["folders"]) if not wide(folder)]
+    # Checked on every look, so an allowed folder that has since become a symlink to one of those opens nothing; nor
+    # does a remembered one that leads elsewhere than where it led when it was allowed ("pins": {folder: real path}).
+    pins, folders, changed = request.get("pins") or {}, [], []
+    for given in request["folders"]:
+        resolved = real(given)
+        if given in pins and pins[given] != resolved:
+            changed.append((given, resolved, pins[given]))
+        elif not wide(resolved):
+            folders.append(resolved)
     path = real(request["path"])
     if not inside(path, folders):  # checked after resolving, so neither symlinks nor '..' lead out
+        why = "".join(f"; {given} now leads to {resolved}, not to {pinned} as when it was allowed, so it is no longer "
+                      "looked in" for given, resolved, pinned in changed if inside(path, [resolved]))
         answer({"error": f"{request['path']} is outside the allowed folders ({', '.join(request['folders']) or 'none'}), "
-                         "after resolving symlinks and '..'", "outside": True})
+                         f"after resolving symlinks and '..'{why}", "outside": True})
+    if wide(path):  # inside an allowed folder, and yet the home folder, ~/.ssh or a credential folder (a bind mount)
+        answer({"error": f"{request['path']} is the home folder, ~/.ssh or a credential folder, or holds one or lies "
+                         "in one: never looked in", "outside": True})
+    # Where the remembered folders not pinned yet lead now (as they were first looked in): kept from now on.
+    pinned = {given: real(given) for given in request.get("pin") or () if not wide(real(given))}
+
+    def reply(data):
+        answer(dict(data, pinned=pinned))
     try:
         if request["op"] == "list":
-            answer(list_folder(path))
+            reply(list_folder(path))
         if request["op"] == "find":
-            answer(find(path, str(request.get("pattern") or "*")))
+            reply(find(path, str(request.get("pattern") or "*")))
         if request["op"] == "inspect":
-            answer(inspect(path))
+            reply(inspect(path))
         if request["op"] == "fingerprint":
-            answer(known_hash(path))
-        answer({"error": "unknown operation " + repr(request["op"])})
+            reply(known_hash(path))
+        reply({"error": "unknown operation " + repr(request["op"])})
     except OSError as error:
-        answer({"error": f"{error.strerror or error}: {request['path']}"})
+        reply({"error": f"{error.strerror or error}: {request['path']}"})
 
 
 if __name__ == "__main__":

@@ -362,7 +362,7 @@ class ApprovalGate:
         """The model location and output folder that approving adds to the machine's allowed folders (those not
         inside one already, by name or once resolved there: a symlink inside one may lead anywhere). Raises
         ValueError for one that may never be added, even through a symlink: '/', the home folder or a folder holding
-        it, or ~/.ssh; or if the machine cannot be asked."""
+        it, ~/.ssh or a credential folder; or if the machine cannot be asked."""
         machine = (self.machines or {}).get(model["machine"])
         if machine is None:
             return []
@@ -380,7 +380,8 @@ class ApprovalGate:
                              f"approving would let the read-only tools look in: {blank_secrets(str(error))}") from None
         if found["refused"]:
             raise ValueError(f"{', '.join(found['refused'])} on {machine.name} cannot be a model location or output "
-                             "folder: approving would let the read-only tools look in '/', the home folder or ~/.ssh; "
+                             "folder: approving would let the read-only tools look in '/', the home folder, ~/.ssh or a "
+                             "credential folder (~/.docker, ~/.aws, ~/.kube, ~/.config/gcloud, ~/.gnupg, ~/.netrc); "
                              "name a folder of its own")
         return [path for path in paths if path in found["outside"] or not any(
             posixpath.normpath(path) == folder or posixpath.normpath(path).startswith(folder.rstrip("/") + "/")
@@ -514,9 +515,10 @@ class ChatSession:
             [INTERVIEW_TOOL] if self.interviews else [])
         self.commands = CommandApprovals(self.machines)  # proposed shell commands; only the user runs one
         self.record_of = {}  # proposal id -> the model record whose run interview it answers
+        pins = self.records.read_folder_pins()
         for name, folders in self.records.read_folders().items():  # approved earlier, kept in the model records
             if name in self.machines:
-                self.machines[name].remember(*folders)
+                self.machines[name].remember(*folders, pins=pins.get(name))
         self.gate = gate or ApprovalGate(requester=requester)
         if self.machines:
             self.gate.machines = self.machines
@@ -624,7 +626,7 @@ class ChatSession:
                              "its environment")
         model_type = self.gate.model_types[form["model_type"]]
         checked = check_answers(form, answers, self.machines, model_type)
-        kept = {key: value for key, value in self.records.get(form["model"]).items() if key == "read_folders"}
+        kept = {key: value for key, value in self.records.get(form["model"]).items() if key in ("read_folders", "read_folder_pins")}
         self.records.save(form["model"], dict(kept, model_type=form["model_type"], test_level=form["test_level"],
                                               answers=checked))
         self.interview = {"form": form, "answers": checked,
@@ -641,7 +643,8 @@ class ChatSession:
         self.machines[model["machine"]].remember(*folders)
         if proposal.id in self.record_of:
             try:
-                self.records.keep_read_folders(self.record_of[proposal.id], model["machine"], folders)
+                self.records.keep_read_folders(self.record_of[proposal.id], model["machine"], folders,
+                                               self.machines[model["machine"]].pins)
             except ValueError:  # the records file broke since: they stay for this session; the interview names it
                 pass
 
