@@ -5,6 +5,7 @@ Tests drive the chat UI's HTTP API with the scripted LLM (ticket 36) and the fak
 ticket 42 tests: a fake `ssh` first on PATH that runs the command here and logs what it was given.
 """
 import json
+import os
 import subprocess
 import sys
 import time
@@ -295,6 +296,62 @@ def test_a_command_is_stopped_at_its_time_limit(ui, remote, monkeypatch, tmp_pat
     assert result["output_start"] == "starting\n"
     seen = agent_saw(llm)
     assert seen["timed_out"] is True and "3 s" in seen["note"]
+
+
+# A stand-in for coreutils' `timeout -s KILL <seconds> <command...>`: kills the command's group at the limit and
+# exits 137 (128 + SIGKILL), as the real one does.
+FAKE_TIMEOUT = """\
+import os, signal, subprocess, sys
+child = subprocess.Popen(sys.argv[4:], start_new_session=True)
+try:
+    sys.exit(child.wait(timeout=float(sys.argv[3])))
+except subprocess.TimeoutExpired:
+    os.killpg(child.pid, signal.SIGKILL)
+    sys.exit(137)
+"""
+
+
+@pytest.mark.parametrize("remote_limit", ["python watchdog", "timeout -s KILL"])
+def test_a_command_the_remote_time_limit_stops_first_is_reported_as_stopped_at_its_time_limit(
+        ui, remote, monkeypatch, tmp_path, remote_limit):
+    # A busy machine: the remote side's limit ends the command before the testbed's own limit does.
+    ssh_as_a_connection(tmp_path)
+    monkeypatch.setattr(commands, "TIMEOUT", 3)
+    basics = tmp_path / "remote-basics"  # the remote's PATH: its tools and these, so there is no real `timeout`
+    basics.mkdir()
+    for name in ("sh", "sleep"):
+        (basics / name).symlink_to(f"/bin/{name}")
+    monkeypatch.setenv("FAKE_REMOTE_PATH", f"{remote.tools}{os.pathsep}{basics}")
+    if remote_limit == "timeout -s KILL":
+        (tmp_path / "fake_timeout.py").write_text(FAKE_TIMEOUT)
+        remote.tool("timeout", f'exec "{sys.executable}" "{tmp_path / "fake_timeout.py"}" "$@"\n')
+    remote.tool("stuck", "echo starting; sleep 20; echo never\n")
+    wait = subprocess.Popen.wait
+
+    def local_limit_never_fires(process, timeout=None):
+        return wait(process, 60 if timeout == commands.TIMEOUT else timeout)
+    monkeypatch.setattr(subprocess.Popen, "wait", local_limit_never_fires)
+    base, llm, _ = ui([machine()], propose("stuck"), say("Run it?"), say("It hung, so it was stopped."))
+    _, turn = http("POST", base + "/api/message", {"text": "Run stuck."})
+
+    status, done = run_once(base, turn["commands"][0])
+
+    assert status == 200
+    result = done["command"]["result"]
+    assert result["timed_out"] is True and result["exit_status"] is None
+    seen = agent_saw(llm)
+    assert seen["timed_out"] is True and "3 s" in seen["note"]
+
+
+def test_a_command_that_exits_124_by_itself_before_its_time_limit_is_not_reported_as_stopped(ui, remote):
+    remote.tool("gives-up", "echo giving up; exit 124\n")
+    base, llm, _ = ui([machine()], propose("gives-up"), say("Run it?"), say("It exited 124."))
+    _, turn = http("POST", base + "/api/message", {"text": "Run gives-up."})
+
+    _, done = run_once(base, turn["commands"][0])
+
+    result = done["command"]["result"]
+    assert result["timed_out"] is False and result["exit_status"] == 124
 
 
 @pytest.mark.parametrize("command, outside", [

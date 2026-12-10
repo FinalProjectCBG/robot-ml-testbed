@@ -23,6 +23,7 @@ import signal
 import subprocess
 import tempfile
 import threading
+import time
 from pathlib import Path
 
 from . import secrets as secret_store
@@ -53,10 +54,22 @@ except subprocess.TimeoutExpired:
     stop()
 sys.exit(code if code >= 0 else 128 - code)
 """
+# The exit status of a command the remote time limit stopped: the WATCHDOG's, and `timeout -s KILL`'s (128 + 9).
+STOPPED_THERE = (124, 137)
 CONTAINER_TOOLS = ("docker", "podman", "apptainer", "singularity", "enroot")
 # What ssh prints when it would have to ask for something (a password, a 2FA code, a host key).
 NEEDS_LOGIN = re.compile(r"permission denied|authentication|host key verification failed|passphrase|password",
                          re.IGNORECASE)
+
+
+def _limit_reached(code, started, timeout):
+    """`code`, or None (stopped at the time limit) if the remote time limit stopped the command. That limit counts
+    from later than the local one and runs GRACE seconds longer, so it can end a command first only once the local
+    limit has passed (a busy machine, or a slow return of ssh's answer); a 124 or 137 before then is the command's
+    own exit status."""
+    if code in STOPPED_THERE and time.monotonic() - started >= timeout:
+        return None
+    return code
 
 
 class OutsideFolders(ValueError):
@@ -114,6 +127,7 @@ class RemoteMachine:
                 ssh = self._ssh(folder)
             except (ValueError, RuntimeError) as error:
                 return 255, str(error).encode(), False
+            started = time.monotonic()
             process = subprocess.Popen(ssh + [line], stdin=subprocess.DEVNULL,
                                        stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                        start_new_session=True)  # its own group, so a stop reaches all of it
@@ -129,7 +143,7 @@ class RemoteMachine:
             reader = threading.Thread(target=read, daemon=True)
             reader.start()
             try:
-                code = process.wait(timeout=timeout)
+                code = _limit_reached(process.wait(timeout=timeout), started, timeout)
             except subprocess.TimeoutExpired:
                 code = None
             try:  # ssh (and, with the fake ssh in tests, what it started) stops; the remote side gets a hang-up
@@ -152,6 +166,7 @@ class RemoteMachine:
             except (ValueError, RuntimeError) as error:
                 partial.unlink()
                 return 255, str(error)
+            started = time.monotonic()
             process = subprocess.Popen(ssh + [line], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                        stderr=subprocess.PIPE, start_new_session=True)
             err, over = bytearray(), []
@@ -180,7 +195,7 @@ class RemoteMachine:
             for reader in readers:
                 reader.start()
             try:
-                code = process.wait(timeout=timeout)
+                code = _limit_reached(process.wait(timeout=timeout), started, timeout)
             except subprocess.TimeoutExpired:
                 code = None
             stop()
