@@ -28,6 +28,7 @@ import json
 import posixpath
 import re
 import threading
+import unicodedata
 from concurrent.futures import ThreadPoolExecutor
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -107,6 +108,17 @@ def summarize(report):
 
 class NeedsConfirmation(Exception):
     """An action the user must confirm first (Cancel run)."""
+
+
+def _unprintable(char):
+    """A control or format character (a line break, a right-to-left override, ...)."""
+    return unicodedata.category(char) in ("Cc", "Cf", "Zl", "Zp")
+
+
+def _as_data(text):
+    """`text` (a name a remote run chose) as a JSON string: in double quotes, with quotes, backslashes, line breaks and
+    other control or format characters escaped, so it shows as one quoted name."""
+    return "".join(json.dumps(char)[1:-1] if _unprintable(char) else char for char in json.dumps(text, ensure_ascii=False))
 
 
 class ChatApp:
@@ -313,7 +325,7 @@ class ChatApp:
             entry = next((f for f in files if f.get("path") == path), None)
         if entry is None:
             raise ValueError(f"{path!r} is not a file this run left on a remote machine")
-        name = posixpath.basename(entry["path"]) or "file"
+        name = "".join("_" if _unprintable(char) else char for char in posixpath.basename(entry["path"])) or "file"
         to = f"fetched/{name}"
         number = 1
         with self._state:  # a name another Fetch was given (still copying, or not run yet) is taken too
@@ -325,8 +337,10 @@ class ChatApp:
             command = self.session.commands.propose(
                 entry["machine"], command_approval.fetch_command(self.machines[entry["machine"]].python, entry["path"],
                                                                  entry["size"]),
-                f"Fetch {entry['path']} ({entry['size']} bytes) from {entry['machine']} into this run's folder here, "
-                f"as {to}. It is saved, never shown to the agent.",
+                # The names come from the run's model: shown as data after the testbed's sentences, never in them.
+                f"Fetch a file of {entry['size']} bytes from {entry['machine']} into this run's folder here. It is "
+                f"saved, never shown to the agent. Remote file: {_as_data(entry['path'])}; saved here as: "
+                f"{_as_data(to)}.",
                 fetch={"path": entry["path"], "size": entry["size"], "to": to, "run_folder": str(run["folder"])})
         return {"command": self._command(command)}
 
