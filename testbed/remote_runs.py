@@ -368,12 +368,11 @@ class MachineJob:
                 return
 
     def _cancel_quietly(self):
-        """Cancel the job if it may still be there; returns whether the machine said it was cancelled."""
+        """Cancel the job if it may still be there, saying nothing if that fails (the caller's error says why)."""
         try:
             self._job_call("cancel", "cancel")
-            return True
-        except Exception:  # unreachable, or its answer is not one: the caller says the job may still be there
-            return False
+        except Exception:  # unreachable, or its answer is not one
+            pass
 
     def _announce(self, stage, status):
         """Say the stage a polled stages.jsonl entry names. The file is in the run folder, which the model can
