@@ -110,6 +110,57 @@ def test_a_result_file_that_is_not_one_the_job_writes_makes_that_scenario_an_err
     assert not (here / "live").exists()
 
 
+# --- F2 (R3-02): status.json is the job's word only once the job has ended -----------------------------------------
+
+FORGES_STATUS = """\
+import json, time
+calls = [0]
+
+def act(observation):
+    calls[0] += 1
+    if calls[0] == 1:
+        with open("status.json", "w") as status:  # the model's working folder is the run folder
+            json.dump({stage!r}, status)
+        time.sleep(1.5)  # within the step limit: the job is still running for a while after it
+    return [0.0, 0.0]
+"""
+
+
+@pytest.mark.parametrize("stage", [{"stage": "done"}, {"stage": "failed", "error": "made up"}])
+def test_a_status_file_saying_the_job_ended_while_it_still_runs_does_not_end_the_run(remote, tmp_path, stage):
+    program = model_program(tmp_path, FORGES_STATUS.format(stage=stage))
+    outputs = tmp_path / "remote-scratch" / "runs"
+
+    report = run_request(request(remote_model(outputs, path=program, setup=[], start=wrapped(program)),
+                                 scenarios=["sensor-offset"]),
+                         output_dir=tmp_path / "here", machines=registry(tmp_path, scheduler="none"))
+
+    for entry in all_entries(report):
+        assert entry["outcome"] != "error", entry.get("error")
+    assert not _alive(job_pid(outputs))
+
+
+def test_a_job_still_running_when_following_it_ends_is_cancelled_before_the_run_returns(remote, tmp_path):
+    # Every poll is lost: following ends with lost contact while the job still runs.
+    ssh_wrapper(remote, """\
+        if " poll " in " ".join(argv) + " ":
+            sys.stderr.write("Connection to lab-gpu closed by remote host.\\n")
+            sys.exit(255)
+        answer(real())
+    """)
+    program = model_program(tmp_path, "import time\n\ndef act(observation):\n    time.sleep(0.2)\n    return [0.0, 0.0]\n")
+    outputs = tmp_path / "remote-scratch" / "runs"
+
+    report = run_request(request(remote_model(outputs, path=program, setup=[], start=wrapped(program)),
+                                 scenarios=["sensor-offset"]),
+                         output_dir=tmp_path / "here", machines=registry(tmp_path, scheduler="none"))
+
+    assert all(entry["outcome"] == "error" for entry in all_entries(report))
+    assert "lost contact" in report["baseline"]["error"]
+    assert called(remote, "cancel")
+    assert _gone_within(job_pid(outputs), 10)
+
+
 # --- F7 (R3-13): the fake remote's teardown stops what a model detaches -----------------------------------------
 
 def test_the_fake_remotes_teardown_stops_a_process_detached_into_a_session_of_its_own(tmp_path, monkeypatch):

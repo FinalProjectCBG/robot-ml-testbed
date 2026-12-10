@@ -170,6 +170,7 @@ class MachineJob:
         self.environment = None  # what the environment process declared in its hello in the job, if there is one
         self.live_root = None
         self.redact = Redactor({})
+        self.over = False  # the job is known to have ended, or was sent cancel
 
     # --- calls ---------------------------------------------------------------------
 
@@ -273,6 +274,8 @@ class MachineJob:
             self._cancel_quietly()
             shutil.rmtree(live_root, ignore_errors=True)
             raise
+        if not self.over:  # following ended while the job may still run (e.g. lost contact): never leave it running
+            self._cancel_quietly()
         stage("copying back")
         collected = self._job_call("collect", "copy back", {"count": len(configs), "names": names})
         self.files, self.model, self.environment = collected["files"], collected.get("model"), collected.get("environment")
@@ -355,10 +358,13 @@ class MachineJob:
                 for entry in polled["stages"]:  # every stage the job went through, even between two polls
                     self._announce(stage, entry)
                 stages_read = polled["stages_to"]
-                if status.get("stage") == "done":
+                # status.json is in the run folder, which the model can write: it says how the job ended only once
+                # the machine (Slurm, or the job's process) no longer has the job running.
+                self.over = job["state"] in ENDED
+                if self.over and status.get("stage") == "done":
                     self._drain(live_root, offsets)
                     return None
-                if status.get("stage") == "failed":
+                if self.over and status.get("stage") == "failed":
                     self._drain(live_root, offsets)
                     return f"the job on {self.machine.name} failed: {status.get('error')}"
                 # Slurm not answering for the job, or no longer listing it with no word on how it ended, may be a
@@ -368,6 +374,7 @@ class MachineJob:
                 unsure_polls = unsure_polls + 1 if unsure else 0
                 if unsure and unsure_polls >= LOST_CONTACT:
                     self._cancel_quietly()  # it may still be there: never leave it queued or running
+                    self.over = True
                     if job["state"] == "unknown":
                         return (f"Slurm on {self.machine.name} could not say how job {self.job} stands "
                                 f"({job.get('detail')}), {unsure_polls} times in a row; it was cancelled, but may "
@@ -378,9 +385,11 @@ class MachineJob:
                     return self._lost(job)
             if cancel.is_set():
                 self._job_call("cancel", "cancel")
+                self.over = True
                 return f"the run was cancelled by the user (job {self.job} on {self.machine.name})"
             if deadline is not None and time.monotonic() > deadline:
                 self._job_call("cancel", "cancel")
+                self.over = True
                 return f"the job on {self.machine.name} did not finish within its job wall time of {limit} s"
             cancel.wait(self.poll_interval)
 
