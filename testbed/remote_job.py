@@ -82,18 +82,18 @@ class _StreamedTrace(list):
 
 
 def model_hash(path):
-    """The model's fingerprint and hash, from the cache when its path, size and modification time match.
+    """The model's fingerprint and hash, from the cache when its fingerprint matches (remote_read.CACHE_KEY).
 
     A new hash is cached; "changed" says a hash was cached for this path but the model changed since."""
     from .adapters import content_sha256
-    from .remote_read import HASH_CACHE, known_hash, read_hash_cache
+    from .remote_read import CACHE_KEY, HASH_CACHE, known_hash, read_hash_cache
 
     found = known_hash(path)
     if found["sha256"] is not None:
         return dict(found, cached=True)
     found["sha256"] = content_sha256(found["path"])
     cache = read_hash_cache()
-    cache[found["path"]] = {"size": found["size"], "mtime_ns": found["mtime_ns"], "sha256": found["sha256"]}
+    cache[found["path"]] = dict({key: found[key] for key in CACHE_KEY}, sha256=found["sha256"])
     cache_file = Path(os.path.expanduser(HASH_CACHE))
     cache_file.parent.mkdir(parents=True, exist_ok=True)
     temporary = cache_file.with_name(f"{cache_file.name}.{os.getpid()}.tmp")

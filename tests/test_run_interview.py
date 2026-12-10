@@ -267,7 +267,8 @@ def hashed_model(tmp_path, remote):
     cache = remote.home / ".cache" / "robot-testbed" / "model-hashes.json"
     cache.parent.mkdir(parents=True)
     cache.write_text(json.dumps({os.path.realpath(model): {"size": found.st_size, "mtime_ns": found.st_mtime_ns,
-                                                           "sha256": ARM_HASH}}))
+                                                           "inode": f"{found.st_dev}:{found.st_ino}",
+                                                           "ctime_ns": found.st_ctime_ns, "sha256": ARM_HASH}}))
     return str(model)
 
 

@@ -3,6 +3,7 @@
 Tests at the request seam with the fake remote machine of tests/test_remote_runs.py.
 """
 import json
+import os
 import shlex
 import sys
 import textwrap
@@ -190,5 +191,46 @@ def test_a_model_folders_config_json_that_is_a_symlink_out_of_the_allowed_folder
 
     assert answer["format"] == "folder" and "config" not in answer
     assert "SECRET-NOTES" not in json.dumps(answer)
+
+
+def swap_shards(folder):
+    (folder / "a.bin").rename(folder / "tmp")
+    (folder / "b.bin").rename(folder / "a.bin")
+    (folder / "tmp").rename(folder / "b.bin")
+
+
+def rewrite_keeping_mtime(file):
+    kept = os.stat(file)
+    file.write_bytes(b"Y" * 64)  # same size
+    os.utime(file, ns=(kept.st_atime_ns, kept.st_mtime_ns))  # as rsync -t, cp -p or touch -r leave it
+
+
+@pytest.mark.parametrize("change", ["swap same-size shards", "rewrite keeping mtime"])
+def test_a_model_changed_without_changing_its_size_or_mtime_is_hashed_again(remote, tmp_path, change):
+    if change == "swap same-size shards":
+        model = tmp_path / "models" / "checkpoint"
+        model.mkdir(parents=True)
+        (model / "a.bin").write_bytes(b"A" * 100)
+        (model / "b.bin").write_bytes(b"B" * 100)
+    else:
+        model = tmp_path / "models" / "policy.bin"
+        model.parent.mkdir()
+        model.write_bytes(b"X" * 64)
+    machines = registry(tmp_path, scheduler="none")
+    record = dict(remote_model(tmp_path / "out"), path=str(model))  # bc_policy runs; `path` is what is hashed
+    one = lambda: run_request(request(record, scenarios=["sensor-offset"]), machines=machines)["model"]
+    before = one()
+
+    (swap_shards if change == "swap same-size shards" else rewrite_keeping_mtime)(model)
+    after = one()
+    hash_cache(remote).unlink()  # with nothing cached, the model is hashed from its content
+    fresh = one()
+
+    assert after["sha256"] == fresh["sha256"] != before["sha256"]
+    assert after["verified"] is False  # a hash was cached for this path, and the model is not the one hashed then
+
+
+def hash_cache(remote):
+    return remote.home / ".cache" / "robot-testbed" / "model-hashes.json"
 
 

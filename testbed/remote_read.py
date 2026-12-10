@@ -5,6 +5,7 @@ It is sent as source (`python -I -c`), reads one JSON request on stdin
 only and never loads a model: it lists, finds, and reads file headers.
 """
 import fnmatch
+import hashlib
 import json
 import os
 import stat
@@ -15,7 +16,7 @@ import zipfile
 
 MAX_ENTRIES = 500
 MAX_HEADER = 1 << 20  # header and config bytes read at most
-HASH_CACHE = "~/.cache/robot-testbed/model-hashes.json"  # {real path: {size, mtime_ns, sha256}}, written by run jobs
+HASH_CACHE = "~/.cache/robot-testbed/model-hashes.json"  # {real path: {CACHE_KEY..., sha256}}, written by run jobs
 NOT_MODEL_FOLDERS = {".cache"}  # as testbed/adapters.py: download metadata inside a checkpoint folder
 
 
@@ -180,16 +181,30 @@ def model_files(path):
 
 
 def fingerprint(path):
-    """What identifies a model file or folder without reading it: its real path, size and modification time."""
+    """What identifies a model file or folder without reading it: its real path, size, modification time, inode
+    and status-change time (a folder: the sums and latest of its files', and its files' inodes by name). The
+    inode and status-change time move when a file is swapped in or rewritten, even with its size and modification
+    time kept (as rsync -t, cp -p or touch -r do); normal tools cannot set them back."""
     path = real(path)
     if os.path.isdir(path):
-        stats = [os.stat(f) for f in model_files(path)]
+        files = model_files(path)
+        stats = [os.stat(f) for f in files]
         size, mtime_ns = sum(s.st_size for s in stats), max((s.st_mtime_ns for s in stats), default=0)
+        ctime_ns = max((s.st_ctime_ns for s in stats), default=0)
+        names = hashlib.sha256()
+        for name, status in zip(files, stats):
+            names.update(f"{os.path.relpath(name, path)}\0{status.st_dev}:{status.st_ino}\n".encode())
+        inode = names.hexdigest()
     else:
         status = os.stat(path)
-        size, mtime_ns = status.st_size, status.st_mtime_ns
+        size, mtime_ns, ctime_ns = status.st_size, status.st_mtime_ns, status.st_ctime_ns
+        inode = f"{status.st_dev}:{status.st_ino}"
     modified = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(mtime_ns / 1e9))
-    return {"path": path, "size": size, "mtime_ns": mtime_ns, "modified": modified}
+    return {"path": path, "size": size, "mtime_ns": mtime_ns, "inode": inode, "ctime_ns": ctime_ns,
+            "modified": modified}
+
+
+CACHE_KEY = ("size", "mtime_ns", "inode", "ctime_ns")  # with the real path: what a cached hash is kept for
 
 
 def read_hash_cache():
@@ -202,13 +217,16 @@ def read_hash_cache():
 
 
 def known_hash(path):
-    """The model's fingerprint, with its hash if one was cached for this very path, size and modification time.
+    """The model's fingerprint, with its hash if one was cached for this very fingerprint (CACHE_KEY).
 
-    "changed" is true when a hash was cached for the path, but the file has changed since."""
+    "changed" is true when a hash was cached for the path, but the file has changed since. An entry from before
+    the inode and status-change time were kept counts as none: the model is hashed again, not flagged."""
     found = fingerprint(path)
     entry = read_hash_cache().get(found["path"])
-    same = isinstance(entry, dict) and entry.get("size") == found["size"] and entry.get("mtime_ns") == found["mtime_ns"]
-    return dict(found, sha256=entry.get("sha256") if same else None, changed=isinstance(entry, dict) and not same)
+    if not (isinstance(entry, dict) and all(key in entry for key in CACHE_KEY)):
+        entry = None
+    same = entry is not None and all(entry[key] == found[key] for key in CACHE_KEY)
+    return dict(found, sha256=entry.get("sha256") if same else None, changed=entry is not None and not same)
 
 
 def real(path):

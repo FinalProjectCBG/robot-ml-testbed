@@ -544,7 +544,9 @@ def test_the_first_job_hashes_the_model_the_hash_is_cached_by_path_size_and_mtim
     assert first["model"].get("verified") is not False
     cache = json.loads(hash_cache(remote).read_text())
     entry = cache[str(copy.resolve())]
-    assert entry == {"size": copy.stat().st_size, "mtime_ns": copy.stat().st_mtime_ns, "sha256": real}
+    status = copy.stat()
+    assert entry == {"size": status.st_size, "mtime_ns": status.st_mtime_ns, "inode": f"{status.st_dev}:{status.st_ino}",
+                     "ctime_ns": status.st_ctime_ns, "sha256": real}
 
     entry["sha256"] = "c" * 64  # the next job takes the cached hash while path, size and mtime match
     hash_cache(remote).write_text(json.dumps(cache))

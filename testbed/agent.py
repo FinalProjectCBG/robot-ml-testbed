@@ -357,8 +357,8 @@ class ApprovalGate:
         warnings = []
         if identity["changed"]:
             warnings.append(f"the model at {identity['path']} on {machine.name} changed since its hash was cached "
-                            "(size or modification time differ): it is not verified as the model of earlier runs, "
-                            "and the job hashes it again")
+                            "(size, modification time, inode or status-change time differ): it is not verified as "
+                            "the model of earlier runs, and the job hashes it again")
         elif identity["sha256"] is None:
             warnings.append(f"the model at {identity['path']} on {machine.name} has not been hashed yet: until the "
                             "job hashes it, it is identified by its fingerprint (path, size, modification time)")
