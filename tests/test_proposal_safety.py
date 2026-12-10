@@ -200,3 +200,16 @@ def test_a_secret_in_the_error_of_the_folder_check_is_blanked_in_the_refusal(ui,
     assert tool["is_error"] and "could not check" in tool["result"], tool["result"]
     assert "[secret HF_TOKEN]" in tool["result"]
     assert FAKE not in json.dumps(turn) and FAKE not in json.dumps(app.session.llm.calls)
+
+
+def test_a_model_not_hashed_yet_is_said_to_be_identified_by_every_part_of_its_fingerprint(ui, remote, tmp_path):
+    models = remote.home / "models"
+    models.mkdir()
+    (models / "policy.npz").write_bytes(b"x" * 64)
+    script = [call("propose_request", request=remote_request(models / "policy.npz", models / "runs")), say("Here.")]
+    base, _ = ui(registry(tmp_path, scheduler="none", folders=[str(models)]), *script)
+
+    _, turn = http("POST", base + "/api/message", {"text": "Run it."})
+
+    [warning] = [w for w in turn["proposal"]["warnings"] if "not been hashed yet" in w]
+    assert "(path, size, modification time, inode and status-change time)" in warning

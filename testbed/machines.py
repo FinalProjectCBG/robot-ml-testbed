@@ -220,10 +220,10 @@ class RemoteMachine:
         return process.returncode, out.decode(errors="replace"), err.decode(errors="replace").strip()[-2000:]
 
     def model_identity(self, path):
-        """A model's fingerprint there (real path, size, modification time) and its hash if a job has cached one
-        for exactly that; "changed" if a hash was cached for the path but the model changed since. Read-only:
-        it stats the model and reads the testbed's hash cache. Only inside the allowed folders: raises
-        OutsideFolders for a model outside them (never looked at), ValueError if it cannot look."""
+        """A model's fingerprint there (real path, size, modification time, inode and status-change time) and its
+        hash if a job has cached one for exactly that; "changed" if a hash was cached for the path but the model
+        changed since. Read-only: it stats the model and reads the testbed's hash cache. Only inside the allowed
+        folders: raises OutsideFolders for a model outside them (never looked at), ValueError if it cannot look."""
         return self.read("fingerprint", path)
 
     def too_wide(self, paths):
