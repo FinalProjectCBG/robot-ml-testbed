@@ -606,3 +606,31 @@ def test_a_proposal_for_a_model_on_this_computer_cannot_move_it_to_a_remote_mach
     [tool] = [tool for tool in turn["tools"] if tool["name"] == "propose_request"]
     assert tool["is_error"] and "machine" in tool["result"]
     assert turn["proposal"] is None
+
+
+# --- review round 2 ---------------------------------------------------------------------------------------------------
+
+def test_a_pass_whose_margin_is_exactly_the_narrow_margin_counts_as_a_clear_pass_and_is_skipped(ui, remote, tmp_path):
+    model = hashed_model(tmp_path, remote)
+    earlier_report(tmp_path, "R1-11111111", ARM_HASH, {
+        "sensor-offset": ("fail", -0.4), "worst-of-k": ("pass", 0.5), "sensor-noise": ("pass", 0.5),
+        "target-shift": ("pass", 0.5), "action-delay": ("pass", 0.5),
+        "stuck-joint": ("pass", 0.1)}, when=1_000_000)  # run_interview.NARROW_MARGIN: a tenth of a limit
+    values = {"model_location": model}
+    decided = {"scenarios": "picked from this model's earlier reports"}
+    base, app = ui(registry(tmp_path, scheduler="slurm", folders=[str(tmp_path / "models")]),
+                   interview(), say("Fill in the form."),
+                   call("propose_request", request=proposed_request(values=values, decided=decided,
+                                                                    scenarios=["sensor-offset"])),
+                   say("Here is the proposal."))
+    form = shown_form(base)
+    answers = dict(ANSWERS, model_location={"value": model}, scenarios={"agent_decides": True})
+
+    _, turn = http("POST", base + "/api/interview", {"form": form["id"], "answers": answers})
+
+    [tool] = [tool for tool in turn["tools"] if tool["name"] == "propose_request"]
+    assert not tool["is_error"], tool["result"]
+    chosen = json.loads(turn["proposal"]["text"])["metadata"]["scenario_history"]
+    assert [entry["vulnerability"] for entry in chosen["propose"]] == ["sensor-offset"]
+    [clear] = [entry for entry in chosen["skipped"] if entry["vulnerability"] == "stuck-joint"]
+    assert "passed clearly" in clear["reason"] and "at least 0.1" in clear["reason"]

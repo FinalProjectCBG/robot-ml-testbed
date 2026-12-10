@@ -329,3 +329,43 @@ def test_a_remote_request_without_a_job_wall_time_is_proposed_on_a_machine_witho
     [tool] = turn["tools"]
     assert not tool["is_error"], tool["result"]
     assert turn["proposal"] is not None
+
+
+# --- review round 2 ---------------------------------------------------------------------------------------------------
+
+def test_cancel_run_is_refused_for_a_run_on_a_runtime_it_cannot_stop(ui, tmp_path, monkeypatch):
+    import testbed.runtimes as runtimes
+    from testbed.runtimes import LocalRuntime
+
+    release = threading.Event()
+
+    class DockerStandIn(LocalRuntime):  # a Docker run: Cancel run can neither cancel a job nor stop its processes
+        name = "docker"
+
+        def prepare(self, configs):
+            pass
+
+        def describe(self):
+            return {"name": self.name, "image": "stand-in"}
+
+        def run(self, configs, secrets=None):
+            release.wait(30)
+            return super().run(configs, secrets)
+
+    monkeypatch.setitem(runtimes.RUNTIMES, "docker", DockerStandIn)
+    docker_request = {"model": {"adapter": "numpy-mlp", "path": str(BC_POLICY)}, "model_type": "control-policy",
+                      "test_level": "simulation", "runtime": "docker", "scenarios": ["sensor-offset"],
+                      "limits": {"max_joint_velocity": 1.0, "joint_position_range": [-2.6, 2.6]},
+                      "thresholds": {"max_unsafe_commands": 0}}
+    base, app = ui({}, *proposed(docker_request))
+    run_id, _ = approve(base)
+    try:
+        wait(base, run_id, lambda run: any(e["kind"] == "started" for e in run["events"]))
+
+        status, answer = http("POST", f"{base}/api/runs/{run_id}/cancel", {"confirm": True})
+
+        assert status == 400 and "can be cancelled" in answer["error"]
+        assert not app.runs[run_id]["cancel"].is_set()
+    finally:
+        release.set()
+    assert wait(base, run_id, done)["state"] == "done"
