@@ -196,11 +196,12 @@ class RemoteMachine:
         return self.read("fingerprint", path)
 
     def too_wide(self, paths):
-        """Which of `paths` may never join the allowed folders: '/', the home folder or a folder holding it, and
-        ~/.ssh (with what holds it or lies in it), after resolving there. Nothing is read. Raises ValueError if it
-        cannot look."""
+        """Which of `paths` may never join the allowed folders ("refused": '/', the home folder or a folder holding
+        it, and ~/.ssh with what holds it or lies in it), and which lie outside the allowed folders ("outside"), both
+        after resolving symlinks and '..' there. Nothing is read. Raises ValueError if it cannot look."""
         refused = [path for path in paths if path.rstrip("/") in ("", "~")]  # known without asking
-        return sorted(set(refused + self._look({"op": "too_wide", "paths": list(paths)})["refused"]), key=paths.index)
+        found = self._look({"op": "too_wide", "paths": list(paths), "folders": self.allowed_folders()})
+        return {"refused": sorted(set(refused + found["refused"]), key=paths.index), "outside": found["outside"]}
 
     def read(self, op, path, folders=None, **options):
         """One read-only look (op: list, find or inspect) at `path`, checked against the allowed folders there.

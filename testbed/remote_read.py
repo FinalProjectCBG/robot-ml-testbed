@@ -238,25 +238,29 @@ def inside(path, folders):
     return any(path == folder or path.startswith(folder.rstrip(os.sep) + os.sep) for folder in folders)
 
 
-def too_wide(paths):
-    """Which of `paths` may not become folders the read-only tools look in: '/', the home folder or a folder
-    holding it, and ~/.ssh, a folder holding it or one inside it (after resolving). Nothing is read."""
+def wide(path):
+    """Whether `path` (resolved) is '/', the home folder or a folder holding it, or ~/.ssh, a folder holding it or
+    one inside it: never a folder the read-only tools look in."""
     home = real("~")
     keys = os.path.join(home, ".ssh")
-    refused = []
-    for given in paths:
-        path = real(given)
-        holds = lambda inner: inner == path or inner.startswith(path.rstrip(os.sep) + os.sep)
-        if path == os.sep or holds(home) or holds(keys) or inside(path, [keys]):
-            refused.append(given)
-    return {"refused": refused}
+    holds = lambda inner: inner == path or inner.startswith(path.rstrip(os.sep) + os.sep)
+    return path == os.sep or holds(home) or holds(keys) or inside(path, [keys])
+
+
+def too_wide(paths, folders=()):
+    """Which of `paths` may not become folders the read-only tools look in (see `wide`), and which lie outside
+    `folders` (the allowed folders), both after resolving symlinks and '..' here. Nothing is read."""
+    allowed = [real(folder) for folder in folders]
+    return {"refused": [given for given in paths if wide(real(given))],
+            "outside": [given for given in paths if not inside(real(given), allowed)]}
 
 
 def main():
     request = json.load(sys.stdin)
     if request["op"] == "too_wide":  # names no file to read: nothing is looked at
-        answer(too_wide([str(path) for path in request["paths"]]))
-    folders = [real(folder) for folder in request["folders"]]
+        answer(too_wide([str(path) for path in request["paths"]], [str(f) for f in request.get("folders", [])]))
+    # Checked on every look, so an allowed folder that has since become a symlink to one of those opens nothing.
+    folders = [folder for folder in map(real, request["folders"]) if not wide(folder)]
     path = real(request["path"])
     if not inside(path, folders):  # checked after resolving, so neither symlinks nor '..' lead out
         answer({"error": f"{request['path']} is outside the allowed folders ({', '.join(request['folders']) or 'none'}), "

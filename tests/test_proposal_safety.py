@@ -116,3 +116,87 @@ def test_a_proposal_lists_the_folders_approving_adds_to_the_read_only_tools_and_
     assert any(str(remote.home / "scratch") in w and "read-only tools" in w for w in proposal["warnings"])
     listing = app.session._tool("list_remote_folder", {"machine": "lab-gpu", "path": str(remote.home / ".ssh")})
     assert listing[1] is True and "outside the allowed folders" in listing[0]
+
+
+def tool_result(turn, name):
+    [tool] = [tool for tool in turn["tools"] if tool["name"] == name]
+    return tool
+
+
+def test_a_folder_that_is_a_symlink_inside_an_allowed_folder_is_judged_by_where_it_leads(ui, remote, tmp_path):
+    models, private = remote.home / "models", remote.home / "private"
+    models.mkdir()
+    private.mkdir()
+    (remote.home / ".ssh").mkdir()
+    (remote.home / ".ssh" / "id_ed25519").write_text("FAKE KEY FILE\n")
+    (models / "scratch").symlink_to(remote.home)  # e.g. made by anyone who can write the shared models folder
+    (models / "elsewhere").symlink_to(private)
+    script = [call("propose_request", request=remote_request(models / "policy.npz", models / "scratch")), say("No."),
+              call("propose_request", request=remote_request(models / "elsewhere" / "policy.npz", models / "runs")),
+              say("Here it is.")]
+    base, _ = ui(registry(tmp_path, scheduler="none", folders=[str(models)]), *script)
+
+    _, refused = http("POST", base + "/api/message", {"text": "Run it."})
+    _, listed = http("POST", base + "/api/message", {"text": "Run it."})
+
+    tool = tool_result(refused, "propose_request")
+    assert refused["proposal"] is None and tool["is_error"], tool["result"]
+    assert "home folder" in tool["result"] and str(models / "scratch") in tool["result"]
+    proposal = listed["proposal"]
+    assert json.loads(proposal["text"])["metadata"]["joins_read_folders"] == [str(models / "elsewhere" / "policy.npz")]
+    assert any(str(models / "elsewhere") in w and "read-only tools" in w for w in proposal["warnings"])
+
+
+def test_a_kept_read_folder_that_now_leads_to_the_home_folder_opens_nothing(ui, remote, tmp_path):
+    models = remote.home / "models"
+    models.mkdir()
+    (remote.home / ".ssh").mkdir()
+    (remote.home / ".ssh" / "id_ed25519").write_text("FAKE KEY FILE\n")
+    records = tmp_path / "config" / "model-records.json"
+    records.parent.mkdir()
+    records.write_text(json.dumps({"model_records": {"arm-policy": {
+        "read_folders": {"lab-gpu": [str(models / "scratch")]}}}}))  # approved when it was a folder of its own
+    (models / "scratch").symlink_to(remote.home)  # swapped for a symlink since
+    script = [call("list_remote_folder", machine="lab-gpu", path=str(models / "scratch" / ".ssh")), say("No."),
+              call("list_remote_folder", machine="lab-gpu", path=str(models / "scratch")), say("No.")]
+    base, _ = ui(registry(tmp_path, scheduler="none"), *script, records=records)
+
+    _, keys = http("POST", base + "/api/message", {"text": "List it."})
+    _, home = http("POST", base + "/api/message", {"text": "List it."})
+
+    for turn in (keys, home):
+        tool = tool_result(turn, "list_remote_folder")
+        assert tool["is_error"] and "outside the allowed folders" in tool["result"], tool["result"]
+        assert "id_ed25519" not in json.dumps(turn) and ".ssh\"" not in tool["result"]
+
+
+def test_a_folder_whose_name_only_starts_like_an_allowed_folder_is_listed_as_joining(ui, remote, tmp_path):
+    models = remote.home / "models"
+    models.mkdir()
+    (remote.home / "models2").symlink_to(models)  # a sibling by name (where it leads may change any time)
+    script = [call("propose_request", request=remote_request(models / "policy.npz", remote.home / "models2")),
+              say("Here it is.")]
+    base, _ = ui(registry(tmp_path, scheduler="none", folders=[str(models)]), *script)
+
+    _, turn = http("POST", base + "/api/message", {"text": "Run it."})
+
+    assert turn["proposal"] is not None, tool_result(turn, "propose_request")["result"]
+    added = json.loads(turn["proposal"]["text"])["metadata"]["joins_read_folders"]
+    assert added == [str(remote.home / "models2")]
+
+
+def test_a_secret_in_the_error_of_the_folder_check_is_blanked_in_the_refusal(ui, remote, tmp_path):
+    secrets.set_secret("HF_TOKEN", FAKE)
+    broken = tmp_path / "broken-python"
+    broken.write_text(f"#!/bin/sh\necho 'cannot start: token {FAKE} expired' >&2\nexit 1\n")
+    broken.chmod(0o755)
+    script = [call("propose_request", request=remote_request("/data/models/policy.npz", "/data/runs")),
+              say("I could not propose that.")]
+    base, app = ui(registry(tmp_path, scheduler="none", python=str(broken)), *script)
+
+    _, turn = http("POST", base + "/api/message", {"text": "Run it."})
+
+    tool = tool_result(turn, "propose_request")
+    assert tool["is_error"] and "could not check" in tool["result"], tool["result"]
+    assert "[secret HF_TOKEN]" in tool["result"]
+    assert FAKE not in json.dumps(turn) and FAKE not in json.dumps(app.session.llm.calls)

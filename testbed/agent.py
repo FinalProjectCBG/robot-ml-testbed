@@ -357,29 +357,31 @@ class ApprovalGate:
 
     def _joins_read_folders(self, model):
         """The model location and output folder that approving adds to the machine's allowed folders (those not
-        inside one already). Raises ValueError for one that may never be added: '/', the home folder or a folder
-        holding it, or ~/.ssh; or if the machine cannot be asked."""
+        inside one already, by name or once resolved there: a symlink inside one may lead anywhere). Raises
+        ValueError for one that may never be added, even through a symlink: '/', the home folder or a folder holding
+        it, or ~/.ssh; or if the machine cannot be asked."""
         machine = (self.machines or {}).get(model["machine"])
         if machine is None:
             return []
         allowed = [posixpath.normpath(folder) for folder in machine.allowed_folders()]
-        added = []
+        paths = []
         for path in (model.get("path"), model.get("output_folder")):
-            if isinstance(path, str) and path and path not in added and not any(
-                    posixpath.normpath(path) == folder or posixpath.normpath(path).startswith(folder.rstrip("/") + "/")
-                    for folder in allowed):
-                added.append(path)
-        if added:
-            try:
-                refused = machine.too_wide(added)
-            except ValueError as error:
-                raise ValueError(f"could not check the model location and output folder on {machine.name}, which "
-                                 f"approving would let the read-only tools look in: {blank_secrets(str(error))}") from None
-            if refused:
-                raise ValueError(f"{', '.join(refused)} on {machine.name} cannot be a model location or output folder: "
-                                 "approving would let the read-only tools look in '/', the home folder or ~/.ssh; "
-                                 "name a folder of its own")
-        return added
+            if isinstance(path, str) and path and path not in paths:
+                paths.append(path)
+        if not paths:
+            return []
+        try:
+            found = machine.too_wide(paths)
+        except ValueError as error:
+            raise ValueError(f"could not check the model location and output folder on {machine.name}, which "
+                             f"approving would let the read-only tools look in: {blank_secrets(str(error))}") from None
+        if found["refused"]:
+            raise ValueError(f"{', '.join(found['refused'])} on {machine.name} cannot be a model location or output "
+                             "folder: approving would let the read-only tools look in '/', the home folder or ~/.ssh; "
+                             "name a folder of its own")
+        return [path for path in paths if path in found["outside"] or not any(
+            posixpath.normpath(path) == folder or posixpath.normpath(path).startswith(folder.rstrip("/") + "/")
+            for folder in allowed)]
 
     def _check_job_wall_time(self, model):
         """Refuse a remote model without a job wall time on a machine with a scheduler: no default decides it."""
