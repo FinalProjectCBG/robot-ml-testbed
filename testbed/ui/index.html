@@ -266,6 +266,8 @@ function drawCommand(node, c) {
   reject.addEventListener("click", () => rejectCommand(node, c, run, reject));
   node.className = "cmd";
   node.replaceChildren(head, el("code", { text: c.command }),
+    c.line ? el("div", { class: "small", text: "Runs there exactly as (inside its time limit):" }) : null,
+    c.line ? el("pre", { text: c.line }) : null,
     el("div", { class: "why", text: "Why: " + c.reason }),
     c.warning ? el("p", { class: "warning", text: c.warning }) : null,
     el("div", { class: "buttons" }, run, reject, el("span", { class: "code", text: "code " + c.code })));

@@ -2,6 +2,7 @@
 
 Tests at the request seam with the fake remote machine of tests/test_remote_runs.py.
 """
+import hashlib
 import json
 import os
 import shlex
@@ -139,9 +140,13 @@ def test_a_secret_in_a_non_json_answer_is_blanked_before_the_answer_is_quoted(re
 
 # The remote machine's Python, with someone who may write in an allowed folder racing the look: just after the
 # folder check, at the reader's first file system access, the checked folder is swapped for a symlink out of it.
+# The same Python also runs the remote time limit's watchdog around the reader: that one runs untouched.
 RACING_PYTHON = """\
-import fnmatch, json, os, stat, struct, sys, time, zipfile  # imported now, so later file access is the reader's own
-SUB, OUTSIDE = {sub!r}, {outside!r}
+import fnmatch, hashlib, json, os, stat, struct, sys, time, zipfile  # imported now: later file access is the reader's
+SUB, OUTSIDE, SEEN = {sub!r}, {outside!r}, {seen!r}
+source = sys.argv[sys.argv.index("-c") + 1]
+if "def open_resolved" not in source:  # not the reader
+    os.execv(sys.executable, [sys.executable] + sys.argv[1:])
 swapped = []
 
 def swap_at_first_access(event, args):
@@ -149,8 +154,9 @@ def swap_at_first_access(event, args):
         swapped.append(event)
         os.rmdir(SUB)
         os.symlink(OUTSIDE, SUB)
+        with open(SEEN, "w") as seen:  # the reader had passed its folder check
+            seen.write(event)
 
-source = sys.argv[sys.argv.index("-c") + 1]
 sys.argv = ["-c"]
 sys.addaudithook(swap_at_first_access)
 exec(compile(source, "<remote_read>", "exec"), {{"__name__": "__main__"}})
@@ -166,7 +172,8 @@ def test_a_folder_swapped_for_a_symlink_after_its_check_never_shows_what_is_outs
     sub = allowed / "sub"
     sub.mkdir()
     racing = tmp_path / "racing_python.py"
-    racing.write_text(RACING_PYTHON.format(sub=str(sub), outside=str(outside)))
+    seen = tmp_path / "swapped-during-the-reader"
+    racing.write_text(RACING_PYTHON.format(sub=str(sub), outside=str(outside), seen=str(seen)))
     python = tmp_path / "python"
     python.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{racing}" "$@"\n')
     python.chmod(0o755)
@@ -179,7 +186,8 @@ def test_a_folder_swapped_for_a_symlink_after_its_check_never_shows_what_is_outs
     except ValueError as refused:
         answer = str(refused)
 
-    assert sub.is_symlink()  # the swap happened during the look
+    assert sub.is_symlink() and seen.exists()  # the swap happened during the reader's look, after its check
+    assert "could not look" not in answer  # the reader answered (refused, or what it read)
     assert "SECRET-NOTES" not in answer
 
 
@@ -197,6 +205,21 @@ def test_a_model_folders_config_json_that_is_a_symlink_out_of_the_allowed_folder
     assert "SECRET-NOTES" not in json.dumps(answer)
 
 
+@pytest.mark.parametrize("tool", ["list_remote_folder", "find_remote_files"])
+def test_a_look_at_a_folder_of_many_files_answers_with_the_first_500_and_how_many_more(remote, tmp_path, tool):
+    folder = remote.home / "models" / "shards"
+    folder.mkdir(parents=True)
+    for number in range(620):
+        (folder / f"shard-{number:04}.bin").touch()
+    inputs = {"list_remote_folder": {"path": str(folder)}, "find_remote_files": {"folder": str(folder), "pattern": "*"}}
+
+    _, answer = run_machine_tool(registry(tmp_path, folders=[str(remote.home / "models")]), tool,
+                                 dict(inputs[tool], machine="lab-gpu"))
+
+    found = answer["entries"] if tool == "list_remote_folder" else answer["matches"]
+    assert len(found) == 500 and answer["more"] == 120
+
+
 def swap_shards(folder):
     (folder / "a.bin").rename(folder / "tmp")
     (folder / "b.bin").rename(folder / "a.bin")
@@ -209,13 +232,13 @@ def rewrite_keeping_mtime(file):
     os.utime(file, ns=(kept.st_atime_ns, kept.st_mtime_ns))  # as rsync -t, cp -p or touch -r leave it
 
 
-@pytest.mark.parametrize("change", ["swap same-size shards", "rewrite keeping mtime"])
+@pytest.mark.parametrize("change", ["swap same-size shards", "rewrite keeping mtime", "rewrite a shard keeping mtime"])
 def test_a_model_changed_without_changing_its_size_or_mtime_is_hashed_again(remote, tmp_path, change):
-    if change == "swap same-size shards":
+    if change != "rewrite keeping mtime":
         model = tmp_path / "models" / "checkpoint"
         model.mkdir(parents=True)
-        (model / "a.bin").write_bytes(b"A" * 100)
-        (model / "b.bin").write_bytes(b"B" * 100)
+        (model / "a.bin").write_bytes(b"A" * 64)
+        (model / "b.bin").write_bytes(b"B" * 64)
     else:
         model = tmp_path / "models" / "policy.bin"
         model.parent.mkdir()
@@ -225,7 +248,8 @@ def test_a_model_changed_without_changing_its_size_or_mtime_is_hashed_again(remo
     one = lambda: run_request(request(record, scenarios=["sensor-offset"]), machines=machines)["model"]
     before = one()
 
-    (swap_shards if change == "swap same-size shards" else rewrite_keeping_mtime)(model)
+    {"swap same-size shards": swap_shards, "rewrite keeping mtime": rewrite_keeping_mtime,
+     "rewrite a shard keeping mtime": lambda folder: rewrite_keeping_mtime(folder / "a.bin")}[change](model)
     after = one()
     hash_cache(remote).unlink()  # with nothing cached, the model is hashed from its content
     fresh = one()
@@ -236,6 +260,23 @@ def test_a_model_changed_without_changing_its_size_or_mtime_is_hashed_again(remo
 
 def hash_cache(remote):
     return remote.home / ".cache" / "robot-testbed" / "model-hashes.json"
+
+
+def test_a_hash_cached_before_inode_and_status_change_time_were_kept_counts_as_none(remote, tmp_path):
+    model = tmp_path / "models" / "policy.bin"
+    model.parent.mkdir()
+    model.write_bytes(b"X" * 64)
+    status = model.stat()
+    hash_cache(remote).parent.mkdir(parents=True)
+    hash_cache(remote).write_text(json.dumps({str(model.resolve()): {  # as an older testbed wrote it
+        "size": status.st_size, "mtime_ns": status.st_mtime_ns, "sha256": "0" * 64}}))
+    record = dict(remote_model(tmp_path / "out"), path=str(model))
+
+    report = run_request(request(record, scenarios=["sensor-offset"]), machines=registry(tmp_path, scheduler="none"))
+
+    assert report["baseline"]["outcome"] != "error", report["baseline"].get("error")
+    assert report["model"]["sha256"] == hashlib.sha256(b"X" * 64).hexdigest()  # hashed again, not taken from it
+    assert not report["model"].get("changed")  # and not flagged as changed
 
 
 def squeue_blips(remote, tmp_path, blip, times):
