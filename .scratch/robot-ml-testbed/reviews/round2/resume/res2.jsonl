@@ -1,0 +1,2 @@
+{"id": "N-A4", "file": "agent.py", "line": 345, "desc": "no warning listing folders approving adds", "status": "CAUGHT", "summary": "1 failed, 150 passed, 1 deselected in 150.00s (0:02:29)", "failed": ["FAILED tests/test_proposal_safety.py::test_a_proposal_lists_the_folders_approving_adds_to_the_read_only_tools_and_refuses_home_root_and_ssh"], "secs": 151}
+{"id": "N-MA6", "file": "machines.py", "line": 202, "desc": "client-side '/' and '~' refusal dropped", "status": "MISSED", "summary": "92 passed, 1 deselected in 170.05s (0:02:50)", "failed": [], "secs": 170}

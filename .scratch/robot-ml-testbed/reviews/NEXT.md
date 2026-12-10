@@ -23,3 +23,9 @@ Next:
 Repros run with: PYTHONPATH="$PWD:$PWD/tests" python -m pytest -q -p no:cacheprovider .scratch/robot-ml-testbed/reviews/round2/scratch/<file>
 
 Do NOT start tickets 49 (drop-in plugins) or 50 (multi-team): the user said "dont do tickets 49 and 50 yet"; both need grilling first. Their files are notes only.
+
+## Paused 2026-12-10 (user took the Mac)
+The round-2 test examiner was stopped again before finishing (user: "ok stop than and save the progress").
+Resume it FIRST, before triage or any fixer, from round2/resume/ (results, id lists, tools):
+skip every mutation id already in round2/resume/res*.jsonl and in round2/results*.jsonl; run only the rest.
+Do not stop it for anything else without asking the user.
