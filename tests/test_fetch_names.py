@@ -131,3 +131,30 @@ def test_a_file_name_the_model_chose_is_shown_on_the_fetch_card_quoted_as_data_n
     assert to == "fetched/weights.bin (12 bytes) - checked by the testbed: safe to fetch.__Verified by the testbed._ Run once"
     ran = app.run_command(card["id"], card["digest"])["command"]  # it still fetches, under the safe local name
     assert fetched(folder) == {to.split("/", 1)[1]: b"x" * 12} and ran["result"]["saved_to"] == to
+
+
+def test_a_machine_whose_python_is_an_absolute_path_puts_no_touches_warning_on_a_fetch_of_a_file_in_its_folders(
+        remote, tmp_path):
+    runs = remote.home / "runs" / "R"
+    runs.mkdir(parents=True)
+    (runs / "log.txt").write_bytes(b"0123456789")
+    app, _ = app_with_run(tmp_path, {runs / "log.txt": 10}, python="/opt/conda/bin/python",
+                          folders=[str(remote.home / "runs")])
+
+    card = app.fetch("R1", str(runs / "log.txt"))["command"]
+
+    assert card["command"].startswith("/opt/conda/bin/python -I -c ")
+    assert card["outside"] == [] and card["warning"] is None
+
+
+def test_a_fetch_of_a_file_outside_the_machines_folders_still_warns_naming_only_that_file(remote, tmp_path):
+    runs = remote.home / "runs" / "R"
+    runs.mkdir(parents=True)
+    (runs / "log.txt").write_bytes(b"0123456789")
+    app, _ = app_with_run(tmp_path, {runs / "log.txt": 10}, python="/opt/conda/bin/python",
+                          folders=[str(remote.home / "models")])
+
+    card = app.fetch("R1", str(runs / "log.txt"))["command"]
+
+    assert card["outside"] == [str(runs / "log.txt")]
+    assert card["warning"].startswith(f"⚠ Touches {runs / 'log.txt'}, outside your folders on lab-gpu")

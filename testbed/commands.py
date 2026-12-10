@@ -53,7 +53,10 @@ class CommandProposal:
 
     @property
     def outside(self):
-        """The paths the command names outside the user's folders (see `paths_outside`)."""
+        """The paths the command names outside the user's folders (see `paths_outside`). For a Fetch, only the file
+        it copies is judged: the testbed wrote the rest of its command, which names the machine's Python."""
+        if self.fetch is not None:
+            return paths_outside(shlex.quote(self.fetch["path"]), self.folders)
         return paths_outside(self.command, self.folders)
 
     @property
