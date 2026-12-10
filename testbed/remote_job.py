@@ -52,6 +52,13 @@ def _read_json(path, default=None):
         return default
 
 
+def _json_or_none(text):
+    try:
+        return json.loads(text)
+    except ValueError:
+        return None
+
+
 def _stage(folder, data):
     """The job's stage now (status.json), also added to its history (stages.jsonl), so no poll misses one."""
     _write_json(folder / "status.json", data)
@@ -247,10 +254,14 @@ def poll(folder, offsets, stages_from=0):
     folder = Path(folder)
     answer = {"job": job_state(folder), "status": _read_json(folder / "status.json")}
     try:
-        lines = (folder / "stages.jsonl").read_text().splitlines()
+        text = (folder / "stages.jsonl").read_text(errors="replace")
     except OSError:
-        lines = []
-    answer["stages"] = [json.loads(line) for line in lines[stages_from:] if line.strip()]
+        text = ""
+    lines = text[:text.rfind("\n") + 1].splitlines()  # whole lines only: the job may be writing the last one
+    # A line that is not a JSON object (the model, working in the run folder, can write there) is skipped;
+    # "stages_to" counts every line read, so the next poll starts after it.
+    answer["stages"] = [entry for entry in map(_json_or_none, lines[stages_from:]) if isinstance(entry, dict)]
+    answer["stages_to"] = len(lines)
     logs = {}
     for log in sorted(folder.glob("runs/*/trace.jsonl")):
         relative = log.relative_to(folder).as_posix()

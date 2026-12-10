@@ -239,7 +239,11 @@ class MachineJob:
         if "error" in submitted:
             raise RuntimeFailure(f"Slurm on {self.machine.name} refused the job: {submitted['error']}")
         self.job = submitted.get("job") or f"pid {submitted.get('pid')}"
-        ended = self._follow(configs, names, live_root, stage, cancel, model)
+        try:
+            ended = self._follow(configs, names, live_root, stage, cancel, model)
+        except BaseException:  # following it broke here (a disk error, an interrupt): never leave the job running
+            self._cancel_quietly()
+            raise
         stage("copying back")
         collected = self._job_call("collect", "copy back", {"count": len(configs), "names": names})
         self.files, self.model, self.environment = collected["files"], collected.get("model"), collected.get("environment")
@@ -291,7 +295,8 @@ class MachineJob:
                 polled = None
             if polled is not None:
                 self._mirror(live_root, polled["logs"], offsets)
-                job, status = polled["job"], polled.get("status") or {}
+                job, status = polled["job"], polled.get("status")
+                status = status if isinstance(status, dict) else {}  # status.json is in the run folder: data
                 if not status and job["state"] == "PENDING":  # waiting in the queue: say so, and again if the wait changes
                     wait = {key: job[key] for key in ("start", "reason") if key in job}
                     if wait != queued:
@@ -299,7 +304,7 @@ class MachineJob:
                         stage("queued", job=self.job, **({"wait": wait} if wait else {}))
                 for entry in polled["stages"]:  # every stage the job went through, even between two polls
                     self._announce(stage, entry)
-                stages_read += len(polled["stages"])
+                stages_read = polled["stages_to"]
                 if status.get("stage") == "done":
                     return None
                 if status.get("stage") == "failed":
@@ -310,10 +315,7 @@ class MachineJob:
                                                        and self.scheduler == "slurm")
                 unsure_polls = unsure_polls + 1 if unsure else 0
                 if unsure and unsure_polls >= LOST_CONTACT:
-                    try:  # it may still be there: never leave it queued or running
-                        self._job_call("cancel", "cancel")
-                    except RuntimeFailure:
-                        pass
+                    self._cancel_quietly()  # it may still be there: never leave it queued or running
                     if job["state"] == "unknown":
                         return (f"Slurm on {self.machine.name} could not say how job {self.job} stands "
                                 f"({job.get('detail')}), {unsure_polls} times in a row; it was cancelled, but may "
@@ -329,12 +331,26 @@ class MachineJob:
                 return f"the job on {self.machine.name} did not finish within its job wall time of {limit} s"
             cancel.wait(self.poll_interval)
 
+    def _cancel_quietly(self):
+        """Cancel the job if it may still be there; returns whether the machine said it was cancelled."""
+        try:
+            self._job_call("cancel", "cancel")
+            return True
+        except Exception:  # unreachable, or its answer is not one: the caller says the job may still be there
+            return False
+
     def _announce(self, stage, status):
+        """Say the stage a polled stages.jsonl entry names. The file is in the run folder, which the model can
+        write: an entry that is not one the job writes is not said."""
+        count = lambda value: isinstance(value, int) and not isinstance(value, bool) and value > 0
         if status.get("stage") == "starting":
             stage("starting", job=self.job)
-        elif status.get("stage") == "scenario":
+        elif (status.get("stage") == "scenario" and count(status.get("number")) and count(status.get("of"))
+              and isinstance(status.get("name"), str)):
+            log = status.get("step_log")
+            shown = self.live_shown and isinstance(log, str) and STEP_LOG.fullmatch(log)
             stage("scenario", number=status["number"], of=status["of"], name=status["name"],
-                  step_log=f"live/{status['step_log']}" if self.live_shown else None)
+                  step_log=f"live/{log}" if shown else None)
 
     def _lost(self, job):
         final = job.get("final") or (job["state"] if job["state"] != "gone" else None)
