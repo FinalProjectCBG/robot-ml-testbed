@@ -10,6 +10,11 @@ Your model file defines
     def reset():               # optional: called before each scenario
         ...
 
+act may also answer {"action": [...], "detections": [...]}, where each detection is
+{"label": "...", "confidence": 0.9, "box": [x0, y0, x1, y1]} (fractions of the camera frame's width
+and height): the testbed keeps them in the step log beside the action, and the VLA live view draws
+the boxes on the frame the model saw (e.g. models/yolo_vla_model.py).
+
 and your launch recipe's start command runs it with this wrapper:
 
     python /path/to/testbed/model_wrapper.py my_model.py [arguments for my_model.py]
@@ -143,6 +148,16 @@ def _answer(action):
     return action
 
 
+def _answer_with_detections(result):
+    """An `observe` answer's fields: the action, and what the model detected if it says ({"action", "detections"})."""
+    if isinstance(result, dict) and "action" in result:
+        answer = {"action": _answer(result["action"])}
+        if "detections" in result:
+            answer["detections"] = _answer(result["detections"])
+        return answer
+    return {"action": _answer(result)}
+
+
 def _numpy():
     try:
         import numpy
@@ -170,7 +185,7 @@ def serve(act, reset=None, messages=None, answers=None):
                 reset()
             answer = {"kind": "reset"}
         elif kind == "observe":
-            answer = {"kind": "action", "action": _answer(act(decode_value(message["observation"], numpy)))}
+            answer = {"kind": "action", **_answer_with_detections(act(decode_value(message["observation"], numpy)))}
         else:
             raise ValueError(f"unknown message kind {kind!r}")
         answers.write(json.dumps(answer) + "\n")

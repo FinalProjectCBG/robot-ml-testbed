@@ -226,6 +226,7 @@ def run_end_effector_scenario(config, trace=None, processes=None, environment=No
 
     `processes` (a RunProcesses) starts the run's model processes, if any; `environment` is the
     scenario's environment process when it has one (default: the built-in adapter `config` names)."""
+    from .frames import detections_seen
     from .model_process import ModelProcessFailure
     from .plugins import build_tests
     from .runner import (
@@ -308,6 +309,10 @@ def run_end_effector_scenario(config, trace=None, processes=None, environment=No
                         if joints is not None:
                             seen["joint_positions"] = [float(value) for value in joints]
                     action = [float(value) for value in model.act(model_observation)]
+                    if trace is not None:  # what the model says it detected in this frame, for the live view
+                        detections = detections_seen(getattr(model, "detections", None))
+                        if detections is not None:
+                            seen["detections"] = detections
                 except ModelProcessFailure:
                     raise  # a model process that hung or crashed: the scenario is an error
                 except Exception as error:

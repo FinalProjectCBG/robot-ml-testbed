@@ -79,6 +79,7 @@ class ModelProcess(JsonLinesProcess):
     def __init__(self, spec, stderr_path, redact=None):
         self.limits = spec["time_limits"]
         self._deadline = None
+        self.detections = None
         super().__init__(spec["launch_recipe"], self.limits["start_up"], stderr_path, redact)
 
     def _within_limits(self, message):
@@ -97,8 +98,11 @@ class ModelProcess(JsonLinesProcess):
         self._within_limits({"kind": "reset"})
 
     def act(self, observation):
-        """The model's action for `observation`; its camera frames travel as PNG images (testbed/model_wrapper.py)."""
-        return self._within_limits({"kind": "observe", "observation": encode_value(observation)})["action"]
+        """The model's action for `observation`; its camera frames travel as PNG images (testbed/model_wrapper.py).
+        What the model says it detected, if anything, is kept as `detections` until the next step."""
+        answer = self._within_limits({"kind": "observe", "observation": encode_value(observation)})
+        self.detections = answer.get("detections")
+        return answer["action"]
 
 
 class PlanningModelProcess(ModelProcess):

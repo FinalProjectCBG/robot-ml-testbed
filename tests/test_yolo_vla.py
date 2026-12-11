@@ -85,3 +85,41 @@ def test_of_several_target_detections_the_most_confident_is_followed():
     _, chosen = model.action_toward([ball(0.2, 0.5, confidence=0.4), ball(0.8, 0.5, confidence=0.7)],
                                     observation(), target="sports ball")
     assert chosen["box"][0] > 0.5
+
+
+# --- the protocol: a model process may answer with what it detected, for the live view -------------
+
+def _model_type_tests():
+    import test_model_types_as_processes as typed  # its stub end-effector scene and helpers
+
+    return typed
+
+
+DETECTING = """\
+def act(observation):
+    found = [{"label": "bowl", "confidence": 0.9, "box": [0.1, 0.2, 0.3, 0.4]},
+             {"label": "plate", "confidence": 0.5, "box": [-0.2, 0.5, 0.7, 1.5]},  # cut to the frame
+             {"label": 7, "confidence": 0.5, "box": [0.1, 0.2, 0.3, 0.4]},         # not a detection: dropped
+             {"label": "cup", "confidence": "high", "box": [0.1, 0.2, 0.3, 0.4]},  # dropped
+             {"label": "cup", "confidence": 0.5, "box": [0.1, 0.2, 0.3]}]          # dropped
+    return {"action": [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, -1.0], "detections": found}
+"""
+
+
+def test_a_model_process_that_answers_with_its_detections_has_them_in_the_step_log_beside_its_action(tmp_path):
+    from testbed import run_request
+    from test_model_process import step_log
+
+    typed = _model_type_tests()
+    program = typed.model_file(tmp_path, DETECTING, "detecting.py")
+    simulator = typed.simulator_process(typed.stub_scene(tmp_path))
+
+    report = run_request(typed.vla_request(typed.as_process(program), environment_process=simulator,
+                                           scenarios=["camera-noise"], environment_options={}),
+                         output_dir=tmp_path / "run")
+
+    assert report["baseline"]["outcome"] == "pass"
+    steps = [s for s in step_log(tmp_path / "run", report["scenarios"][0]) if s["phase"] == "model"]
+    assert steps and all(s["command"] == [0.0] * 6 + [-1.0] for s in steps)
+    assert steps[0]["detections"] == [{"label": "bowl", "confidence": 0.9, "box": [0.1, 0.2, 0.3, 0.4]},
+                                      {"label": "plate", "confidence": 0.5, "box": [0.0, 0.5, 0.7, 1.0]}]
