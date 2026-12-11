@@ -27,6 +27,7 @@ starts from the demo config, in the output folder, so every take asks the same q
 """
 import argparse
 import importlib.util
+import re
 import shutil
 import subprocess
 import sys
@@ -284,12 +285,18 @@ def remote_steps(page, demo, timeout, pace=1.0, bring_up=None, live=False):
     queued.wait_for(timeout=timeout)
     seen["queued"] = queued.inner_text()
     pause(2500)
-    # 7. the live view of the camera frames the model saw, attacks included
+    # 7. while the job runs, its progress only (the stage lines); no drawing and no results yet
+    running = page.locator("#panel p.small", has_text=re.compile(r"^Scenario \d+ of \d+:")).first
+    running.wait_for(timeout=timeout)
+    seen["running"] = {"line": running.inner_text(), "drawings": page.locator("#panel .live").count(),
+                       "reports": page.locator("#panel .card > h3", has_text=re.compile(r"^Report$")).count()}
+    pause(3000)
+    # 8. once it has ended: each scenario replayed (the camera frames the model saw, attacks included), the report
+    # copied back and the agent's explanation, shown once
     frame = page.locator("#panel .live img.frame[src^='data:image/png']").first
     frame.wait_for(timeout=timeout)
-    seen["live"] = frame.get_attribute("src")[:40]
+    seen["live"] = show(frame).get_attribute("src")[:40]
     pause(8000)
-    # 8. the report, copied back, and the agent's explanation
     page.wait_for_function(f"document.querySelectorAll('.msg.agent').length > {agents_before}", timeout=timeout)
     report = page.locator("#panel .card", has_text="Report")
     seen["report"] = show(report.locator("table").first).inner_text()

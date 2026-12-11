@@ -64,11 +64,11 @@ Each criterion lists the tests that cover it (all in `tests/test_fake_server.py`
 - [ ] A remote-machines config entry for it, with its model folder and output folder.
   - The entry (`remote-machines.json` in the key folder, folder `/home/tester/models`): `test_prepare_writes_the_servers_own_keys_ssh_config_known_host_and_machine_entry_into_its_folder_only`
   - The model's location, output folder (`/home/tester/runs`) and launch recipes: `config/fake-server-demo.json`; `test_the_stand_in_vla_puts_the_bowl_on_the_plate_and_fails_under_camera_noise_in_the_stand_in_scene`
-- [ ] The run goes through the real SSH path: the code is uploaded; the job is submitted to the fake Slurm; the live view is polled; the results are copied back.
+- [ ] The run goes through the real SSH path: the code is uploaded; the job is submitted to the fake Slurm; the page shows its progress (queued, the stage lines) while it runs; the results are copied back and shown once, with the replay, after it ends (ticket 55).
   - Fake ssh with the image's fake Slurm: `test_the_testbed_runs_a_remote_request_through_the_fake_slurm_of_the_image`, `test_the_scripted_remote_demo_surveys_looks_asks_a_command_interviews_proposes_runs_through_slurm_and_fetches`
   - Real ssh into the container: the recorded video (below); the survey and a Slurm job also in `test_the_fake_server_in_docker_is_surveyed_over_real_ssh_and_runs_a_job_through_its_slurm`
 - [ ] `scripts/record_demo.py` gains a remote-machine flow. The video is converted to MP4 with `scripts/to_mp4.py`.
-  - `test_the_recorded_remote_flow_goes_through_every_step_of_the_demo_on_the_page` (headless Chrome, every step in order)
+  - `test_the_recorded_remote_flow_goes_through_every_step_of_the_demo_on_the_page` (headless Chrome, every step in order; while the job runs, a "Scenario N of M" stage line and no drawing or report; the replay and report after)
   - `test_the_remote_flow_says_to_start_the_fake_server_when_its_machine_entry_is_not_there`, `test_the_remote_flow_refuses_an_agent_that_does_not_play_the_remote_demo`
   - MP4: made by `record_remote` through `scripts/to_mp4.py`; the recorded video (below)
 - [ ] The demo uses a live LLM if one is set up, or the labelled scripted demo agent if not.

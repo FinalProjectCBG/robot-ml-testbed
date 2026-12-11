@@ -645,7 +645,9 @@ def test_the_recorded_remote_flow_goes_through_every_step_of_the_demo_on_the_pag
 
     # each step of the demo, in order, as the page showed it
     assert list(seen) == ["not connected", "connected", "survey", "folder", "command", "interview", "proposal",
-                          "queued", "live", "report", "fetch"]
+                          "queued", "running", "live", "report", "fetch"]
+    assert seen["running"]["line"].startswith("Scenario ") and seen["running"]["drawings"] == 0  # progress only
+    assert seen["running"]["reports"] == 0
     assert "unreachable" in seen["not connected"] and "Connection refused" in seen["not connected"]
     assert brought_up and "connected" in seen["connected"] and "bgu-cluster" in seen["connected"]
     assert "Check connection" in seen["connected"] and "slurm" in seen["survey"].lower()
