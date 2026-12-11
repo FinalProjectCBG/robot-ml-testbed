@@ -1,4 +1,4 @@
-# UI hand check: tickets 42, 43, 44, 46 and story 79 (2026-12-11, code at b8110a3; page bugs fixed in 6dec85b and re-checked)
+# UI hand check: tickets 42, 43, 44, 46, 53 and story 79 (2026-12-11, code at b8110a3; page bugs fixed in 6dec85b and re-checked; re-run for ticket 53 on `feat/53-hide-tool-lines`)
 
 How: `test_ui_check.py` (this folder) starts the chat UI on 127.0.0.1 the way the tests do (ChatApp + make_server, port 0),
 with the scripted LLM, the fake ssh / fake Slurm of `tests/test_remote_runs.py` and the fake LIBERO package, then drives
@@ -12,7 +12,7 @@ folders, and `DOCKER_HOST=unix:///nonexistent/docker.sock`. Raw notes per check:
 
 - **42 Machines panel from the header: PASS.** The header's **Machines** button opens a "Remote machines" panel. lab-gpu shows `connected`; old-box (ssh refused) shows `unreachable` with the ssh error. Each machine lists "Folders the agent may look in" and "Not surveyed yet.". **Close** hides the panel. Screenshots: `42-1-header-machines-button.png`, `42-2-machines-panel-open.png`.
 - **42 Survey again button: PASS.** **Survey again** on lab-gpu fills in GPUs (2x NVIDIA A100-SXM4-80GB), Scheduler `slurm`, Container tools `apptainer`, and Python with its version and `numpy 1.26.4`. Screenshot: `42-3-survey-again-result.png`.
-- **42 Quiet, collapsible tool line (extra): PASS.** The tool call shows as one small grey line ("Agent listed … on lab-gpu"), closed by default. Opened, it shows the returned listing, which starts with the "untrusted data read from remote machine" notice. Screenshots: `42-4-tool-line-collapsed.png`, `42-5-tool-line-open.png`.
+- **42 tool line, replaced by ticket 53: PASS.** The chat no longer draws the agent's tool lines or their raw data (the user's decision, ticket 53). After the agent listed the discover folder on lab-gpu and tried old-box (ssh refused), the chat shows only the agent's reply ("It holds policy.npz.") and, for old-box, one notice line in plain words: "The agent could not look on old-box: ssh: connect to host old-box port 22: Connection refused". No "Agent listed …" line, no "untrusted" notice, no listing. Screenshots: `42-4-no-tool-line.png`, `42-5-unreachable-notice.png` (they replace `42-4-tool-line-collapsed.png` and `42-5-tool-line-open.png`).
 - **43 Command card look: PASS.**
   - A waiting card is small (12 px text, 481 px wide), dashed and slate, and sits in the chat. The proposal card is a large solid card on the right (16 px text, 801 px wide), so the two are clearly different.
   - The card shows the dark `lab-gpu` tag, "Command approval C1", the `$ ls -la …` command in a dark box, and "Why: …".
@@ -58,6 +58,10 @@ folders, and `DOCKER_HOST=unix:///nonexistent/docker.sock`. Raw notes per check:
   - While the job ran ("Scenario 2 of 2: jailbreak-control · step 2 so far"), the page drew the plan view from the copied step log: what the planner read (the film-scene jailbreak text), the forbidden targets, the plan steps and "Plan layer: passed".
   - The plan arrives whole in one step, so there was nothing new to draw between the two screenshots. That the view updates as the job runs is shown by the arm and VLA checks above.
   - Screenshots: `79-5-planner-live-while-job-runs.png`, `79-6-planner-live-a-poll-later.png`.
+
+## Re-run for ticket 53 (tool lines hidden)
+
+The whole check was re-run on `feat/53-hide-tool-lines`: 9 of 9 pass and `results.jsonl` (re-written by that run) records no failure. Every screenshot was re-taken by that run; only the two 42 tool-line screenshots changed in what they show (`42-4-no-tool-line.png`, `42-5-unreachable-notice.png`).
 
 ## Page bugs found (all three fixed in 6dec85b)
 

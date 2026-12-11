@@ -52,9 +52,9 @@ Each criterion lists the tests that cover it (all under `tests/`). Page-only par
     - `test_remote_security.py::test_a_folder_swapped_for_a_symlink_after_its_check_never_shows_what_is_outside`
     - `test_remote_folders_pinned.py::test_a_remembered_folder_first_looked_in_and_then_swapped_is_not_looked_in`
     - `test_remote_folders_pinned.py::test_a_remembered_model_location_swapped_for_a_symlink_to_docker_credentials_is_not_looked_in`
-- [ ] In the chat, each tool call shows as a quiet, collapsible line with what it returned.
-  - `test_remote_machines.py::test_the_agent_lists_a_model_location_and_sees_the_listing_marked_as_untrusted_remote_data` (the `tools` line and its result in the turn)
-  - The line itself: checked by hand in the browser (Part 2): `42-4-tool-line-collapsed.png`, `42-5-tool-line-open.png`
+- [ ] ~~In the chat, each tool call shows as a quiet, collapsible line with what it returned.~~ Replaced by ticket 53 (the user's decision, 2026-12-11): the page no longer draws tool lines or their raw data; the turn still carries each tool call's record over HTTP, and a machine the agent could not reach or that needs a login is told in a notice line.
+  - `test_remote_machines.py::test_the_agent_lists_a_model_location_and_sees_the_listing_marked_as_untrusted_remote_data` (the `tools` record and its result in the turn)
+  - On the page: see ticket 53; checked by hand in the browser (Part 2): `42-4-no-tool-line.png`, `42-5-unreachable-notice.png`
 - [ ] A Machines panel opens from the header. It shows each machine's status, its last survey and its folders, with a **Survey again** button.
   - `test_remote_machines.py::test_a_registered_machine_shows_in_the_machines_panel_with_its_folders_and_as_connected` (the panel's data)
   - `test_remote_machines.py::test_the_agent_runs_the_machine_survey_and_the_panel_shows_it` (last survey)
@@ -66,5 +66,5 @@ Each criterion lists the tests that cover it (all under `tests/`). Page-only par
 ## Status
 
 - Built and reviewed (3 review rounds); waiting for the user's review.
-- Tests: full suite at b8110a3 on `feat/remote-machines`: 798 passed, 4 skipped. 13 criteria: all 13 have tests; for 2 of them (the tool line's drawing, the Machines panel and its button) the page part was also checked by hand.
+- Tests: full suite at b8110a3 on `feat/remote-machines`: 798 passed, 4 skipped. 13 criteria: all 13 have tests; for 2 of them (the tool line's drawing, the Machines panel and its button) the page part was also checked by hand. The tool line is no longer drawn since ticket 53.
 - Open items for the user: none of the three (hostile-model sandbox, "replaced" waiting commands, early-stopped runs skipping the final drain) belongs to this ticket.

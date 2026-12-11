@@ -29,12 +29,6 @@ section > h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .06em
 .msg.user { align-self: flex-end; background: var(--accent); color: var(--accent-ink); border-bottom-right-radius: 4px; }
 .msg.agent { align-self: flex-start; background: var(--soft); border-bottom-left-radius: 4px; }
 .msg.note { align-self: center; color: var(--muted); font-size: 12px; background: none; padding: 0; }
-.tools { align-self: flex-start; display: flex; flex-direction: column; gap: 3px; font-size: 12px; color: var(--muted); }
-.tools span::before { content: "⚙ "; }
-.tools details.tool summary { color: var(--muted); font-size: 12px; margin: 0; }
-.tools details.tool summary::before { content: "⚙ "; }
-.tools details.error-tool summary { color: var(--warn); }
-.tools details.tool pre { max-width: 520px; max-height: 200px; margin-top: 4px; font-size: 11px; }
 #machines-button { height: 30px; padding: 0 12px; font-size: 13px; background: var(--soft); color: var(--accent); }
 #machines { position: fixed; top: 64px; right: 20px; width: min(560px, calc(100vw - 40px)); max-height: calc(100vh - 90px); overflow-y: auto; background: var(--panel); border: 1px solid var(--line); border-radius: 12px; box-shadow: 0 12px 32px rgba(0,0,0,.15); padding: 14px 16px; display: flex; flex-direction: column; gap: 12px; z-index: 10; }
 #machines[hidden] { display: none; }
@@ -202,17 +196,6 @@ function say(kind, text) {
   $("messages").append(node);
   $("messages").scrollTop = $("messages").scrollHeight;
   return node;
-}
-
-// Each tool call: one quiet line, which opens to show what the tool returned (as text, never HTML).
-function showTools(tools) {
-  if (!tools.length) return;
-  $("messages").append(el("div", { class: "tools" }, ...tools.map((t) => {
-    let shown = t.result || "";
-    try { shown = JSON.stringify(JSON.parse(shown), null, 1); } catch (error) { /* plain text, e.g. an error */ }
-    return el("details", { class: t.is_error ? "tool error-tool" : "tool" },
-      el("summary", { text: "Agent " + t.label + (t.is_error ? " (refused or failed)" : "") }), el("pre", { text: shown }));
-  })));
 }
 
 async function loadState() {
@@ -424,10 +407,16 @@ function showForm(f) {
   $("messages").scrollTop = $("messages").scrollHeight;
 }
 
-// What one agent turn brings: its quiet tool lines, its reply, a run interview form, a proposal and command approvals.
+// What one agent turn brings: its reply, a run interview form, a proposal and command approvals. Its tool calls are
+// the agent's own work and are not drawn; only a failure the user must act on (a machine it could not reach or that
+// needs a login) shows, as a notice line in plain words, once.
 function showTurn(turn) {
-  showTools(turn.tools);
+  const notices = new Set((turn.tools || []).map((t) => t.notice).filter(Boolean));
+  notices.forEach((notice) => say("note", notice));
   if (turn.reply) say("agent", turn.reply);
+  else if (!notices.size && !turn.command && !turn.form && !turn.proposal && !(turn.commands || []).length) {
+    say("note", "The agent ended its turn without a reply.");  // its tool lines are not drawn: say that it ended
+  }
   showForm(turn.form);
   if (turn.proposal) showProposal(turn.proposal);
   showCommands(turn.commands);
