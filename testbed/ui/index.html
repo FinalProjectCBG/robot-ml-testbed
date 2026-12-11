@@ -869,11 +869,19 @@ function machineCard(m) {
   const check = el("button", { type: "button", class: "check", text: "Check connection" });
   check.addEventListener("click", async () => {
     check.disabled = true;
+    card.querySelectorAll(".check-error").forEach((node) => node.remove());
     status.className = "outcome m-checking";
     status.textContent = "checking…";
-    card.insertBefore(el("p", { class: "small checking", text: `Checking the connection: ${m.check}` }), card.children[2]);
+    const line = el("p", { class: "small checking", text: `Checking the connection: ${m.check}` });
+    card.insertBefore(line, card.children[2]);
     try { card.replaceWith(machineCard(await api("POST", `/api/machines/${encodeURIComponent(m.name)}/check`, {}))); }
-    catch (error) { status.textContent = "check failed"; card.append(el("p", { class: "error", text: error.message })); check.disabled = false; }
+    catch (error) {
+      line.remove();
+      status.className = "outcome m-" + m.status.replace(" ", "-");
+      status.textContent = m.status;
+      card.append(el("p", { class: "error check-error", text: "Check failed: " + error.message }));
+      check.disabled = false;
+    }
   });
   const card = el("div", { class: "card machine" },
     el("h3", {}, m.name + " ", status),

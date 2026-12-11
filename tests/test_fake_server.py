@@ -844,3 +844,61 @@ def test_a_waiting_job_starts_as_soon_as_the_queue_time_is_set_to_zero(slurm, tm
     fake.wait_for(job, lambda squeue, sacct: sacct.startswith("COMPLETED"))
 
     assert (tmp_path / "job.out").read_text() == "started\n"
+
+
+def test_the_port_the_fake_server_was_last_prepared_for_is_read_back_from_its_ssh_config(tmp_path):
+    script = fake_server_script()
+    folder = tmp_path / "keys"
+    folder.mkdir()
+
+    assert script.current_port(folder) == script.DEFAULT_PORT  # nothing prepared yet
+    (folder / "ssh_config").write_text(script.ssh_config_text(folder, 2299))
+    assert script.current_port(folder) == 2299
+
+
+class FakeServer:
+    """scripts/fake_server.py as record_remote uses it, writing a machine entry and noting each call."""
+
+    def __init__(self, folder, port):
+        self.folder, self.port, self.calls = folder, port, []
+        self.real = fake_server_script()
+
+    def default_folder(self):
+        return self.folder
+
+    def current_port(self, folder):
+        return self.port
+
+    def stop(self):
+        self.calls.append(("stop",))
+
+    def build(self):
+        self.calls.append(("build",))
+
+    def prepare(self, folder, port):
+        self.calls.append(("prepare", port))
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / "remote-machines.json").write_text(json.dumps(self.real.machines_config(folder)))
+        return folder
+
+    def start(self, folder=None, port=None):
+        self.calls.append(("start", port))
+
+
+def test_a_recording_keeps_the_fake_servers_port_and_starts_it_again_if_it_fails_before_the_connect_step(
+        tmp_path, monkeypatch):
+    script = record_demo_script()
+    server = FakeServer(tmp_path / "keys", 2299)
+    machines = tmp_path / "keys" / "remote-machines.json"
+    monkeypatch.setattr(script, "FAKE_SERVER_MACHINES", machines)
+    monkeypatch.setattr(script, "_fake_server_module", lambda: server)
+
+    def broken(*args, **kwargs):
+        raise RuntimeError("Chrome is not there")
+
+    monkeypatch.setattr(script, "_recorded", broken)
+
+    with pytest.raises(RuntimeError, match="Chrome"):
+        script.record_remote(tmp_path / "out", machines=str(tmp_path / "keys" / ".." / "keys" / "remote-machines.json"))
+
+    assert server.calls == [("stop",), ("prepare", 2299), ("build",), ("start", 2299)]

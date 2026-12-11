@@ -495,3 +495,9 @@ def test_check_connection_of_an_unknown_machine_is_not_found(ui, remote):
     status, _ = http("POST", base + "/api/machines/nowhere/check", {})
 
     assert status == 404
+
+
+def test_the_check_command_shown_names_the_key_secret_a_machine_logs_in_with_never_its_value():
+    machines = load_machines({"machines": [machine("cluster", identity_secret="LAB_SSH_KEY")]})
+
+    assert machines["cluster"].check_command() == "ssh cluster true (with the key in secret LAB_SSH_KEY)"

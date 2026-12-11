@@ -89,6 +89,17 @@ def ssh_config_text(folder, port):
             f"  LogLevel ERROR\n")
 
 
+def current_port(folder):
+    """The port the key folder's ssh config was last written for (DEFAULT_PORT if there is none yet)."""
+    config = Path(folder) / "ssh_config"
+    if config.is_file():
+        for line in config.read_text().splitlines():
+            words = line.split()
+            if len(words) == 2 and words[0] == "Port" and words[1].isdigit():
+                return int(words[1])
+    return DEFAULT_PORT
+
+
 def machines_config(folder):
     return {"machines": [{"name": MACHINE, "host": ALIAS, "ssh_config": str(folder / "ssh_config"),
                           "python": PYTHON, "folders": [MODEL_FOLDER]}]}

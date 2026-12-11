@@ -353,7 +353,8 @@ class RemoteMachine:
     def check_command(self):
         """The ssh command check() runs, as the page shows it while checking."""
         config = f"-F {shlex.quote(self.ssh_config)} " if self.ssh_config else ""
-        return f"ssh {config}{self.host} true"
+        key = f" (with the key in secret {self.identity_secret})" if self.identity_secret else ""
+        return f"ssh {config}{self.host} true{key}"
 
     def check(self):
         """The connection status: connected, needs login (with the command to log in once) or unreachable."""

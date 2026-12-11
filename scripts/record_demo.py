@@ -99,13 +99,18 @@ def record_remote(out, llm_config=REMOTE_LLM, machines=FAKE_SERVER_MACHINES, req
         raise SystemExit(f"the remote flow needs the scripted remote demo agent ({REMOTE_LLM.relative_to(ROOT)}) "
                          "or a live LLM (e.g. config/agent-llm.claude-cli.json), not another scripted agent")
     demo = llm.demo if not live else load_remote_demo(demo)
-    bring_up = None
-    if connect_on_camera and Path(machines) == FAKE_SERVER_MACHINES:
+    bring_up, brought_up = None, []
+    if connect_on_camera and Path(machines).expanduser().resolve() == Path(FAKE_SERVER_MACHINES).resolve():
         server = _fake_server_module()
+        folder = server.default_folder()
+        port = server.current_port(folder)  # the port it was last started on
         server.stop()  # so the page first shows the machine as not connected
-        server.prepare(server.default_folder())
+        server.prepare(folder, port)
         server.build()
-        bring_up = server.start
+
+        def bring_up():
+            brought_up.append(True)
+            server.start(folder, port)
     if not Path(machines).is_file():
         raise SystemExit(f"there is no remote machines config at {machines}: start the fake server first "
                          "(python scripts/fake_server.py start)")
@@ -123,6 +128,8 @@ def record_remote(out, llm_config=REMOTE_LLM, machines=FAKE_SERVER_MACHINES, req
         video = _recorded(app, out, headless,
                           lambda page: remote_steps(page, demo, timeout_s * 1000, bring_up=bring_up, live=live))
     finally:
+        if bring_up is not None and not brought_up:  # stopped for the take, which failed before the connect step
+            server.start(folder, port)
         if hasattr(llm, "calls"):
             print(f"The agent's LLM ({llm.label}) was called {llm.calls} times.")
     if not mp4:

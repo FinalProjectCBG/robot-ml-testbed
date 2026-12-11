@@ -9,15 +9,18 @@ Each `respond(system, messages, tools)` runs the CLI once in print mode:
 
 with the conversation on stdin. The CLI's own tools, MCP servers, user and project settings,
 skills and saved sessions are all off; it runs in a new empty temporary folder, and its
-environment holds only PATH, HOME and the few plain variables a login needs (USER, LOGNAME,
-LANG, TMPDIR, SHELL). The testbed's own environment, which may hold secrets, is not passed on,
+environment holds only PATH, HOME, the few plain variables a login needs (USER, LOGNAME, LANG,
+TMPDIR, SHELL) and, if set, where the CLI keeps its login (CLAUDE_CONFIG_DIR, XDG_CONFIG_HOME) and
+how this network reaches the API (the proxy and CA-certificate variables; the CLI needs them on such
+a network). The rest of the testbed's environment, which may hold secrets, is not passed on,
 and no API key is read or set: the CLI uses whatever login the user already has.
 
 Tools travel as text, the way the transformers backend does it: the system prompt lists them as
 JSON and asks for `<tool_call>{"name": ..., "arguments": {...}}</tool_call>` blocks, which become
 tool-use blocks again. Earlier tool calls and their results are written into the conversation.
-Everything the CLI prints is untrusted: only a JSON result object with a text `result` is
-accepted, and only well-formed tool calls become tool-use blocks (the agent then checks each one).
+Text a tool read (from a remote machine, say) is written so that it cannot close its result
+block, write a tool call or open a [User] turn. Everything the CLI prints is untrusted: only a
+JSON result object with a text `result` is accepted, and only well-formed tool calls become tool-use blocks (the agent then checks each one).
 
 This uses the user's own Claude plan, which suits a demo on one person's machine. A real product
 should use an API backend with its own key ("anthropic" in config/agent-llm.json); that is a
@@ -38,7 +41,11 @@ from .local_llm import parse_tool_calls
 FUNCTION_CALLS = re.compile(r"<function_calls>\s*(.*?)\s*</function_calls>", re.DOTALL)
 INVOKE = re.compile(r'<invoke name="([^"]+)">(.*?)</invoke>', re.DOTALL)
 PARAMETER = re.compile(r'<parameter name="([^"]+)">(.*?)</parameter>', re.DOTALL)
-PASSED_ENV = ("PATH", "HOME", "USER", "LOGNAME", "LANG", "TMPDIR", "SHELL")
+PASSED_ENV = ("PATH", "HOME", "USER", "LOGNAME", "LANG", "TMPDIR", "SHELL",
+              # where the login lives, and how this network reaches the API: settings, never secrets
+              "CLAUDE_CONFIG_DIR", "XDG_CONFIG_HOME", "HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY", "https_proxy",
+              "http_proxy", "no_proxy", "NODE_EXTRA_CA_CERTS", "SSL_CERT_FILE")
+MARKERS = re.compile(r"^\[(User|Assistant)\]", re.MULTILINE)
 MAX_ERROR_TEXT = 400
 
 TOOL_RULES = """
@@ -59,6 +66,13 @@ class ClaudeCliError(RuntimeError):
     """The CLI did not give a usable answer (missing, too slow, failed, or printed something else)."""
 
 
+def _data(text):
+    """Text read by a tool (from a remote machine, say): it may not close its block, call a tool or open a turn."""
+    for tag in ("</tool_result", "<tool_result", "<tool_call", "</tool_call"):
+        text = text.replace(tag, "&lt;" + tag[1:])
+    return MARKERS.sub(r"(\1)", text)
+
+
 def _text(content):
     if isinstance(content, str):
         return content
@@ -69,9 +83,11 @@ def _text(content):
         elif block.get("type") == "tool_use":
             call = {"name": block.get("name"), "arguments": block.get("input") or {}}
             parts.append(f"<tool_call>{json.dumps(call)}</tool_call>")
+        elif block.get("type") == "invalid_tool_call":  # shown back, so the model can see what it got wrong
+            parts.append(f"<tool_call>{block.get('text', '')}</tool_call>")
         elif block.get("type") == "tool_result":
             error = ' error="true"' if block.get("is_error") else ""
-            parts.append(f'<tool_result id="{block.get("tool_use_id")}"{error}>\n{_text(block.get("content"))}\n</tool_result>')
+            parts.append(f'<tool_result id="{block.get("tool_use_id")}"{error}>\n{_data(_text(block.get("content")))}\n</tool_result>')
     return "\n".join(part for part in parts if part)
 
 
@@ -100,11 +116,14 @@ def system_prompt(system, tools):
 
 
 def _invoke_value(text):
+    """A parameter's text; JSON only when it is an object or a list (2024 or true stay text)."""
     text = html.unescape(text.strip())
-    try:
-        return json.loads(text)
-    except json.JSONDecodeError:
-        return text
+    if text[:1] in "{[":
+        try:
+            return json.loads(text)
+        except json.JSONDecodeError:
+            pass
+    return text
 
 
 def as_tool_calls(text):
@@ -162,6 +181,8 @@ class ClaudeCliLLM:
                                       env=env, timeout=self.timeout)
             except subprocess.TimeoutExpired:
                 raise ClaudeCliError(f"the claude CLI did not answer within {self.timeout} s") from None
+            except OSError as error:  # e.g. the command line is too long for this system
+                raise ClaudeCliError(f"could not start the claude CLI: {error}") from None
             finally:
                 if self.log:
                     self.log(f"claude CLI call {self.calls} ({self.model}): {time.monotonic() - started:.1f} s")
@@ -190,5 +211,9 @@ def claude_cli_backend(settings, api_key):
     unknown = set(options) - {"timeout", "executable"}
     if unknown:
         raise ValueError(f"claude-cli options: unknown {', '.join(sorted(unknown))} (options: timeout, executable)")
-    return ClaudeCliLLM(model=settings.get("model", "haiku"), timeout=options.get("timeout", 180),
-                        executable=options.get("executable", "claude"))
+    timeout, executable = options.get("timeout", 180), options.get("executable", "claude")
+    if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or timeout <= 0:
+        raise ValueError(f"claude-cli options: timeout must be a positive number of seconds, not {timeout!r}")
+    if not isinstance(executable, str) or not executable:
+        raise ValueError(f"claude-cli options: executable must name the CLI, not {executable!r}")
+    return ClaudeCliLLM(model=settings.get("model", "haiku"), timeout=timeout, executable=executable)
