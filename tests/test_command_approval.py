@@ -12,7 +12,7 @@ import time
 
 import pytest
 
-from testbed import commands, secrets
+from testbed import commands, machines, secrets
 from testbed.chat_ui import ChatApp
 from testbed.machines import load_machines
 from test_chat_agent import call, say
@@ -272,6 +272,10 @@ def ssh_as_a_connection(tmp_path):
 def test_a_command_is_stopped_at_its_time_limit(ui, remote, monkeypatch, tmp_path):
     ssh_as_a_connection(tmp_path)  # so what the stopped command started does not keep ssh's output open here
     monkeypatch.setattr(commands, "TIMEOUT", 3)
+    # The remote time limit counts from when the remote side starts, however slow a loaded machine is to get to
+    # "starting": it comes long after the stuck command would have ended by itself, so only the limit here can stop
+    # it. (Which limit fires first when the remote one does is the test after this one.)
+    monkeypatch.setattr(machines, "GRACE", 60)
     begun = tmp_path / "begun"
     remote.tool("stuck", f"echo starting; touch {begun}; sleep 20; echo never\n")
     # The 3 s limit counts from when the command has printed "starting", not from when ssh was asked to start
