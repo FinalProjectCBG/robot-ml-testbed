@@ -1,0 +1,188 @@
+"""The "claude-cli" LLM backend: the local `claude` CLI in print mode, on the user's own login.
+
+Every test uses a fake `claude` first on PATH (a small Python script). It records its arguments,
+working folder, environment and stdin, and prints whatever reply the test put beside it; the suite
+never calls the real CLI.
+"""
+import json
+import os
+import shlex
+import sys
+from pathlib import Path
+
+import pytest
+
+from testbed.agent import LLM_BACKENDS, load_llm
+from testbed.claude_cli import ClaudeCliError, ClaudeCliLLM
+
+ROOT = Path(__file__).resolve().parent.parent
+TOOLS = [{"name": "survey_remote_machine", "description": "What a machine offers.",
+          "input_schema": {"type": "object", "properties": {"machine": {"type": "string"}}, "required": ["machine"]}}]
+
+FAKE = """import json, os, sys, time
+from pathlib import Path
+here = Path(__file__).resolve().parent
+(here / "call.json").write_text(json.dumps({"argv": sys.argv[1:], "cwd": os.getcwd(), "env": dict(os.environ),
+                                            "stdin": sys.stdin.read(), "cwd_files": os.listdir(".")}))
+reply = json.loads((here / "reply.json").read_text())
+time.sleep(reply.get("sleep", 0))
+sys.stderr.write(reply.get("stderr", ""))
+sys.stdout.write(reply["stdout"])
+sys.exit(reply.get("exit", 0))
+"""
+
+
+def result(text, **extra):
+    return json.dumps(dict({"type": "result", "subtype": "success", "is_error": False, "result": text,
+                            "session_id": "x", "total_cost_usd": 0.001}, **extra))
+
+
+@pytest.fixture
+def fake_claude(tmp_path, monkeypatch):
+    folder = tmp_path / "bin"
+    folder.mkdir()
+    (folder / "fake_claude.py").write_text(FAKE)
+    script = folder / "claude"  # sh, because the Python path may hold spaces, which a #! line cannot
+    script.write_text(f'#!/bin/sh\nexec {shlex.quote(sys.executable)} "$(dirname "$0")/fake_claude.py" "$@"\n')
+    script.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{folder}{os.pathsep}{os.environ['PATH']}")
+
+    class Fake:
+        def reply(self, stdout, **extra):
+            (folder / "reply.json").write_text(json.dumps(dict({"stdout": stdout}, **extra)))
+
+        def call(self):
+            return json.loads((folder / "call.json").read_text())
+
+    return Fake()
+
+
+def test_a_plain_answer_comes_back_as_one_text_block(fake_claude):
+    fake_claude.reply(result("The fake server has no GPUs."))
+
+    answer = ClaudeCliLLM(model="haiku").respond("You test robots.", [{"role": "user", "content": "Any GPUs?"}], TOOLS)
+
+    assert answer == {"stop_reason": "end_turn", "content": [{"type": "text", "text": "The fake server has no GPUs."}]}
+
+
+def test_the_cli_runs_in_print_mode_with_no_tools_mcp_settings_or_saved_session(fake_claude):
+    fake_claude.reply(result("ok"))
+
+    ClaudeCliLLM(model="haiku").respond("You test robots.", [{"role": "user", "content": "Any GPUs?"}], TOOLS)
+
+    call = fake_claude.call()
+    argv = call["argv"]
+    assert argv[:2] == ["-p", "--model"] and argv[2] == "haiku"
+    for flag, value in (("--output-format", "json"), ("--tools", ""), ("--setting-sources", "")):
+        assert argv[argv.index(flag) + 1] == value
+    assert {"--no-session-persistence", "--strict-mcp-config", "--disable-slash-commands"} <= set(argv)
+    system = argv[argv.index("--system-prompt") + 1]
+    assert system.startswith("You test robots.") and "survey_remote_machine" in system and "<tool_call>" in system
+    assert "Any GPUs?" in call["stdin"] and "Any GPUs?" not in " ".join(argv)
+    assert call["cwd_files"] == [] and Path(call["cwd"]).resolve() != Path.cwd().resolve()
+    assert not Path(call["cwd"]).exists()  # the empty folder is removed afterwards
+
+
+def test_a_tool_call_in_the_answer_becomes_a_tool_use_block(fake_claude):
+    fake_claude.reply(result('Let me look.\n<tool_call>{"name": "survey_remote_machine", '
+                             '"arguments": {"machine": "fake-server"}}</tool_call>'))
+
+    answer = ClaudeCliLLM(model="haiku").respond("sys", [{"role": "user", "content": "Survey it"}], TOOLS)
+
+    text, call = answer["content"]
+    assert answer["stop_reason"] == "tool_use"
+    assert text == {"type": "text", "text": "Let me look."}
+    assert call["type"] == "tool_use" and call["name"] == "survey_remote_machine"
+    assert call["input"] == {"machine": "fake-server"} and call["id"]
+
+
+def test_tool_calls_and_results_go_back_to_the_cli_in_the_conversation(fake_claude):
+    fake_claude.reply(result("It has slurm."))
+    messages = [{"role": "user", "content": "Survey it"},
+                {"role": "assistant", "content": [{"type": "tool_use", "id": "cli_1", "name": "survey_remote_machine",
+                                                   "input": {"machine": "fake-server"}}]},
+                {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "cli_1",
+                                              "content": '{"scheduler": "slurm"}', "is_error": False}]}]
+
+    ClaudeCliLLM(model="haiku").respond("sys", messages, TOOLS)
+
+    stdin = fake_claude.call()["stdin"]
+    assert stdin.index("Survey it") < stdin.index('"machine": "fake-server"') < stdin.index('{"scheduler": "slurm"}')
+    assert "survey_remote_machine" in stdin
+
+
+def test_tool_call_ids_differ_from_one_answer_to_the_next(fake_claude):
+    fake_claude.reply(result('<tool_call>{"name": "survey_remote_machine", "arguments": {"machine": "a"}}</tool_call>'))
+    llm = ClaudeCliLLM(model="haiku")
+
+    first = llm.respond("sys", [{"role": "user", "content": "go"}], TOOLS)["content"][0]["id"]
+    second = llm.respond("sys", [{"role": "user", "content": "go"}], TOOLS)["content"][0]["id"]
+
+    assert first != second
+
+
+def test_a_cli_that_takes_too_long_is_stopped_with_a_clear_error(fake_claude):
+    fake_claude.reply(result("late"), sleep=5)
+
+    with pytest.raises(ClaudeCliError, match="did not answer within 1 s"):
+        ClaudeCliLLM(model="haiku", timeout=1).respond("sys", [{"role": "user", "content": "hi"}], TOOLS)
+
+
+def test_a_non_zero_exit_is_an_error_that_names_the_exit_code(fake_claude):
+    fake_claude.reply("", stderr="Not logged in. Run claude and /login.\n", exit=1)
+
+    with pytest.raises(ClaudeCliError, match=r"exit code 1.*Not logged in"):
+        ClaudeCliLLM(model="haiku").respond("sys", [{"role": "user", "content": "hi"}], TOOLS)
+
+
+@pytest.mark.parametrize("stdout", ["this is not json", "[1, 2]", '{"type": "result"}',
+                                    result("", is_error=True, subtype="error_during_execution")])
+def test_output_that_is_not_a_result_is_an_error(fake_claude, stdout):
+    fake_claude.reply(stdout)
+
+    with pytest.raises(ClaudeCliError, match="claude CLI"):
+        ClaudeCliLLM(model="haiku").respond("sys", [{"role": "user", "content": "hi"}], TOOLS)
+
+
+def test_no_secret_or_testbed_variable_reaches_the_cli(fake_claude, monkeypatch):
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-test-not-real")
+    monkeypatch.setenv("ANTHROPIC_AUTH_TOKEN", "test-token")
+    monkeypatch.setenv("GEMINI_API_KEY", "test-gemini")
+    monkeypatch.setenv("ROBOT_TESTBED_SECRETS", "/somewhere/secrets.json")
+    monkeypatch.setenv("CLAUDECODE", "1")
+    fake_claude.reply(result("ok"))
+
+    ClaudeCliLLM(model="haiku").respond("sys", [{"role": "user", "content": "hi"}], TOOLS)
+
+    env = fake_claude.call()["env"]
+    added_by_sh_and_macos = {"PWD", "OLDPWD", "SHLVL", "_", "LC_CTYPE", "__CF_USER_TEXT_ENCODING"}
+    assert set(env) - added_by_sh_and_macos <= {"PATH", "HOME", "USER", "LOGNAME", "LANG", "TMPDIR", "SHELL"}
+    assert not {"ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "GEMINI_API_KEY", "ROBOT_TESTBED_SECRETS", "CLAUDECODE"} & set(env)
+    assert env["HOME"] == os.environ["HOME"] and env["PATH"] == os.environ["PATH"]
+
+
+def test_a_tool_call_the_model_garbled_is_kept_apart_from_a_plain_answer(fake_claude):
+    fake_claude.reply(result("<tool_call>{not json}</tool_call>"))
+
+    answer = ClaudeCliLLM(model="haiku").respond("sys", [{"role": "user", "content": "hi"}], TOOLS)
+
+    assert answer["stop_reason"] == "end_turn"
+    assert [block["type"] for block in answer["content"]] == ["invalid_tool_call"]
+
+
+def test_a_missing_cli_is_a_clear_error(tmp_path, monkeypatch):
+    monkeypatch.setenv("PATH", str(tmp_path))
+
+    with pytest.raises(ClaudeCliError, match="claude CLI not found"):
+        ClaudeCliLLM(model="haiku").respond("sys", [{"role": "user", "content": "hi"}], TOOLS)
+
+
+def test_the_config_file_picks_the_claude_cli_backend_on_haiku_with_no_key(fake_claude):
+    settings = json.loads((ROOT / "config" / "agent-llm.claude-cli.json").read_text())
+
+    llm = load_llm(ROOT / "config" / "agent-llm.claude-cli.json")
+
+    assert "claude-cli" in LLM_BACKENDS and settings["backend"] == "claude-cli"
+    assert settings["model"] == "haiku" and "api_key_secret" not in settings
+    assert "own Claude plan" in settings["note"] and "API" in settings["note"]
+    assert isinstance(llm, ClaudeCliLLM) and llm.model == "haiku" and "live LLM" in llm.label

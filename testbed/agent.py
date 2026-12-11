@@ -820,10 +820,12 @@ from .local_llm import transformers_backend  # noqa: E402  (a local open-weights
 
 from .demo_agent import scripted_demo_backend, scripted_remote_demo_backend  # noqa: E402  (fixed, labelled demos; no LLM)
 from .openai_compat import openai_compatible_backend  # noqa: E402  (Gemini, Groq, OpenRouter, Ollama, ...)
+from .claude_cli import claude_cli_backend  # noqa: E402  (the local claude CLI, on the user's own login)
 
 LLM_BACKENDS = {"anthropic": _anthropic_backend, "transformers": transformers_backend,
                 "scripted-demo": scripted_demo_backend,
-                "scripted-remote-demo": scripted_remote_demo_backend, "openai-compatible": openai_compatible_backend}
+                "scripted-remote-demo": scripted_remote_demo_backend, "openai-compatible": openai_compatible_backend,
+                "claude-cli": claude_cli_backend}
 
 
 def register_llm_backend(name, factory):

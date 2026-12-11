@@ -1,0 +1,6 @@
+{
+  "note": "The chat agent on Claude Haiku through the local 'claude' CLI (print mode), on the user's own Claude login: no API key is read, set or stored. The CLI runs with its own tools, MCP servers, settings and saved sessions off, in an empty temporary folder, with only PATH, HOME and a few plain login variables in its environment. This uses the user's own Claude plan, which suits a demo on one machine; a real product should switch to an API backend with its own key (backend 'anthropic' and api_key_secret, as in config/agent-llm.json), which is a change to this config only. options.timeout is in seconds; options.executable names the CLI if it is not 'claude' on PATH.",
+  "backend": "claude-cli",
+  "model": "haiku",
+  "options": {"timeout": 180}
+}
