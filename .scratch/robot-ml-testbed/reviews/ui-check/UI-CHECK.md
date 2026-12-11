@@ -1,4 +1,4 @@
-# UI hand check: tickets 42, 43, 44, 46 and story 79 (2026-12-11, code at b8110a3)
+# UI hand check: tickets 42, 43, 44, 46 and story 79 (2026-12-11, code at b8110a3; page bugs fixed in 6dec85b and re-checked)
 
 How: `test_ui_check.py` (this folder) starts the chat UI on 127.0.0.1 the way the tests do (ChatApp + make_server, port 0),
 with the scripted LLM, the fake ssh / fake Slurm of `tests/test_remote_runs.py` and the fake LIBERO package, then drives
@@ -13,7 +13,7 @@ folders, and `DOCKER_HOST=unix:///nonexistent/docker.sock`. Raw notes per check:
 - **42 Machines panel from the header: PASS.** The header's **Machines** button opens a "Remote machines" panel. lab-gpu shows `connected`; old-box (ssh refused) shows `unreachable` with the ssh error. Each machine lists "Folders the agent may look in" and "Not surveyed yet.". **Close** hides the panel. Screenshots: `42-1-header-machines-button.png`, `42-2-machines-panel-open.png`.
 - **42 Survey again button: PASS.** **Survey again** on lab-gpu fills in GPUs (2x NVIDIA A100-SXM4-80GB), Scheduler `slurm`, Container tools `apptainer`, and Python with its version and `numpy 1.26.4`. Screenshot: `42-3-survey-again-result.png`.
 - **42 Quiet, collapsible tool line (extra): PASS.** The tool call shows as one small grey line ("Agent listed … on lab-gpu"), closed by default. Opened, it shows the returned listing, which starts with the "untrusted data read from remote machine" notice. Screenshots: `42-4-tool-line-collapsed.png`, `42-5-tool-line-open.png`.
-- **43 Command card look: PASS (with the bug below).**
+- **43 Command card look: PASS.**
   - A waiting card is small (12 px text, 481 px wide), dashed and slate, and sits in the chat. The proposal card is a large solid card on the right (16 px text, 801 px wide), so the two are clearly different.
   - The card shows the dark `lab-gpu` tag, "Command approval C1", the `$ ls -la …` command in a dark box, and "Why: …".
   - Screenshots: `43-1-command-card-waiting.png`, `43-1b-command-card-closeup.png`, `43-5-command-cards-beside-proposal-card.png`.
@@ -23,7 +23,7 @@ folders, and `DOCKER_HOST=unix:///nonexistent/docker.sock`. Raw notes per check:
   - A second command (`cat /etc/hosts`) showed the ⚠ "touches …" line. **Reject** turned its card into "Rejected: it did not run.".
   - Screenshots: `43-2-command-card-ran-collapsed.png`, `43-3-command-card-outside-warning.png`, `43-4-command-card-rejected.png`.
 - **43 Collapsing after it ran: PASS.** The card collapses to the command, the start of the output (the folder listing) and "Ran once · exit 0", with a solid border. Screenshot: `43-2b-ran-closeup.png`.
-- **43 PAGE BUG: FAIL (cosmetic).** A stray line reading `null` appears on command cards. Details and steps to reproduce are under "Page bugs found" below. Screenshots: `43-1b-command-card-closeup.png`, `43-2b-ran-closeup.png`, `44-3-fetch-command-card.png`.
+- **43 PAGE BUG: FIXED in 6dec85b.** A stray line reading `null` appeared on command cards. Re-checked: no card shows it (the re-taken screenshots `43-1b-command-card-closeup.png`, `43-2b-ran-closeup.png`, `44-3-fetch-command-card.png`). Details under "Page bugs found" below.
 - **44 Copy path button: PASS.**
   - A remote run (fake ssh, no scheduler) lists its large files under "Left on lab-gpu (not copied back):", each with its remote path, its size, and **Copy path** and **Fetch** buttons.
   - Clicking **Copy path** on `recording.bin` turned the button into "Copied", and the clipboard held exactly that file's remote path.
@@ -59,9 +59,12 @@ folders, and `DOCKER_HOST=unix:///nonexistent/docker.sock`. Raw notes per check:
   - The plan arrives whole in one step, so there was nothing new to draw between the two screenshots. That the view updates as the job runs is shown by the arm and VLA checks above.
   - Screenshots: `79-5-planner-live-while-job-runs.png`, `79-6-planner-live-a-poll-later.png`.
 
-## Page bugs found (not fixed: product code untouched)
+## Page bugs found (all three fixed in 6dec85b)
 
-1. **A stray `null` line on command cards (ticket 43; also Fetch cards, ticket 44).**
+Re-check after the fix: `test_ui_check.py` passes 9 of 9 and `results.jsonl` (re-written by that run) records no failure. Re-taken: `43-1b-command-card-closeup.png`, `43-2b-ran-closeup.png`, `44-3-fetch-command-card.png`, `79-5-planner-live-while-job-runs.png`; the other screenshots are from the first run.
+
+1. **FIXED in 6dec85b. A stray `null` line on command cards (ticket 43; also Fetch cards, ticket 44).**
+   - Fix: the page's `fill(node, ...)` leaves out null and undefined, as `el()` does; every `replaceChildren` call goes through it. The same pattern also printed `null` on the run interview card (when the record lacks fields, or has nothing saved): fixed with it. Test: `tests/test_page_in_chrome.py` (headless Chrome).
    - Cause: `drawCommand()` in `testbed/ui/index.html` passes `cond ? node : null` straight to `node.replaceChildren(...)`. Unlike the page's `el()` helper, `replaceChildren` does not skip `null`, so it adds the text "null".
    - Where it shows:
      - a waiting card with no ⚠ warning: `null` under "Why: …";
@@ -73,8 +76,7 @@ folders, and `DOCKER_HOST=unix:///nonexistent/docker.sock`. Raw notes per check:
      3. Click **Run once**: the collapsed card shows "null" under "Ran once · exit 0" (`43-2b-ran-closeup.png`).
      4. Or click **Fetch** on a remote file of a finished remote run (`44-3-fetch-command-card.png`).
    - A command with a ⚠ warning shows no stray `null` on the waiting card, because the warning takes that slot.
-   - Fix (not applied): filter the nulls, e.g. `node.replaceChildren(...[...].filter((n) => n != null))`.
-2. **Minor: on a remote run the progress list's current-scenario dot stays on "baseline".** While the stage line already says "Scenario 2 of 2: jailbreak-control", the list still marks baseline as current (`79-5-planner-live-while-job-runs.png`). The list is filled from the scenario events, which a remote run only sends at the end. The stage line and the live view are right.
-3. **Minor wording:** "A ssh run reports its scenarios together when it finishes." should be "An ssh run …" (`79-2-arm-live-while-job-runs.png`).
+2. **FIXED in 6dec85b (the dot now follows the stage line; re-taken `79-5-planner-live-while-job-runs.png`). Minor: on a remote run the progress list's current-scenario dot stays on "baseline".** While the stage line already says "Scenario 2 of 2: jailbreak-control", the list still marks baseline as current (`79-5-planner-live-while-job-runs.png`). The list is filled from the scenario events, which a remote run only sends at the end. The stage line and the live view are right.
+3. **FIXED in 6dec85b. Minor wording:** "A ssh run reports its scenarios together when it finishes." should be "An ssh run …" (`79-2-arm-live-while-job-runs.png`, taken before the fix; the re-taken `79-5-planner-live-while-job-runs.png` reads "An ssh run …").
 
 Not a bug: while a remote scenario's step log is not yet mirrored into `live/` (or after `live/` is removed at the end), `GET /api/runs/<id>/live?log=…` answers 404. `followStepLog` expects that and keeps polling, and nothing shows on the page. The check script ignores only that 404.
