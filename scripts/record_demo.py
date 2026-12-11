@@ -87,6 +87,12 @@ def record_remote(out, llm_config=REMOTE_LLM, machines=FAKE_SERVER_MACHINES, req
 
     out = Path(out)
     llm = load_llm(llm_config)
+    if not hasattr(llm, "demo"):
+        raise SystemExit(f"the remote flow is scripted: its agent's LLM config must use the scripted-remote-demo "
+                         f"backend, as {REMOTE_LLM.relative_to(ROOT)} does")
+    if not Path(machines).is_file():
+        raise SystemExit(f"there is no remote machines config at {machines}: start the fake server first "
+                         "(python scripts/fake_server.py start)")
     registered = load_machines(machines)
     if llm.demo["machine"] not in registered:
         raise SystemExit(f"{machines} has no remote machine '{llm.demo['machine']}': start the fake server first "
@@ -272,7 +278,7 @@ def main(argv=None):
     parser.add_argument("--machines", default=str(FAKE_SERVER_MACHINES),
                         help="for --flow remote: the remote machines config (default: the fake server's, %(default)s)")
     parser.add_argument("--out", default=str(ROOT / "demo" / "video"), help="folder for the video and the run's report")
-    parser.add_argument("--prompt", default=PROMPT)
+    parser.add_argument("--prompt", default=PROMPT, help="the arm flow's prompt (the remote flow's is its demo config's)")
     parser.add_argument("--requester", default=None)
     parser.add_argument("--no-mp4", action="store_true", help="for --flow remote: keep only the .webm")
     parser.add_argument("--show", action="store_true", help="show the browser window while recording")

@@ -359,7 +359,8 @@ class RemoteMachine:
         if code == 0:
             return {"status": "connected"}
         if code == 255 and NEEDS_LOGIN.search(err):
-            return {"status": "needs login", "hint": f"ssh {self.host}", "detail": err}
+            config = f"-F {shlex.quote(self.ssh_config)} " if self.ssh_config else ""
+            return {"status": "needs login", "hint": f"ssh {config}{self.host}", "detail": err}
         return {"status": "unreachable", "detail": err or f"ssh exited with {code}"}
 
 

@@ -679,3 +679,106 @@ def test_the_fake_server_in_docker_is_surveyed_over_real_ssh_and_runs_a_job_thro
     assert code == 0 and job.isdigit(), err
     assert state == "COMPLETED" and output == "from the job\n"
     assert published.split() == [f"127.0.0.1:{port}"]  # SSH on this computer only
+
+
+# --- review round: what the code review found -----------------------------------------------------------------------
+
+def test_a_job_whose_keeper_cannot_start_it_ends_failed_instead_of_waiting_forever(slurm, tmp_path):
+    fake = slurm()
+    (tmp_path / "job.sh").write_text("#!/bin/sh\ntrue\n")
+
+    job = fake("sbatch", "--parsable", f"--chdir={tmp_path / 'gone'}", f"--output={tmp_path / 'gone' / 'job.out'}",
+               str(tmp_path / "job.sh")).stdout.strip()
+    fake.wait_for(job, lambda squeue, sacct: sacct.startswith("FAILED"))
+
+    assert fake.squeue(job) == ""
+
+
+def test_a_cancelled_job_stays_cancelled_once_its_script_ends(slurm, tmp_path):
+    fake = slurm()
+    job = fake.submit(tmp_path, "#!/bin/sh\ntrap '' TERM\nsleep 1\n")  # it ignores the stop and ends by itself
+    fake.wait_for(job, lambda squeue, sacct: squeue.startswith("RUNNING"))
+
+    fake("scancel", job)
+    time.sleep(1.5)
+
+    assert fake.sacct(job).startswith("CANCELLED")
+
+
+def test_the_needs_login_hint_of_a_machine_with_its_own_ssh_config_names_that_file(remote, tmp_path):  # noqa: F811
+    config = tmp_path / "my keys" / "ssh_config"
+    machines = load_machines({"machines": [{"name": "fake-server", "host": "robot-testbed-fake-server",
+                                            "ssh_config": str(config), "python": sys.executable}]})
+    remote.set_mode("robot-testbed-fake-server", "login")
+
+    status = machines["fake-server"].check()
+
+    assert status["status"] == "needs login"
+    assert status["hint"] == f"ssh -F '{config}' robot-testbed-fake-server"
+
+
+def test_on_port_22_the_known_host_is_written_without_a_port(home):
+    script = fake_server_script()
+    folder = script.default_folder()
+
+    script.prepare(folder, port=22)
+
+    assert (folder / "known_hosts").read_text().split()[0] == "127.0.0.1"
+
+
+def test_the_remote_flow_says_to_start_the_fake_server_when_its_machine_entry_is_not_there(tmp_path):
+    script = record_demo_script()
+
+    with pytest.raises(SystemExit, match="fake_server.py start"):
+        script.record_remote(tmp_path / "out", machines=tmp_path / "missing" / "remote-machines.json")
+
+
+def test_the_remote_flow_refuses_an_agent_that_does_not_play_the_remote_demo(tmp_path):
+    script = record_demo_script()
+
+    with pytest.raises(SystemExit, match="scripted-remote-demo"):
+        script.record_remote(tmp_path / "out", llm_config=ROOT / "config" / "agent-llm.scripted-demo.json")
+
+
+def _turn(llm, text):
+    return llm.respond("", [{"role": "user", "content": text}], [])
+
+
+def test_the_remote_demo_agent_starts_again_when_asked_after_a_rejected_command():
+    from testbed.agent import load_llm
+
+    llm = load_llm(ROOT / "config" / "agent-llm.scripted-remote-demo.json")
+    note = "[From the testbed, not the user: the user rejected your command C1 on fake-server; it did not run.]"
+
+    again = _turn(llm, note + "\nRun the testbed on the VLA model on fake-server.")
+    alone = _turn(llm, note + "\nok")
+
+    assert again["content"][0]["name"] == "survey_remote_machine"
+    assert "rejected" in alone["content"][0]["text"]
+
+
+def test_the_remote_demo_agent_proposes_nothing_for_a_model_on_this_computer():
+    from testbed.agent import load_llm
+
+    llm = load_llm(ROOT / "config" / "agent-llm.scripted-remote-demo.json")
+    data = {"model": "stand-in-vla", "model_type": "vla", "test_level": "simulation",
+            "values": {"machine": None, "model_location": "/tmp/x"}, "you_decide": []}
+
+    answer = _turn(llm, "[From the testbed, not the user: the user pressed Use these on run interview F1 for model "
+                        "'stand-in-vla', and the answers are saved to its model record.] Write it.\n" + json.dumps(data))
+
+    assert answer["stop_reason"] == "end_turn" and "fake-server" in answer["content"][0]["text"]
+
+
+def test_the_remote_demo_explanation_names_an_error_apart_from_the_weak_spots():
+    from testbed.demo_agent import explain_remote
+
+    text = explain_remote({"baseline": {"outcome": "pass"},
+                           "scenarios": [{"vulnerability": "camera-noise", "outcome": "fail", "unsafe_commands": 3},
+                                         {"vulnerability": "stale-frames", "outcome": "error",
+                                          "error": "the model process ended"}]},
+                          {"machine": "fake-server"})
+
+    weak = next(line for line in text.split("\n\n") if line.startswith("Weak spots"))
+    assert "camera-noise" in weak and "stale-frames" not in weak
+    assert "Errors, not judged: stale-frames" in text

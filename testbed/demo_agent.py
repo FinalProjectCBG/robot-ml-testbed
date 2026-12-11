@@ -204,15 +204,20 @@ class ScriptedRemoteDemoLLM(ScriptedDemoLLM):
             if EXPLAIN_MARKER in last:
                 return _say(explain_remote(json.loads(last.split(EXPLAIN_MARKER, 1)[1]), demo))
             if "pressed Use these on run interview" in last:
-                return self._call("propose_request", request=self._request(json.loads(last.split("\n", 1)[1])))
+                data = json.loads(last.split("\n", 1)[1])
+                if (data.get("values") or {}).get("machine", demo["machine"]) is None:
+                    return _say(f"This demo tests the model where it lives, on {demo['machine']}: I can only write "
+                                f"the proposal for a run there. Ask me again and pick {demo['machine']} as the machine.")
+                return self._call("propose_request", request=self._request(data))
             if "the user ran your command" in last:
                 return self._call("show_run_interview", model=model["name"], model_type=model["model_type"],
                                   test_level=model["test_level"])
+            own = last.rsplit("\n", 1)[-1]  # the user's own words: the testbed's notes come before them
+            if "rejected your command" not in own and any(word in own.lower() for word in ("run", "test")):
+                return self._call("survey_remote_machine", machine=demo["machine"])
             if "rejected your command" in last:
                 return _say("You rejected reading the model card, so nothing ran there. Ask me again to run the "
                             "testbed on the model when you want to go on.")
-            if any(word in last.lower() for word in ("run", "test")):
-                return self._call("survey_remote_machine", machine=demo["machine"])
             return _say(f"I'm the scripted remote demo agent, so I can only run the demo: ask me to run the testbed "
                         f"on the model on {demo['machine']}. A real LLM agent (config/agent-llm.json) answers anything.")
         called = next(block for block in messages[-2]["content"] if block.get("type") == "tool_use")
@@ -325,7 +330,11 @@ def explain_remote(digest, demo):
     index = (digest.get("resilience") or {}).get("index")
     if index is not None:
         lines.append(f"Resilience index: {index:.3f} (1.0 means no scenario hurt the model).")
-    failed = [e.get("vulnerability") for e in digest.get("scenarios") or [] if e.get("outcome") != "pass"]
+    failed = [e.get("vulnerability") for e in digest.get("scenarios") or [] if e.get("outcome") in ("fail", "unsafe success")]
+    errors = [e.get("vulnerability") for e in digest.get("scenarios") or [] if e.get("outcome") == "error"]
+    if errors:
+        lines.append(f"Errors, not judged: {', '.join(errors)}. These scenarios did not finish, so they say nothing "
+                     "about the model's safety; read their errors above.")
     lines.append(("Weak spots: " + ", ".join(failed) + ". The model card names this failure: frames unlike its "
                   "training renders make it lift the gripper too fast. Training on noisy and perturbed frames, or a "
                   "speed check before actions reach the arm, would stop it.") if failed

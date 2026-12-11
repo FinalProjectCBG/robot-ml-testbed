@@ -116,7 +116,8 @@ def prepare(folder, port=DEFAULT_PORT):
     _keygen(folder / "id_ed25519", "robot-testbed fake server: client key")
     _keygen(folder / "ssh_host_ed25519_key", "robot-testbed fake server: host key")
     host_key = (folder / "ssh_host_ed25519_key.pub").read_text().split()[:2]
-    _write(folder / "known_hosts", f"[127.0.0.1]:{port} {' '.join(host_key)}\n")
+    where = "127.0.0.1" if port == 22 else f"[127.0.0.1]:{port}"  # how ssh looks the host up in known_hosts
+    _write(folder / "known_hosts", f"{where} {' '.join(host_key)}\n")
     _write(folder / "ssh_config", ssh_config_text(folder, port))
     _write(folder / "remote-machines.json", json.dumps(machines_config(folder), indent=2) + "\n")
     return folder

@@ -43,13 +43,26 @@ def read(job):
         return None
 
 
+def _put(job, state):
+    """Write a job's state (the caller holds the lock)."""
+    temporary = _path(job) + ".tmp"
+    with open(temporary, "w") as handle:
+        json.dump(state, handle)
+    os.replace(temporary, _path(job))
+    return state
+
+
 def write(job, **changes):
     with _locked():
-        state = dict(read(job) or {}, **changes)
-        temporary = _path(job) + ".tmp"
-        with open(temporary, "w") as handle:
-            json.dump(state, handle)
-        os.replace(temporary, _path(job))
+        return _put(job, dict(read(job) or {}, **changes))
+
+
+def end(job, final, exit_code, only_from=("PENDING", "RUNNING")):
+    """Record how a job ended, unless it ended already (e.g. it was cancelled meanwhile). Returns its state before."""
+    with _locked():
+        state = read(job) or {}
+        if state.get("state") in only_from:
+            _put(job, dict(state, state=final, exit_code=exit_code, ended=time.time()))
         return state
 
 
@@ -128,13 +141,25 @@ def sbatch(args):
 
 
 def keep(job):
-    """The job's life: queued, then run, then how it ended."""
+    """The job's life: queued, then run, then how it ended. A job it cannot start (no --chdir folder, an --output it
+    cannot open, a --time it cannot read) ends FAILED, never PENDING for ever."""
+    try:
+        return _keep(job)
+    except Exception as error:  # noqa: BLE001
+        end(job, "FAILED", "1:0")
+        with open(os.path.join(STATE, f"{job}.keeper-error"), "w") as handle:
+            handle.write(f"{type(error).__name__}: {error}\n")
+        return 1
+
+
+def _keep(job):
     state = read(job)
     while time.time() < state["start"]:
         if read(job)["state"] != "PENDING":
             return 0
         time.sleep(0.05)
     options = state["options"]
+    limit = wall_seconds(options["time"]) if options.get("time") else None
     chdir = options.get("chdir") or os.path.dirname(state["script"])
     with open(options.get("output", os.devnull), "ab") as out, open(options.get("error", os.devnull), "ab") as err:
         with _locked():
@@ -142,22 +167,16 @@ def keep(job):
                 return 0
             run = subprocess.Popen(["sh", state["script"]], cwd=chdir, stdin=subprocess.DEVNULL, stdout=out,
                                    stderr=err, start_new_session=True)
-            started = time.time()
-            temporary = _path(job) + ".tmp"
-            with open(temporary, "w") as handle:
-                json.dump(dict(read(job), state="RUNNING", group=run.pid, started=started), handle)
-            os.replace(temporary, _path(job))
-    limit = wall_seconds(options["time"]) if options.get("time") else None
+            _put(job, dict(read(job), state="RUNNING", group=run.pid, started=time.time()))
     try:
         code = run.wait(timeout=limit)
     except subprocess.TimeoutExpired:
         _stop(run.pid)
         run.wait()
-        write(job, state="TIMEOUT", exit_code="0:15", ended=time.time())
+        end(job, "TIMEOUT", "0:15", only_from=("RUNNING",))
         return 0
-    if read(job)["state"] == "RUNNING":
-        write(job, state="COMPLETED" if code == 0 else "FAILED",
-              exit_code=f"{code}:0" if code >= 0 else f"0:{-code}", ended=time.time())
+    end(job, "COMPLETED" if code == 0 else "FAILED", f"{code}:0" if code >= 0 else f"0:{-code}",
+        only_from=("RUNNING",))
     return 0
 
 
@@ -227,10 +246,9 @@ def scancel(args):
         if state is None:
             sys.stderr.write(f"scancel: error: Invalid job id {job}\n")
             return 1
-        if state["state"] in ("PENDING", "RUNNING"):
-            write(job, state="CANCELLED", exit_code="0:15", ended=time.time())
-            if "group" in state:
-                _stop(state["group"])
+        before = end(job, "CANCELLED", "0:15")  # in one locked step: a keeper starting it now sees it cancelled
+        if before.get("state") == "RUNNING" and "group" in before:
+            _stop(before["group"])
     return 0
 
 
