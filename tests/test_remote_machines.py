@@ -472,6 +472,37 @@ def test_two_machines_cannot_share_a_name():
         load_machines({"machines": [machine(), machine()]})
 
 
+def test_check_connection_checks_one_machine_again_over_ssh_and_says_what_it_ran(ui, remote):
+    remote.set_mode("cluster", "refuse")
+    base, _, _ = ui([machine("lab-gpu"), machine("cluster")])
+    _, panel = http("GET", base + "/api/machines")
+    assert {e["name"]: e["status"] for e in panel["machines"]}["cluster"] == "unreachable"
+    remote.set_mode("cluster", "ok")
+    before = len(remote.calls())
+
+    status, entry = http("POST", base + "/api/machines/cluster/check", {})
+
+    assert status == 200
+    assert entry["name"] == "cluster" and entry["status"] == "connected" and entry["host"] == "cluster"
+    assert entry["check"] == "ssh cluster true"  # what the page says it is checking
+    [call] = remote.calls()[before:]  # only this machine is checked
+    assert call["host"] == "cluster"
+
+
+def test_check_connection_of_an_unknown_machine_is_not_found(ui, remote):
+    base, _, _ = ui([machine("lab-gpu")])
+
+    status, _ = http("POST", base + "/api/machines/nowhere/check", {})
+
+    assert status == 404
+
+
+def test_the_check_command_shown_names_the_key_secret_a_machine_logs_in_with_never_its_value():
+    machines = load_machines({"machines": [machine("cluster", identity_secret="LAB_SSH_KEY")]})
+
+    assert machines["cluster"].check_command() == "ssh cluster true (with the key in secret LAB_SSH_KEY)"
+
+
 def test_only_a_machine_level_failure_carries_plain_words_for_the_page(ui, remote, tmp_path):
     """Ticket 53: the page draws no tool line, so a call that failed because the machine could not answer brings a
     notice in plain words; a path the reader refused is the agent's to explain and brings none."""

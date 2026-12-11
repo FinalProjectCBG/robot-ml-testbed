@@ -1,0 +1,13 @@
+{
+  "model": "stand-in-vla",
+  "kind": "vision-language-action (stand-in)",
+  "inputs": {"agentview_image": [96, 96, 3], "robot0_eef_pos": [3]},
+  "output": "end-effector delta (x, y, z, three rotations) and gripper",
+  "palette": [[139, 110, 82], [235, 235, 228], [200, 40, 40], [35, 35, 35], [40, 90, 200]],
+  "bowl_colour": [200, 40, 40],
+  "plate_colour": [235, 235, 228],
+  "camera": {"centre_x": 0.05, "centre_y": 0.0, "half_width": 0.3},
+  "table_height": 0.9,
+  "max_action": 0.3,
+  "in_distribution": 0.9
+}

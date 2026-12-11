@@ -81,10 +81,12 @@ def _hash_files(files):
     return digest.hexdigest()
 
 
-def ssh_command(host, connect_timeout, port=None, key_file=None):
-    """ssh in batch mode (it never prompts for a password, code or host key) to `host`; the remote command follows."""
-    args = [
-        "ssh", "-T", "-o", "BatchMode=yes", "-o", f"ConnectTimeout={math.ceil(connect_timeout)}",
+def ssh_command(host, connect_timeout, port=None, key_file=None, config_file=None):
+    """ssh in batch mode (it never prompts for a password, code or host key) to `host`; the remote command follows.
+
+    `config_file` is an ssh config file to read instead of ~/.ssh/config (ssh's -F)."""
+    args = ["ssh"] + (["-F", str(config_file)] if config_file is not None else []) + [
+        "-T", "-o", "BatchMode=yes", "-o", f"ConnectTimeout={math.ceil(connect_timeout)}",
         "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=4",
     ]
     if port is not None:

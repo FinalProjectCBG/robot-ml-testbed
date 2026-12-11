@@ -36,9 +36,11 @@ section > h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .06em
 #machines .top h3 { margin: 0; font-size: 15px; }
 #machines .top button { height: 28px; padding: 0 10px; font-size: 13px; background: var(--line); color: var(--ink); }
 .machine button { height: 30px; font-size: 13px; padding: 0 12px; }
+.machine .buttons { display: flex; gap: 8px; }
 .m-connected { background: var(--pass-bg); color: var(--pass); }
 .m-needs-login { background: var(--warn-bg); color: var(--warn); }
 .m-unreachable { background: var(--fail-bg); color: var(--fail); }
+.m-checking { background: var(--soft); color: var(--accent); }
 .hint { font-family: ui-monospace, Menlo, monospace; background: var(--bg); padding: 1px 6px; border-radius: 4px; }
 form { display: flex; gap: 8px; padding: 12px; border-top: 1px solid var(--line); }
 textarea { flex: 1; resize: none; height: 54px; padding: 10px; border: 1px solid var(--line); border-radius: 10px; font: inherit; font-size: 14px; }
@@ -829,13 +831,32 @@ function machineCard(m) {
     catch (error) { fill(survey, el("p", { class: "error", text: "Survey failed: " + error.message })); }
     finally { button.disabled = false; }
   });
-  return el("div", { class: "card machine" },
+  // Check connection: the same ssh check again, for this machine only; the card shows what it runs meanwhile.
+  const check = el("button", { type: "button", class: "check", text: "Check connection" });
+  check.addEventListener("click", async () => {
+    check.disabled = true;
+    card.querySelectorAll(".check-error").forEach((node) => node.remove());
+    status.className = "outcome m-checking";
+    status.textContent = "checking…";
+    const line = el("p", { class: "small checking", text: `Checking the connection: ${m.check}` });
+    card.insertBefore(line, card.children[2]);
+    try { card.replaceWith(machineCard(await api("POST", `/api/machines/${encodeURIComponent(m.name)}/check`, {}))); }
+    catch (error) {
+      line.remove();
+      status.className = "outcome m-" + m.status.replace(" ", "-");
+      status.textContent = m.status;
+      card.append(el("p", { class: "error check-error", text: "Check failed: " + error.message }));
+      check.disabled = false;
+    }
+  });
+  const card = el("div", { class: "card machine" },
     el("h3", {}, m.name + " ", status),
     el("p", { class: "small", text: `ssh host alias: ${m.host}` }),
     m.status === "needs login" ? el("p", { class: "warning" }, "Log in once in a terminal: ", el("span", { class: "hint", text: m.hint })) : null,
     m.status === "unreachable" ? el("p", { class: "small", text: m.detail || "" }) : null,
     el("p", { class: "small", text: "Folders the agent may look in: " + (m.folders.join(", ") || "none") }),
-    survey, button);
+    survey, el("div", { class: "buttons" }, check, button));
+  return card;
 }
 
 async function openMachines() {

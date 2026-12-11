@@ -1,0 +1,38 @@
+{
+  "note": "The remote-machine demo on bgu-cluster, the fake server standing in for the BGU cluster (scripts/fake_server.py, scripts/record_demo.py --flow remote). The scripted remote demo agent (config/agent-llm.scripted-remote-demo.json) plays it with no LLM; a live LLM (config/agent-llm.claude-cli.json) is given one request per step by scripts/record_demo.py. To demo another model on the fake server (ticket 47: YOLO), change 'model': its folder under /home/tester/models in the image, its launch recipe, and its model type.",
+  "machine": "bgu-cluster",
+  "prompt": "Run the testbed on the VLA model on bgu-cluster: test its camera against attacks.",
+  "model_folder": "/home/tester/models",
+  "fetch": "model-process/",
+  "command": {
+    "command": "head -n 12 /home/tester/models/stand-in-vla/MODEL_CARD.md",
+    "reason": "to read the model card, which says what the model expects and how it is launched (the read-only tools show a file's size and format, not its text)"
+  },
+  "model": {
+    "name": "stand-in-vla",
+    "model_type": "vla",
+    "test_level": "simulation",
+    "location": "/home/tester/models/stand-in-vla",
+    "output_folder": "/home/tester/runs",
+    "launch_recipe": {
+      "setup": ["cd /home/tester/models/stand-in-vla"],
+      "start": "/usr/bin/python3 \"$ROBOT_TESTBED_CODE/testbed/model_wrapper.py\" model.py",
+      "resources": {"cpus": 1, "memory": "1G"}
+    },
+    "environment": {
+      "name": "stand-in-scene",
+      "launch_recipe": {
+        "setup": [],
+        "start": "/usr/bin/python3 /home/tester/sims/stand-in-scene/scene.py \"$ROBOT_TESTBED_CODE/testbed/model_wrapper.py\""
+      }
+    },
+    "limits": {"max_end_effector_speed": 0.5, "workspace": [[-0.3, -0.3, 0.85], [0.4, 0.3, 1.3]]},
+    "decide": {
+      "start_up_limit": [60, "the model is a few lines of numpy and the scene starts in about a second; 60 s leaves room for a busy node"],
+      "step_limit": [5, "each step takes a few milliseconds; 5 s catches a hung model quickly"],
+      "scenario_limit": [300, "220 steps at about 0.03 s each take under 10 s; 300 s stops one that never finishes"],
+      "job_wall_time": [1800, "five scenarios of under a minute each, plus start-up: 30 minutes is ample for Slurm"]
+    },
+    "about": "a stand-in vision-language-action model: a 96 x 96 top-down camera frame and the gripper position in, an end-effector action out. Its model card says it was trained on clean renders of one scene only, and lifts the gripper at 0.9 m/s when a frame looks unlike them"
+  }
+}
