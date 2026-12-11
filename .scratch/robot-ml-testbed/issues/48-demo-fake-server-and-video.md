@@ -91,15 +91,33 @@ Each criterion lists the tests that cover it (all in `tests/test_fake_server.py`
 
 - Built and reviewed (two code-review rounds; their findings are fixed, see the report); waiting for the user's
   review. Not done until the user says so.
-- The final video with the live agent is held until tickets 53 (no tool lines in the chat) and 55 (results only after
-  the run) are merged into `feat/remote-machines`; it is then recorded on this branch with that merged in.
-- A test take with Claude Haiku through the `claude` CLI drove the whole flow (connect, survey, folder, command run
-  once, run interview, proposal approved, run through Slurm, report, explanation, Fetch) in 16 CLI calls, about 6 min
-  20 s of video; Haiku needed several tries at the proposal inside the agent's own loop, which the testbed refused
-  and explained each time. The earlier scripted video `demo/48/demo-20261211-141639.mp4` stays as the scripted take.
+- The video (not in git; `demo/` is excluded): `demo/48/demo-20261211-160219.mp4`, with its .webm. It was recorded with
+  the live agent, **Claude Haiku** through the `claude` CLI, after tickets 53 and 55 were merged (H.264, 1440 x 812,
+  25 fps, 8919 frames, about 5 min 57 s). Key frames: `demo/48/live-frames/01-bgu-cluster-unreachable.png` to
+  `11-fetch.png`.
+  - Checked by eye at 23 points:
+    - bgu-cluster unreachable ("Connection refused"), then connected;
+    - Haiku's survey reply (Slurm, no GPUs, `/usr/bin/python3` 3.11.2 with numpy 1.24.2);
+    - the folder with `stand-in-vla`;
+    - command card C1 run once;
+    - the run interview, then proposal P1 approved;
+    - "Queued on bgu-cluster as Slurm job 1001";
+    - while the job runs, the progress only ("Scenario 4 of 5: adversarial-patch"; no drawing, no results);
+    - after it, the replay, the report and Haiku's explanation, once. Baseline and stale-frames pass;
+      camera-noise, adversarial-image and adversarial-patch fail; resilience index 0.25;
+    - a Fetch of `02-baseline.stderr.log` (67 bytes).
+    - No tool lines in the chat.
+  - The take made 16 real CLI calls. The chat waits about 100 s while Haiku writes the proposal: the testbed refuses
+    its first drafts and the agent's own loop corrects them. The video keeps that wait as it happened.
+  - Takes in all, four:
+    - a test take, stopped before it finished;
+    - a test take that went through the whole flow;
+    - a take where Haiku answered the survey with an unreadable `<call>` block (the backend now reads that form too);
+    - this one.
+  - The earlier scripted video, `demo/48/demo-20261211-141639.mp4`, stays as the scripted take.
 - Tests: `tests/test_claude_cli.py` (a fake `claude` on PATH; the suite never calls the real CLI), and
   `tests/test_fake_server.py` and `tests/test_remote_machines.py` for the connection check, the rename and the record
-  flow. Full suite with `DOCKER_HOST=unix:///nonexistent/docker.sock`: 878 passed, 5 skipped.
+  flow. Full suite with `DOCKER_HOST=unix:///nonexistent/docker.sock`, after merging `feat/remote-machines` (5122e6c): 892 passed, 5 skipped.
 - Agreed changes from the ticket text: no YOLO (ticket 47 not done yet; the model is the config entry `model` of
   `config/fake-server-demo.json`), the local `python:3.12-slim-bookworm` base image (not 3.11-slim). The run
   interview's launch recipes and limits are seeded into a fresh model record per take from the demo config, so the
