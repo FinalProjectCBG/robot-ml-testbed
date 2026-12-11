@@ -147,3 +147,74 @@ def test_a_remote_run_is_called_an_ssh_run(ui, remote, page):
 
     assert "An ssh run reports its scenarios together when it finishes." in shown["text"]
     assert "A ssh" not in shown["text"]
+
+
+# --- ticket 53: the agent's tool lines and their raw data are not drawn; a failure the user must act on still is ---
+
+def asked(page, text):
+    """Send `text` from the page's chat box, wait for the agent's turn to be drawn, and return the turn it got."""
+    page.fill("#input", text)
+    with page.expect_response(lambda r: r.url.endswith("/api/message")) as answer:
+        page.press("#input", "Enter")
+    page.wait_for_selector("#send:not([disabled])")
+    page.wait_for_function("() => !document.querySelector('#messages').innerText.includes('The agent is thinking')")
+    return answer.value.json()
+
+
+def test_after_a_turn_with_tools_the_chat_shows_the_reply_and_the_command_card_but_no_tool_line(ui, remote, page,
+                                                                                                tmp_path):
+    folder = tmp_path / "models"
+    folder.mkdir()
+    (folder / "policy.npz").write_bytes(b"\0" * 64)
+    base, _, _ = ui([machine(folders=[str(folder)])],
+                    call("survey_remote_machine", machine="lab-gpu"),
+                    call("list_remote_folder", machine="lab-gpu", path=str(folder)),
+                    call("inspect_remote_model", machine="lab-gpu", path=str(folder / "policy.npz")),
+                    call("propose_command", machine="lab-gpu", command=f"ls -la {folder}",
+                         reason="to see the model files' sizes"),
+                    say("The folder holds one model. Shall I list it with sizes?"))
+    opened(page, base)
+
+    turn = asked(page, "What models are on lab-gpu?")
+    chat = page.inner_text("#messages")
+
+    assert [t["is_error"] for t in turn["tools"]] == [False] * 4  # four tool calls that each brought data back
+
+    assert page.locator("#messages .tools, #messages details.tool").count() == 0
+    for label in ("surveyed lab-gpu", "listed", "inspected", "proposed a command", "⚙"):
+        assert label not in chat
+    for raw in ('"notice"', "untrusted", '"data"', '"command_approval"', '"gpus"'):  # the tool results the agent read
+        assert raw not in chat and raw not in page.inner_html("#messages")
+    assert "The folder holds one model. Shall I list it with sizes?" in chat
+    card = page.locator(".cmd").inner_text()
+    assert f"ls -la {folder}" in card and "Runs there exactly as (inside its time limit):" in card
+
+
+@pytest.mark.parametrize("mode, plain", [
+    ("refuse", "The agent could not look on lab-gpu: ssh: connect to host lab-gpu port 22: Connection refused"),
+    ("login", "lab-gpu needs a login: run ssh lab-gpu once in a terminal, then ask again."),
+])
+def test_a_machine_the_agent_could_not_reach_is_told_to_the_user_in_plain_words(ui, remote, page, tmp_path, mode,
+                                                                                  plain):
+    remote.set_mode("lab-gpu", mode)
+    base, _, _ = ui([machine(folders=[str(tmp_path)])],
+                    call("list_remote_folder", machine="lab-gpu", path=str(tmp_path)),
+                    call("survey_remote_machine", machine="lab-gpu"),
+                    say("Let me know what else to look at."))  # a reply that does not say the machine failed
+    opened(page, base)
+
+    asked(page, "What is in my folder?")
+    chat = page.inner_text("#messages")
+
+    assert page.locator("#messages .tools, #messages details.tool").count() == 0
+    assert chat.count(plain) == 1  # two failed calls, one notice
+    assert "Let me know what else to look at." in chat
+
+
+def test_a_turn_with_only_tool_calls_and_no_reply_still_shows_that_the_agent_ended_it(ui, remote, page):
+    base, _, _ = ui([machine()], call("list_model_types"), say(""))
+    opened(page, base)
+
+    asked(page, "Hello?")
+
+    assert "The agent ended its turn without a reply." in page.inner_text("#messages")

@@ -1,4 +1,4 @@
-"""Hand check of the page-only parts of tickets 42, 43, 44, 46 and story 79, in headless Chrome (Playwright).
+"""Hand check of the page-only parts of tickets 42, 43, 44, 46, 53 and story 79, in headless Chrome (Playwright).
 
 Each check starts the chat UI on 127.0.0.1 the way the tests do (ChatApp + make_server, port 0) with a scripted
 LLM, the fake ssh / fake Slurm of tests/test_remote_runs.py and the fake LIBERO package, drives the page, saves
@@ -122,7 +122,7 @@ def approve_on_page(page):
     page.click("text=Approve and run")
 
 
-# --- ticket 42: the Machines panel and Survey again; the quiet tool line ----------------------------------------
+# --- ticket 42: the Machines panel and Survey again; ticket 53: no tool line, a failure in plain words ------------
 
 def test_42_machines_panel_and_survey_again(serve, page_for, remote, tmp_path, monkeypatch):
     remote.with_slurm()
@@ -138,7 +138,8 @@ def test_42_machines_panel_and_survey_again(serve, page_for, remote, tmp_path, m
     config.write_text(json.dumps({"machines": [
         {"name": "lab-gpu", "host": "lab-gpu", "python": sys.executable, "folders": [str(discover)]},
         {"name": "old-box", "host": "old-box", "python": "python3", "folders": []}]}))
-    llm = ScriptedLLM(call("list_remote_folder", machine="lab-gpu", path=str(discover)), say("It holds policy.npz."))
+    llm = ScriptedLLM(call("list_remote_folder", machine="lab-gpu", path=str(discover)),
+                      call("list_remote_folder", machine="old-box", path=str(discover)), say("It holds policy.npz."))
     base = serve(ChatApp(llm, out_dir=tmp_path / "runs", machines=load_machines(config),
                          model_records=records_path(tmp_path)))
     page = page_for(base)
@@ -165,16 +166,18 @@ def test_42_machines_panel_and_survey_again(serve, page_for, remote, tmp_path, m
            f"Panel text after survey: {surveyed!r}", shots)
 
     send(page, "What is in my discover folder?")
-    page.wait_for_selector("details.tool")
-    closed = page.locator("details.tool").first.get_attribute("open")
-    tool_shots = [shot(page, "42-4-tool-line-collapsed.png")]
-    page.click("details.tool summary")
-    tool_shots.append(shot(page, "42-5-tool-line-open.png"))
-    opened = page.inner_text("details.tool")
-    assert closed is None and "policy.npz" in opened
-    record("42 quiet collapsible tool line", "pass",
-           f"The tool call shows as one grey line ({page.inner_text('details.tool summary')!r}), closed by default; "
-           "clicking it opens the returned listing (marked untrusted remote data, policy.npz in it).", tool_shots)
+    page.wait_for_selector("text=It holds policy.npz.")
+    page.wait_for_selector("text=could not look on old-box")
+    chat = page.inner_text("#messages")
+    tool_shots = [shot(page, "42-4-no-tool-line.png"), shot(page, "42-5-unreachable-notice.png", "#messages")]
+    assert page.locator("#messages .tools, #messages details.tool").count() == 0
+    assert "Agent listed" not in chat and "untrusted" not in chat and '"notice"' not in page.inner_html("#messages")
+    notice = next(line for line in chat.splitlines() if "old-box" in line)
+    assert notice.startswith("The agent could not look on old-box: ssh: connect to host old-box")
+    record("42/53 no tool line; a machine the agent could not reach is said in plain words", "pass",
+           "After the agent listed the discover folder on lab-gpu and tried old-box (ssh refused), the chat shows "
+           "no tool line and none of the listing's raw data, only the agent's reply ('It holds policy.npz.') and, "
+           f"for old-box, the notice line {notice!r}.", tool_shots)
     assert not page.errors, page.errors
 
 
