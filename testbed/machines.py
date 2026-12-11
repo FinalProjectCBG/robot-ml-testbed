@@ -12,7 +12,10 @@ hosts, a connection the user opened once in a terminal) does the connecting. The
 never reads key files and never types a password: ssh runs in batch mode, so a machine that
 needs a login says so ("needs login", with the `ssh <host>` command to run once) instead of
 prompting. Only `identity_secret`, for a machine with no ssh-agent, names a secret holding a
-private key (as for the SSH runtime).
+private key (as for the SSH runtime). `ssh_config`, optional, is an ssh config file on this computer
+that ssh reads instead of ~/.ssh/config (`ssh -F`), for a machine whose host alias the testbed's own
+setup defines, such as the fake remote machine of scripts/fake_server.py; ssh reads it, the testbed
+never does.
 """
 import json
 import math
@@ -31,7 +34,7 @@ from .ssh import HOST, ssh_command, write_key_file
 
 READER = Path(__file__).resolve().parent / "remote_read.py"  # runs on the remote machine
 DEFAULT_CONFIG = Path.home() / ".config" / "robot-testbed" / "remote-machines.json"
-FIELDS = ("name", "host", "python", "scheduler", "identity_secret", "folders")
+FIELDS = ("name", "host", "ssh_config", "python", "scheduler", "identity_secret", "folders")
 NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*$")
 CONNECT_TIMEOUT = 10
 TIMEOUT = 60  # for one read-only call
@@ -80,6 +83,7 @@ class RemoteMachine:
     def __init__(self, entry):
         self.name = entry["name"]
         self.host = entry["host"]
+        self.ssh_config = os.path.expanduser(entry["ssh_config"]) if "ssh_config" in entry else None
         self.python = entry.get("python", "python3")
         self.scheduler = entry.get("scheduler")  # None: what the machine survey detects
         self.identity_secret = entry.get("identity_secret")
@@ -111,7 +115,7 @@ class RemoteMachine:
         Raises ValueError or RuntimeError for a missing secret, or one that holds no key."""
         identity = secret_store.resolve([self.identity_secret])[self.identity_secret] if self.identity_secret else None
         key_file = write_key_file(identity, folder, self.identity_secret) if identity is not None else None
-        return ssh_command(self.host, CONNECT_TIMEOUT, key_file=key_file)
+        return ssh_command(self.host, CONNECT_TIMEOUT, key_file=key_file, config_file=self.ssh_config)
 
     def limited(self, script, timeout):
         """The remote command line that runs `script` with sh and stops all of it there after `timeout` (plus
@@ -438,6 +442,10 @@ def _check_entry(entry, seen):
     host = entry.get("host")
     if not isinstance(host, str) or not HOST.match(host) or host.startswith("-"):
         raise ValueError(f"remote machine '{name}' needs a 'host': a host alias from ~/.ssh/config")
+    ssh_config = entry.get("ssh_config", "/")
+    if not isinstance(ssh_config, str) or not ssh_config.startswith(("/", "~/")):
+        raise ValueError(f"remote machine '{name}': 'ssh_config' must be an absolute path to an ssh config file on "
+                         "this computer (ssh reads it instead of ~/.ssh/config)")
     python = entry.get("python", "python3")
     if not isinstance(python, str) or not python:
         raise ValueError(f"remote machine '{name}': 'python' must name the remote Python command")
