@@ -267,7 +267,9 @@ def safetensors(path, shapes):
     ([["x", 100_000_000]], "not a list of whole numbers"),  # would build a 100 MB string there before failing
     ([[2, 3], [[4], 5]], "not a list of whole numbers"),
     ([[-1, 3]], "not a list of whole numbers"),
+    ([[True, 3]], "not a list of whole numbers"),  # JSON's true is not a number of anything
     ([[1 << 40] * 4], "more parameters"),
+    ([[1 << 30, 1 << 30]], "more parameters"),  # about 10^18: a million times more than the largest models have
 ])
 def test_a_safetensors_header_with_shapes_no_model_has_is_reported_not_counted(ui, remote, shapes, why):
     models = remote.home / "models"

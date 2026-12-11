@@ -205,6 +205,16 @@ def test_escaped_forms_of_a_secret_are_blanked_too(value):
     assert value not in text and repr(value)[1:-1] not in text and json.dumps(value)[1:-1] not in text
 
 
+# Values whose repr() differs from what JSON writes: both kinds of quote, a control character.
+@pytest.mark.parametrize("value", ["it's-a-\"key\"-value", "bell\x07-in-the-key", "delete\x7f-in-the-key"])
+def test_a_secret_in_an_error_message_as_repr_writes_it_is_blanked(value):
+    redact = secrets.Redactor({"FAKE_API_KEY": value})
+
+    text = redact(repr(RuntimeError(f"bad key {value}")))  # how a job reports an error it did not expect
+
+    assert text == "RuntimeError('bad key [secret FAKE_API_KEY]')"
+
+
 def test_a_request_needing_no_secrets_never_reads_the_secrets_file(monkeypatch):
     monkeypatch.setenv("ROBOT_TESTBED_ENV_FILE", str(ROOT / ".env"))  # a wrong place, but unused
 

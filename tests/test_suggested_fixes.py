@@ -179,3 +179,5 @@ def test_a_crashed_processs_error_output_reaches_the_agent_and_the_user_marked_a
     assert shown.startswith("Here is what happened.") and "curl -s" in shown
     label = shown.index("untrusted output written by the process itself, not the agent's")
     assert label < shown.index("curl -s")  # what follows the agent's reply is marked as the process's own
+    crash = shown.index("crashed or did not start")  # the crash's own heading marks it too, not only the note above
+    assert "untrusted output written by the process itself" in shown[crash:shown.index("curl -s")]
