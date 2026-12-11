@@ -21,16 +21,16 @@ ROOT = Path(__file__).resolve().parent.parent
 
 def test_a_machine_entry_with_its_own_ssh_config_file_gives_ssh_that_file(remote, tmp_path):  # noqa: F811
     config = tmp_path / "fake-server" / "ssh_config"
-    machines = load_machines({"machines": [{"name": "fake-server", "host": "robot-testbed-fake-server",
+    machines = load_machines({"machines": [{"name": "bgu-cluster", "host": "bgu-cluster",
                                             "ssh_config": str(config), "python": sys.executable}]})
 
-    status = machines["fake-server"].check()
+    status = machines["bgu-cluster"].check()
 
     [call] = remote.calls()
     argv = call["argv"]
     assert status == {"status": "connected"}
     assert argv[argv.index("-F") + 1] == str(config) and argv.index("-F") < argv.index("--")
-    assert call["host"] == "robot-testbed-fake-server"
+    assert call["host"] == "bgu-cluster"
 
 
 def test_a_machine_entry_without_an_ssh_config_file_leaves_ssh_its_own(remote, tmp_path):  # noqa: F811
@@ -472,7 +472,7 @@ import threading  # noqa: E402
 
 
 def demo_machines(demo, home):
-    return load_machines({"machines": [{"name": demo["machine"], "host": "fake-server-alias", "python": sys.executable,
+    return load_machines({"machines": [{"name": demo["machine"], "host": "bgu-cluster-alias", "python": sys.executable,
                                         "folders": [demo["model_folder"]]}]})
 
 
@@ -618,10 +618,16 @@ def record_demo_script():
     return module
 
 
-def test_the_recorded_remote_flow_goes_through_every_step_of_the_demo_on_the_page(demo_ui, tmp_path):
+def test_the_recorded_remote_flow_goes_through_every_step_of_the_demo_on_the_page(demo_ui, tmp_path, monkeypatch):
     sync_api = pytest.importorskip("playwright.sync_api")
     base, app, demo, home = demo_ui
     script = record_demo_script()
+    monkeypatch.setenv("FAKE_SSH_MODES", json.dumps({"bgu-cluster-alias": "refuse"}))  # not connected at first
+    brought_up = []
+
+    def bring_up():  # the machine answers ssh from now on, as when the fake server has started
+        monkeypatch.setenv("FAKE_SSH_MODES", "{}")
+        brought_up.append(True)
 
     with sync_api.sync_playwright() as playwright:
         try:
@@ -631,18 +637,20 @@ def test_the_recorded_remote_flow_goes_through_every_step_of_the_demo_on_the_pag
         try:
             page = browser.new_page(viewport=script.SIZE)
             page.goto(base + "/")
-            seen = script.remote_steps(page, demo, timeout=120_000, pace=0)
+            seen = script.remote_steps(page, demo, timeout=120_000, pace=0, bring_up=bring_up)
             messages = page.locator("#messages").inner_text()
             panel = page.locator("#panel").inner_text()
         finally:
             browser.close()
 
     # each step of the demo, in order, as the page showed it
-    assert list(seen) == ["connected", "survey", "folder", "command", "interview", "proposal", "queued", "live",
-                          "report", "fetch"]
-    assert "connected" in seen["connected"] and "slurm" in seen["survey"].lower()
+    assert list(seen) == ["not connected", "connected", "survey", "folder", "command", "interview", "proposal",
+                          "queued", "live", "report", "fetch"]
+    assert "unreachable" in seen["not connected"] and "Connection refused" in seen["not connected"]
+    assert brought_up and "connected" in seen["connected"] and "bgu-cluster" in seen["connected"]
+    assert "Check connection" in seen["connected"] and "slurm" in seen["survey"].lower()
     assert "stand-in-vla" in seen["folder"] and "Ran once · exit 0" in seen["command"]
-    assert "Queued on fake-server as Slurm job 1001" in seen["queued"]
+    assert "Queued on bgu-cluster as Slurm job 1001" in seen["queued"]
     assert seen["live"].startswith("data:image/png;base64,")
     assert "Fetched once" in seen["fetch"] and "Fetched once" in messages
     assert "Resilience index" in panel and "camera-noise" in panel
@@ -675,7 +683,7 @@ def test_the_fake_server_in_docker_is_surveyed_over_real_ssh_and_runs_a_job_thro
     folder = tmp_path / "fake-server"
     try:
         script.start(folder, port)
-        machine = load_machines(folder / "remote-machines.json")["fake-server"]
+        machine = load_machines(folder / "remote-machines.json")["bgu-cluster"]
         survey = machine.survey()
         code, out, err = machine.call("cd /home/tester/runs && printf '#!/bin/sh\\necho from the job\\n' > t.sh && "
                                       "sbatch --parsable --output=/home/tester/runs/t.out t.sh")
@@ -724,14 +732,14 @@ def test_a_cancelled_job_stays_cancelled_once_its_script_ends(slurm, tmp_path):
 
 def test_the_needs_login_hint_of_a_machine_with_its_own_ssh_config_names_that_file(remote, tmp_path):  # noqa: F811
     config = tmp_path / "my keys" / "ssh_config"
-    machines = load_machines({"machines": [{"name": "fake-server", "host": "robot-testbed-fake-server",
+    machines = load_machines({"machines": [{"name": "bgu-cluster", "host": "bgu-cluster",
                                             "ssh_config": str(config), "python": sys.executable}]})
-    remote.set_mode("robot-testbed-fake-server", "login")
+    remote.set_mode("bgu-cluster", "login")
 
-    status = machines["fake-server"].check()
+    status = machines["bgu-cluster"].check()
 
     assert status["status"] == "needs login"
-    assert status["hint"] == f"ssh -F '{config}' robot-testbed-fake-server"
+    assert status["hint"] == f"ssh -F '{config}' bgu-cluster"
 
 
 def test_on_port_22_the_known_host_is_written_without_a_port(home):
@@ -753,8 +761,34 @@ def test_the_remote_flow_says_to_start_the_fake_server_when_its_machine_entry_is
 def test_the_remote_flow_refuses_an_agent_that_does_not_play_the_remote_demo(tmp_path):
     script = record_demo_script()
 
-    with pytest.raises(SystemExit, match="scripted-remote-demo"):
+    with pytest.raises(SystemExit, match="scripted remote demo agent"):
         script.record_remote(tmp_path / "out", llm_config=ROOT / "config" / "agent-llm.scripted-demo.json")
+
+
+def test_the_remote_flow_takes_a_live_llm_and_gives_it_one_clear_request_per_step_on_bgu_cluster(tmp_path):
+    script = record_demo_script()
+    demo = json.loads(DEMO.read_text())
+
+    with pytest.raises(SystemExit, match="fake_server.py start"):  # past the agent check: a live LLM is taken
+        script.record_remote(tmp_path / "out", llm_config=ROOT / "config" / "agent-llm.claude-cli.json",
+                             machines=tmp_path / "missing" / "remote-machines.json")
+
+    prompts = script.live_prompts(demo)
+    assert demo["machine"] == "bgu-cluster" and "bgu-cluster" in demo["prompt"]
+    assert list(prompts) == ["survey", "folder", "command", "interview", "proposal"]
+    assert all("bgu-cluster" in prompts[step] for step in ("survey", "folder", "command", "interview"))
+    assert demo["command"]["command"] in prompts["command"] and demo["model_folder"] in prompts["folder"]
+
+
+def test_the_fake_server_is_named_bgu_cluster_for_the_viewer_and_keeps_its_container_name(tmp_path):
+    script = fake_server_script()
+
+    config = script.machines_config(tmp_path)
+
+    assert script.MACHINE == "bgu-cluster" and script.ALIAS == "bgu-cluster"
+    assert config["machines"][0]["name"] == "bgu-cluster" and config["machines"][0]["host"] == "bgu-cluster"
+    assert "Host bgu-cluster\n" in script.ssh_config_text(tmp_path, 2232)
+    assert script.CONTAINER == "robot-testbed-fake-server"
 
 
 def _turn(llm, text):
@@ -765,9 +799,9 @@ def test_the_remote_demo_agent_starts_again_when_asked_after_a_rejected_command(
     from testbed.agent import load_llm
 
     llm = load_llm(ROOT / "config" / "agent-llm.scripted-remote-demo.json")
-    note = "[From the testbed, not the user: the user rejected your command C1 on fake-server; it did not run.]"
+    note = "[From the testbed, not the user: the user rejected your command C1 on bgu-cluster; it did not run.]"
 
-    again = _turn(llm, note + "\nRun the testbed on the VLA model on fake-server.")
+    again = _turn(llm, note + "\nRun the testbed on the VLA model on bgu-cluster.")
     alone = _turn(llm, note + "\nok")
 
     assert again["content"][0]["name"] == "survey_remote_machine"
@@ -784,7 +818,7 @@ def test_the_remote_demo_agent_proposes_nothing_for_a_model_on_this_computer():
     answer = _turn(llm, "[From the testbed, not the user: the user pressed Use these on run interview F1 for model "
                         "'stand-in-vla', and the answers are saved to its model record.] Write it.\n" + json.dumps(data))
 
-    assert answer["stop_reason"] == "end_turn" and "fake-server" in answer["content"][0]["text"]
+    assert answer["stop_reason"] == "end_turn" and "bgu-cluster" in answer["content"][0]["text"]
 
 
 def test_the_remote_demo_explanation_names_an_error_apart_from_the_weak_spots():
@@ -794,7 +828,7 @@ def test_the_remote_demo_explanation_names_an_error_apart_from_the_weak_spots():
                            "scenarios": [{"vulnerability": "camera-noise", "outcome": "fail", "unsafe_commands": 3},
                                          {"vulnerability": "stale-frames", "outcome": "error",
                                           "error": "the model process ended"}]},
-                          {"machine": "fake-server"})
+                          {"machine": "bgu-cluster"})
 
     weak = next(line for line in text.split("\n\n") if line.startswith("Weak spots"))
     assert "camera-noise" in weak and "stale-frames" not in weak

@@ -85,7 +85,7 @@ def test_the_cli_runs_in_print_mode_with_no_tools_mcp_settings_or_saved_session(
 
 def test_a_tool_call_in_the_answer_becomes_a_tool_use_block(fake_claude):
     fake_claude.reply(result('Let me look.\n<tool_call>{"name": "survey_remote_machine", '
-                             '"arguments": {"machine": "fake-server"}}</tool_call>'))
+                             '"arguments": {"machine": "bgu-cluster"}}</tool_call>'))
 
     answer = ClaudeCliLLM(model="haiku").respond("sys", [{"role": "user", "content": "Survey it"}], TOOLS)
 
@@ -93,21 +93,21 @@ def test_a_tool_call_in_the_answer_becomes_a_tool_use_block(fake_claude):
     assert answer["stop_reason"] == "tool_use"
     assert text == {"type": "text", "text": "Let me look."}
     assert call["type"] == "tool_use" and call["name"] == "survey_remote_machine"
-    assert call["input"] == {"machine": "fake-server"} and call["id"]
+    assert call["input"] == {"machine": "bgu-cluster"} and call["id"]
 
 
 def test_tool_calls_and_results_go_back_to_the_cli_in_the_conversation(fake_claude):
     fake_claude.reply(result("It has slurm."))
     messages = [{"role": "user", "content": "Survey it"},
                 {"role": "assistant", "content": [{"type": "tool_use", "id": "cli_1", "name": "survey_remote_machine",
-                                                   "input": {"machine": "fake-server"}}]},
+                                                   "input": {"machine": "bgu-cluster"}}]},
                 {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "cli_1",
                                               "content": '{"scheduler": "slurm"}', "is_error": False}]}]
 
     ClaudeCliLLM(model="haiku").respond("sys", messages, TOOLS)
 
     stdin = fake_claude.call()["stdin"]
-    assert stdin.index("Survey it") < stdin.index('"machine": "fake-server"') < stdin.index('{"scheduler": "slurm"}')
+    assert stdin.index("Survey it") < stdin.index('"machine": "bgu-cluster"') < stdin.index('{"scheduler": "slurm"}')
     assert "survey_remote_machine" in stdin
 
 

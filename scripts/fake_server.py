@@ -8,9 +8,9 @@ The container listens for SSH on 127.0.0.1 only. It has its own SSH key and host
 with ssh-keygen and kept in ~/.config/robot-ml-testbed/fake-server/ (never in ~/.ssh, which this
 script neither reads nor writes). That folder also gets:
 
-    ssh_config            the host alias robot-testbed-fake-server (127.0.0.1, the port, the key, known_hosts)
+    ssh_config            the host alias bgu-cluster (127.0.0.1, the port, the key, known_hosts)
     known_hosts           the container's own host key, so ssh checks it strictly and asks nothing
-    remote-machines.json  the testbed's remote machine entry "fake-server", which gives ssh that config (-F)
+    remote-machines.json  the testbed's remote machine entry "bgu-cluster" (the fake server standing in for the BGU cluster), which gives ssh that config (-F)
 
 so `python scripts/chat_ui.py --machines ~/.config/robot-ml-testbed/fake-server/remote-machines.json`
 or `python scripts/record_demo.py --flow remote` can use it. Your own ~/.ssh/config is not touched.
@@ -34,8 +34,8 @@ sys.path.insert(0, str(ROOT))
 from testbed.machines import load_machines  # noqa: E402
 
 CONTEXT = ROOT / "docker" / "fake-server"
-ALIAS = "robot-testbed-fake-server"
-MACHINE = "fake-server"
+ALIAS = "bgu-cluster"
+MACHINE = "bgu-cluster"
 CONTAINER = "robot-testbed-fake-server"
 LABEL = "robot-testbed.fake-server"
 USER = "tester"

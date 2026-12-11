@@ -1,7 +1,7 @@
 """Record a demo video of the chat UI: a prompt, the agent's proposal, Approve, the tests live, the report.
 
     python scripts/record_demo.py --llm-config config/agent-llm.gemini.json --out demo/video
-    python scripts/record_demo.py --flow remote --out demo/48            # the fake remote machine; also an .mp4
+    python scripts/record_demo.py --flow remote --llm-config config/agent-llm.claude-cli.json --out demo/48
 
 It starts the chat page on this computer, drives your installed Google Chrome with Playwright
 (`pip install playwright`; no browser download: it uses channel "chrome"), types the prompt,
@@ -13,15 +13,17 @@ The agent is whatever the LLM config names: a live LLM (its key from your secret
 config/agent-llm.scripted-demo.json, which the page labels as scripted. A live LLM's answers
 vary between takes.
 
-The remote flow (`--flow remote`) runs against the fake remote machine (start it first with
-`python scripts/fake_server.py start`), with the scripted remote demo agent of
-config/agent-llm.scripted-remote-demo.json and the demo config it names. It shows, in order: the
-Machines panel with the machine connected; the agent's machine survey and its look into the
-allowed model folder; a command card run once; the run interview and the proposal approved; the
-job queued in Slurm; the live VLA view; the report copied back; and a Fetch of a file the run left
-there, through its own command approval. Its model record starts from the demo config, in the
-output folder, so every take asks the same questions. The .webm is also converted to an .mp4
-(scripts/to_mp4.py).
+The remote flow (`--flow remote`) runs against "bgu-cluster", the fake remote machine standing in
+for the BGU cluster (scripts/fake_server.py), with the scripted remote demo agent
+(config/agent-llm.scripted-remote-demo.json) or a live LLM such as Claude Haiku through the local
+claude CLI (`--llm-config config/agent-llm.claude-cli.json`), which gets one typed request per step.
+By default it stops the fake server first and starts it on camera. It shows, in order: the
+Machines panel with the machine unreachable, then connected after Check connection; the agent's
+machine survey and its look into the allowed model folder; a command card run once; the run
+interview and the proposal approved; the job queued in Slurm; the live VLA view; the report copied
+back; and a Fetch of a file the run left there, through its own command approval. Its model record
+starts from the demo config, in the output folder, so every take asks the same questions. The
+.webm is also converted to an .mp4 (scripts/to_mp4.py).
 """
 import argparse
 import importlib.util
@@ -80,37 +82,81 @@ def arm_steps(page, prompt, timeout):
 
 
 def record_remote(out, llm_config=REMOTE_LLM, machines=FAKE_SERVER_MACHINES, requester=None, headless=True,
-                  timeout_s=900, mp4=True):
-    """The remote-machine flow on the fake server; returns the video (.mp4 if `mp4`, else .webm)."""
-    from testbed.demo_agent import seed_remote_demo_record
+                  timeout_s=900, mp4=True, demo=None, connect_on_camera=True):
+    """The remote-machine flow on the fake server; returns the video (.mp4 if `mp4`, else .webm).
+
+    The agent is the scripted remote demo agent, or a live LLM (e.g. config/agent-llm.claude-cli.json) given one
+    prompt per step, with the demo config `demo` (default config/fake-server-demo.json). With `connect_on_camera`
+    and the fake server's own machines file, the fake server is stopped first and started while the Machines panel
+    shows the machine as not connected; then Check connection shows it connect."""
+    from testbed.demo_agent import load_remote_demo, seed_remote_demo_record
     from testbed.machines import load_machines
 
     out = Path(out)
     llm = load_llm(llm_config)
-    if not hasattr(llm, "demo"):
-        raise SystemExit(f"the remote flow is scripted: its agent's LLM config must use the scripted-remote-demo "
-                         f"backend, as {REMOTE_LLM.relative_to(ROOT)} does")
+    live = not getattr(llm, "scripted", False)
+    if not live and not hasattr(llm, "demo"):
+        raise SystemExit(f"the remote flow needs the scripted remote demo agent ({REMOTE_LLM.relative_to(ROOT)}) "
+                         "or a live LLM (e.g. config/agent-llm.claude-cli.json), not another scripted agent")
+    demo = llm.demo if not live else load_remote_demo(demo)
+    bring_up = None
+    if connect_on_camera and Path(machines) == FAKE_SERVER_MACHINES:
+        server = _fake_server_module()
+        server.stop()  # so the page first shows the machine as not connected
+        server.prepare(server.default_folder())
+        server.build()
+        bring_up = server.start
     if not Path(machines).is_file():
         raise SystemExit(f"there is no remote machines config at {machines}: start the fake server first "
                          "(python scripts/fake_server.py start)")
     registered = load_machines(machines)
-    if llm.demo["machine"] not in registered:
-        raise SystemExit(f"{machines} has no remote machine '{llm.demo['machine']}': start the fake server first "
+    if demo["machine"] not in registered:
+        raise SystemExit(f"{machines} has no remote machine '{demo['machine']}': start the fake server first "
                          "(python scripts/fake_server.py start)")
     records = out / f"model-records-{time.strftime('%Y%m%d-%H%M%S')}.json"  # a fresh record per take
     out.mkdir(parents=True, exist_ok=True)
-    seed_remote_demo_record(records, llm.demo)
+    seed_remote_demo_record(records, demo)
     app = ChatApp(llm, out_dir=out / "runs", requester=requester, machines=registered, model_records=records)
-    video = _recorded(app, out, headless, lambda page: remote_steps(page, llm.demo, timeout_s * 1000))
+    try:
+        video = _recorded(app, out, headless,
+                          lambda page: remote_steps(page, demo, timeout_s * 1000, bring_up=bring_up, live=live))
+    finally:
+        if hasattr(llm, "calls"):
+            print(f"The agent's LLM ({llm.label}) was called {llm.calls} times.")
     if not mp4:
         return video
     return _to_mp4_module().to_mp4(video)
 
 
-def remote_steps(page, demo, timeout, pace=1.0):
+def live_prompts(demo):
+    """What the person types at each step when a live LLM is the agent: one clear request per step."""
+    model, machine = demo["model"], demo["machine"]
+    return {
+        "survey": f"Survey the remote machine {machine}: which scheduler, GPUs and Python does it have?",
+        "folder": f"List the folder {demo['model_folder']} on {machine}. Which models are in it?",
+        "command": f"Read the model card of {model['name']}: propose this exact shell command on {machine} for me "
+                   f"to approve: {demo['command']['command']}",
+        "interview": f"Now I want to test {model['name']} at {model['location']} on {machine} against camera "
+                     "attacks. Show me the run interview form for it first.",
+        "proposal": "Please write the proposal now, from the answers I saved.",
+    }
+
+
+BUSY = ("The agent is thinking", "Saved answers; the agent is writing", "Running C")
+
+
+def wait_for_agent(page, timeout):
+    """Wait until the page shows no turn of the agent's in progress."""
+    page.wait_for_function("(busy) => ![...document.querySelectorAll('#messages .msg.note')].some("
+                           "(n) => busy.some((b) => n.textContent.startsWith(b)))", arg=list(BUSY), timeout=timeout)
+
+
+def remote_steps(page, demo, timeout, pace=1.0, bring_up=None, live=False):
     """Drive the page through the remote demo. Returns what the page showed at each step, in order (`pace` scales the
-    pauses left for a viewer; 0 for none)."""
+    pauses left for a viewer; 0 for none). `bring_up()`, if given, makes the machine reachable while the page shows it
+    as not connected. With `live`, the agent is a live LLM: each step is asked for in the chat."""
     seen = {}
+    prompts = live_prompts(demo)
 
     def pause(ms):
         if pace:
@@ -120,43 +166,65 @@ def remote_steps(page, demo, timeout, pace=1.0):
         locator.scroll_into_view_if_needed()
         return locator
 
+    def ask(text):
+        agents = page.locator("#messages .msg.agent").count()
+        page.click("#input")
+        page.type("#input", text, delay=28 if pace else 0)
+        pause(600)
+        page.keyboard.press("Enter")
+        page.wait_for_function(f"document.querySelectorAll('#messages .msg.agent').length > {agents}", timeout=timeout)
+        wait_for_agent(page, timeout)
+        return show(page.locator("#messages .msg.agent").last)
+
     page.wait_for_selector(".agent-badge")
     pause(1500)
     # 1. connecting to the machine: the Machines panel checks it over ssh
     page.click("#machines-button")
     card = page.locator("#machines .machine", has_text=demo["machine"])
+    if bring_up is not None:
+        card.locator(".m-unreachable, .m-needs-login").wait_for(timeout=timeout)
+        seen["not connected"] = card.inner_text()
+        pause(3000)
+        bring_up()
+        card.locator("button.check").click()
     card.locator(".m-connected").wait_for(timeout=timeout)
     seen["connected"] = card.inner_text()
     pause(3500)
     page.click("#machines-button")
     pause(500)
-    # 2-3. the agent's machine survey and its look into the allowed model folder (quiet tool lines, opened)
-    page.click("#input")
-    page.type("#input", demo["prompt"], delay=28 if pace else 0)
-    pause(600)
-    page.keyboard.press("Enter")
+    # 2-4. the agent's machine survey, its look into the allowed model folder, and a command card, run once
+    if live:
+        seen["survey"] = ask(prompts["survey"]).inner_text()
+        pause(4000)
+        seen["folder"] = ask(prompts["folder"]).inner_text()
+        pause(4000)
+        ask(prompts["command"])
+    else:
+        page.click("#input")
+        page.type("#input", demo["prompt"], delay=28 if pace else 0)
+        pause(600)
+        page.keyboard.press("Enter")
     command = page.locator(".cmd:not(.done)").last
     command.locator("button.run").wait_for(timeout=timeout)
-    pause(1500)
-    tools = page.locator("#messages .tools details.tool")
-    for key, index in (("survey", 0), ("folder", 1)):
-        line = show(tools.nth(index))
-        line.locator("summary").click()
-        seen[key] = line.inner_text()
-        pause(3500)
-        line.locator("summary").click()
-        pause(400)
-    show(page.locator("#messages .msg.agent").last)
-    pause(3500)
-    # 4. a command card, approved with Run once
+    wait_for_agent(page, timeout)
+    if not live:  # the scripted agent says what the survey and the folder showed in one reply
+        found = show(page.locator("#messages .msg.agent").last)
+        seen["survey"] = seen["folder"] = found.inner_text()
+        pause(5000)
     show(command)
     pause(3000)
     command.locator("button.run").click()
-    page.locator(".interview .buttons button").wait_for(timeout=timeout)
     ran = page.locator("#messages .cmd.done").last
+    ran.wait_for(timeout=timeout)
+    wait_for_agent(page, timeout)
     seen["command"] = show(ran).inner_text()
     pause(3000)
     # 5. the run interview, then the proposal, approved
+    if live:
+        show(page.locator("#messages .msg.agent").last)
+        pause(2500)
+        ask(prompts["interview"])
+    page.locator(".interview .buttons button").wait_for(timeout=timeout)
     form = page.locator(".interview").last
     show(form)
     pause(2000)
@@ -174,6 +242,10 @@ def remote_steps(page, demo, timeout, pace=1.0):
     seen["interview"] = form.inner_text()
     pause(1500)
     show(form.locator(".buttons button")).click()
+    wait_for_agent(page, timeout)
+    if live and page.locator(".approve button").count() == 0:  # one plain reminder, no loop
+        pause(2000)
+        ask(prompts["proposal"])
     page.wait_for_selector(".approve button", timeout=timeout)
     show(page.locator("#messages .msg.agent").last)
     pause(2500)
@@ -214,6 +286,7 @@ def remote_steps(page, demo, timeout, pace=1.0):
     fetch.locator("button.run").click()
     fetched = page.locator(".cmd.done", has_text="Fetched once").last
     fetched.wait_for(timeout=timeout)
+    wait_for_agent(page, timeout)
     seen["fetch"] = show(fetched).inner_text()
     pause(4000)
     return seen
@@ -262,6 +335,13 @@ def _crop(source, target):
     return subprocess.run(command).returncode == 0
 
 
+def _fake_server_module():
+    spec = importlib.util.spec_from_file_location("fake_server", ROOT / "scripts" / "fake_server.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
 def _to_mp4_module():
     spec = importlib.util.spec_from_file_location("to_mp4", ROOT / "scripts" / "to_mp4.py")
     module = importlib.util.module_from_spec(spec)
@@ -281,11 +361,17 @@ def main(argv=None):
     parser.add_argument("--prompt", default=PROMPT, help="the arm flow's prompt (the remote flow's is its demo config's)")
     parser.add_argument("--requester", default=None)
     parser.add_argument("--no-mp4", action="store_true", help="for --flow remote: keep only the .webm")
+    parser.add_argument("--demo", default=None, help="for --flow remote with a live LLM: the demo config "
+                                                     "(default config/fake-server-demo.json)")
+    parser.add_argument("--no-connect-on-camera", action="store_true",
+                        help="for --flow remote: leave the fake server as it is (by default it is stopped first and "
+                             "started on camera, so the video shows the machine connect)")
     parser.add_argument("--show", action="store_true", help="show the browser window while recording")
     args = parser.parse_args(argv)
     if args.flow == "remote":
         path = record_remote(args.out, args.llm_config or REMOTE_LLM, args.machines, args.requester,
-                             headless=not args.show, mp4=not args.no_mp4)
+                             headless=not args.show, mp4=not args.no_mp4, demo=args.demo,
+                             connect_on_camera=not args.no_connect_on_camera)
     else:
         path = record(args.llm_config, args.out, args.prompt, args.requester, headless=not args.show)
     print(f"Video: {path}")

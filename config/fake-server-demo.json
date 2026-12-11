@@ -1,7 +1,7 @@
 {
-  "note": "The remote-machine demo on the fake server (scripts/fake_server.py, scripts/record_demo.py --flow remote). The scripted remote demo agent (config/agent-llm.scripted-remote-demo.json) plays it; no LLM. To demo another model on the fake server (ticket 47: YOLO), change 'model': its folder under /home/tester/models in the image, its launch recipe, and its model type.",
-  "machine": "fake-server",
-  "prompt": "Run the testbed on the VLA model on fake-server: test its camera against attacks.",
+  "note": "The remote-machine demo on bgu-cluster, the fake server standing in for the BGU cluster (scripts/fake_server.py, scripts/record_demo.py --flow remote). The scripted remote demo agent (config/agent-llm.scripted-remote-demo.json) plays it with no LLM; a live LLM (config/agent-llm.claude-cli.json) is given one request per step by scripts/record_demo.py. To demo another model on the fake server (ticket 47: YOLO), change 'model': its folder under /home/tester/models in the image, its launch recipe, and its model type.",
+  "machine": "bgu-cluster",
+  "prompt": "Run the testbed on the VLA model on bgu-cluster: test its camera against attacks.",
   "model_folder": "/home/tester/models",
   "fetch": "model-process/",
   "command": {
