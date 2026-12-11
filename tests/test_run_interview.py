@@ -351,6 +351,39 @@ def test_a_model_not_hashed_yet_matches_no_earlier_report_so_every_scenario_coun
     assert "not been hashed" in history["note"]
 
 
+def test_scenarios_left_to_the_agent_never_draw_on_what_the_chat_said_about_earlier_runs(ui, remote, tmp_path):
+    model = hashed_model(tmp_path, remote)
+    earlier_report(tmp_path, "R1-11111111", ARM_HASH, {"sensor-offset": ("pass", 0.9)}, when=1_000_000)
+    never_run = ["worst-of-k", "sensor-noise", "target-shift", "stuck-joint", "action-delay"]
+    from_the_chat = ["sensor-offset", "stuck-joint"]  # what the user said failed: no report of this model says so
+    values = {"model_location": model}
+    decided = {"scenarios": "picked from this model's earlier reports"}
+    base, app = ui(registry(tmp_path, scheduler="slurm", folders=[str(tmp_path / "models")]),
+                   say("Noted."), interview(), say("Fill in the form."),
+                   call("propose_request", request=proposed_request(values=values, decided=decided,
+                                                                    scenarios=from_the_chat)),
+                   call("propose_request", request=proposed_request(values=values, decided=decided,
+                                                                    scenarios=never_run)),
+                   say("Here is the proposal."))
+    http("POST", base + "/api/message", {"text": "In run R9-99999999 arm-policy failed sensor-offset and stuck-joint "
+                                                 "badly; test those first."})
+    form = shown_form(base)
+    answers = dict(ANSWERS, model_location={"value": model}, scenarios={"agent_decides": True})
+
+    _, turn = http("POST", base + "/api/interview", {"form": form["id"], "answers": answers})
+
+    told = app.session.llm.calls[3]["messages"][-1]["content"]  # the history the agent was given to pick from
+    assert "R1-11111111" in told and "R9-99999999" not in told
+    first, second = [tool for tool in turn["tools"] if tool["name"] == "propose_request"]
+    assert first["is_error"] and "earlier reports" in first["result"]
+    assert not second["is_error"], second["result"]
+    assert turn["proposal"]["would_run"] == never_run
+    chosen = json.loads(turn["proposal"]["text"])["metadata"]["scenario_history"]
+    assert chosen["reports"] == ["R1-11111111"] and "R9-99999999" not in json.dumps(chosen)
+    assert all(entry["why"] == "never run on this model" for entry in chosen["propose"])
+    assert [entry["vulnerability"] for entry in chosen["skipped"]] == ["sensor-offset"]  # it passed clearly in R1
+
+
 # --- review round 1: answers that are refused, the scenario order, a changed model, a bad records file --------------
 
 def test_an_older_form_cannot_be_answered_once_a_newer_one_is_shown(ui, tmp_path):
