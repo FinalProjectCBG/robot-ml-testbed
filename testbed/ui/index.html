@@ -174,6 +174,8 @@ const el = (tag, attrs = {}, ...children) => {
   for (const child of children) if (child != null) node.append(child);
   return node;
 };
+// A node's new children: like el(), it leaves out null and undefined (replaceChildren would show them as text).
+const fill = (node, ...children) => node.replaceChildren(...children.filter((child) => child != null));
 const fmt = (v, digits = 3) => v === null || v === undefined ? "–" : (typeof v === "number" ? (Number.isInteger(v) ? String(v) : v.toFixed(digits)) : String(v));
 const pct = (v) => v === null || v === undefined ? "–" : Math.round(v * 100) + "%";
 
@@ -216,7 +218,7 @@ function showTools(tools) {
 async function loadState() {
   const state = await api("GET", "/api/state");
   const badge = el("span", { class: "agent-badge" + (state.agent.scripted ? " scripted" : ""), text: "Agent: " + state.agent.label });
-  $("secrets").replaceChildren(badge, ...Object.entries(state.secrets).map(([name, status]) =>
+  fill($("secrets"), badge, ...Object.entries(state.secrets).map(([name, status]) =>
     el("span", { class: "chip " + status, text: `${name}: ${status}` })));
   if (state.proposal) showProposal(state.proposal);
   (state.commands || []).forEach((c) => $("messages").append(commandCard(c)));
@@ -238,7 +240,7 @@ function drawCommand(node, c) {
     const r = c.result;
     const run = view.run ? view.run.id : null;
     node.className = "cmd done";
-    node.replaceChildren(head, el("code", { text: c.command }),
+    fill(node, head, el("code", { text: c.command }),
       r.saved_to ? el("div", { class: "small" }, "Fetched once · ", run ? el("a", { href: `/runs/${run}/${r.saved_to}`, target: "_blank", text: r.saved_to }) : r.saved_to, ` (${r.size} bytes)`)
         : el("div", { class: "small", text: `Not fetched: ${r.note || "exit " + r.exit_status}` }));
     return;
@@ -248,7 +250,7 @@ function drawCommand(node, c) {
     const status = r.timed_out ? "stopped at the time limit" : `exit ${r.exit_status}`;
     const more = r.output.length > r.output_start.length || r.truncated;
     node.className = "cmd done";
-    node.replaceChildren(head, el("code", { text: c.command }),
+    fill(node, head, el("code", { text: c.command }),
       el("pre", { text: (r.output_start || "(no output)") + (more ? "\n…" : "") }),
       el("div", { class: "small", text: `Ran once · ${status}` + (r.note ? ` · ${r.note}` : "") }),
       more ? el("details", {}, el("summary", { text: "All output kept" }), el("pre", { text: r.output })) : null);
@@ -256,7 +258,7 @@ function drawCommand(node, c) {
   }
   if (c.state !== "waiting") {
     node.className = "cmd rejected";
-    node.replaceChildren(head, el("code", { text: c.command }),
+    fill(node, head, el("code", { text: c.command }),
       el("div", { class: "small", text: c.state === "rejected" ? "Rejected: it did not run." : c.state === "replaced" ? "Replaced by a newer command: it did not run." : c.state === "failed" ? "It could not be run: " + ((c.result || {}).note || "") : "Running…" }));
     return;
   }
@@ -265,7 +267,7 @@ function drawCommand(node, c) {
   run.addEventListener("click", () => runCommand(node, c, run, reject));
   reject.addEventListener("click", () => rejectCommand(node, c, run, reject));
   node.className = "cmd";
-  node.replaceChildren(head, el("code", { text: c.command }),
+  fill(node, head, el("code", { text: c.command }),
     c.line ? el("div", { class: "small", text: "Runs there exactly as (inside its time limit):" }) : null,
     c.line ? el("pre", { text: c.line }) : null,
     el("div", { class: "why", text: "Why: " + c.reason }),
@@ -331,7 +333,7 @@ function interviewCard(f) {
     } else if (field.kind === "folder-picker") {
       const list = el("datalist", { id: `${f.id}-${field.name}` });
       input = el("input", { type: "text", list: list.id, placeholder: "an absolute path on the machine" });
-      input.refresh = () => list.replaceChildren(...((field.options || {})[machineOf()] || []).map((p) => el("option", { value: p })));
+      input.refresh = () => fill(list, ...((field.options || {})[machineOf()] || []).map((p) => el("option", { value: p })));
       input.refresh();
       input.datalist = list;
       if (saved !== undefined) input.value = saved;
@@ -369,7 +371,7 @@ function interviewCard(f) {
   const use = el("button", { type: "button", text: "Use these" });
   const problem = el("p", { class: "warning", hidden: "" });
   use.addEventListener("click", () => useThese(f, rows, node, use, problem));
-  node.replaceChildren(
+  fill(node,
     el("div", { class: "head" }, el("b", { text: `Run interview ${f.id}` }), ` · ${f.model} (${f.model_type}, ${f.test_level})`),
     f.fields.length ? null : el("p", { class: "small", text: "The model record has everything: press Use these to have the agent write the proposal." }),
     ...rows.map((r) => r.row),
@@ -442,7 +444,7 @@ function showProposal(p) {
   const skipped = [...(p.skipped.by_choice || []), ...(p.skipped.no_environment || [])];
   const button = el("button", { type: "button", text: "Approve and run" });
   button.addEventListener("click", () => approve(p, button));
-  $("panel").replaceChildren(el("div", { class: "card" },
+  fill($("panel"), el("div", { class: "card" },
     el("h3", { text: `Proposed test request ${p.id}` }),
     el("dl", { class: "kv" },
       el("dt", { text: "Model type" }), el("dd", { text: s.model_type }),
@@ -485,7 +487,11 @@ function progressCard(run, p) {
   const names = started ? started.scenarios : ["baseline", ...p.would_run];
   const done = live.played;
   const running = run.state === "running" || live.busy();
-  const next = live.current || names.find((name) => !(name in done));
+  // A run on a remote machine reports its scenarios only when it finishes: its stage line says which one runs.
+  const stages = run.events.filter((e) => e.kind === "stage");
+  const stage = stages.length ? stages[stages.length - 1] : null;
+  const remoteNow = stage && stage.stage === "scenario" && run.state === "running" ? stage.name : null;
+  const next = live.current || remoteNow || names.find((name) => !(name in done));
   const items = names.map((name) => {
     const outcome = done[name];
     const dot = el("span", { class: "dot " + (outcome ? (outcome === "pass" ? "ok" : "bad") : (running && name === next ? "on" : "")) });
@@ -493,8 +499,6 @@ function progressCard(run, p) {
   });
   const where = started ? `on ${started.runtime}, environment ${started.environment}` : "preparing the runtime…";
   // A run on a remote machine: the stage it is at, and Cancel run (which asks first).
-  const stages = run.events.filter((e) => e.kind === "stage");
-  const stage = stages.length ? stages[stages.length - 1] : null;
   let stageLine = null, cancel = null;
   if (stage && run.state === "running") {
     const wait = stage.wait ? [stage.wait.start ? `expected to start ${stage.wait.start}` : null, stage.wait.reason ? `waiting: ${stage.wait.reason}` : null].filter(Boolean).join(", ") : "";
@@ -520,7 +524,7 @@ function progressCard(run, p) {
     });
   }
   return el("div", { class: "card" }, el("h3", { text: `Run ${run.id}` }),
-    el("p", { class: "small", text: running ? `Running ${where}.` + (started && started.runtime !== "local" ? ` A ${started.runtime} run reports its scenarios together when it finishes.` : "") :
+    el("p", { class: "small", text: running ? `Running ${where}.` + (started && started.runtime !== "local" ? ` ${/^(ssh|[aeiou])/i.test(started.runtime) ? "An" : "A"} ${started.runtime} run reports its scenarios together when it finishes.` : "") :
       (run.state === "explaining" ? "Finished. The agent is writing its explanation…" : `Finished ${where}.`) }),
     stageLine, el("ul", { class: "steps" }, ...items), cancel);
 }
@@ -676,7 +680,7 @@ const live = {
   },
   async finish(e, result) {
     if (this.still) { result.textContent = "running…"; render(); return; }
-    result.replaceChildren(outcomeChip(e.outcome)); render(); await sleep(HOLD_MS);
+    fill(result, outcomeChip(e.outcome)); render(); await sleep(HOLD_MS);
   },
   pause(ms) { return this.still ? Promise.resolve() : sleep(ms); },
   // A remote run's current scenario, drawn at once from its step log so far (copied into the run's live/ folder at
@@ -776,7 +780,7 @@ function sparkline(node, values, marks, total, width, height) {
   const lines = marks.map((i) => svg("line", { x1: x(i), x2: x(i), y1: 0, y2: height, stroke: "#fca5a5", "stroke-width": 1 }));
   const zero = svg("line", { x1: 0, x2: width, y1: y(0), y2: y(0), stroke: "#e5e7eb" });
   const pts = values.flatMap((v, i) => v === null || v === undefined || !Number.isFinite(v) ? [] : [`${x(i)},${y(v)}`]);
-  node.replaceChildren(zero, ...lines, svg("polyline", { points: pts.join(" "), fill: "none", stroke: "#2563eb", "stroke-width": 1.5 }));
+  fill(node, zero, ...lines, svg("polyline", { points: pts.join(" "), fill: "none", stroke: "#2563eb", "stroke-width": 1.5 }));
 }
 
 let view = { run: null, p: null, explained: false };
@@ -788,7 +792,7 @@ function render() {
   const replayed = !live.busy();
   if (run.report && replayed) cards.push(reportCard(run));
   if (run.state === "error") cards.push(el("div", { class: "card" }, el("p", { class: "error", text: "The run failed: " + run.error })));
-  $("panel").replaceChildren(...cards);
+  fill($("panel"), ...cards);
   if (run.state === "done" && replayed && !view.explained) { say("agent", run.explanation); view.explained = true; }
 }
 
@@ -855,8 +859,8 @@ function machineCard(m) {
   const survey = el("div", {}, ...surveyLines(m.survey));
   button.addEventListener("click", async () => {
     button.disabled = true;
-    try { survey.replaceChildren(...surveyLines(await api("POST", `/api/machines/${encodeURIComponent(m.name)}/survey`, {}))); }
-    catch (error) { survey.replaceChildren(el("p", { class: "error", text: "Survey failed: " + error.message })); }
+    try { fill(survey, ...surveyLines(await api("POST", `/api/machines/${encodeURIComponent(m.name)}/survey`, {}))); }
+    catch (error) { fill(survey, el("p", { class: "error", text: "Survey failed: " + error.message })); }
     finally { button.disabled = false; }
   });
   return el("div", { class: "card machine" },
@@ -872,14 +876,14 @@ async function openMachines() {
   const box = $("machines");
   const close = el("button", { type: "button", text: "Close" });
   close.addEventListener("click", () => { box.hidden = true; });
-  box.replaceChildren(el("div", { class: "top" }, el("h3", { text: "Remote machines" }), close), el("p", { class: "small", text: "Checking the connections…" }));
+  fill(box, el("div", { class: "top" }, el("h3", { text: "Remote machines" }), close), el("p", { class: "small", text: "Checking the connections…" }));
   box.hidden = false;
   try {
     const { machines } = await api("GET", "/api/machines");
-    box.replaceChildren(box.firstChild, ...(machines.length ? machines.map(machineCard) :
+    fill(box, box.firstChild, ...(machines.length ? machines.map(machineCard) :
       [el("p", { class: "empty", text: "No remote machines are registered. Add them to the config file (see config/remote-machines.example.json); they are never added on this page." })]));
   } catch (error) {
-    box.replaceChildren(box.firstChild, el("p", { class: "error", text: "Cannot list the machines: " + error.message }));
+    fill(box, box.firstChild, el("p", { class: "error", text: "Cannot list the machines: " + error.message }));
   }
 }
 $("machines-button").addEventListener("click", () => { if ($("machines").hidden) openMachines(); else $("machines").hidden = true; });
