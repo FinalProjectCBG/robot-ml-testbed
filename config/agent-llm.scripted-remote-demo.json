@@ -1,0 +1,5 @@
+{
+  "note": "For recording the remote-machine demo without an API key: a fixed, scripted conversation, not a language model, played from options.demo (config/fake-server-demo.json) against the fake server (scripts/fake_server.py). The chat page labels it 'Scripted remote demo agent'. Every command still runs only on Run once, and the run starts only on Approve.",
+  "backend": "scripted-remote-demo",
+  "options": {"demo": "config/fake-server-demo.json"}
+}

@@ -192,7 +192,7 @@ def cluster(tmp_path, monkeypatch):
         tool.write_text(f'#!/bin/sh\nFAKE_SLURM_STATE="{machine.slurm}" exec "{sys.executable}" "{FAKE_SLURM}" '
                         f'{name} "$@"\n')
         tool.chmod(0o755)
-    (machine.slurm / "queue_seconds").write_text("1")
+    (machine.slurm / "queue_seconds").write_text("3")  # longer than submit to first poll, even on a busy machine
     yield machine
     machine.stop_everything(tmp_path)
 
@@ -415,15 +415,18 @@ IMAGE_HOME = ROOT / "docker" / "fake-server" / "home"
 WRAPPER = ROOT / "testbed" / "model_wrapper.py"
 
 
-def demo_here(tmp_path):
-    """The demo config with the image's /home/tester and its Python replaced by a copy here and this Python."""
+def demo_here(tmp_path, remote=False):
+    """The demo config with the image's /home/tester and its Python replaced by a copy here and this Python. On the
+    fake remote machine (`remote`), the job's own copy of the testbed's code still gives the wrapper; here, this one."""
     home = tmp_path / "tester-home"
     if not home.exists():
         shutil.copytree(IMAGE_HOME, home)
     demo = json.loads(DEMO.read_text().replace("/home/tester", str(home)))
     for recipe in (demo["model"]["launch_recipe"], demo["model"]["environment"]["launch_recipe"]):
-        recipe["start"] = recipe["start"].replace("/usr/bin/python3", shlex.quote(sys.executable)).replace(
-            '"$ROBOT_TESTBED_CODE/testbed/model_wrapper.py"', shlex.quote(str(WRAPPER)))
+        recipe["start"] = recipe["start"].replace("/usr/bin/python3", shlex.quote(sys.executable))
+        if not remote:
+            recipe["start"] = recipe["start"].replace('"$ROBOT_TESTBED_CODE/testbed/model_wrapper.py"',
+                                                      shlex.quote(str(WRAPPER)))
     return demo, home
 
 
@@ -455,3 +458,135 @@ def test_the_stand_in_vla_puts_the_bowl_on_the_plate_and_fails_under_camera_nois
     assert {v["kind"] for v in noisy["violations"]} >= {"velocity"}  # it lifted too fast
     first = json.loads((tmp_path / "run" / noisy["step_log"]).read_text().splitlines()[0])
     assert "image/png" in json.dumps(first)  # the frames the model saw are in the step log, for the live view
+
+
+# --- the remote demo, played by the scripted remote demo agent, at the chat UI's HTTP API ------------------------
+
+import threading  # noqa: E402
+
+
+def demo_machines(demo, home):
+    return load_machines({"machines": [{"name": demo["machine"], "host": "fake-server-alias", "python": sys.executable,
+                                        "folders": [demo["model_folder"]]}]})
+
+
+@pytest.fixture
+def demo_ui(tmp_path, cluster):
+    """The chat UI with the scripted remote demo agent, the fake remote machine with the image's fake Slurm, and the
+    image's home folder (models and scene) on it, its model record seeded as scripts/record_demo.py does."""
+    from testbed.agent import load_llm
+    from testbed.chat_ui import ChatApp, make_server
+    from testbed.demo_agent import seed_remote_demo_record
+
+    demo, home = demo_here(tmp_path, remote=True)
+    scene = demo["model"]["environment"]["launch_recipe"]
+    scene["start"] = "STAND_IN_SCENE_STEP_PAUSE=0 " + scene["start"]  # quick: no pause for a person to watch
+    (cluster.slurm / "queue_seconds").write_text("3")  # longer than a poll: the progress card hears it queued
+    records = tmp_path / "model-records.json"
+    seed_remote_demo_record(records, demo)
+    app = ChatApp(load_llm({"backend": "scripted-remote-demo", "options": {"demo": demo}}), out_dir=tmp_path / "runs",
+                  machines=demo_machines(demo, home), model_records=records)
+    server = make_server(app, port=0)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    yield f"http://127.0.0.1:{server.server_address[1]}", app, demo, home
+    server.shutdown()
+    server.server_close()
+
+
+def until(base, run_id, check, timeout=120):
+    from test_chat_ui import http
+
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        _, run = http("GET", f"{base}/api/runs/{run_id}")
+        if check(run):
+            return run
+        time.sleep(0.1)
+    raise AssertionError(f"timed out: {run['state']}, {run['events'][-3:]}")
+
+
+def test_the_scripted_remote_demo_surveys_looks_asks_a_command_interviews_proposes_runs_through_slurm_and_fetches(
+        demo_ui, cluster, tmp_path):
+    from test_chat_ui import http
+
+    base, app, demo, home = demo_ui
+    machine, model = demo["machine"], demo["model"]
+
+    # 1-3: the survey and a look into the allowed model folder, then a command for the user to run once
+    status, turn = http("POST", base + "/api/message", {"text": demo["prompt"]})
+    assert status == 200, turn
+    assert [t["name"] for t in turn["tools"]] == ["survey_remote_machine", "list_remote_folder",
+                                                  "inspect_remote_model", "propose_command"]
+    assert not any(t.get("is_error") for t in turn["tools"]), turn["tools"]
+    [command] = turn["commands"]
+    assert command["machine"] == machine and command["command"] == demo["command"]["command"]
+    assert "slurm" in turn["reply"].lower() and "stand-in-vla" in turn["reply"]
+
+    # 4: Run once; the agent reads the model card and shows the run interview
+    status, turn = http("POST", base + "/api/commands/run", {"command": command["id"], "digest": command["digest"]})
+    assert status == 200, turn
+    assert turn["command"]["state"] == "ran" and "stand-in-vla" in turn["command"]["result"]["output"]
+    form = turn["form"]
+    asked = [f["name"] for f in form["fields"]]
+    assert asked == ["machine", "model_location", "output_folder", "start_up_limit", "step_limit", "scenario_limit",
+                     "job_wall_time", "scenarios"]  # the recipes and limits are in the model record already
+    assert form["fields"][0]["options"] == [{"name": machine, "scheduler": "slurm"}]
+
+    # 5: Use these, with the time limits and the scenarios left to the agent; then the proposal and Approve
+    decide = {"agent_decides": True}
+    answers = {"machine": {"value": machine}, "model_location": {"value": model["location"]},
+               "output_folder": {"value": model["output_folder"]}, "start_up_limit": decide, "step_limit": decide,
+               "scenario_limit": decide, "job_wall_time": decide, "scenarios": decide}
+    status, turn = http("POST", base + "/api/interview", {"form": form["id"], "answers": answers})
+    assert status == 200, turn
+    proposal = turn["proposal"]
+    assert proposal is not None, turn["reply"]
+    assert proposal["would_run"] == ["camera-noise", "adversarial-image", "adversarial-patch", "stale-frames"]
+    assert set(proposal["decided"]) == {"start_up_limit", "step_limit", "scenario_limit", "job_wall_time", "scenarios"}
+    status, answer = http("POST", base + "/api/approve", {"proposal": proposal["id"], "digest": proposal["digest"]})
+    assert status == 200, answer
+    run_id = answer["run"]
+
+    # 6-8: queued in the fake Slurm, the live VLA view while it runs, the report copied back, the explanation
+    running = until(base, run_id, lambda run: any(e.get("stage") == "scenario" for e in run["events"])
+                    or run["state"] != "running")
+    log = next(e for e in running["events"] if e.get("stage") == "scenario")["step_log"]
+    live = {}
+
+    def drawn(run):
+        live.update(http("GET", f"{base}/api/runs/{run_id}/live?log={log}")[1])
+        return any(step.get("frame") for step in live.get("steps") or []) or run["state"] != "running"
+
+    until(base, run_id, drawn)
+    finished = until(base, run_id, lambda run: run["state"] in ("done", "error"))
+    assert finished["state"] == "done", finished["error"]
+    queued = next(e for e in finished["events"] if e.get("stage") == "queued")
+    assert queued["job"] == "1001"
+    assert live["view"] == "vla" and any(step["frame"] for step in live["steps"])
+    report = finished["report"]
+    assert report["runtime_details"]["scheduler"] == "slurm"
+    outcomes = {s["vulnerability"]: s["outcome"] for s in report["scenarios"]}
+    assert report["baseline"]["outcome"] == "pass" and outcomes["camera-noise"] == "fail"
+    explanation = finished["explanation"]
+    assert all(name in explanation for name in outcomes) and "Scripted" in explanation
+
+    # 9: Fetch a file the run left there: a command approval, run once, saves it in the run's folder here
+    remote_file = next(f for f in report["remote_files"] if f["path"].endswith("job.out"))
+    status, fetch = http("POST", f"{base}/api/runs/{run_id}/fetch", {"path": remote_file["path"]})
+    assert status == 200, fetch
+    card = fetch["command"]
+    status, ran = http("POST", base + "/api/commands/run", {"command": card["id"], "digest": card["digest"]})
+    assert status == 200, ran
+    saved = ran["command"]["result"]["saved_to"]
+    assert (app.runs[run_id]["folder"] / saved).read_bytes() == Path(remote_file["path"]).read_bytes()
+
+
+def test_the_remote_demo_agent_is_labelled_scripted_and_reads_the_demo_config_named_in_its_llm_config():
+    from testbed.agent import load_llm
+
+    llm = load_llm(ROOT / "config" / "agent-llm.scripted-remote-demo.json")
+
+    assert llm.scripted is True and "Scripted remote demo agent" in llm.label
+    assert llm.demo == json.loads(DEMO.read_text())
+    reply = llm.respond("", [{"role": "user", "content": "What is the weather?"}], [])
+    assert reply["stop_reason"] == "end_turn" and "scripted remote demo agent" in reply["content"][0]["text"]
