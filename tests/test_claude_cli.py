@@ -186,3 +186,30 @@ def test_the_config_file_picks_the_claude_cli_backend_on_haiku_with_no_key(fake_
     assert settings["model"] == "haiku" and "api_key_secret" not in settings
     assert "own Claude plan" in settings["note"] and "API" in settings["note"]
     assert isinstance(llm, ClaudeCliLLM) and llm.model == "haiku" and "live LLM" in llm.label
+
+
+@pytest.mark.parametrize("written", [
+    '<function_calls>\n[{"name": "survey_remote_machine", "arguments": {"machine": "bgu-cluster"}}]\n</function_calls>',
+    '<function_calls>{"name": "survey_remote_machine", "arguments": {"machine": "bgu-cluster"}}</function_calls>',
+    '<function_calls>\n<invoke name="survey_remote_machine">\n<parameter name="machine">bgu-cluster</parameter>\n'
+    '</invoke>\n</function_calls>',
+])
+def test_a_tool_call_written_in_another_common_form_is_read_as_one(fake_claude, written):
+    fake_claude.reply(result(written))
+
+    answer = ClaudeCliLLM(model="haiku").respond("sys", [{"role": "user", "content": "Survey it"}], TOOLS)
+
+    assert answer["stop_reason"] == "tool_use"
+    [call] = answer["content"]
+    assert call["name"] == "survey_remote_machine" and call["input"] == {"machine": "bgu-cluster"}
+
+
+def test_each_call_of_the_cli_is_logged_with_its_number_and_time_but_not_its_text(fake_claude):
+    fake_claude.reply(result("A private answer."))
+    lines = []
+
+    ClaudeCliLLM(model="haiku", log=lines.append).respond("sys", [{"role": "user", "content": "secret plan"}], TOOLS)
+
+    [line] = lines
+    assert line.startswith("claude CLI call 1 (haiku):") and " s" in line
+    assert "secret plan" not in line and "private" not in line

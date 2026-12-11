@@ -116,6 +116,8 @@ def record_remote(out, llm_config=REMOTE_LLM, machines=FAKE_SERVER_MACHINES, req
     records = out / f"model-records-{time.strftime('%Y%m%d-%H%M%S')}.json"  # a fresh record per take
     out.mkdir(parents=True, exist_ok=True)
     seed_remote_demo_record(records, demo)
+    if hasattr(llm, "log"):
+        llm.log = lambda line: print(line, flush=True)
     app = ChatApp(llm, out_dir=out / "runs", requester=requester, machines=registered, model_records=records)
     try:
         video = _recorded(app, out, headless,
@@ -145,6 +147,14 @@ def live_prompts(demo):
 BUSY = ("The agent is thinking", "Saved answers; the agent is writing", "Running C")
 
 
+# What the agent has put on the page so far: replies, command cards, forms, proposals, and errors.
+ANSWERS = """() => ({agent: document.querySelectorAll('#messages .msg.agent').length,
+  cards: document.querySelectorAll('.cmd, .interview').length,
+  proposals: document.querySelectorAll('.approve button').length,
+  errors: [...document.querySelectorAll('#messages .msg.note')].filter((n) => n.textContent.startsWith('The agent could not answer')).length,
+  last_note: ([...document.querySelectorAll('#messages .msg.note')].pop() || {}).textContent || ''})"""
+
+
 def wait_for_agent(page, timeout):
     """Wait until the page shows no turn of the agent's in progress."""
     page.wait_for_function("(busy) => ![...document.querySelectorAll('#messages .msg.note')].some("
@@ -167,13 +177,18 @@ def remote_steps(page, demo, timeout, pace=1.0, bring_up=None, live=False):
         return locator
 
     def ask(text):
-        agents = page.locator("#messages .msg.agent").count()
+        """Type one request; return the agent's reply once its turn is over (SystemExit if it gave none)."""
+        before = page.evaluate(ANSWERS)
         page.click("#input")
         page.type("#input", text, delay=28 if pace else 0)
         pause(600)
         page.keyboard.press("Enter")
-        page.wait_for_function(f"document.querySelectorAll('#messages .msg.agent').length > {agents}", timeout=timeout)
+        page.wait_for_timeout(300)
         wait_for_agent(page, timeout)
+        after = page.evaluate(ANSWERS)
+        counts = ("agent", "cards", "proposals")
+        if after["errors"] > before["errors"] or all(after[key] == before[key] for key in counts):
+            raise SystemExit(f"the agent gave no answer to {text!r}: {after['last_note']!r}")
         return show(page.locator("#messages .msg.agent").last)
 
     page.wait_for_selector(".agent-badge")

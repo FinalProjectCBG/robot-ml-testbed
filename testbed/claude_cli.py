@@ -23,15 +23,21 @@ This uses the user's own Claude plan, which suits a demo on one person's machine
 should use an API backend with its own key ("anthropic" in config/agent-llm.json); that is a
 change to the LLM config only.
 """
+import html
 import itertools
 import json
 import os
+import re
 import shutil
 import subprocess
 import tempfile
+import time
 
 from .local_llm import parse_tool_calls
 
+FUNCTION_CALLS = re.compile(r"<function_calls>\s*(.*?)\s*</function_calls>", re.DOTALL)
+INVOKE = re.compile(r'<invoke name="([^"]+)">(.*?)</invoke>', re.DOTALL)
+PARAMETER = re.compile(r'<parameter name="([^"]+)">(.*?)</parameter>', re.DOTALL)
 PASSED_ENV = ("PATH", "HOME", "USER", "LOGNAME", "LANG", "TMPDIR", "SHELL")
 MAX_ERROR_TEXT = 400
 
@@ -46,7 +52,7 @@ To call a tool, write on its own line:
 <tool_call>{{"name": "<tool name>", "arguments": {{...}}}}</tool_call>
 You may call several tools in one answer. After a tool call, stop and wait: the results come back
 in the next message as <tool_result name="..."> blocks. Never write a tool result yourself.
-When you need no tool, answer in plain text."""
+Use only that <tool_call> form for tool calls. When you need no tool, answer in plain text."""
 
 
 class ClaudeCliError(RuntimeError):
@@ -93,6 +99,35 @@ def system_prompt(system, tools):
     return system + "\n" + TOOL_RULES.format(tools=listed)
 
 
+def _invoke_value(text):
+    text = html.unescape(text.strip())
+    try:
+        return json.loads(text)
+    except json.JSONDecodeError:
+        return text
+
+
+def as_tool_calls(text):
+    """The answer with tool calls written in the other forms models often use (a <function_calls> block holding JSON,
+    or <invoke name=...> with <parameter name=...>) rewritten as <tool_call> blocks; anything unreadable is left as it
+    is, so it shows as an unreadable tool call rather than as a plain answer."""
+    def rewrite(match):
+        body = match.group(1)
+        invokes = INVOKE.findall(body)
+        if invokes:
+            calls = [{"name": name, "arguments": {key: _invoke_value(value) for key, value in PARAMETER.findall(inner)}}
+                     for name, inner in invokes]
+        else:
+            try:
+                calls = json.loads(body)
+            except json.JSONDecodeError:
+                return f"<tool_call>{body}</tool_call>"
+            calls = calls if isinstance(calls, list) else [calls]
+        return "\n".join(f"<tool_call>{json.dumps(call)}</tool_call>" for call in calls)
+
+    return FUNCTION_CALLS.sub(rewrite, text)
+
+
 def _short(text):
     text = (text or "").strip()
     return text if len(text) <= MAX_ERROR_TEXT else text[:MAX_ERROR_TEXT] + "..."
@@ -101,8 +136,9 @@ def _short(text):
 class ClaudeCliLLM:
     """Claude through the local `claude` CLI (print mode), on the user's own login; no API key."""
 
-    def __init__(self, model="haiku", timeout=180, executable="claude"):
+    def __init__(self, model="haiku", timeout=180, executable="claude", log=None):
         self.model, self.timeout, self.executable = model, timeout, executable
+        self.log = log  # called with one line per CLI call (its number and time; never the text)
         self.label = f"{model} via the claude CLI (live LLM)"
         self.calls = 0  # how many times the CLI ran
         self._ids = itertools.count(1)
@@ -118,6 +154,7 @@ class ClaudeCliLLM:
             raise ClaudeCliError(f"claude CLI not found: '{self.executable}' is not on PATH")
         env = {name: os.environ[name] for name in PASSED_ENV if name in os.environ}
         self.calls += 1
+        started = time.monotonic()
         with tempfile.TemporaryDirectory(prefix="testbed-claude-cli-") as folder:
             try:
                 done = subprocess.run([program] + self.command(system_prompt(system, tools)),
@@ -125,6 +162,9 @@ class ClaudeCliLLM:
                                       env=env, timeout=self.timeout)
             except subprocess.TimeoutExpired:
                 raise ClaudeCliError(f"the claude CLI did not answer within {self.timeout} s") from None
+            finally:
+                if self.log:
+                    self.log(f"claude CLI call {self.calls} ({self.model}): {time.monotonic() - started:.1f} s")
         if done.returncode != 0:
             raise ClaudeCliError(f"the claude CLI failed with exit code {done.returncode}: "
                                  f"{_short(done.stderr) or _short(done.stdout)}")
@@ -137,7 +177,7 @@ class ClaudeCliLLM:
         if data.get("is_error") or data.get("subtype") not in (None, "success"):
             raise ClaudeCliError(f"the claude CLI answered with an error ({data.get('subtype')}): "
                                  f"{_short(data.get('result'))}")
-        answer = parse_tool_calls(data["result"])
+        answer = parse_tool_calls(as_tool_calls(data["result"]))
         for block in answer["content"]:
             if block["type"] == "tool_use":
                 block["id"] = f"cli_{next(self._ids)}"
