@@ -590,3 +590,45 @@ def test_the_remote_demo_agent_is_labelled_scripted_and_reads_the_demo_config_na
     assert llm.demo == json.loads(DEMO.read_text())
     reply = llm.respond("", [{"role": "user", "content": "What is the weather?"}], [])
     assert reply["stop_reason"] == "end_turn" and "scripted remote demo agent" in reply["content"][0]["text"]
+
+
+# --- the remote flow of scripts/record_demo.py, driving the page in headless Google Chrome --------------------------
+
+def record_demo_script():
+    spec = importlib.util.spec_from_file_location("record_demo_script", ROOT / "scripts" / "record_demo.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_the_recorded_remote_flow_goes_through_every_step_of_the_demo_on_the_page(demo_ui, tmp_path):
+    sync_api = pytest.importorskip("playwright.sync_api")
+    base, app, demo, home = demo_ui
+    script = record_demo_script()
+
+    with sync_api.sync_playwright() as playwright:
+        try:
+            browser = playwright.chromium.launch(channel="chrome", headless=True)
+        except Exception as error:  # noqa: BLE001  (no Google Chrome here)
+            pytest.skip(f"Google Chrome is not available: {error}")
+        try:
+            page = browser.new_page(viewport=script.SIZE)
+            page.goto(base + "/")
+            seen = script.remote_steps(page, demo, timeout=120_000, pace=0)
+            messages = page.locator("#messages").inner_text()
+            panel = page.locator("#panel").inner_text()
+        finally:
+            browser.close()
+
+    # each step of the demo, in order, as the page showed it
+    assert list(seen) == ["connected", "survey", "folder", "command", "interview", "proposal", "queued", "live",
+                          "report", "fetch"]
+    assert "connected" in seen["connected"] and "slurm" in seen["survey"].lower()
+    assert "stand-in-vla" in seen["folder"] and "Ran once · exit 0" in seen["command"]
+    assert "Queued on fake-server as Slurm job 1001" in seen["queued"]
+    assert seen["live"].startswith("data:image/png;base64,")
+    assert "Fetched once" in seen["fetch"] and "Fetched once" in messages
+    assert "Resilience index" in panel and "camera-noise" in panel
+    [run] = app.runs.values()
+    [fetched] = (run["folder"] / "fetched").iterdir()
+    assert run["state"] == "done" and "stand-in-vla: loaded" in fetched.read_text()  # the model's own log

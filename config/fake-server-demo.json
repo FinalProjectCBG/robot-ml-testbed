@@ -3,6 +3,7 @@
   "machine": "fake-server",
   "prompt": "Run the testbed on the VLA model on fake-server: test its camera against attacks.",
   "model_folder": "/home/tester/models",
+  "fetch": "model-process/",
   "command": {
     "command": "head -n 12 /home/tester/models/stand-in-vla/MODEL_CARD.md",
     "reason": "to read the model card, which says what the model expects and how it is launched (the read-only tools show a file's size and format, not its text)"

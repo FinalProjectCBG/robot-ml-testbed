@@ -14,6 +14,7 @@ It runs through the testbed's Python wrapper, which speaks the JSON-lines protoc
 """
 import json
 import os
+import sys
 
 import numpy as np
 
@@ -26,6 +27,7 @@ CX, CY, HALF = CONFIG["camera"]["centre_x"], CONFIG["camera"]["centre_y"], CONFI
 TABLE = CONFIG["table_height"]
 MAX_SPEED = CONFIG["max_action"]  # the largest step it takes when in distribution
 IN_DISTRIBUTION = CONFIG["in_distribution"]  # the share of pixels on its palette it needs
+sys.stderr.write(f"stand-in-vla: loaded config.json ({len(PALETTE)} palette colours, numpy {np.__version__})\n")
 
 phase, wait, bowl_seen, plate_seen = "reach", 0, None, None
 
