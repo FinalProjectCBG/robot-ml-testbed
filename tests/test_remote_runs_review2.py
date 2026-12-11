@@ -45,7 +45,11 @@ def act(observation):
 """
 
 
-@pytest.mark.parametrize("line", ["not json", json.dumps({"stage": "scenario"}), json.dumps(["a", "list"])])
+@pytest.mark.parametrize("line", ["not json", json.dumps({"stage": "scenario"}), json.dumps(["a", "list"]),
+                                  json.dumps({"stage": "scenario", "number": 0, "of": 2, "name": "planted"}),
+                                  json.dumps({"stage": "scenario", "number": True, "of": 2, "name": "planted"}),
+                                  json.dumps({"stage": "scenario", "number": 1, "of": "2", "name": "planted"}),
+                                  json.dumps({"stage": "scenario", "number": 1, "of": 2, "name": ["planted"]})])
 def test_a_bad_line_in_the_stage_history_neither_ends_the_run_nor_leaves_its_job_running(remote, tmp_path, line):
     program = model_program(tmp_path, BAD_STAGE.format(line=line))
     outputs = tmp_path / "remote-scratch" / "runs"
@@ -64,11 +68,22 @@ def test_a_bad_line_in_the_stage_history_neither_ends_the_run_nor_leaves_its_job
 
 
 def test_when_following_a_job_breaks_on_this_computer_the_job_is_cancelled(remote, tmp_path):
-    program = model_program(tmp_path, "import time\n\ndef act(observation):\n    time.sleep(0.2)\n    return [0.0, 0.0]\n")
+    # Quick through the baseline, so its step log is in the live mirror; slow from the second scenario on, so the job
+    # still runs when following it breaks there.
+    program = model_program(tmp_path, """\
+        import glob, time
+
+        def act(observation):
+            if len(glob.glob("runs/*/trace.jsonl")) > 1:
+                time.sleep(0.2)
+            return [0.0, 0.0]
+    """)
     outputs = tmp_path / "remote-scratch" / "runs"
+    mirrored = []
 
     def progress(kind, data):
-        if kind == "stage" and data["stage"] == "scenario":
+        if kind == "stage" and data["stage"] == "scenario" and data["number"] == 2:
+            mirrored.extend((tmp_path / "here" / "live").rglob("trace.jsonl"))
             raise OSError("no space left on this computer's disk")  # e.g. the live mirror cannot be written
 
     with pytest.raises(OSError, match="no space left"):
@@ -81,7 +96,8 @@ def test_when_following_a_job_breaks_on_this_computer_the_job_is_cancelled(remot
         time.sleep(0.1)
     assert not _alive(pid)
     assert any(" cancel " in " ".join(call["argv"]) + " " for call in remote.calls())
-    assert not (tmp_path / "here" / "live").exists()  # nor its live mirror
+    assert mirrored  # the baseline's step log was in the live mirror when following broke
+    assert not (tmp_path / "here" / "live").exists()  # and the live mirror is not left behind
 
 
 # --- R2-01: step logs copied back whole --------------------------------------------------------------------------
@@ -252,8 +268,8 @@ def slurm_run(remote, tmp_path, **options):
 
 
 def test_a_slurm_job_missing_from_squeue_once_with_no_accounting_record_is_not_taken_as_ended(remote, tmp_path):
-    remote.with_slurm(queue=3)
-    slurm_tool_answers(remote, tmp_path, "squeue", "exit 0", times=[2])  # an empty answer, once
+    remote.with_slurm(queue=60)  # held queued until the call after the blip, however slow each poll is
+    slurm_tool_answers(remote, tmp_path, "squeue", "exit 0", times=[2], release_at=3)  # an empty answer, once
     slurm_tool_answers(remote, tmp_path, "sacct", "exit 0", times=[1])  # and accounting has nothing yet
 
     report = slurm_run(remote, tmp_path)
