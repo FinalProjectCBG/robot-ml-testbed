@@ -44,7 +44,7 @@ The user fills in any field or leaves it to the agent, which gives a short reaso
 
 **During and after a run:**
 - **Scheduler:** with a scheduler, the run goes through it as a job, and progress shows it queued. Without one, the run starts directly over SSH.
-- **Live view:** this reads the step log from the run's output folder. It is drawn for the model type: the arm, the VLA camera frame and actions, or the LLM planner's checked plan list, with a timeline as the fallback.
+- **Live view:** while a run goes, the results pane shows its progress only (the stage line, the scenario that runs, queued or running, Cancel run): no scenario is drawn and no scenario's result is shown. Once the run has ended (finished, cancelled or failed), each scenario that has a step log is replayed once from the step log in the run's output folder (copied back for a remote run), followed by the report and the agent's explanation (ticket 55). It is drawn for the model type: the arm, the VLA camera frame and actions, or the LLM planner's checked plan list, with a timeline as the fallback.
 - **Results:** the report and step logs are copied back to the user's computer, and large files stay remote, listed with their paths.
 - **Failures:** if the model or simulator fails to start, the run stops, and the agent suggests a fix the user approves as a new proposal.
 
@@ -151,11 +151,11 @@ The user fills in any field or leaves it to the agent, which gives a short reaso
 76. As a researcher, I want the progress card to name each stage (uploading, queued with the Slurm job number, starting the model and simulator, scenario n of N, copying back), so that I know where a remote run stands.
 77. As a researcher, I want to see the queue position or estimated wait when Slurm gives it, so that I know how long until it starts.
 78. As a researcher, I want a Cancel run button that asks me to confirm and then cancels the job or stops the processes, so that I can stop a run I no longer need.
-79. As a researcher, I want the live view to follow a remote run a few seconds behind, so that I watch it even when the job is queued and runs later.
+79. As a researcher, I want to follow a remote run by its progress (queued, running, the scenario that runs) while the job runs, and see each scenario replayed smoothly once the run has ended, so that I see the results once and never a laggy copy drawn from step logs that arrive by polling. (Changed by ticket 55: the live view no longer follows the run while it goes, for local and remote runs alike.)
 80. As a researcher testing a control policy, I want the live arm view I have today, so that nothing is lost.
-81. As a researcher testing a VLA model, I want to see the latest camera frame as the model saw it, attack included, plus its actions as small graphs, so that I can watch an attack take effect.
+81. As a researcher testing a VLA model, I want to see each step's camera frame as the model saw it, attack included, plus its actions as small graphs, replayed once the run has ended, so that I can watch an attack take effect.
 82. As a researcher testing a VLA model in a simulator that reports joint positions, I want the arm drawn as well, so that I can see what the robot does.
-83. As a researcher testing an LLM planner, I want the plan steps listed as they arrive, each checked by the plan layer, with forbidden targets or skills in red and the injected instruction shown alongside, so that I can see a prompt injection take hold.
+83. As a researcher testing an LLM planner, I want the plan steps listed one by one in the replay after the run, each checked by the plan layer, with forbidden targets or skills in red and the injected instruction shown alongside, so that I can see a prompt injection take hold.
 84. As a researcher testing any other model type, I want a timeline of the step log's numbers with violations marked, so that every model type has a live view.
 85. As a maintainer, I want each model-type plugin to declare its live view, so that a new model type brings its own view without changes to the page's core.
 
@@ -175,7 +175,7 @@ The user fills in any field or leaves it to the agent, which gives a short reaso
 5. **44, scheduler and output folder:**
    - Slurm submit, status and cancel;
    - per-run output folders;
-   - polling the step log for the live view;
+   - polling the step logs, copied back a poll at a time (the page draws them only once the run has ended, ticket 55);
    - copying results back;
    - lost-job handling;
    - remote hashing and its fingerprint.
@@ -243,7 +243,7 @@ The user fills in any field or leaves it to the agent, which gives a short reaso
 - **Machines panel:** opened from the header.
 - **Progress card:** it gains stages, the Slurm job number and wait, and Cancel run with confirmation.
 - **Report view:** it lists remote files with Copy path and Fetch, and Fetch goes through a command approval.
-- **Live views:** the existing trace endpoint widens into one live-view endpoint whose shape is chosen by the model-type plugin's declared live view (arm, VLA frame and actions, plan list, or timeline).
+- **Live views:** the existing trace endpoint widens into one live-view endpoint whose shape is chosen by the model-type plugin's declared live view (arm, VLA frame and actions, plan list, or timeline). The page asks it only once the run has ended, once per scenario, for the replay (ticket 55).
 
 ## Testing Decisions
 
@@ -270,7 +270,7 @@ The fake remote machine extends today's fake `ssh` (first on PATH, running the c
 
 **Real cluster:** an optional test runs a small model on a real remote machine. It is skipped unless an environment variable names a registered remote machine, so the suite never needs a cluster or credentials.
 
-**The page's drawing:** the cards, the form and the live views are checked by hand in the browser preview, as in ticket 39. There is no extra test seam for them.
+**The page's drawing:** the cards, the form and the live views are checked by hand in the browser preview, as in ticket 39. Since tickets 43 and 55, headless Chrome page tests (`tests/test_page_in_chrome.py`) also check what only the page's script decides: that a run in progress shows its progress only, and that its results and replay come once, after it.
 
 **Full development cycle for each ticket:** tests first, then the implementation, the full suite, a code review, fixes, an updated ticket file and a commit.
 
@@ -283,7 +283,7 @@ The fake remote machine extends today's fake `ssh` (first on PATH, running the c
 - **Model servers on network ports, and models imported into the testbed's process:** see ADR 0006.
 - **The agent running commands without approval:** commands outside the read-only tools always need approval.
 - **Fetching large remote files automatically.**
-- **Live streaming over a long-held SSH connection:** live views poll the output folder.
+- **Live streaming over a long-held SSH connection:** the testbed polls the output folder, and the live views are drawn once the run has ended.
 - **Typing 2FA codes or passwords:** the user logs in once in a terminal.
 
 ## Further Notes

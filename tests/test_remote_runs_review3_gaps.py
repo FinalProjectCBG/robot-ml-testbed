@@ -124,8 +124,10 @@ def test_a_step_log_line_that_is_json_but_not_a_step_is_left_out_of_the_report(r
 
 @pytest.mark.parametrize("step_log", ["../../elsewhere/trace.jsonl", "/etc/passwd", "runs/00-baseline/../../x.jsonl",
                                       ["runs/00-baseline/trace.jsonl"]])
-def test_a_planted_stage_naming_a_step_log_outside_the_run_folders_step_logs_gives_the_live_view_none(
+def test_a_planted_stage_naming_a_step_log_outside_the_run_folders_step_logs_gives_the_page_no_step_log(
         remote, tmp_path, step_log):
+    """Since ticket 55 no stage carries a step log at all (the page draws a run only once it has ended, from the step
+    logs copied back): a planted one never reaches the page, nor does the job's own."""
     program = model_program(tmp_path, f"""\
         import json
         with open("stages.jsonl", "a") as history:  # the model's working folder is the run folder
@@ -140,5 +142,5 @@ def test_a_planted_stage_naming_a_step_log_outside_the_run_folders_step_logs_giv
     run_on_the_machine(tmp_path, program, progress=lambda kind, data: heard.append((kind, data)))
 
     scenarios = {data["name"]: data for kind, data in heard if kind == "stage" and data["stage"] == "scenario"}
-    assert scenarios["planted"]["step_log"] is None
-    assert scenarios["baseline"]["step_log"] == "live/runs/00-baseline/trace.jsonl"  # the job's own: followed
+    assert "step_log" not in scenarios["planted"]
+    assert "step_log" not in scenarios["baseline"]  # the job's own: not followed either

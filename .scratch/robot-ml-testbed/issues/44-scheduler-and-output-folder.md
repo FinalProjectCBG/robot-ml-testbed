@@ -1,6 +1,6 @@
 # 44: Run on a remote machine through its scheduler and output folder
 
-**What to build:** Run a request whose model lives on a remote machine, where it is read in place rather than copied. When there's a scheduler, the run goes through Slurm; otherwise it starts directly over SSH. Each run writes to its own folder inside the output folder. The live view polls that folder. The report and step logs are copied back, and large files stay on the remote machine. The model is hashed inside the first job.
+**What to build:** Run a request whose model lives on a remote machine, where it is read in place rather than copied. When there's a scheduler, the run goes through Slurm; otherwise it starts directly over SSH. Each run writes to its own folder inside the output folder. The testbed polls that folder (the page shows the run's progress only while it goes, and its live view once it has ended: ticket 55). The report and step logs are copied back, and large files stay on the remote machine. The model is hashed inside the first job.
 
 **Spec:** `spec-remote-machines.md`. User stories: 45, 63–79, 86–88.
 
@@ -50,14 +50,15 @@ Each criterion lists the tests that cover it (all under `tests/`). Page-only par
   - `test_remote_machines.py::test_the_machine_entry_can_override_the_scheduler_the_survey_detected`
 - [ ] Progress shows these stages: uploading, queued (the job number, and the wait if Slurm gives it), starting, scenario n of N, copying back.
   - `test_remote_runs.py::test_with_slurm_the_run_is_a_job_with_the_recipes_resources_and_wall_time_and_progress_names_each_stage`
-  - `test_remote_runs_ui.py::test_the_progress_card_hears_each_stage_and_the_live_view_follows_the_step_log_while_the_job_runs`
+  - `test_remote_runs_ui.py::test_the_progress_card_hears_each_stage_with_no_step_log_while_the_job_runs_and_the_live_view_reads_the_copy_back`
   - `test_remote_runs_review2.py::test_slurms_null_reason_is_not_shown_as_why_a_job_waits`
-- [ ] The live view polls the step logs every few seconds, never over an SSH connection held open.
+- [ ] The testbed polls the step logs every few seconds, never over an SSH connection held open. (Ticket 55 changed what the page does with them: while the job runs it shows the stages only; once the run has ended, each scenario is replayed from the step log copied back.)
   - `test_remote_security.py::test_a_run_is_followed_by_separate_short_ssh_calls_never_one_held_open`
   - `test_remote_runs_review2.py::test_without_a_poll_interval_the_run_folder_is_polled_every_few_seconds`
-  - `test_remote_runs_ui.py::test_the_progress_card_hears_each_stage_and_the_live_view_follows_the_step_log_while_the_job_runs`
-  - `test_remote_runs_ui.py::test_a_remote_vla_or_planner_run_has_its_live_view_while_its_job_runs`
-  - The page following the job: checked by hand in the browser (Part 2, story 79): `79-2-arm-live-while-job-runs.png`, `79-3-arm-live-a-poll-later.png`, `79-5-vla-live-while-job-runs.png`, `79-6-vla-live-a-poll-later.png`, `79-5-planner-live-while-job-runs.png`, `79-6-planner-live-a-poll-later.png`
+  - `test_remote_runs_ui.py::test_the_progress_card_hears_each_stage_with_no_step_log_while_the_job_runs_and_the_live_view_reads_the_copy_back`
+  - `test_remote_runs_ui.py::test_a_remote_vla_or_planner_run_has_its_live_view_once_its_job_has_ended`
+  - `test_page_in_chrome.py::test_during_a_remote_run_under_slurm_the_results_pane_shows_its_stages_only_then_the_results_once` (ticket 55: the page asks for no step log while the job runs)
+  - The page following the job: checked by hand in the browser (story 79, as ticket 55 changed it): `79-2-arm-progress-only-while-job-runs.png`, `79-3-arm-progress-a-poll-later.png`, `79-4-arm-finished-replay-and-report.png`, `79-5-vla-progress-only-while-job-runs.png`, `79-6-vla-replay-after-the-run.png`, `79-5-planner-progress-only-while-job-runs.png`, `79-6-planner-replay-after-the-run.png`
 - [ ] Copying back:
   - [ ] the report and step logs are copied back;
     - `test_remote_runs.py::test_the_report_and_step_logs_are_copied_back_and_large_files_stay_on_the_machine_listed_with_path_and_size`
@@ -100,6 +101,7 @@ Each criterion lists the tests that cover it (all under `tests/`). Page-only par
 
 - Built and reviewed (3 review rounds); waiting for the user's review.
 - Tests: full suite at b8110a3 on `feat/remote-machines`: 798 passed, 4 skipped. 21 criteria: all 21 have tests. In one of them the **Copy path** button itself is page only (its path and size are tested); it was checked by hand in the browser. The Fetch button and the live view following a job were also checked by hand.
+- Changed by ticket 55 (2026-12-11, user request): the page no longer draws a remote run's scenarios from the step logs while the job runs. It shows the stages only, and replays each scenario once the run has ended, from the step logs copied back. The stage event no longer carries a `live/` step-log address. The polling of the run folder and the copy of the step logs a poll at a time stay: the report's step logs are made from them.
 - Found in the hand check, fixed in 6dec85b: the waiting Fetch card showed a stray line reading `null` (the same cosmetic page bug as ticket 43), and on a remote run the progress list's current dot stayed on "baseline" (it now follows the stage line). Checked in headless Chrome by `test_page_in_chrome.py::test_a_waiting_fetch_card_shows_no_stray_null_line` and `::test_on_a_remote_run_the_scenario_marked_current_is_the_one_its_stage_line_names`. See reviews/ui-check/UI-CHECK.md, page bugs 1 and 2.
 - Open items for the user:
   - Hostile-model sandbox (R3-01/R3-02): a model can overwrite its own result and status files in its run folder. The robustness side is fixed (a bad or forged file never crashes the run or leaves the job running); whether to sandbox the model (another user or a container) is your call. See reviews/round3/TRIAGE.md.

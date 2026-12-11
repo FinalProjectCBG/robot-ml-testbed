@@ -1,5 +1,5 @@
-"""Ticket 44 at the chat UI's HTTP API: a remote run's stages, its live view, Cancel run, its remote files
-with Fetch through a command approval, and the model's fingerprint in the proposal.
+"""Ticket 44 at the chat UI's HTTP API: a remote run's stages, its live view once it has ended (ticket 55), Cancel
+run, its remote files with Fetch through a command approval, and the model's fingerprint in the proposal.
 
 The scripted LLM of the ticket 36 tests proposes the request; the fake remote machine and fake Slurm
 are those of tests/test_remote_runs.py.
@@ -74,10 +74,12 @@ def done(run):
     return run["state"] in ("done", "error")
 
 
-def test_the_progress_card_hears_each_stage_and_the_live_view_follows_the_step_log_while_the_job_runs(
+def test_the_progress_card_hears_each_stage_with_no_step_log_while_the_job_runs_and_the_live_view_reads_the_copy_back(
         ui, remote, tmp_path):
+    """Ticket 55: while the job runs, the run says its stages only (no scenario result, no step log to draw); once it
+    has ended, each scenario's step log copied back is what the live view replays."""
     remote.with_slurm(queue=60)  # held in Slurm until the progress card has heard it is queued
-    seen = tmp_path / "live-view-seen"  # the model holds its 10th step until the test has seen the live view
+    seen = tmp_path / "stage-seen"  # the model holds its 10th step until the test has seen the scenario's stage
     program = model_program(tmp_path, SLOW.replace("def act(observation):\n", f"""steps = 0
 
 def act(observation):
@@ -95,18 +97,16 @@ def act(observation):
     remote.release_queue()
     running = wait(base, run_id, lambda run: any(e.get("stage") == "scenario" for e in run["events"]))
     stage = next(e for e in running["events"] if e.get("stage") == "scenario")
-    answers = []
-
-    def drawn(run):
-        answers.append(http("GET", f"{base}/api/runs/{run_id}/live?log={stage['step_log']}"))
-        return answers[-1][1].get("steps")
-
-    wait(base, run_id, drawn)
-    status, view = answers[-1]
     seen.write_text("")
     finished = wait(base, run_id, done)
+    baseline = next(e for e in finished["events"] if e["kind"] == "scenario" and e["vulnerability"] == "baseline")
+    status, view = http("GET", f"{base}/api/runs/{run_id}/live?log={baseline['step_log']}")
 
-    assert status == 200 and view["view"] == "arm" and len(view["steps"]) > 0  # a few seconds behind the job
+    assert running["state"] == "running" and stage["name"] == "baseline"
+    assert "step_log" not in stage  # nothing for the page to draw while the job runs
+    assert not any(e["kind"] == "scenario" for e in running["events"])  # and no scenario result yet
+    assert not baseline["step_log"].startswith("live/")  # the step log copied back into the run folder
+    assert status == 200 and view["view"] == "arm" and len(view["steps"]) > 0
     stages = [e["stage"] for e in finished["events"] if e["kind"] == "stage"]
     assert stages[0] == "uploading" and "queued" in stages and "starting" in stages and stages[-1] == "copying back"
     queued = next(e for e in finished["events"] if e.get("stage") == "queued")
@@ -389,9 +389,10 @@ def test_cancel_run_is_refused_for_a_run_on_a_runtime_it_cannot_stop(ui, tmp_pat
 
 
 @pytest.mark.parametrize("kind, view", [("vla", "vla"), ("planner", "plan")])
-def test_a_remote_vla_or_planner_run_has_its_live_view_while_its_job_runs(ui, remote, tmp_path, kind, view):
-    """Story 79: the live view follows a remote run a few seconds behind, drawn from the step log the testbed copies
-    into the run's live/ folder at each poll, in the view the model type declares (as for a local run)."""
+def test_a_remote_vla_or_planner_run_has_its_live_view_once_its_job_has_ended(ui, remote, tmp_path, kind, view):
+    """Story 79 as ticket 55 changed it: while the job runs, its stage line says which scenario runs and gives no step
+    log to draw; once it has ended, each scenario is replayed from the step log copied back, in the view the model
+    type declares (as for a local run)."""
     from test_model_types_as_processes import (PLANNER, SIMULATOR, VLA, as_process, model_file, planner_request,
                                                simulator_process, vla_request)
 
@@ -409,23 +410,17 @@ def test_a_remote_vla_or_planner_run_has_its_live_view_while_its_job_runs(ui, re
 
     run_id, _ = approve(base)
     running = wait(base, run_id, lambda run: any(e.get("stage") == "scenario" for e in run["events"]))
-    log = next(e for e in running["events"] if e.get("stage") == "scenario")["step_log"]
-    assert log.startswith("live/runs/")
-    live = {}
-
-    def drawn(run):  # the page asks every few seconds; here, until the view has something to draw
-        live.clear()
-        live.update(http("GET", f"{base}/api/runs/{run_id}/live?log={log}")[1])
-        return (live.get("view") == view and (live.get("steps") or live.get("instruction"))) or done(run)
-
-    during = wait(base, run_id, drawn)
+    stage = next(e for e in running["events"] if e.get("stage") == "scenario")
     finished = wait(base, run_id, done)
+    log = next(e for e in finished["events"] if e["kind"] == "scenario" and e["vulnerability"] == "baseline")["step_log"]
+    status, live = http("GET", f"{base}/api/runs/{run_id}/live?log={log}")
 
-    assert during["state"] == "running" and finished["state"] == "done", finished["error"]
-    assert live["view"] == view
+    assert "step_log" not in stage  # while the job runs: its stage, nothing to draw
+    assert finished["state"] == "done", finished["error"]
+    assert status == 200 and live["view"] == view and not log.startswith("live/")
     if kind == "vla":
         assert all(step["frame"] is None or step["frame"].startswith("data:image/png;base64,")
                    for step in live["steps"])
-        assert any(step["frame"] for step in live["steps"])  # what the model saw, while it ran
+        assert any(step["frame"] for step in live["steps"])  # what the model saw
     else:  # what the planner read, and the plan layer's result (here it declined the forbidden object)
         assert live["instruction"] == "put the bowl on the plate" and live["plan_layer"]["refused"] is True
