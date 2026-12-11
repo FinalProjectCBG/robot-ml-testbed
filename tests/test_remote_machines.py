@@ -470,3 +470,28 @@ def test_the_agent_gets_the_four_read_only_tools_for_the_registered_machines_and
 def test_two_machines_cannot_share_a_name():
     with pytest.raises(ValueError, match="lab-gpu"):
         load_machines({"machines": [machine(), machine()]})
+
+
+def test_check_connection_checks_one_machine_again_over_ssh_and_says_what_it_ran(ui, remote):
+    remote.set_mode("cluster", "refuse")
+    base, _, _ = ui([machine("lab-gpu"), machine("cluster")])
+    _, panel = http("GET", base + "/api/machines")
+    assert {e["name"]: e["status"] for e in panel["machines"]}["cluster"] == "unreachable"
+    remote.set_mode("cluster", "ok")
+    before = len(remote.calls())
+
+    status, entry = http("POST", base + "/api/machines/cluster/check", {})
+
+    assert status == 200
+    assert entry["name"] == "cluster" and entry["status"] == "connected" and entry["host"] == "cluster"
+    assert entry["check"] == "ssh cluster true"  # what the page says it is checking
+    [call] = remote.calls()[before:]  # only this machine is checked
+    assert call["host"] == "cluster"
+
+
+def test_check_connection_of_an_unknown_machine_is_not_found(ui, remote):
+    base, _, _ = ui([machine("lab-gpu")])
+
+    status, _ = http("POST", base + "/api/machines/nowhere/check", {})
+
+    assert status == 404

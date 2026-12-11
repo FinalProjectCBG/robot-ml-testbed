@@ -350,6 +350,11 @@ class RemoteMachine:
         code, out, _ = self.call("command -v sbatch >/dev/null 2>&1 && echo slurm || echo none")
         return out.strip() if code == 0 and out.strip() in ("slurm", "none") else None
 
+    def check_command(self):
+        """The ssh command check() runs, as the page shows it while checking."""
+        config = f"-F {shlex.quote(self.ssh_config)} " if self.ssh_config else ""
+        return f"ssh {config}{self.host} true"
+
     def check(self):
         """The connection status: connected, needs login (with the command to log in once) or unreachable."""
         try:

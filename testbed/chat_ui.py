@@ -349,10 +349,17 @@ class ChatApp:
         machines = list(self.machines.values())
         with ThreadPoolExecutor(max_workers=max(1, min(8, len(machines)))) as pool:  # an unreachable one waits alone
             checks = list(pool.map(lambda m: m.check(), machines))
-        return blank_secrets({"machines": [
-            dict({"name": m.name, "host": m.host, "python": m.python, "scheduler": m.scheduler,
-                  "folders": m.allowed_folders(), "survey": m.last_survey}, **check)
-            for m, check in zip(machines, checks)]})
+        return blank_secrets({"machines": [self._machine_entry(m, check) for m, check in zip(machines, checks)]})
+
+    def check_machine(self, name):
+        """Check connection: check one registered remote machine over ssh again (KeyError if not registered)."""
+        machine = self.machines[name]
+        return blank_secrets(self._machine_entry(machine, machine.check()))
+
+    @staticmethod
+    def _machine_entry(m, check):
+        return dict({"name": m.name, "host": m.host, "python": m.python, "scheduler": m.scheduler,
+                     "folders": m.allowed_folders(), "survey": m.last_survey, "check": m.check_command()}, **check)
 
     def survey(self, name):
         """Survey again: run the machine survey of one registered remote machine (RuntimeError if unreachable)."""
@@ -611,6 +618,11 @@ class _Handler(BaseHTTPRequestHandler):
                     return self._error(HTTPStatus.CONFLICT, str(question))
             if path == "/api/approve":
                 return self._send(HTTPStatus.OK, {"run": self.app.approve(body.get("proposal"), body.get("digest"))})
+            if path.startswith("/api/machines/") and path.endswith("/check"):
+                try:
+                    return self._send(HTTPStatus.OK, self.app.check_machine(unquote(path[len("/api/machines/"):-len("/check")])))
+                except KeyError:
+                    return self._error(HTTPStatus.NOT_FOUND, "no such remote machine")
             if path.startswith("/api/machines/") and path.endswith("/survey"):
                 try:
                     return self._send(HTTPStatus.OK, self.app.survey(unquote(path[len("/api/machines/"):-len("/survey")])))
