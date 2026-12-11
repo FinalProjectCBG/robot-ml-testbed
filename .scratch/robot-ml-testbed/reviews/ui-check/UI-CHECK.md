@@ -83,3 +83,5 @@ Earlier note, no longer true since ticket 55: the page used to poll `live/` whil
 ## Merge of tickets 53 and 55
 
 Both tickets re-ran this check on their own branches (9 of 9 each). After merging both into `feat/remote-machines`, the check was run again on the merged code; see the result below.
+
+Re-run on the merged code (5122e6c): 9 of 9 pass; `results.jsonl` and every screenshot re-written by that run.
