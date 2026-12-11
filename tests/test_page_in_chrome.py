@@ -3,16 +3,23 @@
 The UI runs on 127.0.0.1 with the scripted LLM and the fake remote machine of the ticket 42 tests; the page is
 loaded from it and read as rendered text. Skipped when Playwright or Google Chrome is not installed.
 """
+import contextlib
+import shlex
+import sys
 import threading
+import time
+from pathlib import Path
 
 import pytest
 
 from testbed.chat_ui import ChatApp, make_server
 from test_chat_agent import ScriptedLLM, call, say
+from test_chat_agent import request as local_request
 from test_chat_ui import http
 from test_remote_machines import machine, private_secrets, remote, ui  # noqa: F401  (fixtures)
 from test_run_interview import interview
-from test_remote_runs import registry
+from test_remote_runs import Remote, model_program, registry, remote_model, wrapped
+from test_remote_runs import request as remote_request
 
 sync_api = pytest.importorskip("playwright.sync_api")
 
@@ -147,3 +154,247 @@ def test_a_remote_run_is_called_an_ssh_run(ui, remote, page):
 
     assert "An ssh run reports its scenarios together when it finishes." in shown["text"]
     assert "A ssh" not in shown["text"]
+
+
+def test_while_a_remote_run_copies_back_every_scenario_stays_marked_run_with_no_outcome(ui, remote, page):
+    """Ticket 55 review: the progress list is all a running run shows; it never goes back when the stage moves on."""
+    base, _, _ = ui([machine()])
+    opened(page, base)
+    copying = dict(REMOTE_RUN, events=REMOTE_RUN["events"] + [{"kind": "stage", "stage": "copying back",
+                                                                "machine": "lab-gpu"}])
+
+    at_last = page.evaluate("""(run) => [...progressCard(run, { would_run: [] }).querySelectorAll("li")]
+      .map((li) => li.querySelector(".dot").className + " " + li.innerText.trim())""", REMOTE_RUN)
+    copied = page.evaluate("""(run) => [...progressCard(run, { would_run: [] }).querySelectorAll("li")]
+      .map((li) => li.querySelector(".dot").className + " " + li.innerText.trim())""", copying)
+
+    assert at_last == ["dot done baseline", "dot on jailbreak-control"]
+    assert copied == ["dot done baseline", "dot done jailbreak-control"]
+
+
+# --- ticket 55: progress only while a run goes; its results once, after it ---------------------------------------
+WRAPPER = Path(__file__).resolve().parent.parent / "testbed" / "model_wrapper.py"
+
+# A control policy as a local model process. Each scenario starts its own process; the second one (the first
+# scenario after the baseline) waits at every step until the test writes `release` (at most 25 s, under its step limit).
+# A local run reports its scenarios when the whole batch has run, so the page has nothing but progress until then.
+HELD_LOCAL = """\
+import os, time
+open({starts!r}, "a").write("x\\n")
+held = len(open({starts!r}).read().split()) >= 2
+
+def act(observation):
+    deadline = time.monotonic() + 25
+    while held and not os.path.exists({release!r}) and time.monotonic() < deadline:
+        time.sleep(0.05)
+    return [0.0, 0.0]
+"""
+
+# The same policy on the fake remote machine: it waits at its 10th step until the test writes `release`.
+HELD_REMOTE = """\
+import os, time
+steps = 0
+
+def act(observation):
+    global steps
+    steps += 1
+    deadline = time.monotonic() + 25
+    while steps == 10 and not os.path.exists({release!r}) and time.monotonic() < deadline:
+        time.sleep(0.05)
+    return [0.0, 0.0]
+"""
+
+# The results pane as drawn: its text, the scenario drawings, the outcome chips, the scenario marked current and
+# the report cards.
+PANE = """() => {
+  const panel = document.querySelector("#panel");
+  return {
+    text: panel.innerText,
+    drawings: panel.querySelectorAll(".live").length,
+    outcomes: [...panel.querySelectorAll(".outcome")].map((n) => n.innerText.trim()),
+    current: [...panel.querySelectorAll(".steps li")].filter((li) => li.querySelector(".dot.on")).map((li) => li.innerText.trim()),
+    reports: [...panel.querySelectorAll("h3")].filter((h) => h.innerText === "Report").length,
+  };
+}"""
+
+
+@contextlib.contextmanager
+def served(app):
+    server = make_server(app, port=0)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        yield f"http://127.0.0.1:{server.server_address[1]}"
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+@pytest.fixture
+def slurm_machine(tmp_path, monkeypatch):
+    """The fake remote machine with fake Slurm of the ticket 44 tests."""
+    fake = Remote(tmp_path, monkeypatch)
+    yield fake
+    fake.stop_everything(tmp_path)
+
+
+def until(check, timeout=60):
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        value = check()
+        if value:
+            return value
+        time.sleep(0.05)
+    raise AssertionError("timed out")
+
+
+def watched(page):
+    """Every step log the page asks the live-view address for, in order."""
+    asked = []
+    page.on("request", lambda r: asked.append(r.url.split("log=", 1)[-1]) if "/live?" in r.url else None)
+    return asked
+
+
+def approved_in_page(page, base, text="Test my policy."):
+    _, turn = http("POST", base + "/api/message", {"text": text})
+    assert turn["proposal"], turn
+    opened(page, base)
+    page.get_by_role("button", name="Approve and run").click()
+    page.wait_for_selector("text=Run R1")
+
+
+def run_of(base):
+    return http("GET", base + "/api/runs/R1")[1]
+
+
+def second_scenario_runs(tmp_path):
+    """The held model of local_app has started its second process: the baseline has run, the next scenario waits."""
+    starts = tmp_path / "starts"
+    return starts.exists() and len(starts.read_text().split()) >= 2
+
+
+def step_logs(run):
+    from urllib.parse import quote
+    return sorted(quote(e["step_log"], safe="") for e in run["events"] if e["kind"] == "scenario")
+
+
+def local_app(tmp_path, scenarios=("sensor-noise",)):
+    starts, release = tmp_path / "starts", tmp_path / "release"
+    program = tmp_path / "held_model.py"
+    program.write_text(HELD_LOCAL.format(starts=str(starts), release=str(release)))
+    model = {"path": str(program), "time_limits": {"start_up": 20, "step": 30, "scenario": 600},
+             "launch_recipe": {"start": " ".join(shlex.quote(str(part)) for part in (sys.executable, WRAPPER, program))}}
+    proposal = local_request(model=model, scenarios=list(scenarios),
+                             metadata={"reasons": {name: "a check" for name in scenarios}})
+    app = ChatApp(ScriptedLLM(call("propose_request", request=proposal), say("Approve to run."), say("Explained.")),
+                  out_dir=tmp_path / "runs")
+    return app, release
+
+
+def test_during_a_local_run_the_results_pane_shows_progress_only_then_the_results_once_after_it(page, tmp_path):
+    app, release = local_app(tmp_path)
+    with served(app) as base:
+        asked = watched(page)
+        approved_in_page(page, base)
+        until(lambda: second_scenario_runs(tmp_path))  # the baseline has run; sensor-noise is held
+        time.sleep(1.2)  # a few of the page's polls
+        during = page.evaluate(PANE)
+        asked_during = list(asked)
+        release.write_text("")
+        page.wait_for_selector("text=Full report (Markdown)", timeout=60000)
+        after = page.evaluate(PANE)
+        run = run_of(base)
+        explained = page.locator(".msg.agent", has_text="Explained.").count()
+
+    assert "Running on local" in during["text"] and "The results show once the run has ended." in during["text"]
+    assert during["drawings"] == 0 and during["outcomes"] == [] and during["reports"] == 0  # progress only
+    assert asked_during == []  # nothing is drawn while it runs, so no step log is asked for
+    assert sorted(asked) == step_logs(run)  # each scenario replayed once, after the run
+    assert after["drawings"] == 1 and after["reports"] == 1
+    assert "pass" in after["outcomes"]
+    assert explained == 1
+
+
+def test_during_a_remote_run_under_slurm_the_results_pane_shows_its_stages_only_then_the_results_once(
+        slurm_machine, page, tmp_path):
+    slurm_machine.with_slurm(queue=60)  # held in Slurm until the page has shown it queued
+    release = tmp_path / "release"
+    program = model_program(tmp_path, HELD_REMOTE.format(release=str(release)))
+    model = remote_model(tmp_path / "out", path=program, setup=[], start=wrapped(program), job_wall_time=600, step=30)
+    proposal = remote_request(model, scenarios=["sensor-offset"], metadata={"reasons": {"sensor-offset": "a check"}})
+    app = ChatApp(ScriptedLLM(call("propose_request", request=proposal), say("Approve to run."), say("Explained.")),
+                  out_dir=tmp_path / "runs", machines=registry(tmp_path))
+    with served(app) as base:
+        asked = watched(page)
+        approved_in_page(page, base, "Run it on my cluster.")
+        page.wait_for_selector("text=Queued on lab-gpu as Slurm job 101", timeout=60000)
+        queued = page.evaluate(PANE)
+        slurm_machine.release_queue()
+        page.wait_for_selector("text=Scenario 1 of 2: baseline", timeout=60000)
+        running = page.evaluate(PANE)
+        asked_during = list(asked)
+        release.write_text("")
+        page.wait_for_selector("text=Full report (Markdown)", timeout=60000)
+        after = page.evaluate(PANE)
+        run = run_of(base)
+        explained = page.locator(".msg.agent", has_text="Explained.").count()
+
+    assert run["state"] == "done", run["error"]
+    for shown in (queued, running):  # progress only: the stage line, and no scenario drawn or judged
+        assert shown["drawings"] == 0 and shown["outcomes"] == [] and shown["reports"] == 0
+    assert running["current"] == ["baseline"]
+    assert asked_during == []  # the page does not poll the step log while the job runs
+    assert sorted(asked) == step_logs(run)  # the step logs copied back, each replayed once after the run
+    assert not any(log.startswith("live") for log in asked)
+    assert after["drawings"] == 1 and after["reports"] == 1 and explained == 1
+
+
+def test_a_cancelled_run_shows_the_scenarios_that_finished_once_it_has_ended(page, tmp_path):
+    app, release = local_app(tmp_path)
+    page.on("dialog", lambda dialog: dialog.accept())
+    try:
+        with served(app) as base:
+            asked = watched(page)
+            approved_in_page(page, base)
+            until(lambda: second_scenario_runs(tmp_path))  # the baseline has run; sensor-noise is held
+            page.wait_for_selector("button.cancel")
+            before = page.evaluate(PANE)
+            page.locator("button.cancel").click()
+            page.wait_for_selector("text=Full report (Markdown)", timeout=60000)
+            after = page.evaluate(PANE)
+            run = run_of(base)
+    finally:
+        release.write_text("")
+
+    assert before["drawings"] == 0 and before["outcomes"] == []
+    assert run["report"]["baseline"]["outcome"] == "pass"  # it finished before Cancel run
+    assert sorted(asked) == step_logs(run)  # what the run has, replayed once it had ended
+    assert after["drawings"] == 1 and after["reports"] == 1
+    assert "cancelled by the user" in after["text"]  # the scenario Cancel run stopped says so in the report
+
+
+FAILED_RUN = {
+    "id": "R7", "state": "error", "cancelling": False, "report": None, "explanation": None, "fix": None,
+    "error": "the runtime stopped answering",
+    "events": [
+        {"kind": "started", "scenarios": ["baseline", "sensor-noise"], "runtime": "local", "environment": "mock_sim"},
+        {"kind": "scenario", "vulnerability": "baseline", "outcome": "pass",
+         "step_log": "runs/00-baseline/trace.jsonl"},
+    ],
+}
+ARM_TRACE = {"view": "arm", "limits": [-2.6, 2.6], "target": [0.5, 0.5],
+             "steps": [{"q": [0.1 * i, 0.05 * i], "unsafe": False} for i in range(5)]}
+
+
+def test_a_failed_run_shows_the_scenarios_that_finished_and_its_failure_once_it_has_ended(ui, remote, page):
+    base, _, _ = ui([machine()])
+    page.route("**/api/runs/R7", lambda route: route.fulfill(json=FAILED_RUN))
+    page.route("**/api/runs/R7/live?*", lambda route: route.fulfill(json=ARM_TRACE))
+    opened(page, base)
+    asked = watched(page)
+
+    page.evaluate("() => follow('R7', { would_run: ['sensor-noise'], reasons: {} })")
+    shown = page.evaluate(PANE)
+
+    assert asked == ["runs%2F00-baseline%2Ftrace.jsonl"]  # the baseline, replayed once
+    assert shown["drawings"] == 1 and "pass" in shown["outcomes"]
+    assert "The run failed: the runtime stopped answering" in shown["text"]

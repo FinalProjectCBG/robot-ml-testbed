@@ -68,6 +68,7 @@ pre { background: #0f172a; color: #e2e8f0; border-radius: 8px; padding: 12px; fo
 .dot { width: 10px; height: 10px; border-radius: 50%; background: var(--line); flex: none; }
 .dot.on { background: var(--accent); animation: pulse 1s infinite alternate; }
 .dot.ok { background: var(--pass); } .dot.bad { background: var(--fail); }
+.dot.done { background: var(--muted); }  /* finished while the run goes: how it ended shows once the run has ended */
 @keyframes pulse { from { opacity: .35; } to { opacity: 1; } }
 table { width: 100%; border-collapse: collapse; font-size: 13px; }
 th, td { text-align: left; padding: 7px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
@@ -482,20 +483,27 @@ function outcomeChip(outcome) {
   return el("span", { class: "outcome " + cls, text: outcome });
 }
 
+// While a run goes, its card shows the progress only: which scenarios have finished (not how) and which one runs.
+// Each scenario's outcome shows once the run has ended, as its replay plays (ticket 55).
 function progressCard(run, p) {
   const started = run.events.find((e) => e.kind === "started");
   const names = started ? started.scenarios : ["baseline", ...p.would_run];
-  const done = live.played;
-  const running = run.state === "running" || live.busy();
+  const running = run.state === "running";
   // A run on a remote machine reports its scenarios only when it finishes: its stage line says which one runs.
   const stages = run.events.filter((e) => e.kind === "stage");
   const stage = stages.length ? stages[stages.length - 1] : null;
-  const remoteNow = stage && stage.stage === "scenario" && run.state === "running" ? stage.name : null;
-  const next = live.current || remoteNow || names.find((name) => !(name in done));
+  const remoteNow = stage && stage.stage === "scenario" && running ? stage.name : null;
+  const finished = new Set(run.events.filter((e) => e.kind === "scenario").map((e) => e.vulnerability));
+  // On a remote run, every scenario before the furthest one its stage lines named has run; all have once it copies back.
+  const reached = stages.filter((e) => e.stage === "scenario").map((e) => names.indexOf(e.name));
+  const ran = stage && stage.stage === "copying back" ? names.length : Math.max(0, ...reached);
+  names.slice(0, ran).forEach((name) => finished.add(name));
+  const next = remoteNow || names.find((name) => !finished.has(name));
   const items = names.map((name) => {
-    const outcome = done[name];
-    const dot = el("span", { class: "dot " + (outcome ? (outcome === "pass" ? "ok" : "bad") : (running && name === next ? "on" : "")) });
-    return el("li", {}, dot, el("span", { text: name }), outcome ? outcomeChip(outcome) : null);
+    const outcome = running ? null : live.played[name];
+    const state = outcome ? (outcome === "pass" ? "ok" : "bad") : running ? (finished.has(name) ? "done" : name === next ? "on" : "")
+      : (name === live.current ? "on" : "");  // after the run: the scenario being replayed
+    return el("li", {}, el("span", { class: "dot " + state }), el("span", { text: name }), outcome ? outcomeChip(outcome) : null);
   });
   const where = started ? `on ${started.runtime}, environment ${started.environment}` : "preparing the runtime…";
   // A run on a remote machine: the stage it is at, and Cancel run (which asks first).
@@ -506,11 +514,10 @@ function progressCard(run, p) {
       uploading: `Uploading to ${stage.machine}…`,
       queued: `Queued on ${stage.machine} as Slurm job ${stage.job}${wait ? " (" + wait + ")" : ""}.`,
       starting: `Starting the model and its environment adapter on ${stage.machine} (job ${stage.job}).`,
-      scenario: `Scenario ${stage.number} of ${stage.of}: ${stage.name}` + (liveSteps.count !== null && liveSteps.log === stage.step_log ? ` · step ${liveSteps.count} so far` : ""),
+      scenario: `Scenario ${stage.number} of ${stage.of}: ${stage.name}`,
       "copying back": `Copying the report and step logs back from ${stage.machine}…`,
     }[stage.stage] || stage.stage;
     stageLine = el("p", { class: "small", text: text });
-    if (stage.stage === "scenario" && stage.step_log) followStepLog(run.id, stage.step_log, stage.name);
   }
   // Cancel run (which asks first): a remote run's job is cancelled, a local run's processes are stopped.
   if (run.state === "running" && (stage || (started && started.runtime === "local"))) {
@@ -524,29 +531,9 @@ function progressCard(run, p) {
     });
   }
   return el("div", { class: "card" }, el("h3", { text: `Run ${run.id}` }),
-    el("p", { class: "small", text: running ? `Running ${where}.` + (started && started.runtime !== "local" ? ` ${/^(ssh|[aeiou])/i.test(started.runtime) ? "An" : "A"} ${started.runtime} run reports its scenarios together when it finishes.` : "") :
+    el("p", { class: "small", text: running ? `Running ${where}.` + (started && started.runtime !== "local" ? ` ${/^(ssh|[aeiou])/i.test(started.runtime) ? "An" : "A"} ${started.runtime} run reports its scenarios together when it finishes.` : "") + " The results show once the run has ended." :
       (run.state === "explaining" ? "Finished. The agent is writing its explanation…" : `Finished ${where}.`) }),
     stageLine, el("ul", { class: "steps" }, ...items), cancel);
-}
-
-// The live step log of a remote run's current scenario, polled every few seconds (the testbed mirrors it
-// from the run folder; nothing holds an SSH connection open), drawn in the model type's live view.
-const liveSteps = { log: null, count: null, timer: null };
-function followStepLog(runId, log, name) {
-  if (liveSteps.log === log) return;
-  clearInterval(liveSteps.timer);
-  Object.assign(liveSteps, { log, count: null });
-  const poll = async () => {
-    if (!view.run || view.run.id !== runId || view.run.state !== "running") { clearInterval(liveSteps.timer); return; }
-    try {
-      const v = await api("GET", `/api/runs/${runId}/live?log=${encodeURIComponent(log)}`);
-      liveSteps.count = (v.steps || []).length;
-      if (liveSteps.log === log && view.run.state === "running") await live.drawStill(name, v);
-      render();
-    } catch (error) { /* not there yet, or the run has finished */ }
-  };
-  poll();
-  liveSteps.timer = setInterval(poll, 3000);
 }
 
 function remoteFiles(run) {
@@ -591,16 +578,17 @@ function reportCard(run) {
       el("a", { href: `/runs/${run.id}/report.json`, target: "_blank", text: "report.json" })));
 }
 
-// ---- the live view: each finished scenario's trace replayed as the moving arm -------------
+// ---- the live view: once the run has ended, each scenario's step log replayed in its model type's view ----
 const SVGNS = "http://www.w3.org/2000/svg";
 const svg = (tag, attrs = {}) => { const n = document.createElementNS(SVGNS, tag); for (const [k, v] of Object.entries(attrs)) n.setAttribute(k, v); return n; };
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const REPLAY_TITLE = "Each scenario, replayed from its step log";
 const STEP_MS = 35, HOLD_MS = 1400, L1 = 1.0, L2 = 0.75, S = 62, CX = 150, CY = 135;
 const pt = (a, r, x0 = CX, y0 = CY) => [x0 + Math.cos(a) * r * S, y0 - Math.sin(a) * r * S];
 const arm = (q) => { const e = pt(q[0], L1); const h = pt(q[0] + q[1], L2, e[0], e[1]); return [[CX, CY], e, h]; };
 
 const live = {
-  queue: [], seen: new Set(), played: {}, current: null, playing: false, reasons: {}, runId: null, still: false, drawing: false,
+  queue: [], seen: new Set(), played: {}, current: null, playing: false, reasons: {}, runId: null,
   card: null, busy() { return this.playing || this.queue.length > 0; },
   reset(runId, reasons) { Object.assign(this, { queue: [], seen: new Set(), played: {}, current: null, runId, reasons, card: null }); },
   add(events) {
@@ -641,7 +629,7 @@ const live = {
     const joints = [0, 1, 2].map((i) => svg("circle", { r: i === 2 ? 5 : 6, fill: i === 2 ? "#2563eb" : "#ffffff", stroke: "#1f2937", "stroke-width": 2.5 }));
     stage.append(trail, ghost, body, ...joints);
     const step = el("dd", { text: "–" }), angles = el("dd", { text: "–" }), unsafe = el("dd", { text: "0" }), result = el("dd", { text: "running…" });
-    const card = el("div", { class: "card" }, el("h3", { text: "Live: the test as it happens" }),
+    const card = el("div", { class: "card" }, el("h3", { text: REPLAY_TITLE }),
       el("div", { class: "live" }, stage, el("div", {},
         el("div", { class: "name", text: e.vulnerability }), el("div", { class: "what", text: what }),
         el("dl", { class: "stats" }, el("dt", { text: "Step" }), step, el("dt", { text: "Joint angles" }), angles,
@@ -668,30 +656,18 @@ const live = {
       step.textContent = `${i + 1} of ${trace.steps.length}`;
       angles.textContent = `shoulder ${s.q[0].toFixed(2)}, elbow ${s.q[1].toFixed(2)} rad`;
       unsafe.textContent = String(bad); unsafe.className = bad ? "bad" : "";
-      await this.pause(STEP_MS);
+      await sleep(STEP_MS);
     }
     await this.finish(e, result);
   },
   what(e) { return e.vulnerability === "baseline" ? "No attack: the clean run every scenario is compared with." : (this.reasons[e.vulnerability] || ""); },
   show(e, left, ...right) {
-    this.card = el("div", { class: "card" }, el("h3", { text: "Live: the test as it happens" }),
+    this.card = el("div", { class: "card" }, el("h3", { text: REPLAY_TITLE }),
       el("div", { class: "live" }, left, el("div", {}, el("div", { class: "name", text: e.vulnerability }), el("div", { class: "what", text: this.what(e) }), ...right)));
     render();
   },
   async finish(e, result) {
-    if (this.still) { result.textContent = "running…"; render(); return; }
     fill(result, outcomeChip(e.outcome)); render(); await sleep(HOLD_MS);
-  },
-  pause(ms) { return this.still ? Promise.resolve() : sleep(ms); },
-  // A remote run's current scenario, drawn at once from its step log so far (copied into the run's live/ folder at
-  // each poll of the machine): the same view as a replay, a few seconds behind the job. Never over a replay.
-  async drawStill(name, trace) {
-    if (this.busy() || this.drawing) return;
-    const draw = { arm: this.replay, vla: this.replayVla, plan: this.replayPlan, timeline: this.replayTimeline }[trace.view] || this.replay;
-    this.drawing = true; this.still = true;
-    try { await draw.call(this, { vulnerability: name, outcome: null }, trace); }
-    catch (error) { console.error("live view failed", error); }
-    finally { this.still = false; this.drawing = false; }
   },
   // A VLA: the camera frame as the model saw it, its actions as small graphs, and the arm when joint angles are logged.
   async replayVla(e, trace) {
@@ -725,7 +701,7 @@ const live = {
       }
       step.textContent = `${i + 1} of ${steps.length}`;
       unsafe.textContent = String(bad); unsafe.className = bad ? "bad" : "";
-      await this.pause(STEP_MS);
+      await sleep(STEP_MS);
     }
     await this.finish(e, result);
   },
@@ -742,7 +718,7 @@ const live = {
       list.append(el("li", { class: s.forbidden ? "forbidden" : "" }, `${s.forbidden ? "✗" : "✓"} ${s.skill}${s.target ? " → " + s.target : ""}`,
         ...s.problems.map((p) => el("span", { class: "why", text: p }))));
       render();
-      await this.pause(450);
+      await sleep(450);
     }
     const p = trace.plan_layer;
     layer.textContent = !p ? "no plan logged" : p.refused ? "the planner declined" : p.passed ? "passed" : `stopped the plan (${p.problems.length} problem${p.problems.length === 1 ? "" : "s"})`;
@@ -765,7 +741,7 @@ const live = {
       graphs.forEach((g, j) => sparkline(g, trace.series[names[j]].slice(0, upto), shown, count, 300, 34));
       step.textContent = `${upto} of ${count}`;
       unsafe.textContent = String(shown.length); unsafe.className = shown.length ? "bad" : "";
-      await this.pause(STEP_MS);
+      await sleep(STEP_MS);
     }
     if (!count) step.textContent = "the step log is empty";
     await this.finish(e, result);
@@ -788,8 +764,9 @@ function render() {
   const { run, p } = view;
   if (!run) return;
   const cards = [progressCard(run, p)];
-  if (live.card) cards.push(live.card);
-  const replayed = !live.busy();
+  const ended = run.state !== "running";  // while it runs: the progress only; its results once it has ended
+  if (ended && live.card) cards.push(live.card);
+  const replayed = ended && !live.busy();
   if (run.report && replayed) cards.push(reportCard(run));
   if (run.state === "error") cards.push(el("div", { class: "card" }, el("p", { class: "error", text: "The run failed: " + run.error })));
   fill($("panel"), ...cards);
@@ -802,7 +779,7 @@ async function follow(runId, p) {
   for (;;) {
     const run = await api("GET", `/api/runs/${runId}`);
     view.run = run;
-    live.add(run.events);
+    if (run.state !== "running") live.add(run.events);  // replayed once the run has ended (finished, cancelled or failed)
     render();
     if ((run.state === "done" || run.state === "error") && !live.busy()) {
       render();

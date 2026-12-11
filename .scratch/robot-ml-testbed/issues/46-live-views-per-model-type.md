@@ -1,14 +1,14 @@
 # 46: Live views for each model type
 
-**What to build:** Each model-type plugin declares its own live view, and the page draws it:
+**What to build:** Each model-type plugin declares its own live view, and the page draws it (since ticket 55, once the run has ended, as a replay of each scenario's step log; while the run goes, the page shows its progress only):
 - the arm, for control policies (today's view);
 - for VLA models, the camera frame as the model saw it plus graphs of the actions, and the arm too when the simulator reports joint positions;
-- for LLM planners, the plan steps as they arrive, each checked by the plan layer, with forbidden ones in red and the injected instruction shown alongside;
+- for LLM planners, the plan steps one by one, each checked by the plan layer, with forbidden ones in red and the injected instruction shown alongside;
 - a timeline of the step log's numbers, as the fallback for anything else.
 
 **Spec:** `spec-remote-machines.md`. User stories: 80–85.
 
-**Blocked by:** none for local runs. It uses 44's polling for remote runs.
+**Blocked by:** none for local runs. For remote runs it reads the step logs 44 copies back.
 
 **Status:** built and reviewed; waiting for the user's review (see Status below)
 
@@ -41,11 +41,12 @@ Each criterion lists the tests that cover it (all under `tests/`). The drawing w
   - `test_live_views.py::test_a_type_without_a_known_live_view_gets_the_timeline_of_its_step_logs_numbers`
   - Drawing checked by hand in the browser (Part 2): `46-4-timeline-view.png`
 - [ ] Each view shape is tested at the chat UI's API. The drawing is checked by hand in the browser preview, as in ticket 39.
-  - Shapes: `tests/test_live_views.py` (all of it), `tests/test_live_view_frames.py`, and for remote runs `test_remote_runs_ui.py::test_a_remote_vla_or_planner_run_has_its_live_view_while_its_job_runs`
-  - Drawing: checked by hand in the browser (Part 2): arm `46-3-arm-view.png`, VLA `46-2-vla-view-patch.png`, plan `46-1-plan-view-forbidden-in-red.png`, timeline `46-4-timeline-view.png`; for remote runs while the job runs (story 79) `79-2-arm-live-while-job-runs.png`, `79-5-vla-live-while-job-runs.png`, `79-5-planner-live-while-job-runs.png`
+  - Shapes: `tests/test_live_views.py` (all of it), `tests/test_live_view_frames.py`, and for remote runs `test_remote_runs_ui.py::test_a_remote_vla_or_planner_run_has_its_live_view_once_its_job_has_ended`
+  - Drawing: checked by hand in the browser (Part 2): arm `46-3-arm-view.png`, VLA `46-2-vla-view-patch.png`, plan `46-1-plan-view-forbidden-in-red.png`, timeline `46-4-timeline-view.png`; for remote runs, once the job has ended (story 79 as ticket 55 changed it) `79-4-arm-finished-replay-and-report.png`, `79-6-vla-replay-after-the-run.png`, `79-6-planner-replay-after-the-run.png`; that the page draws nothing while a run goes: `test_page_in_chrome.py` (ticket 55)
 
 ## Status
 
 - Built and reviewed (3 review rounds); waiting for the user's review.
 - Tests: full suite at b8110a3 on `feat/remote-machines`: 798 passed, 4 skipped. 8 criteria: all 8 have tests for their data. The drawing (red forbidden steps, frames, graphs, arm, timeline) is page only and was checked by hand in the browser.
+- Changed by ticket 55 (2026-12-11, user request): each view is drawn once the run has ended, as a smooth replay of each scenario's step log, then the report and the explanation. While the run goes the page shows its progress only. The views themselves (shapes and drawing) are unchanged; the card's title is now "Each scenario, replayed from its step log".
 - Open items for the user: none of the three (hostile-model sandbox, "replaced" waiting commands, early-stopped runs skipping the final drain) belongs to this ticket.

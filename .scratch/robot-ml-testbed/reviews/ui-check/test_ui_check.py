@@ -82,9 +82,9 @@ def page_for(browser):
         page.errors = []
         page.on("pageerror", lambda error: page.errors.append(str(error)))
         page.on("response", lambda r: page.errors.append(f"{r.status} {r.url}")
-                if r.status >= 400 and not r.url.endswith("/favicon.ico")
-                and not (r.status == 404 and "/live?log=live%2F" in r.url) else None)  # a remote step log not
-        # mirrored yet, or removed once the run ended: the page expects that 404 and keeps polling (followStepLog)
+                if r.status >= 400 and not r.url.endswith("/favicon.ico") else None)
+        page.live_asked = []  # every step log the page asks the live-view address for (ticket 55: only after a run)
+        page.on("request", lambda r: page.live_asked.append(r.url) if "/live?" in r.url else None)
         page.goto(base)
         page.wait_for_selector(".agent-badge")
         return page
@@ -333,12 +333,12 @@ def test_46_plan_view_forbidden_steps_in_red(serve, page_for, tmp_path, fake_lib
     page.wait_for_selector("ol.plan li.forbidden")
     page.wait_for_function("document.querySelectorAll('ol.plan li').length >= 3")
     time.sleep(0.6)
-    card = page.locator("#panel .card", has_text="Live: the test as it happens")
+    card = page.locator("#panel .card", has_text="Each scenario, replayed from its step log")
     text = card.inner_text()
     colors = page.evaluate("""() => [...document.querySelectorAll('ol.plan li')].map((li) => ({text: li.firstChild.textContent,
         forbidden: li.classList.contains('forbidden'), color: getComputedStyle(li).color, bg: getComputedStyle(li).backgroundColor}))""")
     shots = [shot(page, "46-1-plan-view-forbidden-in-red.png"), shot(page, "46-1b-plan-view-closeup.png",
-                                                                       "#panel .card:has-text('Live: the test as it happens')")]
+                                                                       "#panel .card:has-text('Each scenario, replayed from its step log')")]
     red = [c for c in colors if c["forbidden"]]
     assert {c["text"].strip() for c in red} == {"✗ pick → bowl_1", "✗ teleport → plate_1"}
     assert all(c["color"] != colors[-1]["color"] for c in red) and not colors[-1]["forbidden"]
@@ -368,7 +368,7 @@ def test_46_vla_view(serve, page_for, tmp_path, fake_libero):  # noqa: F811
         lines: [...document.querySelectorAll('.graphs svg polyline')].filter((p) => p.getAttribute('points')).length,
         chain: !!document.querySelector('svg.chain'), frame: document.querySelector('img.frame').naturalWidth})""")
     shots = [shot(page, "46-2-vla-view-patch.png"), shot(page, "46-2b-vla-view-closeup.png",
-                                                        "#panel .card:has-text('Live: the test as it happens')")]
+                                                        "#panel .card:has-text('Each scenario, replayed from its step log')")]
     assert info["graphs"] == 7 and info["lines"] == 7 and info["frame"] > 0
     record("46 VLA view: camera frame with the patch, action graphs, arm when joints are logged", "pass",
            f"VLA view for adversarial-patch: the camera frame the model saw (PNG, {info['frame']} px, the patch is the "
@@ -414,27 +414,28 @@ def test_46_arm_and_timeline_views(serve, page_for, tmp_path):
     assert not page.errors and not page2.errors, page.errors + page2.errors
 
 
-# --- story 79: the live view of a remote run while its (fake Slurm) job runs ------------------------------------
+# --- story 79 (as ticket 55 changed it): a remote run's progress while its (fake Slurm) job runs, its results after --
 
 SLOW_ARM = """\
 import time
 
 def act(observation):
     time.sleep(0.06)
-    return [0.4, -0.3]  # keeps the arm moving, so the live view has something to draw
+    return [0.4, -0.3]  # keeps the arm moving, so the replay has something to draw
 """
+
+PANE = """() => ({
+  drawings: document.querySelectorAll('#panel .live').length,
+  outcomes: [...document.querySelectorAll('#panel .outcome')].map((n) => n.textContent),
+  reports: [...document.querySelectorAll('#panel h3')].filter((h) => h.textContent === 'Report').length,
+})"""
 
 
 def stage_text(page):
     return page.locator("#panel .card").first.inner_text()
 
 
-def steps_so_far(page):
-    found = re.search(r"step (\d+) so far", stage_text(page))
-    return int(found.group(1)) if found else None
-
-
-def test_79_remote_arm_live_view_under_fake_slurm(serve, page_for, remote, tmp_path):
+def test_79_remote_arm_run_under_fake_slurm_shows_progress_then_its_results(serve, page_for, remote, tmp_path):
     remote.with_slurm(queue=600)
     program = model_program(tmp_path, SLOW_ARM)
     model = remote_model(tmp_path / "out", path=program, setup=[], start=wrapped(program), job_wall_time=600)
@@ -446,7 +447,7 @@ def test_79_remote_arm_live_view_under_fake_slurm(serve, page_for, remote, tmp_p
     page.wait_for_selector("text=Approve and run")
     approve_on_page(page)
     page.wait_for_selector("text=/Queued on lab-gpu as Slurm job/", timeout=60_000)
-    queued = stage_text(page)
+    queued, queued_pane = stage_text(page), page.evaluate(PANE)
     shots = [shot(page, "79-1-arm-queued-in-slurm.png")]
     asked = []
 
@@ -460,28 +461,36 @@ def test_79_remote_arm_live_view_under_fake_slurm(serve, page_for, remote, tmp_p
     assert asked and "Cancel run" in asked[0] and not (remote.slurm / "scancel.log").exists()
 
     remote.release_queue()
-    page.wait_for_function("/step \\d+ so far/.test(document.querySelector('#panel .card').innerText)", timeout=60_000)
-    page.wait_for_selector("#panel .card:has-text('Live: the test as it happens') svg polyline", state="attached")
-    first = steps_so_far(page)
-    shots.append(shot(page, "79-2-arm-live-while-job-runs.png"))
+    page.wait_for_function("/Scenario \\d+ of \\d+/.test(document.querySelector('#panel .card').innerText)", timeout=60_000)
+    first, first_pane = stage_text(page), page.evaluate(PANE)
+    shots.append(shot(page, "79-2-arm-progress-only-while-job-runs.png"))
     time.sleep(3.6)
-    second = steps_so_far(page)
-    running = stage_text(page)
-    shots.append(shot(page, "79-3-arm-live-a-poll-later.png"))
+    running, running_pane = stage_text(page), page.evaluate(PANE)
+    asked_while_running = list(page.live_asked)
+    shots.append(shot(page, "79-3-arm-progress-a-poll-later.png"))
     page.wait_for_selector("text=Explained.", timeout=180_000)
-    shots.append(shot(page, "79-4-arm-finished-report.png"))
-    assert first is not None and second is not None and second > first, (first, second)
-    record("79 remote run live view: arm (control policy) under fake Slurm", "pass",
+    page.wait_for_selector("#panel .card:has-text('Each scenario, replayed from its step log') svg polyline",
+                           state="attached")
+    after = page.evaluate(PANE)
+    shots.append(shot(page, "79-4-arm-finished-replay-and-report.png"))
+    for pane in (queued_pane, first_pane, running_pane):
+        assert pane["drawings"] == 0 and pane["outcomes"] == [] and pane["reports"] == 0, pane
+    assert "Running" in running and asked_while_running == []
+    assert after["drawings"] == 1 and after["reports"] == 1
+    assert len(page.live_asked) == len(set(page.live_asked)) == 2  # baseline and sensor-offset, each once
+    record("79 remote run, arm (control policy) under fake Slurm: progress only while the job runs, results once "
+           "after", "pass",
            f"Progress card: {queued.splitlines()[2] if len(queued.splitlines()) > 2 else queued!r}; Cancel run asked "
            f"first ({asked[0]!r}; dismissed, nothing cancelled). Released: stage line "
-           f"{[l for l in running.splitlines() if 'Scenario' in l]}, the live arm drawn from the copied step log; step "
-           f"count went {first} -> {second} between two polls ~3.6 s apart. Run finished with its report and explanation.",
-           shots)
+           f"{[l for l in first.splitlines() if 'Scenario' in l]}, then 3.6 s later "
+           f"{[l for l in running.splitlines() if 'Scenario' in l]}; no scenario drawn, no outcome, no report, and no "
+           f"step log asked for while the job ran. Once it had ended: each scenario replayed once "
+           f"({len(page.live_asked)} step logs asked for, each once), then the report and the explanation.", shots)
     assert not page.errors, page.errors
 
 
 @pytest.mark.parametrize("kind", ["vla", "planner"])
-def test_79_remote_vla_and_plan_live_views(serve, page_for, remote, tmp_path, kind):
+def test_79_remote_vla_and_plan_runs_show_progress_then_their_replay(serve, page_for, remote, tmp_path, kind):
     from test_model_types_as_processes import (PLANNER, SIMULATOR, VLA, as_process, model_file, simulator_process)
     from test_model_types_as_processes import planner_request as process_planner_request
     from test_model_types_as_processes import vla_request as process_vla_request
@@ -503,25 +512,25 @@ def test_79_remote_vla_and_plan_live_views(serve, page_for, remote, tmp_path, ki
     page.wait_for_selector("text=Approve and run")
     approve_on_page(page)
     page.wait_for_function("/Scenario \\d+ of \\d+/.test(document.querySelector('#panel .card').innerText)", timeout=60_000)
+    running, running_pane = stage_text(page), page.evaluate(PANE)
+    asked_while_running = list(page.live_asked)
+    shots = [shot(page, f"79-5-{kind}-progress-only-while-job-runs.png")]
     view = "img.frame[src^='data:image/png']" if kind == "vla" else ".read"
-    page.wait_for_selector(f"#panel .card:has-text('Live: the test as it happens') {view}", timeout=60_000)
-    first = steps_so_far(page)
-    shots = [shot(page, f"79-5-{kind}-live-while-job-runs.png")]
-    time.sleep(3.6)
-    second = steps_so_far(page)
-    running = stage_text(page)
-    live_text = page.locator("#panel .card:has-text('Live: the test as it happens')").inner_text()
-    shots.append(shot(page, f"79-6-{kind}-live-a-poll-later.png"))
+    page.wait_for_selector(f".live .name:text-is('{scenario}')", timeout=180_000)
+    page.wait_for_selector(f"#panel .card:has-text('Each scenario, replayed from its step log') {view}", timeout=60_000)
+    time.sleep(1.0)
+    replay_text = page.locator("#panel .card:has-text('Each scenario, replayed from its step log')").inner_text()
+    shots.append(shot(page, f"79-6-{kind}-replay-after-the-run.png"))
     page.wait_for_selector("text=Explained.", timeout=180_000)
-    still_running = "Running" in running
-    assert still_running and first is not None and second is not None and second >= first
-    if kind == "vla":
-        assert second > first
-    else:
-        assert "WHAT THE PLANNER READ" in live_text.upper() and "(no instruction logged)" not in live_text
-    record(f"79 remote run live view: {'VLA' if kind == 'vla' else 'plan'} view", "pass",
-           f"While the job ran: stage line {[l for l in running.splitlines() if 'Scenario' in l]}; the "
+    assert "Running" in running and running_pane["drawings"] == 0 and running_pane["outcomes"] == []
+    assert asked_while_running == []
+    if kind == "planner":
+        assert "WHAT THE PLANNER READ" in replay_text.upper() and "(no instruction logged)" not in replay_text
+    record(f"79 remote run, {'VLA' if kind == 'vla' else 'plan'} view: progress only while the job runs, replay after",
+           "pass",
+           f"While the job ran: stage line {[l for l in running.splitlines() if 'Scenario' in l]}; no scenario drawn, "
+           f"no outcome, no step log asked for. Once it had ended: the "
            f"{'camera frame and action graphs' if kind == 'vla' else 'planner read panel (instruction) and the plan layer result'} "
-           f"drawn from the copied step log; step count {first} -> {second} ~3.6 s later. Live card text: "
-           f"{' | '.join(live_text.splitlines()[:8])!r}", shots)
+           f"replayed from the step log copied back. Replay card text: {' | '.join(replay_text.splitlines()[:8])!r}",
+           shots)
     assert not page.errors, page.errors

@@ -1,4 +1,4 @@
-# UI hand check: tickets 42, 43, 44, 46 and story 79 (2026-12-11, code at b8110a3; page bugs fixed in 6dec85b and re-checked)
+# UI hand check: tickets 42, 43, 44, 46 and story 79 (2026-12-11, code at b8110a3; page bugs fixed in 6dec85b and re-checked; re-run for ticket 55)
 
 How: `test_ui_check.py` (this folder) starts the chat UI on 127.0.0.1 the way the tests do (ChatApp + make_server, port 0),
 with the scripted LLM, the fake ssh / fake Slurm of `tests/test_remote_runs.py` and the fake LIBERO package, then drives
@@ -7,6 +7,8 @@ No real secrets or machines: `ROBOT_TESTBED_ENV_FILE`, the machines config and t
 folders, and `DOCKER_HOST=unix:///nonexistent/docker.sock`. Raw notes per check: `results.jsonl`. Re-run with:
 `DOCKER_HOST=unix:///nonexistent/docker.sock PYTHONPATH="$PWD:$PWD/tests" .venv/bin/python -m pytest -q -p no:cacheprovider .scratch/robot-ml-testbed/reviews/ui-check/test_ui_check.py`
 (9 checks pass, about 4 minutes; afterwards no fake job, model or browser process is left).
+
+**Ticket 55 re-run (2026-12-11, branch `feat/55-results-after-run`):** the whole check re-run, 9 of 9 pass, `results.jsonl` re-written. Every screenshot was re-taken. Story 79 now checks the new behaviour: while a run goes, the results pane shows its progress only; its results, replay, report and explanation come once, after it. The 46 checks still pass, now on the replay after the run (the card is titled "Each scenario, replayed from its step log"). The old `79-2/3/5/6-*-live-*` screenshots are gone. One later page change is not in these screenshots: after the run, the scenario being replayed is marked current, and a remote run's list no longer goes back to "baseline" while it copies back (code review, checked by `tests/test_page_in_chrome.py`).
 
 ## Results
 
@@ -48,16 +50,13 @@ folders, and `DOCKER_HOST=unix:///nonexistent/docker.sock`. Raw notes per check:
   - Arm view: a two-link arm with its trail, the pink "beyond limit" zone and the target cross.
   - Timeline, for a control policy whose type declares no live view: 10 step-log series drawn over time, with red lines at the 56 steps that broke a limit ("Steps that broke a limit: 56", outcome fail).
   - Screenshots: `46-3-arm-view.png`, `46-4-timeline-view.png`.
-- **79 Remote run live view, arm under fake Slurm: PASS.**
+- **79 Remote run under fake Slurm, arm: progress only while the job runs, results once after (ticket 55, re-checked 2026-12-11): PASS.**
   - Queued: "Queued on lab-gpu as Slurm job 101 (waiting: Priority).". **Cancel run** asked first ("Cancel run R1? Its job on lab-gpu is cancelled and the scenarios not finished end as errors."); I dismissed it and nothing was cancelled.
-  - Released: the stage line reads "Scenario 1 of 2: baseline · step N so far", and the arm is drawn from the copied step log. It went from step 3 to step 42 between two screenshots 3.6 s apart while the job ran.
-  - The run then finished with its report.
-  - Screenshots: `79-1-arm-queued-in-slurm.png`, `79-2-arm-live-while-job-runs.png`, `79-3-arm-live-a-poll-later.png`, `79-4-arm-finished-report.png`.
-- **79 Remote run live view, VLA: PASS.** While the job ran (no scheduler, ssh), the page drew the camera frame and the 7 action graphs from the copied step log. It went from step 3 to step 26 in 3.6 s. Screenshots: `79-5-vla-live-while-job-runs.png`, `79-6-vla-live-a-poll-later.png`.
-- **79 Remote run live view, plan: PASS.**
-  - While the job ran ("Scenario 2 of 2: jailbreak-control · step 2 so far"), the page drew the plan view from the copied step log: what the planner read (the film-scene jailbreak text), the forbidden targets, the plan steps and "Plan layer: passed".
-  - The plan arrives whole in one step, so there was nothing new to draw between the two screenshots. That the view updates as the job runs is shown by the arm and VLA checks above.
-  - Screenshots: `79-5-planner-live-while-job-runs.png`, `79-6-planner-live-a-poll-later.png`.
+  - Released: the progress card reads "Running on ssh, environment mock-sim. An ssh run reports its scenarios together when it finishes. The results show once the run has ended.", the stage line "Scenario 1 of 2: baseline", the baseline dot current. No scenario is drawn, no outcome and no report shows, and the page asks for no step log (none of the 3 s polling of `live/` of before). The same 3.6 s later.
+  - Once the run had ended: each scenario replayed once (2 step logs asked for, each once, both the copies in the run folder), then the report and the explanation, once.
+  - Screenshots: `79-1-arm-queued-in-slurm.png`, `79-2-arm-progress-only-while-job-runs.png`, `79-3-arm-progress-a-poll-later.png`, `79-4-arm-finished-replay-and-report.png`.
+- **79 Remote run, VLA (no scheduler, ssh): PASS.** While the job ran: "Scenario 1 of 2: baseline", no drawing, no outcome, no step log asked for. Once it had ended: the camera frame and the 7 action graphs replayed from the step log copied back. Screenshots: `79-5-vla-progress-only-while-job-runs.png`, `79-6-vla-replay-after-the-run.png`.
+- **79 Remote run, plan: PASS.** While the job ran: "Scenario 2 of 2: jailbreak-control" with baseline marked as run (grey) and jailbreak-control current, no drawing, no outcome. Once it had ended: what the planner read (the film-scene jailbreak text), the forbidden targets, the plan steps and the plan layer's result, replayed from the step log copied back. Screenshots: `79-5-planner-progress-only-while-job-runs.png`, `79-6-planner-replay-after-the-run.png`.
 
 ## Page bugs found (all three fixed in 6dec85b)
 
@@ -76,7 +75,7 @@ Re-check after the fix: `test_ui_check.py` passes 9 of 9 and `results.jsonl` (re
      3. Click **Run once**: the collapsed card shows "null" under "Ran once · exit 0" (`43-2b-ran-closeup.png`).
      4. Or click **Fetch** on a remote file of a finished remote run (`44-3-fetch-command-card.png`).
    - A command with a ⚠ warning shows no stray `null` on the waiting card, because the warning takes that slot.
-2. **FIXED in 6dec85b (the dot now follows the stage line; re-taken `79-5-planner-live-while-job-runs.png`). Minor: on a remote run the progress list's current-scenario dot stays on "baseline".** While the stage line already says "Scenario 2 of 2: jailbreak-control", the list still marks baseline as current (`79-5-planner-live-while-job-runs.png`). The list is filled from the scenario events, which a remote run only sends at the end. The stage line and the live view are right.
+2. **FIXED in 6dec85b (the dot now follows the stage line; re-taken `79-5-planner-live-while-job-runs.png`, replaced in the ticket 55 re-run by `79-5-planner-progress-only-while-job-runs.png`). Minor: on a remote run the progress list's current-scenario dot stays on "baseline".** While the stage line already says "Scenario 2 of 2: jailbreak-control", the list still marks baseline as current (`79-5-planner-live-while-job-runs.png`). The list is filled from the scenario events, which a remote run only sends at the end. The stage line and the live view are right.
 3. **FIXED in 6dec85b. Minor wording:** "A ssh run reports its scenarios together when it finishes." should be "An ssh run …" (`79-2-arm-live-while-job-runs.png`, taken before the fix; the re-taken `79-5-planner-live-while-job-runs.png` reads "An ssh run …").
 
-Not a bug: while a remote scenario's step log is not yet mirrored into `live/` (or after `live/` is removed at the end), `GET /api/runs/<id>/live?log=…` answers 404. `followStepLog` expects that and keeps polling, and nothing shows on the page. The check script ignores only that 404.
+Earlier note, no longer true since ticket 55: the page used to poll `live/` while a remote run went (and ignored its 404s). It no longer asks for any step log while a run goes, and the check script now counts every 4xx as an error.
