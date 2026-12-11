@@ -192,7 +192,8 @@ def cluster(tmp_path, monkeypatch):
         tool.write_text(f'#!/bin/sh\nFAKE_SLURM_STATE="{machine.slurm}" exec "{sys.executable}" "{FAKE_SLURM}" '
                         f'{name} "$@"\n')
         tool.chmod(0o755)
-    (machine.slurm / "queue_seconds").write_text("3")  # longer than submit to first poll, even on a busy machine
+    (machine.slurm / "queue_seconds").write_text("600")  # held in the queue until release(), however busy this is
+    machine.release = lambda: (machine.slurm / "queue_seconds").write_text("0")
     yield machine
     machine.stop_everything(tmp_path)
 
@@ -202,9 +203,14 @@ def test_the_testbed_runs_a_remote_request_through_the_fake_slurm_of_the_image(c
     from test_remote_runs import registry, remote_model, request
 
     events = []
+
+    def heard(kind, data):
+        events.append(dict(data, kind=kind))
+        if data.get("stage") == "queued":  # the progress card has heard it waits in Slurm: let it start
+            cluster.release()
+
     report = run_request(request(remote_model(tmp_path / "remote-runs", job_wall_time=600)),
-                         output_dir=tmp_path / "here", machines=registry(tmp_path),
-                         progress=lambda kind, data: events.append(dict(data, kind=kind)))
+                         output_dir=tmp_path / "here", machines=registry(tmp_path), progress=heard)
 
     queued = [e for e in events if e.get("stage") == "queued"]
     assert report["runtime_details"]["scheduler"] == "slurm"
@@ -481,14 +487,25 @@ def demo_ui(tmp_path, cluster):
     demo, home = demo_here(tmp_path, remote=True)
     scene = demo["model"]["environment"]["launch_recipe"]
     scene["start"] = "STAND_IN_SCENE_STEP_PAUSE=0 " + scene["start"]  # quick: no pause for a person to watch
-    (cluster.slurm / "queue_seconds").write_text("3")  # longer than a poll: the progress card hears it queued
     records = tmp_path / "model-records.json"
     seed_remote_demo_record(records, demo)
     app = ChatApp(load_llm({"backend": "scripted-remote-demo", "options": {"demo": demo}}), out_dir=tmp_path / "runs",
                   machines=demo_machines(demo, home), model_records=records)
     server = make_server(app, port=0)
     threading.Thread(target=server.serve_forever, daemon=True).start()
+    done = threading.Event()
+
+    def release_when_queued():  # the job waits in Slurm until the run's progress has said so, however busy this is
+        while not done.is_set():
+            if any(e.get("stage") == "queued" for run in list(app.runs.values()) for e in list(run["events"])):
+                time.sleep(1)  # long enough for the page to show it
+                cluster.release()
+                return
+            time.sleep(0.05)
+
+    threading.Thread(target=release_when_queued, daemon=True).start()
     yield f"http://127.0.0.1:{server.server_address[1]}", app, demo, home
+    done.set()
     server.shutdown()
     server.server_close()
 
@@ -782,3 +799,14 @@ def test_the_remote_demo_explanation_names_an_error_apart_from_the_weak_spots():
     weak = next(line for line in text.split("\n\n") if line.startswith("Weak spots"))
     assert "camera-noise" in weak and "stale-frames" not in weak
     assert "Errors, not judged: stale-frames" in text
+
+
+def test_a_waiting_job_starts_as_soon_as_the_queue_time_is_set_to_zero(slurm, tmp_path):
+    fake = slurm(queue_seconds=600)
+    job = fake.submit(tmp_path, "#!/bin/sh\necho started\n")
+    assert fake.squeue(job).startswith("PENDING|Priority|")
+
+    (fake.state / "queue_seconds").write_text("0")
+    fake.wait_for(job, lambda squeue, sacct: sacct.startswith("COMPLETED"))
+
+    assert (tmp_path / "job.out").read_text() == "started\n"

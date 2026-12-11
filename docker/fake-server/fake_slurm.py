@@ -6,8 +6,8 @@ called by; here it can also be run as `python fake_slurm.py sbatch ...`. It is n
 partitions, no accounting database. What it does:
 
 - `sbatch [--parsable] [--key=value ...] script` records the job (PENDING) in the state folder and starts a keeper in
-  a session of its own. The keeper holds the job PENDING (reason "Priority") for the state folder's `queue_seconds`,
-  then runs the script with `sh`, in `--chdir`, writing to `--output` and `--error`, with sbatch's own environment
+  a session of its own. The keeper holds the job PENDING (reason "Priority") until the state folder's `queue_seconds`
+  (read again as it waits) have passed since it was submitted, then runs the script with `sh`, in `--chdir`, writing to `--output` and `--error`, with sbatch's own environment
   (as `--export=ALL`, so secrets reach the job only through it); it stops the job at `--time` (TIMEOUT) and records
   how it ended: COMPLETED, FAILED with its exit code, or CANCELLED.
 - `squeue [-h] [-j job] [-o format]`: the jobs not ended (%i %j %T %r %S %M %u); an ended job is not listed.
@@ -130,7 +130,7 @@ def sbatch(args):
     job = str(job)
     now = time.time()
     write(job, state="PENDING", name=options.get("job-name", os.path.basename(script)), options=options,
-          script=os.path.abspath(script), submitted=now, start=now + setting("queue_seconds", 0),
+          script=os.path.abspath(script), submitted=now,
           user=os.environ.get("USER") or str(os.getuid()))
     keeper = subprocess.Popen([sys.executable, os.path.realpath(__file__), "keep", job], start_new_session=True,
                               stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
@@ -154,7 +154,7 @@ def keep(job):
 
 def _keep(job):
     state = read(job)
-    while time.time() < state["start"]:
+    while time.time() < _start(state):  # queue_seconds is read again as it waits: 0 releases a waiting job
         if read(job)["state"] != "PENDING":
             return 0
         time.sleep(0.05)
@@ -178,6 +178,11 @@ def _keep(job):
     end(job, "COMPLETED" if code == 0 else "FAILED", f"{code}:0" if code >= 0 else f"0:{-code}",
         only_from=("RUNNING",))
     return 0
+
+
+def _start(state):
+    """When a waiting job starts: its submission time plus the state folder's queue_seconds as they are now."""
+    return state["submitted"] + setting("queue_seconds", 0)
 
 
 def _stop(group):
@@ -205,7 +210,7 @@ def _field(state, job, code):
     pending = state["state"] == "PENDING"
     return {
         "i": job, "j": state.get("name", ""), "T": state["state"], "t": state["state"][:2] if pending else "R",
-        "r": "Priority" if pending else "None", "S": iso(state["start"]) if pending else iso(state.get("started", 0)),
+        "r": "Priority" if pending else "None", "S": iso(_start(state)) if pending else iso(state.get("started", 0)),
         "M": _elapsed(state), "u": state.get("user", ""), "P": "debug", "D": "1", "R": "(Priority)" if pending else "fake-node",
     }.get(code, "")
 
