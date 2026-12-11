@@ -564,21 +564,17 @@ def test_the_scripted_remote_demo_surveys_looks_asks_a_command_interviews_propos
     assert status == 200, answer
     run_id = answer["run"]
 
-    # 6-8: queued in the fake Slurm, the live VLA view while it runs, the report copied back, the explanation
+    # 6-8: queued in the fake Slurm, its progress while it runs (no step log: ticket 55), the report copied back with
+    # the VLA view of each scenario read from it after the run, the explanation
     running = until(base, run_id, lambda run: any(e.get("stage") == "scenario" for e in run["events"])
                     or run["state"] != "running")
-    log = next(e for e in running["events"] if e.get("stage") == "scenario")["step_log"]
-    live = {}
-
-    def drawn(run):
-        live.update(http("GET", f"{base}/api/runs/{run_id}/live?log={log}")[1])
-        return any(step.get("frame") for step in live.get("steps") or []) or run["state"] != "running"
-
-    until(base, run_id, drawn)
+    assert all("step_log" not in e for e in running["events"] if e.get("stage") == "scenario")
     finished = until(base, run_id, lambda run: run["state"] in ("done", "error"))
     assert finished["state"] == "done", finished["error"]
     queued = next(e for e in finished["events"] if e.get("stage") == "queued")
     assert queued["job"] == "1001"
+    noisy = next(s for s in finished["report"]["scenarios"] if s["vulnerability"] == "camera-noise")
+    _, live = http("GET", f"{base}/api/runs/{run_id}/live?log={noisy['step_log']}")
     assert live["view"] == "vla" and any(step["frame"] for step in live["steps"])
     report = finished["report"]
     assert report["runtime_details"]["scheduler"] == "slurm"
