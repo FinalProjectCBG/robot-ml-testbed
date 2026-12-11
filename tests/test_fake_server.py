@@ -212,3 +212,194 @@ def test_the_testbed_runs_a_remote_request_through_the_fake_slurm_of_the_image(c
     assert [s["outcome"] for s in report["scenarios"]] and report["baseline"]["outcome"] == "pass"
     assert all(s.get("error") is None for s in [report["baseline"], *report["scenarios"]])
     assert json.loads((cluster.slurm / "1001.json").read_text())["state"] == "COMPLETED"
+
+
+# --- the key folder, the ssh config and the start and stop script (scripts/fake_server.py) ------------------------
+
+import importlib.util  # noqa: E402
+import stat  # noqa: E402
+
+
+def fake_server_script():
+    spec = importlib.util.spec_from_file_location("fake_server_script", ROOT / "scripts" / "fake_server.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+@pytest.fixture
+def home(tmp_path, monkeypatch):
+    """A home folder of the test's own, so that ~ and ~/.ssh are inside the test."""
+    folder = tmp_path / "home"
+    folder.mkdir()
+    monkeypatch.setenv("HOME", str(folder))
+    return folder
+
+
+def mode(path):
+    return stat.S_IMODE(path.stat().st_mode)
+
+
+def test_the_key_folder_is_under_the_testbeds_own_config_folder_never_ssh(home):
+    script = fake_server_script()
+
+    assert script.default_folder() == home / ".config" / "robot-ml-testbed" / "fake-server"
+
+
+@pytest.mark.parametrize("where", [".ssh", ".ssh/fake-server", ".", "elsewhere/../.ssh/x"])
+def test_a_key_folder_in_or_holding_ssh_is_refused(home, where):
+    script = fake_server_script()
+
+    with pytest.raises(ValueError, match="key folder"):
+        script.check_folder(home / where)
+
+
+def test_a_key_folder_that_leads_into_ssh_through_a_symlink_is_refused(home):
+    (home / ".ssh").mkdir()
+    (home / "keys").symlink_to(home / ".ssh")
+
+    with pytest.raises(ValueError, match="key folder"):
+        fake_server_script().check_folder(home / "keys" / "fake-server")
+
+
+def test_prepare_writes_the_servers_own_keys_ssh_config_known_host_and_machine_entry_into_its_folder_only(home):
+    script = fake_server_script()
+    folder = script.default_folder()
+
+    script.prepare(folder, port=2232)
+
+    assert not (home / ".ssh").exists()  # never read nor written
+    assert mode(folder) == 0o700
+    assert mode(folder / "id_ed25519") == 0o600 and mode(folder / "ssh_host_ed25519_key") == 0o600
+    config = (folder / "ssh_config").read_text()
+    assert f"Host {script.ALIAS}\n" in config
+    for line in ("HostName 127.0.0.1", "Port 2232", "User tester", f'IdentityFile "{folder}/id_ed25519"',
+                 "IdentitiesOnly yes", f'UserKnownHostsFile "{folder}/known_hosts"', "StrictHostKeyChecking yes",
+                 "GlobalKnownHostsFile /dev/null"):
+        assert f"  {line}\n" in config, line
+    assert ".ssh" not in config
+    host_key = (folder / "ssh_host_ed25519_key.pub").read_text().split()[:2]
+    assert (folder / "known_hosts").read_text().split() == ["[127.0.0.1]:2232", *host_key]
+    [machine] = load_machines(folder / "remote-machines.json").values()
+    assert machine.host == script.ALIAS and machine.ssh_config == str(folder / "ssh_config")
+    assert machine.python == "/usr/bin/python3" and machine.folders == ["/home/tester/models"]
+
+
+def test_prepare_again_keeps_the_keys_and_follows_a_new_port(home):
+    script = fake_server_script()
+    folder = script.default_folder()
+    script.prepare(folder, port=2232)
+    keys = [(folder / name).read_bytes() for name in ("id_ed25519", "ssh_host_ed25519_key")]
+
+    script.prepare(folder, port=2299)
+
+    assert [(folder / name).read_bytes() for name in ("id_ed25519", "ssh_host_ed25519_key")] == keys
+    assert "  Port 2299\n" in (folder / "ssh_config").read_text()
+    assert (folder / "known_hosts").read_text().startswith("[127.0.0.1]:2299 ")
+
+
+FAKE_DOCKER = """\
+import json, os, sys
+with open(os.environ["FAKE_DOCKER_LOG"], "a") as log:
+    log.write(json.dumps(sys.argv[1:]) + "\\n")
+answers = json.loads(os.environ.get("FAKE_DOCKER_ANSWERS") or "{}")
+key = " ".join(sys.argv[1:3])
+if key in answers:
+    out, code = answers[key]
+    sys.stdout.write(out)
+    sys.exit(code)
+"""
+
+
+@pytest.fixture
+def docker(tmp_path, monkeypatch, home):
+    """A fake `docker` first on PATH that logs its arguments; FAKE_DOCKER_ANSWERS sets what some commands say."""
+    folder = tmp_path / "docker-bin"
+    folder.mkdir()
+    (folder / "fake_docker.py").write_text(FAKE_DOCKER)
+    (folder / "docker").write_text(f'#!/bin/sh\nexec "{sys.executable}" "{folder / "fake_docker.py"}" "$@"\n')
+    (folder / "docker").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{folder}{os.pathsep}{os.environ['PATH']}")
+    monkeypatch.setenv("FAKE_DOCKER_LOG", str(tmp_path / "docker.jsonl"))
+
+    class Docker:
+        def answer(self, answers):
+            monkeypatch.setenv("FAKE_DOCKER_ANSWERS", json.dumps(answers))
+
+        def calls(self):
+            log = tmp_path / "docker.jsonl"
+            return [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
+
+    return Docker()
+
+
+def test_start_publishes_ssh_on_localhost_only_and_copies_in_the_servers_own_keys(docker, remote, home):  # noqa: F811
+    script = fake_server_script()
+    folder = script.default_folder()
+    docker.answer({"image inspect": ["[]", 0], "container inspect": ["", 1]})  # built; no container yet
+
+    script.start(folder, port=2232)
+
+    calls = docker.calls()
+    [create] = [c for c in calls if c[0] == "create"]
+    published = [create[i + 1] for i, arg in enumerate(create) if arg in ("-p", "--publish")]
+    assert published == ["127.0.0.1:2232:22"]
+    assert create[create.index("--name") + 1] == script.CONTAINER
+    assert f"{script.LABEL}=1" in create
+    copied = {c[2].split(":", 1)[1]: c[1] for c in calls if c[0] == "cp"}
+    assert copied == {"/etc/fake-server/authorized_keys": str(folder / "id_ed25519.pub"),
+                      "/etc/fake-server/ssh_host_ed25519_key": str(folder / "ssh_host_ed25519_key"),
+                      "/etc/fake-server/ssh_host_ed25519_key.pub": str(folder / "ssh_host_ed25519_key.pub")}
+    assert ["start", script.CONTAINER] in calls
+    assert not any(c[0] == "build" for c in calls)
+    [ssh] = remote.calls()  # it waits until ssh, with the folder's config, gets in
+    assert ssh["argv"][:2] == ["-F", str(folder / "ssh_config")] and ssh["host"] == script.ALIAS
+
+
+def test_start_builds_the_image_from_the_local_base_when_it_is_not_there_yet(docker, remote, home):  # noqa: F811
+    script = fake_server_script()
+    docker.answer({"image inspect": ["", 1], "container inspect": ["", 1]})
+
+    script.start(script.default_folder(), port=2232)
+
+    [build] = [c for c in docker.calls() if c[0] == "build"]
+    assert build[build.index("-t") + 1] == script.image()
+    assert "--pull" not in build and build[-1] == str(ROOT / "docker" / "fake-server")
+    assert "FROM python:3.12-slim-bookworm\n" in (ROOT / "docker" / "fake-server" / "Dockerfile").read_text()
+
+
+def test_stop_removes_only_the_container_this_script_started(docker, home):
+    script = fake_server_script()
+    docker.answer({"container inspect": ["1\n", 0]})  # it carries the script's label
+
+    script.stop()
+
+    assert ["rm", "-f", script.CONTAINER] in docker.calls()
+
+
+def test_stop_leaves_a_container_of_that_name_it_did_not_start(docker, home):
+    script = fake_server_script()
+    docker.answer({"container inspect": ["\n", 0]})  # there, without the label
+
+    with pytest.raises(SystemExit, match="did not start"):
+        script.stop()
+
+    assert not any(c[0] == "rm" for c in docker.calls())
+
+
+def test_the_commands_work_by_the_names_they_are_linked_as_in_the_image(slurm, tmp_path):
+    fake = slurm()
+    links = tmp_path / "bin"
+    links.mkdir()
+    for name in ("sbatch", "sacct"):
+        (links / name).symlink_to(FAKE_SLURM)
+    (tmp_path / "job.sh").write_text("#!/bin/sh\necho linked\n")
+    env = dict(os.environ, FAKE_SLURM_STATE=str(fake.state))
+
+    job = subprocess.run([sys.executable, str(links / "sbatch"), "--parsable", f"--output={tmp_path}/job.out",
+                          str(tmp_path / "job.sh")], capture_output=True, text=True, env=env).stdout.strip()
+    fake.wait_for(job, lambda squeue, sacct: sacct.startswith("COMPLETED"))
+
+    assert (tmp_path / "job.out").read_text() == "linked\n"
+    assert subprocess.run([sys.executable, str(links / "sacct"), "-j", job, "-n", "-X", "-P", "-o", "State"],
+                          capture_output=True, text=True, env=env).stdout.strip() == "COMPLETED"

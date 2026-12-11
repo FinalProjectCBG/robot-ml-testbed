@@ -119,7 +119,7 @@ def sbatch(args):
     write(job, state="PENDING", name=options.get("job-name", os.path.basename(script)), options=options,
           script=os.path.abspath(script), submitted=now, start=now + setting("queue_seconds", 0),
           user=os.environ.get("USER") or str(os.getuid()))
-    keeper = subprocess.Popen([sys.executable, os.path.abspath(__file__), "keep", job], start_new_session=True,
+    keeper = subprocess.Popen([sys.executable, os.path.realpath(__file__), "keep", job], start_new_session=True,
                               stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                               close_fds=True)  # with sbatch's environment: the job gets it
     write(job, keeper=keeper.pid)
