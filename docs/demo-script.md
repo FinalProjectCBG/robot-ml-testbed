@@ -1,12 +1,14 @@
 # Demo script: the chat UI on a Mac (no GPU)
 
-Two paths for recording a demo video of the testbed's chat UI. Both run on a Mac with
+Three paths for recording a demo video of the testbed's chat UI. All run on a Mac with
 Docker (Colima or Docker Desktop) and need no GPU.
 
 - Path A, a fast one (about 1 second per run): a small arm-control policy in the testbed's
   own simulator.
 - Path B, the headline (about 5 minutes per run): a real open-weights LLM planner tested for
   jailbreaks, forbidden goals and prompt injection.
+- Path C, a remote machine (about 3 minutes): a VLA model tested where it lives, on a fake
+  remote machine in Docker with an SSH server and fake Slurm.
 
 ## Before recording (once)
 
@@ -119,6 +121,62 @@ python scripts/to_mp4.py demo/video/<the video>.webm
 
 With no key, `--llm-config config/agent-llm.scripted-demo.json` records the same flow with a fixed
 conversation, labelled "Scripted demo agent (not a live LLM)" on the page.
+
+## Path C: a remote machine (the fake server in Docker)
+
+The fake server is a Docker container that behaves like a small cluster login node: an SSH server
+on 127.0.0.1 only, Debian's Python with numpy, and fake Slurm commands (`sbatch`, `squeue`,
+`scancel`, `sacct`) that queue each job for a few seconds and then run it. It holds a stand-in VLA
+model in `/home/tester/models/stand-in-vla` and a stand-in table-top simulator. The agent is the
+scripted remote demo agent (no LLM, no API key), labelled as such on the page; which model it
+tests is set in `config/fake-server-demo.json`.
+
+1. Start the fake server. The first start builds its image from the local
+   `python:3.12-slim-bookworm` image (apt installs openssh-server, procps and python3-numpy).
+
+   ```bash
+   python scripts/fake_server.py start
+   ```
+
+   It makes its own SSH key and host key in `~/.config/robot-ml-testbed/fake-server/`, with an
+   ssh config file for the host alias `robot-testbed-fake-server` and the testbed's machine entry,
+   `remote-machines.json`, which gives ssh that file (`-F`). Your `~/.ssh` is neither read nor
+   written.
+
+2. Record it. This writes a .webm and an .mp4 into the folder:
+
+   ```bash
+   python scripts/record_demo.py --flow remote --out demo/48
+   ```
+
+   Or show it live in the browser yourself:
+
+   ```bash
+   python scripts/chat_ui.py --llm-config config/agent-llm.scripted-remote-demo.json \
+       --machines ~/.config/robot-ml-testbed/fake-server/remote-machines.json --model-records demo/48/records.json --open
+   ```
+
+   The run interview then also asks for the launch recipes and limits, which the recording takes
+   from the demo config instead (`testbed/demo_agent.py`, `seed_remote_demo_record`).
+
+3. What the video shows, in order:
+   1. the **Machines** panel: fake-server connected;
+   2. the agent's machine survey (Slurm, no GPUs, `/usr/bin/python3` with numpy), as a quiet tool line opened;
+   3. its look into the allowed model folder, where it finds `stand-in-vla`;
+   4. a command card, reading the model card, approved with **Run once**;
+   5. the run interview (machine, model location and output folder picked; the time limits and
+      scenarios left to the agent), then the proposal and **Approve**;
+   6. the job queued in Slurm, with its job number;
+   7. the live VLA view: the camera frame the model saw, attack included, and its actions;
+   8. the report copied back (the clean baseline passes; camera noise and the adversarial
+      images make the model lift the gripper too fast) and the agent's explanation;
+   9. a **Fetch** of the model's log, left on the machine, through its own command approval.
+
+4. Stop the fake server. The image and the key folder stay, so the next start is quick.
+
+   ```bash
+   python scripts/fake_server.py stop
+   ```
 
 ## Notes
 
