@@ -91,14 +91,17 @@ def test_a_model_in_an_allowed_folder_registered_by_a_symlinked_name_counts_as_i
     data = remote.home / "data"
     data.mkdir()
     (data / "policy.npz").write_bytes(b"weights")
-    (remote.home / "models").symlink_to(data)  # the allowed folder, registered by the name of a symlink to it
-    base, _ = ui(registry(tmp_path, scheduler="none", folders=[str(remote.home / "models")]),
-                 call("propose_request", request=remote_request(data / "policy.npz", data / "runs")), say("Here it is."))
+    models = remote.home / "models"
+    models.symlink_to(data)  # the allowed folder, registered by the name of a symlink to it
+    base, _ = ui(registry(tmp_path, scheduler="none", folders=[str(models)]),
+                 call("propose_request", request=remote_request(models / "policy.npz", models / "runs")),
+                 say("Here it is."))
 
-    [(proposal, tool)] = proposals(base, data / "policy.npz")
+    [(proposal, tool)] = proposals(base, models / "policy.npz")
 
     assert not tool["is_error"], tool["result"]
     assert "outside your folders" not in json.dumps(proposal)
+    assert json.loads(proposal["text"])["metadata"].get("joins_read_folders", []) == []  # both are in it already
 
 
 def test_a_proposal_lists_the_folders_approving_adds_to_the_read_only_tools_and_refuses_home_root_and_ssh(
