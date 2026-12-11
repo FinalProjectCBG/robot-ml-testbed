@@ -632,3 +632,50 @@ def test_the_recorded_remote_flow_goes_through_every_step_of_the_demo_on_the_pag
     [run] = app.runs.values()
     [fetched] = (run["folder"] / "fetched").iterdir()
     assert run["state"] == "done" and "stand-in-vla: loaded" in fetched.read_text()  # the model's own log
+
+
+# --- the real container (skipped unless Docker answers and the image is built) --------------------------------------
+
+def _docker_answers():
+    try:
+        return subprocess.run(["docker", "info"], capture_output=True, timeout=15).returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
+def test_the_fake_server_in_docker_is_surveyed_over_real_ssh_and_runs_a_job_through_its_slurm(tmp_path, monkeypatch):
+    import socket
+
+    if not _docker_answers():
+        pytest.skip("Docker is not reachable")
+    script = fake_server_script()
+    if subprocess.run(["docker", "image", "inspect", script.image()], capture_output=True).returncode != 0:
+        pytest.skip("the fake server's image is not built: python scripts/fake_server.py build")
+    monkeypatch.setattr(script, "CONTAINER", f"robot-testbed-fake-server-test-{os.getpid()}")
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    folder = tmp_path / "fake-server"
+    try:
+        script.start(folder, port)
+        machine = load_machines(folder / "remote-machines.json")["fake-server"]
+        survey = machine.survey()
+        code, out, err = machine.call("cd /home/tester/runs && printf '#!/bin/sh\\necho from the job\\n' > t.sh && "
+                                      "sbatch --parsable --output=/home/tester/runs/t.out t.sh")
+        job = out.strip()
+        deadline = time.time() + 30
+        while time.time() < deadline:
+            state = machine.call(f"sacct -j {job} -n -X -P -o State")[1].strip()
+            if state == "COMPLETED":
+                break
+            time.sleep(0.5)
+        output = machine.call("cat /home/tester/runs/t.out")[1]
+        published = subprocess.run(["docker", "port", script.CONTAINER, "22"], capture_output=True, text=True).stdout
+    finally:
+        script.stop()
+
+    assert survey["scheduler"] == "slurm" and survey["problems"] == []
+    assert survey["python"]["command"] == "/usr/bin/python3" and survey["python"]["numpy"]
+    assert code == 0 and job.isdigit(), err
+    assert state == "COMPLETED" and output == "from the job\n"
+    assert published.split() == [f"127.0.0.1:{port}"]  # SSH on this computer only
