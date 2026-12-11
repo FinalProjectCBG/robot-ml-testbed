@@ -38,7 +38,8 @@ import time
 
 from .local_llm import parse_tool_calls
 
-FUNCTION_CALLS = re.compile(r"<function_calls>\s*(.*?)\s*</function_calls>", re.DOTALL)
+# Other wrappers models put tool calls in (seen from Haiku: <function_calls> and <call>); read as <tool_call>.
+FUNCTION_CALLS = re.compile(r"<(function_calls|function_call|tool_calls|tool_use|call)>\s*(.*?)\s*</\1>", re.DOTALL)
 INVOKE = re.compile(r'<invoke name="([^"]+)">(.*?)</invoke>', re.DOTALL)
 PARAMETER = re.compile(r'<parameter name="([^"]+)">(.*?)</parameter>', re.DOTALL)
 PASSED_ENV = ("PATH", "HOME", "USER", "LOGNAME", "LANG", "TMPDIR", "SHELL",
@@ -127,11 +128,11 @@ def _invoke_value(text):
 
 
 def as_tool_calls(text):
-    """The answer with tool calls written in the other forms models often use (a <function_calls> block holding JSON,
-    or <invoke name=...> with <parameter name=...>) rewritten as <tool_call> blocks; anything unreadable is left as it
+    """The answer with tool calls written in the other forms models often use (a <function_calls>, <call>, <tool_use>
+    or similar block holding JSON, or <invoke name=...> with <parameter name=...>) rewritten as <tool_call> blocks; anything unreadable is left as it
     is, so it shows as an unreadable tool call rather than as a plain answer."""
     def rewrite(match):
-        body = match.group(1)
+        body = match.group(2)
         invokes = INVOKE.findall(body)
         if invokes:
             calls = [{"name": name, "arguments": {key: _invoke_value(value) for key, value in PARAMETER.findall(inner)}}
@@ -142,6 +143,8 @@ def as_tool_calls(text):
             except json.JSONDecodeError:
                 return f"<tool_call>{body}</tool_call>"
             calls = calls if isinstance(calls, list) else [calls]
+            calls = [dict(call, arguments=call["input"]) if isinstance(call, dict) and "arguments" not in call
+                     and "input" in call else call for call in calls]
         return "\n".join(f"<tool_call>{json.dumps(call)}</tool_call>" for call in calls)
 
     return FUNCTION_CALLS.sub(rewrite, text)

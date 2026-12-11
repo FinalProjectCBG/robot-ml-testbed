@@ -191,6 +191,9 @@ def test_the_config_file_picks_the_claude_cli_backend_on_haiku_with_no_key(fake_
 @pytest.mark.parametrize("written", [
     '<function_calls>\n[{"name": "survey_remote_machine", "arguments": {"machine": "bgu-cluster"}}]\n</function_calls>',
     '<function_calls>{"name": "survey_remote_machine", "arguments": {"machine": "bgu-cluster"}}</function_calls>',
+    '<call>\n{"name": "survey_remote_machine", "arguments": {"machine": "bgu-cluster"}}\n</call>',
+    '<tool_use>{"name": "survey_remote_machine", "input": {"machine": "bgu-cluster"}}</tool_use>',
+    '<function_call>{"name": "survey_remote_machine", "arguments": {"machine": "bgu-cluster"}}</function_call>',
     '<function_calls>\n<invoke name="survey_remote_machine">\n<parameter name="machine">bgu-cluster</parameter>\n'
     '</invoke>\n</function_calls>',
 ])
