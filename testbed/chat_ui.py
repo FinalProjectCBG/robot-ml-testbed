@@ -38,7 +38,7 @@ from urllib.parse import parse_qs, unquote, urlparse
 from . import secrets as secret_store
 from . import commands as command_approval
 from .agent import ChatSession
-from .machines import blank_secrets
+from .machines import MACHINE_TOOLS, blank_secrets
 from .mock_sim import DEFAULT_TARGET
 from .render import render_report
 from .skills import SKILLS
@@ -66,14 +66,45 @@ class _Blank(dict):
         return "?"
 
 
-def _tool_summary(block, results):
-    """One quiet line in the chat for a tool call, with what it returned (the page shows it collapsed)."""
+def _tool_summary(block, results, notices):
+    """A tool call's record (for tests and logs; the page does not draw it), with the plain words the page shows if
+    the call failed in a way the user must act on (from `notices`, a function of the call and its result)."""
     label = TOOL_LABELS.get(block.get("name"), "called {name}")
     fields = _Blank({key: value for key, value in (block.get("input") or {}).items() if isinstance(value, (str, int, float))})
     fields["name"] = block.get("name")
     result = results.get(block.get("id")) or {}
     return {"name": block.get("name"), "label": label.format_map(fields),
-            "result": result.get("content"), "is_error": bool(result.get("is_error"))}
+            "result": result.get("content"), "is_error": bool(result.get("is_error")),
+            "notice": notices(block, result)}
+
+
+MACHINE_FAILED = ("Error: could not look on ", "Error: cannot survey ")  # the machine gave no answer (machines.py)
+
+
+def _notices(machines):
+    """A function giving the plain words for the user when a remote machine tool got no answer from the machine,
+    else None. Such a failure is checked again the way the Machines panel checks (once per machine), so the words say
+    whether the machine is unreachable, needs a login, or answered but could not look. A refused path, or any other
+    failed call, is the agent's to explain."""
+    checked = {}
+
+    def notice(block, result):
+        name, text = (block.get("input") or {}).get("machine"), result.get("content")
+        if (block.get("name") not in MACHINE_TOOLS or not isinstance(name, str) or name not in machines
+                or not result.get("is_error") or not isinstance(text, str) or not text.startswith(MACHINE_FAILED)):
+            return None
+        machine = machines[name]
+        if name not in checked:
+            checked[name] = blank_secrets(machine.check())
+        status = checked[name]
+        if status["status"] == "needs login":
+            return f"{name} needs a login: run {status['hint']} once in a terminal, then ask again."
+        said = text[len(next(start for start in MACHINE_FAILED if text.startswith(start))):].split(": ", 1)[-1]
+        detail = status.get("detail") if status["status"] == "unreachable" else said
+        lines = (detail or "").strip().splitlines()
+        return f"The agent could not look on {name}: {lines[-1][:300] if lines else 'no answer'}"
+
+    return notice
 
 
 def summarize(report):
@@ -222,7 +253,8 @@ class ChatApp:
             new = self.session.messages[before:]
         blocks = [block for message in new if isinstance(message["content"], list) for block in message["content"]]
         results = {block.get("tool_use_id"): block for block in blocks if block.get("type") == "tool_result"}
-        tools = [_tool_summary(block, results) for block in blocks if block.get("type") == "tool_use"]
+        notices = _notices(self.machines)
+        tools = [_tool_summary(block, results, notices) for block in blocks if block.get("type") == "tool_use"]
         if turn.proposal is not None:
             self.latest = turn.proposal
         if turn.form is not None:

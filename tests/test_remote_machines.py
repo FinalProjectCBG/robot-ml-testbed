@@ -501,3 +501,44 @@ def test_the_check_command_shown_names_the_key_secret_a_machine_logs_in_with_nev
     machines = load_machines({"machines": [machine("cluster", identity_secret="LAB_SSH_KEY")]})
 
     assert machines["cluster"].check_command() == "ssh cluster true (with the key in secret LAB_SSH_KEY)"
+
+
+def test_only_a_machine_level_failure_carries_plain_words_for_the_page(ui, remote, tmp_path):
+    """Ticket 53: the page draws no tool line, so a call that failed because the machine could not answer brings a
+    notice in plain words; a path the reader refused is the agent's to explain and brings none."""
+    remote.set_mode("old-box", "refuse")
+    folder = tmp_path / "models"
+    folder.mkdir()
+    base, llm, _ = ui([machine(folders=[str(folder)]), machine("old-box", folders=[str(folder)])],
+                      call("list_remote_folder", machine="lab-gpu", path=str(folder)),
+                      call("list_remote_folder", machine="lab-gpu", path=str(tmp_path)),
+                      call("survey_remote_machine", machine="old-box"), say("Done."))
+
+    _, turn = http("POST", base + "/api/message", {"text": "Look around."})
+
+    listed, refused, unreachable = turn["tools"]
+    assert listed["notice"] is None and not listed["is_error"]
+    assert refused["is_error"] and refused["notice"] is None
+    assert unreachable["notice"] == ("The agent could not look on old-box: "
+                                     "ssh: connect to host old-box port 22: Connection refused")
+    heard = llm.calls[3]["messages"][-1]["content"][0]  # the agent still hears the failure itself, unchanged
+    assert heard["is_error"] is True and heard["content"].startswith("Error: cannot survey old-box (old-box): ssh:")
+
+
+def test_a_machine_that_answers_but_cannot_look_is_not_said_to_need_a_login(ui, remote, tmp_path):
+    """Review of ticket 53: "Permission denied" from the remote shell (here, a Python that is not executable) is not
+    ssh asking for a login; the notice says what the machine answered. A stray list as `machine` breaks nothing."""
+    folder = tmp_path / "models"
+    folder.mkdir()
+    python = tmp_path / "python-not-executable"
+    python.write_text("")
+    base, _, _ = ui([machine(folders=[str(folder)], python=str(python))],
+                    call("list_remote_folder", machine="lab-gpu", path=str(folder)),
+                    call("list_model_types", machine=["lab-gpu"]), say("Done."))
+
+    _, turn = http("POST", base + "/api/message", {"text": "Look."})
+
+    looked, other = turn["tools"]
+    assert looked["notice"].startswith("The agent could not look on lab-gpu: ") and "Permission denied" in looked["notice"]
+    assert "needs a login" not in looked["notice"]
+    assert other["notice"] is None and turn["reply"] == "Done."

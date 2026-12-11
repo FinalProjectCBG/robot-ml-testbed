@@ -1,4 +1,7 @@
-"""Ticket 46: each model-type plugin declares its live view, and one live-view endpoint answers in that view's shape."""
+"""Ticket 46: each model-type plugin declares its live view, and one live-view endpoint answers in that view's shape.
+
+Since ticket 55 the page asks for these views only once the run has ended, to replay each scenario (the tests here
+read them after the run); that it asks for none while a run goes is checked in tests/test_page_in_chrome.py."""
 import base64
 import io
 import json

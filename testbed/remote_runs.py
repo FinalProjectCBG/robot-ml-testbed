@@ -17,8 +17,9 @@ submitted with the recipe's resources and the job wall time (required on a machi
 scheduler); without one it starts directly over SSH, in the background. Either way the
 testbed then polls the run folder over short SSH calls every few seconds, never one held
 open: the job's state, its stage, and the new lines of each step log, which are mirrored to
-`live/` in the local output folder for the live view. At the end the results and step logs
-are copied back, and the other files are listed with their remote path and size. Secrets
+`live/` in the local output folder as the job writes them, so that little is left to copy at
+the end. At the end the results and step logs are copied back (the page draws them only then),
+and the other files are listed with their remote path and size. Secrets
 reach the job only through its environment, on stdin of the submit call.
 """
 import dataclasses
@@ -256,8 +257,8 @@ class MachineJob:
                                if config.get("reference") else {}))
                        for config in configs]
         names = [config["name"] for config in configs]
-        # The step logs as they grow, for the live view: in the local output folder's live/ (or a temporary folder).
-        self.live_shown = run_folder is not None
+        # The step logs as they grow, copied back a poll at a time: in the local output folder's live/ (or a
+        # temporary folder). The report's step logs are made from them at the end.
         live_root = Path(run_folder) / "live" if run_folder is not None else Path(tempfile.mkdtemp(prefix="robot-testbed-live-"))
         self.live_root = live_root
         # What the run folder holds (stage names, Slurm's reasons, step logs) is blanked of secrets here, as the
@@ -473,10 +474,8 @@ class MachineJob:
             stage("starting", job=self.job)
         elif (status.get("stage") == "scenario" and count(status.get("number")) and count(status.get("of"))
               and isinstance(status.get("name"), str)):
-            log = status.get("step_log")
-            shown = self.live_shown and isinstance(log, str) and STEP_LOG.fullmatch(log)
-            stage("scenario", number=status["number"], of=status["of"], name=status["name"],
-                  step_log=f"live/{log}" if shown else None)
+            # No step log: the page shows a run's progress only, and its results once the run has ended (ticket 55).
+            stage("scenario", number=status["number"], of=status["of"], name=status["name"])
 
     def _lost(self, job):
         final = job.get("final") or (job["state"] if job["state"] != "gone" else None)
