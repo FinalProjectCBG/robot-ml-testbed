@@ -68,7 +68,7 @@ The user fills in any field or leaves it to the agent, which gives a short reaso
 11. As a researcher, I want the agent to list, find and inspect models inside the model locations I chose, so that it can help me pick and describe the model to test.
 12. As a researcher, I want to give a parent folder such as `/data/models/` as a model location, so that the agent can discover models inside it without my naming each one.
 13. As a researcher, I want the agent's read-only tools to refuse anything outside my model locations and output folders, so that it can't wander through a shared cluster.
-14. As a researcher, I want each read-only call to show as a quiet, collapsible line in the chat with what it returned, so that I can see what the agent looked at.
+14. ~~As a researcher, I want each read-only call to show as a quiet, collapsible line in the chat with what it returned, so that I can see what the agent looked at.~~ Changed by ticket 53 (user, 2026-12-11): the chat shows no tool lines; a machine the agent could not reach, or one that needs a login, is told to the user as a notice line.
 15. As a researcher, I want the agent to ask for any other shell command through a command approval card, so that nothing changes on the cluster without my OK.
 16. As a researcher, I want the command approval card to show the machine's name, the exact command and the agent's reason, so that I know exactly what I'm approving.
 17. As a researcher, I want a ⚠ line on the card when a command touches anything outside my folders, so that risky commands stand out.
