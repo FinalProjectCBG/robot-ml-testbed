@@ -32,6 +32,19 @@ the agent is the labelled scripted demo agent (no LLM, no API key); the key and 
 look at an allowed folder, a command card run once, a proposal approved, a run through the fake Slurm, the live view,
 the report, and a Fetch.
 
+**Later changes (user, 2026-12-11), which replace the scripted agent for the video:**
+- The video's agent is a live LLM: Claude Haiku through the local `claude` CLI (backend "claude-cli",
+  `config/agent-llm.claude-cli.json`), on the user's own Claude login, with no API key. The scripted remote demo agent
+  stays for the tests and as a fallback flow. This uses the user's own Claude plan, which suits a demo; a real product
+  should switch to an API backend with its own key (`anthropic` in `config/agent-llm.json`), a change to the LLM config
+  only.
+- The video shows the connecting step itself: bgu-cluster unreachable in the Machines panel, then Check connection
+  (with the ssh command it runs) and connected, about 3 s on each state.
+- The machine is named "bgu-cluster" everywhere the viewer sees it: it is the fake server standing in for the BGU
+  cluster. The container, its label, the image and the key folder keep their names.
+- The chat's tool lines (ticket 53) and the live drawings during a run (ticket 55) are changed on other branches; the
+  final video is recorded after both are merged.
+
 Each criterion lists the tests that cover it (all in `tests/test_fake_server.py` unless named otherwise).
 
 - [ ] A Dockerfile and a script to start and stop the fake server (`docker/fake-server/`, `scripts/fake_server.py`):
@@ -59,38 +72,52 @@ Each criterion lists the tests that cover it (all in `tests/test_fake_server.py`
   - `test_the_remote_flow_says_to_start_the_fake_server_when_its_machine_entry_is_not_there`, `test_the_remote_flow_refuses_an_agent_that_does_not_play_the_remote_demo`
   - MP4: made by `record_remote` through `scripts/to_mp4.py`; the recorded video (below)
 - [ ] The demo uses a live LLM if one is set up, or the labelled scripted demo agent if not.
+  - Live: Claude Haiku through the local `claude` CLI, `tests/test_claude_cli.py` (a fake `claude` on PATH; no real
+    call in the suite): a plain answer, a tool call, tool calls in the `<function_calls>` form, the conversation and
+    tool results sent back, a timeout, a non-zero exit, output that is not a JSON result, a missing CLI, no secret or
+    testbed variable in the child's environment, the CLI's flags (print mode; no tools, MCP servers, settings, skills or
+    saved session; an empty temporary folder), the config file; `test_the_remote_flow_takes_a_live_llm_and_gives_it_one_clear_request_per_step_on_bgu_cluster`
   - Agreed: the scripted remote demo agent only (`config/agent-llm.scripted-remote-demo.json`). `test_the_remote_demo_agent_is_labelled_scripted_and_reads_the_demo_config_named_in_its_llm_config`, `test_the_remote_demo_agent_starts_again_when_asked_after_a_rejected_command`, `test_the_remote_demo_agent_proposes_nothing_for_a_model_on_this_computer`, `test_the_remote_demo_explanation_names_an_error_apart_from_the_weak_spots`
 - [ ] The video shows each agreed step, in order.
+  - The connecting step: `test_check_connection_checks_one_machine_again_over_ssh_and_says_what_it_ran`,
+    `test_check_connection_of_an_unknown_machine_is_not_found` (`tests/test_remote_machines.py`), and the
+    "not connected" then "connected" steps of `test_the_recorded_remote_flow_goes_through_every_step_of_the_demo_on_the_page`
+  - The name bgu-cluster: `test_the_fake_server_is_named_bgu_cluster_for_the_viewer_and_keeps_its_container_name`
   - `test_the_recorded_remote_flow_goes_through_every_step_of_the_demo_on_the_page`; frames of the real recording checked by eye (below)
 - [ ] `docs/demo-script.md` explains how to run it (path C).
   - Not tested: a document.
 
 ## Status
 
-- Built and reviewed (one code-review round; its findings are fixed, see below); waiting for the user's review. Not done
-  until the user says so.
-- Tests: `tests/test_fake_server.py`, 41 tests (40 run without Docker; the real-container test is skipped unless Docker
-  answers and the image is built, and passed with both). Full suite on `feat/48-fake-server-demo` with
-  `DOCKER_HOST=unix:///nonexistent/docker.sock`: 843 passed, 5 skipped.
-- The video (not in git; `demo/` is excluded): `demo/48/demo-20261211-141639.mp4` (H.264, 1440 x 812, 25 fps, 3968
-  frames, about 2 min 39 s), with its .webm and key frames `demo/48/01-machines-connected.png` to `09-fetch.png`.
-  Checked by eye at 18 points through it: every agreed step is there, in order, and readable. In the run, the baseline
-  and stale-frames pass; camera-noise, adversarial-image and adversarial-patch fail (the stand-in lifts at 0.9 m/s
-  against a 0.5 m/s limit); resilience index 0.25.
+- Built and reviewed (two code-review rounds; their findings are fixed, see the report); waiting for the user's
+  review. Not done until the user says so.
+- The final video with the live agent is held until tickets 53 (no tool lines in the chat) and 55 (results only after
+  the run) are merged into `feat/remote-machines`; it is then recorded on this branch with that merged in.
+- A test take with Claude Haiku through the `claude` CLI drove the whole flow (connect, survey, folder, command run
+  once, run interview, proposal approved, run through Slurm, report, explanation, Fetch) in 16 CLI calls, about 6 min
+  20 s of video; Haiku needed several tries at the proposal inside the agent's own loop, which the testbed refused
+  and explained each time. The earlier scripted video `demo/48/demo-20261211-141639.mp4` stays as the scripted take.
+- Tests: `tests/test_claude_cli.py` (a fake `claude` on PATH; the suite never calls the real CLI), and
+  `tests/test_fake_server.py` and `tests/test_remote_machines.py` for the connection check, the rename and the record
+  flow. Full suite with `DOCKER_HOST=unix:///nonexistent/docker.sock`: 878 passed, 5 skipped.
 - Agreed changes from the ticket text: no YOLO (ticket 47 not done yet; the model is the config entry `model` of
-  `config/fake-server-demo.json`), no live LLM (the scripted remote demo agent), the local `python:3.12-slim-bookworm`
-  base image (not 3.11-slim). The run interview's launch recipes and limits are seeded into a fresh model record per
-  take from the demo config, so the form asks only the machine, the folders, the time limits and the scenarios.
+  `config/fake-server-demo.json`), the local `python:3.12-slim-bookworm` base image (not 3.11-slim). The run
+  interview's launch recipes and limits are seeded into a fresh model record per take from the demo config, so the
+  form asks only the machine, the folders, the time limits and the scenarios.
 - New: a remote machine entry may name its own ssh config file (`ssh_config`, given to ssh as `-F`); the needs-login
-  hint then names it too.
+  hint then names it too. Each machine card has Check connection.
+- The claude-cli backend uses the user's own Claude plan, which suits a demo on one machine; a real product should
+  switch to an API backend with its own key (`anthropic`, `config/agent-llm.json`), a change to the LLM config only.
 
 ### Re-run the demo
 
 ```bash
-python scripts/fake_server.py start              # builds the image the first time (apt only), then about 5 s
-python scripts/record_demo.py --flow remote --out demo/48
-python scripts/fake_server.py stop               # the image and ~/.config/robot-ml-testbed/fake-server stay
+python scripts/fake_server.py start      # the first time only: builds the image (apt only) and the key folder
+python scripts/record_demo.py --flow remote --llm-config config/agent-llm.claude-cli.json --out demo/48
+python scripts/fake_server.py stop       # the image and ~/.config/robot-ml-testbed/fake-server stay
 ```
 
-With real Docker: if your shell sets `DOCKER_HOST` to something else (the test suite uses
+The recording stops the fake server and starts it again on camera (on the port it was last started on), so the video
+shows bgu-cluster connect; `--no-connect-on-camera` leaves it as it is. Without `--llm-config` it uses the scripted
+remote demo agent. With real Docker: if your shell sets `DOCKER_HOST` to something else (the test suite uses
 `unix:///nonexistent/docker.sock`), unset it for these commands. The SSH port is 2232 on 127.0.0.1 (`--port` to change).
