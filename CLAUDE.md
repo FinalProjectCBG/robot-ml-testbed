@@ -1,0 +1,16 @@
+# Working in this repo
+
+Use the Matt Pocock skills for all work here. The project copies live in `.claude/skills/`, and the `mattpocock-skills` plugin is enabled in `.claude/settings.json`. Accept the plugin prompt when Claude Code asks.
+
+## Required workflow
+1. **Design first.** For any new feature or change of behaviour, grill the design (`grill-with-docs`, which runs `grilling` and `domain-modeling`) before writing code. Record terms in `GLOSSARY.md` and hard-to-reverse decisions as ADRs in `docs/adr/`.
+2. **Spec, then tickets.** Turn the agreed design into a spec (`to-spec`), then into tickets with their blocking edges (`to-tickets`).
+3. **Build test-first.** Implement each ticket with `implement`, which uses `tdd`: one failing test at an agreed seam, then the least code that passes it. Never weaken a test to make it pass.
+4. **Review before merging.** Review each change (`code-review`) and fix what it finds before it is merged.
+
+Small fixes (a typo, a one-line bug) may skip steps 1 and 2, but are still built test-first.
+
+## Repo rules
+- Use the words in `GLOSSARY.md`.
+- Never read, print or commit secrets. They live only in the user's secrets file, set with `scripts/manage_secrets.py`.
+- Run the tests with `DOCKER_HOST=unix:///nonexistent/docker.sock .venv/bin/python -m pytest -q -n auto`.
