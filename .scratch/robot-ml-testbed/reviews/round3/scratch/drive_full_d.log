@@ -1,0 +1,5 @@
+{"id": "Z-F4", "status": "missed", "catching_test": [], "summary": "719 passed, 3 skipped in 392.07s (0:06:32)", "secs": 396}
+{"id": "Z-R1", "status": "missed", "catching_test": [], "summary": "719 passed, 3 skipped in 345.11s (0:05:45)", "secs": 346}
+{"id": "Z-D2", "status": "missed", "catching_test": [], "summary": "719 passed, 3 skipped in 273.22s (0:04:33)", "secs": 274}
+{"id": "Z-T4", "status": "caught", "catching_test": ["tests/test_command_safety.py::test_a_safetensors_header_with_shapes_no_model_has_is_reported_not_counted[shapes3-more parameters]"], "summary": "1 failed, 718 passed, 3 skipped in 353.37s (0:05:53)", "secs": 365}
+{"id": "Z-X1", "status": "missed", "catching_test": [], "summary": "719 passed, 3 skipped in 310.73s (0:05:10)", "secs": 313}

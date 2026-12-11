@@ -1,0 +1,91 @@
+bringing up nodes...
+bringing up nodes...
+
+.F.F...
+=================================== FAILURES ===================================
+_ test_a_folder_swapped_for_a_symlink_after_its_check_never_shows_what_is_outside[inspect_remote_model] _
+[gw3] darwin -- Python 3.9.6 /Users/shshalom/Library/Application Support/Claude/scratch-workspaces/186acc51-baf9-4150-a5c6-2b1607ba2965/ae6cdefa-a29d-44f9-af49-72d85aede8c8/scratch-2026-11-24-abe7ac/.venv/bin/python
+
+remote = <test_remote_runs.Remote object at 0x10a441ac0>
+tmp_path = PosixPath('/private/var/folders/py/r10296l91qd6_6jxtvpc_35m0000gn/T/pytest-of-shshalom/pytest-1384/popen-gw3/test_a_folder_swapped_for_a_sy0')
+tool = 'inspect_remote_model'
+
+    @pytest.mark.parametrize("tool", ["list_remote_folder", "find_remote_files", "inspect_remote_model"])
+    def test_a_folder_swapped_for_a_symlink_after_its_check_never_shows_what_is_outside(remote, tmp_path, tool):
+        allowed, outside = remote.home / "models", remote.home / "private"
+        allowed.mkdir()
+        outside.mkdir()
+        (outside / "SECRET-NOTES.txt").write_text("x")
+        sub = allowed / "sub"
+        sub.mkdir()
+        racing = tmp_path / "racing_python.py"
+        seen = tmp_path / "swapped-during-the-reader"
+        racing.write_text(RACING_PYTHON.format(sub=str(sub), outside=str(outside), seen=str(seen)))
+        python = tmp_path / "python"
+        python.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{racing}" "$@"\n')
+        python.chmod(0o755)
+        machines = registry(tmp_path, folders=[str(allowed)], python=str(python))
+        inputs = {"list_remote_folder": {"path": str(sub)}, "inspect_remote_model": {"path": str(sub)},
+                  "find_remote_files": {"folder": str(sub), "pattern": "*"}}[tool]
+    
+        try:
+            answer = json.dumps(run_machine_tool(machines, tool, dict(inputs, machine="lab-gpu"))[1])
+        except ValueError as refused:
+            answer = str(refused)
+    
+        assert sub.is_symlink() and seen.exists()  # the swap happened during the reader's look, after its check
+        assert "could not look" not in answer  # the reader answered (refused, or what it read)
+>       assert "SECRET-NOTES" not in answer
+E       assert 'SECRET-NOTES' not in '{"format": ...T21:49:37Z"}'
+E         
+E         'SECRET-NOTES' is contained here:
+E           {"format": "folder", "files": [{"name": "SECRET-NOTES.txt", "size": 1}], "path": "/private/var/folders/py/r10296l91qd6_6jxtvpc_35m0000gn/T/pytest-of-shshalom/pytest-1384/popen-gw3/test_a_folder_swapped_for_a_sy0/remote-home/models/sub", "size": 96, "modified": "2026-12-10T21:49:37Z"}
+E         ?                                          ++++++++++++
+
+tests/test_remote_security.py:191: AssertionError
+_ test_a_folder_swapped_for_a_symlink_after_its_check_never_shows_what_is_outside[list_remote_folder] _
+[gw1] darwin -- Python 3.9.6 /Users/shshalom/Library/Application Support/Claude/scratch-workspaces/186acc51-baf9-4150-a5c6-2b1607ba2965/ae6cdefa-a29d-44f9-af49-72d85aede8c8/scratch-2026-11-24-abe7ac/.venv/bin/python
+
+remote = <test_remote_runs.Remote object at 0x10a42a8e0>
+tmp_path = PosixPath('/private/var/folders/py/r10296l91qd6_6jxtvpc_35m0000gn/T/pytest-of-shshalom/pytest-1384/popen-gw1/test_a_folder_swapped_for_a_sy0')
+tool = 'list_remote_folder'
+
+    @pytest.mark.parametrize("tool", ["list_remote_folder", "find_remote_files", "inspect_remote_model"])
+    def test_a_folder_swapped_for_a_symlink_after_its_check_never_shows_what_is_outside(remote, tmp_path, tool):
+        allowed, outside = remote.home / "models", remote.home / "private"
+        allowed.mkdir()
+        outside.mkdir()
+        (outside / "SECRET-NOTES.txt").write_text("x")
+        sub = allowed / "sub"
+        sub.mkdir()
+        racing = tmp_path / "racing_python.py"
+        seen = tmp_path / "swapped-during-the-reader"
+        racing.write_text(RACING_PYTHON.format(sub=str(sub), outside=str(outside), seen=str(seen)))
+        python = tmp_path / "python"
+        python.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{racing}" "$@"\n')
+        python.chmod(0o755)
+        machines = registry(tmp_path, folders=[str(allowed)], python=str(python))
+        inputs = {"list_remote_folder": {"path": str(sub)}, "inspect_remote_model": {"path": str(sub)},
+                  "find_remote_files": {"folder": str(sub), "pattern": "*"}}[tool]
+    
+        try:
+            answer = json.dumps(run_machine_tool(machines, tool, dict(inputs, machine="lab-gpu"))[1])
+        except ValueError as refused:
+            answer = str(refused)
+    
+        assert sub.is_symlink() and seen.exists()  # the swap happened during the reader's look, after its check
+        assert "could not look" not in answer  # the reader answered (refused, or what it read)
+>       assert "SECRET-NOTES" not in answer
+E       assert 'SECRET-NOTES' not in '{"path": "/..., "more": 0}'
+E         
+E         'SECRET-NOTES' is contained here:
+E           {"name": "SECRET-NOTES.txt", "kind": "file", "size": 1}], "more": 0}
+E         ?           ++++++++++++
+
+tests/test_remote_security.py:191: AssertionError
+=========================== short test summary info ============================
+FAILED tests/test_remote_security.py::test_a_folder_swapped_for_a_symlink_after_its_check_never_shows_what_is_outside[inspect_remote_model]
+FAILED tests/test_remote_security.py::test_a_folder_swapped_for_a_symlink_after_its_check_never_shows_what_is_outside[list_remote_folder]
+!!!!!!!!!!!!!!!!!!!!!!!!!! stopping after 2 failures !!!!!!!!!!!!!!!!!!!!!!!!!!!
+!!!!!!!!!!!! xdist.dsession.Interrupted: stopping after 1 failures !!!!!!!!!!!!!
+2 failed, 5 passed in 18.52s

@@ -1,0 +1,706 @@
+[
+ {
+  "id": "N-RR3",
+  "file": "remote_read.py",
+  "line": 73,
+  "desc": "find opens by path (follows a swapped symlink)",
+  "status": "MISSED",
+  "summary": "664 passed, 3 skipped, 1 deselected in 403.37s (0:06:43)",
+  "failed": [],
+  "secs": 405,
+  "old": "    matches, more = [], 0\n    descriptor = open_resolved(folder, folder=True)",
+  "new": "    matches, more = [], 0\n    descriptor = os.open(folder, os.O_RDONLY | os.O_DIRECTORY)",
+  "failed_full_run": [],
+  "confirmed_alone": [],
+  "verdict": "REAL GAP",
+  "why": "find follows a folder swapped for a symlink after the check (same tautological race test)"
+ },
+ {
+  "id": "N-RR1",
+  "file": "remote_read.py",
+  "line": 31,
+  "desc": "open_resolved follows symlinks (TOCTOU swap)",
+  "status": "MISSED",
+  "summary": "664 passed, 3 skipped, 1 deselected in 390.73s (0:06:30)",
+  "failed": [],
+  "secs": 391,
+  "old": "    flags = os.O_RDONLY | getattr(os, \"O_NOFOLLOW\", 0) | getattr(os, \"O_CLOEXEC\", 0)",
+  "new": "    flags = os.O_RDONLY | getattr(os, \"O_CLOEXEC\", 0)",
+  "failed_full_run": [],
+  "confirmed_alone": [],
+  "verdict": "REAL GAP",
+  "why": "a folder swapped for a symlink after the check is followed; the only race test is tautological (see TESTEXAM.md)"
+ },
+ {
+  "id": "N-RR4",
+  "file": "remote_read.py",
+  "line": 156,
+  "desc": "inspect opens by path (follows a swapped symlink)",
+  "status": "MISSED",
+  "summary": "664 passed, 3 skipped, 1 deselected in 399.14s (0:06:39)",
+  "failed": [],
+  "secs": 401,
+  "old": "    descriptor = open_resolved(path)\n    try:\n        status = os.fstat(descriptor)",
+  "new": "    descriptor = os.open(path, os.O_RDONLY | os.O_NONBLOCK)\n    try:\n        status = os.fstat(descriptor)",
+  "failed_full_run": [],
+  "confirmed_alone": [],
+  "verdict": "REAL GAP",
+  "why": "inspect follows a file/folder swapped for a symlink after the check (same tautological race test)"
+ },
+ {
+  "id": "N-RR10",
+  "file": "remote_read.py",
+  "line": 193,
+  "desc": "folder ctime not in the fingerprint",
+  "status": "MISSED",
+  "summary": "664 passed, 3 skipped, 1 deselected in 383.28s (0:06:23)",
+  "failed": [],
+  "secs": 384,
+  "old": "        ctime_ns = max((s.st_ctime_ns for s in stats), default=0)",
+  "new": "        ctime_ns = 0",
+  "failed_full_run": [],
+  "confirmed_alone": [],
+  "verdict": "REAL GAP",
+  "why": "a model FOLDER rewritten in place with size and mtime kept keeps its cached hash (the ctime test covers a single file only)"
+ },
+ {
+  "id": "N-RR12",
+  "file": "remote_read.py",
+  "line": 226,
+  "desc": "old-format cache entry not treated as none (KeyError / flagged)",
+  "status": "MISSED",
+  "summary": "3 failed, 661 passed, 3 skipped, 1 deselected in 466.59s (0:07:46)",
+  "failed": [
+   "FAILED tests/test_remote_runs_ui.py::test_the_progress_card_hears_each_stage_and_the_live_view_follows_the_step_log_while_the_job_runs"
+  ],
+  "secs": 488,
+  "old": "    if not (isinstance(entry, dict) and all(key in entry for key in CACHE_KEY)):\n        entry = None\n",
+  "new": "    if not isinstance(entry, dict):\n        entry = None\n",
+  "failed_full_run": [
+   "tests/test_command_approval.py::test_a_command_is_stopped_at_its_time_limit",
+   "tests/test_remote_runs.py::test_cancel_run_cancels_the_job_and_the_scenarios_not_run_are_errors[entry0]",
+   "tests/test_remote_runs_ui.py::test_the_progress_card_hears_each_stage_and_the_live_view_follows_the_step_log_while_the_job_runs"
+  ],
+  "confirmed_alone": [],
+  "verdict": "REAL GAP",
+  "why": "a hash-cache entry from before inode/ctime were kept raises KeyError in the fingerprint look instead of counting as none; no test writes an old-format entry",
+  "recheck_of": "CAUGHT in results_final.jsonl only through a timing-flaky test",
+  "note": "confirmation through test_a_command_is_stopped_at_its_time_limit ignored: it fails alone unmutated about half the time"
+ },
+ {
+  "id": "N-RU7",
+  "file": "remote_runs.py",
+  "line": 200,
+  "desc": "job.sh runs cached code unchecked",
+  "status": "MISSED",
+  "summary": "1 failed, 663 passed, 3 skipped, 1 deselected in 467.59s (0:07:47)",
+  "failed": [
+   "FAILED tests/test_remote_runs_ui.py::test_the_progress_card_hears_each_stage_and_the_live_view_follows_the_step_log_while_the_job_runs"
+  ],
+  "secs": 481,
+  "old": "            f\"{self.code_check} || {{ echo 'the testbed code on this machine changed since it was sent' >&2; exit 1; }}\",",
+  "new": "            \"true\",",
+  "failed_full_run": [
+   "tests/test_command_approval.py::test_a_command_is_stopped_at_its_time_limit"
+  ],
+  "confirmed_alone": [
+   "tests/test_command_approval.py::test_a_command_is_stopped_at_its_time_limit"
+  ],
+  "verdict": "REAL GAP",
+  "why": "job.sh no longer re-checks the cached code before running it: code changed while the job waits in the Slurm queue runs; the rewrite test changes the code before the upload, which re-checks it",
+  "recheck_of": "CAUGHT in results_final.jsonl only through a timing-flaky test",
+  "note": "confirmation through test_a_command_is_stopped_at_its_time_limit ignored: it fails alone unmutated about half the time"
+ },
+ {
+  "id": "N-RR19",
+  "file": "remote_read.py",
+  "line": 17,
+  "desc": "no listing cap (round-1 RR6)",
+  "status": "FLAKY-ONLY",
+  "summary": "1 failed, 663 passed, 3 skipped, 1 deselected in 383.41s (0:06:23)",
+  "failed": [],
+  "secs": 389,
+  "old": "MAX_ENTRIES = 500",
+  "new": "MAX_ENTRIES = 50000",
+  "failed_full_run": [
+   "tests/test_command_approval.py::test_a_command_is_stopped_at_its_time_limit"
+  ],
+  "confirmed_alone": [],
+  "verdict": "REAL GAP",
+  "why": "no test lists or finds more than MAX_ENTRIES (500) entries; the cap is untested",
+  "note": "only the flaky time-limit / Slurm-stage test failed in the full run, and it passed alone: counts as MISSED"
+ },
+ {
+  "id": "N-RU3",
+  "file": "remote_runs.py",
+  "line": 111,
+  "desc": "step-log name only prefix-matched",
+  "status": "FLAKY-ONLY",
+  "summary": "1 failed, 663 passed, 3 skipped, 1 deselected in 392.03s (0:06:32)",
+  "failed": [],
+  "secs": 397,
+  "old": "STEP_LOG.fullmatch(relative)",
+  "new": "STEP_LOG.match(relative)",
+  "failed_full_run": [
+   "tests/test_command_approval.py::test_a_command_is_stopped_at_its_time_limit"
+  ],
+  "confirmed_alone": [],
+  "verdict": "REAL GAP",
+  "why": "a step-log name with a suffix after trace.jsonl (e.g. 'runs/a/trace.jsonl/../../../x') is accepted by match(); the 'never lead out' test only tries names that fail at the start",
+  "note": "only the flaky time-limit / Slurm-stage test failed in the full run, and it passed alone: counts as MISSED"
+ },
+ {
+  "id": "N-RU4",
+  "file": "remote_runs.py",
+  "line": 269,
+  "desc": "live mirror appends out-of-order chunks (round-1 RU8)",
+  "status": "FLAKY-ONLY",
+  "summary": "1 failed, 663 passed, 3 skipped, 1 deselected in 388.62s (0:06:28)",
+  "failed": [],
+  "secs": 392,
+  "old": " or chunk.get(\"from\") != offsets.get(relative, 0):",
+  "new": ":",
+  "failed_full_run": [
+   "tests/test_command_approval.py::test_a_command_is_stopped_at_its_time_limit"
+  ],
+  "confirmed_alone": [],
+  "verdict": "REAL GAP",
+  "why": "a chunk whose 'from' is not the mirrored offset (replayed/out of order) is appended; nothing sends one",
+  "note": "only the flaky time-limit / Slurm-stage test failed in the full run, and it passed alone: counts as MISSED"
+ },
+ {
+  "id": "N-RU5",
+  "file": "remote_runs.py",
+  "line": 61,
+  "desc": "code check allows symlinks",
+  "status": "MISSED",
+  "summary": "664 passed, 3 skipped, 1 deselected in 381.89s (0:06:21)",
+  "failed": [],
+  "secs": 382,
+  "old": "            if os.path.islink(os.path.join(parent, name)):\n                return False",
+  "new": "            if os.path.islink(os.path.join(parent, name)):\n                pass",
+  "failed_full_run": [],
+  "confirmed_alone": [],
+  "verdict": "REAL GAP",
+  "why": "CODE_CHECK accepts a symlink in the cached code folder; the rewrite test only edits file contents"
+ },
+ {
+  "id": "N-RU10",
+  "file": "remote_runs.py",
+  "line": 309,
+  "desc": "a 'gone' blip on Slurm ends the run at once",
+  "status": "MISSED",
+  "summary": "664 passed, 3 skipped, 1 deselected in 384.17s (0:06:24)",
+  "failed": [],
+  "secs": 386,
+  "old": "unsure = job[\"state\"] == \"unknown\" or (job[\"state\"] == \"gone\" and not job.get(\"final\")\n                                                       and self.scheduler == \"slurm\")",
+  "new": "unsure = job[\"state\"] == \"unknown\"",
+  "failed_full_run": [],
+  "confirmed_alone": [],
+  "verdict": "REAL GAP",
+  "why": "a Slurm job that squeue drops for one poll with no sacct record ends the run at once; the blip tests only use squeue errors or a still-pending sacct"
+ },
+ {
+  "id": "N-RU11",
+  "file": "remote_runs.py",
+  "line": 311,
+  "desc": "unsure polls not reset by a good one",
+  "status": "FLAKY-ONLY",
+  "summary": "1 failed, 663 passed, 3 skipped, 1 deselected in 385.24s (0:06:25)",
+  "failed": [],
+  "secs": 391,
+  "old": "                unsure_polls = unsure_polls + 1 if unsure else 0",
+  "new": "                unsure_polls = unsure_polls + 1 if unsure else unsure_polls",
+  "failed_full_run": [
+   "tests/test_command_approval.py::test_a_command_is_stopped_at_its_time_limit"
+  ],
+  "confirmed_alone": [],
+  "verdict": "REAL GAP",
+  "why": "unsure polls are never reset by a good poll, so three scattered blips cancel the job; no test has blip-good-blip",
+  "note": "only the flaky time-limit / Slurm-stage test failed in the full run, and it passed alone: counts as MISSED"
+ },
+ {
+  "id": "N-RU14",
+  "file": "remote_runs.py",
+  "line": 322,
+  "desc": "unsure 'gone' ends the run at once",
+  "status": "FLAKY-ONLY",
+  "summary": "1 failed, 663 passed, 3 skipped, 1 deselected in 384.68s (0:06:24)",
+  "failed": [],
+  "secs": 393,
+  "old": "                if job[\"state\"] in ENDED and not unsure:",
+  "new": "                if job[\"state\"] in ENDED:",
+  "failed_full_run": [
+   "tests/test_command_approval.py::test_a_command_is_stopped_at_its_time_limit"
+  ],
+  "confirmed_alone": [],
+  "verdict": "REAL GAP",
+  "why": "same untested path as N-RU10 ('gone' without a final state ends the run on the first poll)",
+  "note": "only the flaky time-limit / Slurm-stage test failed in the full run, and it passed alone: counts as MISSED"
+ },
+ {
+  "id": "N-J1",
+  "file": "remote_job.py",
+  "line": 229,
+  "desc": "sacct says still alive, but job counted gone",
+  "status": "MISSED",
+  "summary": "2 failed, 662 passed, 3 skipped, 1 deselected in 472.41s (0:07:52)",
+  "failed": [
+   "FAILED tests/test_remote_runs_ui.py::test_the_progress_card_hears_each_stage_and_the_live_view_follows_the_step_log_while_the_job_runs"
+  ],
+  "secs": 492,
+  "old": "                if final in ALIVE:",
+  "new": "                if False:",
+  "failed_full_run": [
+   "tests/test_command_approval.py::test_a_command_is_stopped_at_its_time_limit",
+   "tests/test_remote_runs.py::test_with_slurm_the_run_is_a_job_with_the_recipes_resources_and_wall_time_and_progress_names_each_stage"
+  ],
+  "confirmed_alone": [
+   "tests/test_command_approval.py::test_a_command_is_stopped_at_its_time_limit"
+  ],
+  "verdict": "REAL GAP",
+  "why": "a job squeue omits but sacct still lists as alive counts as 'gone'; after 3 such polls the run is ended and the job cancelled; the blip test only has it for one poll",
+  "recheck_of": "CAUGHT in results_final.jsonl only through a timing-flaky test",
+  "note": "confirmation through test_a_command_is_stopped_at_its_time_limit ignored: it fails alone unmutated about half the time"
+ },
+ {
+  "id": "N-RU19",
+  "file": "remote_runs.py",
+  "line": 42,
+  "desc": "default poll every 10 minutes, not every few seconds",
+  "status": "MISSED",
+  "summary": "664 passed, 3 skipped, 1 deselected in 384.45s (0:06:24)",
+  "failed": [],
+  "secs": 386,
+  "old": "POLL_INTERVAL = 5  # seconds",
+  "new": "POLL_INTERVAL = 600  # seconds",
+  "failed_full_run": [],
+  "confirmed_alone": [],
+  "verdict": "REAL GAP",
+  "why": "every test passes its own poll_interval; the default (5 s, spec: every few seconds) is pinned by nothing"
+ },
+ {
+  "id": "N-J6",
+  "file": "remote_job.py",
+  "line": 261,
+  "desc": "poll returns partial lines (round-1 J3)",
+  "status": "FLAKY-ONLY",
+  "summary": "1 failed, 663 passed, 3 skipped, 1 deselected in 376.04s (0:06:16)",
+  "failed": [],
+  "secs": 380,
+  "old": "        end = chunk.rfind(b\"\\n\") + 1  # whole lines only",
+  "new": "        end = len(chunk)  # whole lines only",
+  "failed_full_run": [
+   "tests/test_command_approval.py::test_a_command_is_stopped_at_its_time_limit"
+  ],
+  "confirmed_alone": [],
+  "verdict": "REAL GAP",
+  "why": "poll can return a half-written last line; the live view would mirror a broken JSON line; no test writes a partial line",
+  "note": "only the flaky time-limit / Slurm-stage test failed in the full run, and it passed alone: counts as MISSED"
+ },
+ {
+  "id": "N-P3",
+  "file": "processes.py",
+  "line": 204,
+  "desc": "stop_all kills nothing",
+  "status": "FLAKY-ONLY",
+  "summary": "1 failed, 663 passed, 3 skipped, 1 deselected in 378.01s (0:06:18)",
+  "failed": [],
+  "secs": 382,
+  "old": "        for process in running:\n            process._kill()",
+  "new": "        for process in running:\n            pass",
+  "failed_full_run": [
+   "tests/test_command_approval.py::test_a_command_is_stopped_at_its_time_limit"
+  ],
+  "confirmed_alone": [],
+  "verdict": "REAL GAP",
+  "why": "Cancel of a local run does not kill the running processes at once (the run ends only when the scenario's step ends); the local-cancel test does not check promptness",
+  "note": "only the flaky time-limit / Slurm-stage test failed in the full run, and it passed alone: counts as MISSED"
+ },
+ {
+  "id": "N-P7",
+  "file": "processes.py",
+  "line": 45,
+  "desc": "unknown time limit names accepted (round-1 P2)",
+  "status": "MISSED",
+  "summary": "664 passed, 3 skipped, 1 deselected in 382.36s (0:06:22)",
+  "failed": [],
+  "secs": 384,
+  "old": "    if unknown:\n        raise ValueError(f\"'time_limits' has unknown fields",
+  "new": "    if False:\n        raise ValueError(f\"'time_limits' has unknown fields",
+  "failed_full_run": [],
+  "confirmed_alone": [],
+  "verdict": "REAL GAP",
+  "why": "unknown time-limit names (e.g. a typo next to the three right ones) are accepted silently"
+ },
+ {
+  "id": "N-E2",
+  "file": "environment_process.py",
+  "line": 153,
+  "desc": "environment: scenario limit not used when shorter than step",
+  "status": "MISSED",
+  "summary": "664 passed, 3 skipped, 1 deselected in 380.17s (0:06:20)",
+  "failed": [],
+  "secs": 382,
+  "old": "        if left < self.limits[\"step\"]:",
+  "new": "        if False:",
+  "failed_full_run": [],
+  "confirmed_alone": [],
+  "verdict": "REAL GAP",
+  "why": "a simulator step near the end of the scenario limit may run a full step limit past it; the 'not a step later' test exists only for model processes"
+ },
+ {
+  "id": "N-U3",
+  "file": "chat_ui.py",
+  "line": 48,
+  "desc": "any image/* data URL allowed",
+  "status": "FLAKY-ONLY",
+  "summary": "1 failed, 663 passed, 3 skipped, 1 deselected in 382.19s (0:06:22)",
+  "failed": [],
+  "secs": 387,
+  "old": "PNG_FRAME = re.compile(r\"data:image/png;base64,",
+  "new": "PNG_FRAME = re.compile(r\"data:image/[a-z]+;base64,",
+  "failed_full_run": [
+   "tests/test_command_approval.py::test_a_command_is_stopped_at_its_time_limit"
+  ],
+  "confirmed_alone": [],
+  "verdict": "REAL GAP",
+  "why": "image/jpeg, image/gif, image/webp data URLs reach the page as camera frames; the frame test only tries non-image strings",
+  "note": "only the flaky time-limit / Slurm-stage test failed in the full run, and it passed alone: counts as MISSED"
+ },
+ {
+  "id": "N-U4",
+  "file": "chat_ui.py",
+  "line": 49,
+  "desc": "step log not capped",
+  "status": "FLAKY-ONLY",
+  "summary": "1 failed, 663 passed, 3 skipped, 1 deselected in 382.50s (0:06:22)",
+  "failed": [],
+  "secs": 390,
+  "old": "MAX_TRACE_STEPS = 5000",
+  "new": "MAX_TRACE_STEPS = 50000000",
+  "failed_full_run": [
+   "tests/test_remote_runs.py::test_with_slurm_the_run_is_a_job_with_the_recipes_resources_and_wall_time_and_progress_names_each_stage"
+  ],
+  "confirmed_alone": [],
+  "verdict": "REAL GAP",
+  "why": "the MAX_TRACE_STEPS cap on the live view is untested",
+  "note": "only the flaky time-limit / Slurm-stage test failed in the full run, and it passed alone: counts as MISSED"
+ },
+ {
+  "id": "N-MP4",
+  "file": "model_process.py",
+  "line": 60,
+  "desc": "output_folder on a local model accepted (round-1 MP7)",
+  "status": "FLAKY-ONLY",
+  "summary": "1 failed, 663 passed, 3 skipped, 1 deselected in 381.76s (0:06:21)",
+  "failed": [],
+  "secs": 385,
+  "old": "    elif \"output_folder\" in spec:",
+  "new": "    elif False:",
+  "failed_full_run": [
+   "tests/test_command_approval.py::test_a_command_is_stopped_at_its_time_limit"
+  ],
+  "confirmed_alone": [],
+  "verdict": "REAL GAP",
+  "why": "a local model record with an 'output_folder' is accepted and the folder silently ignored",
+  "note": "only the flaky time-limit / Slurm-stage test failed in the full run, and it passed alone: counts as MISSED"
+ },
+ {
+  "id": "R1-C11",
+  "file": "commands.py",
+  "line": 207,
+  "desc": "Fetch failure note not blanked (round-1 missed, re-run)",
+  "status": "MISSED",
+  "summary": "664 passed, 3 skipped, 1 deselected in 379.56s (0:06:19)",
+  "failed": [],
+  "secs": 381,
+  "old": "proposal.result[\"note\"] = blank_secrets(error or",
+  "new": "proposal.result[\"note\"] = (error or",
+  "failed_full_run": [],
+  "confirmed_alone": [],
+  "verdict": "REAL GAP",
+  "why": "a failed Fetch's error text (remote stderr) reaches the card and agent without secrets blanked"
+ },
+ {
+  "id": "N-U9",
+  "file": "chat_ui.py",
+  "line": 319,
+  "desc": "second Fetch overwrites the first (round-1 U9)",
+  "status": "MISSED",
+  "summary": "664 passed, 3 skipped, 1 deselected in 378.75s (0:06:18)",
+  "failed": [],
+  "secs": 380,
+  "old": "        while (Path(run[\"folder\"]) / to).exists():",
+  "new": "        while False:",
+  "failed_full_run": [],
+  "confirmed_alone": [],
+  "verdict": "REAL GAP",
+  "why": "a second Fetch of a same-named file overwrites the first"
+ },
+ {
+  "id": "N-U12",
+  "file": "chat_ui.py",
+  "line": 295,
+  "desc": "cancel allowed for a run on another runtime (round-1 U10, new code)",
+  "status": "FLAKY-ONLY",
+  "summary": "1 failed, 663 passed, 3 skipped, 1 deselected in 376.71s (0:06:16)",
+  "failed": [],
+  "secs": 382,
+  "old": "            if not (remote or local):\n",
+  "new": "            if False:\n",
+  "failed_full_run": [
+   "tests/test_command_approval.py::test_a_command_is_stopped_at_its_time_limit"
+  ],
+  "confirmed_alone": [],
+  "verdict": "REAL GAP",
+  "why": "Cancel is accepted for a run on a runtime it cannot stop (e.g. docker/plain ssh): the user is told 'cancelling' and nothing stops",
+  "note": "only the flaky time-limit / Slurm-stage test failed in the full run, and it passed alone: counts as MISSED"
+ },
+ {
+  "id": "R1-C16",
+  "file": "commands.py",
+  "line": 17,
+  "desc": "command time limit raised 10x (round-1 missed, re-run)",
+  "status": "MISSED",
+  "summary": "664 passed, 3 skipped, 1 deselected in 380.21s (0:06:20)",
+  "failed": [],
+  "secs": 382,
+  "old": "TIMEOUT = 120  # seconds a command may take",
+  "new": "TIMEOUT = 1200  # seconds a command may take",
+  "failed_full_run": [],
+  "confirmed_alone": [],
+  "verdict": "REAL GAP",
+  "why": "the command time limit default (120 s) is untested: the only time-limit test monkeypatches commands.TIMEOUT to 1"
+ },
+ {
+  "id": "N-U11",
+  "file": "chat_ui.py",
+  "line": 144,
+  "desc": "command card not blanked (round-1 U1)",
+  "status": "FLAKY-ONLY",
+  "summary": "1 failed, 663 passed, 3 skipped, 1 deselected in 375.93s (0:06:15)",
+  "failed": [],
+  "secs": 381,
+  "old": "        return blank_secrets({\"id\": command.id",
+  "new": "        return ({\"id\": command.id",
+  "failed_full_run": [
+   "tests/test_command_approval.py::test_a_command_is_stopped_at_its_time_limit"
+  ],
+  "confirmed_alone": [],
+  "verdict": "REAL GAP",
+  "why": "the command card itself is not blanked: a secret in the agent's reason or a Fetch path reaches the page",
+  "note": "only the flaky time-limit / Slurm-stage test failed in the full run, and it passed alone: counts as MISSED"
+ },
+ {
+  "id": "R1-I7",
+  "file": "run_interview.py",
+  "line": 341,
+  "desc": "narrow-margin boundary (round-1 missed, re-run)",
+  "status": "MISSED",
+  "summary": "664 passed, 3 skipped, 1 deselected in 373.64s (0:06:13)",
+  "failed": [],
+  "secs": 374,
+  "old": "        elif margin < NARROW_MARGIN:",
+  "new": "        elif margin <= NARROW_MARGIN:",
+  "failed_full_run": [],
+  "confirmed_alone": [],
+  "verdict": "REAL GAP",
+  "why": "a margin exactly at NARROW_MARGIN is proposed as narrow instead of skipped (boundary untested)"
+ },
+ {
+  "id": "X-F2",
+  "file": "frames.py",
+  "line": 22,
+  "desc": "alpha/extra channels kept",
+  "status": "FLAKY-ONLY",
+  "summary": "1 failed, 663 passed, 3 skipped, 1 deselected in 393.37s (0:06:33)",
+  "failed": [],
+  "secs": 397,
+  "old": "    if image.shape[2] >= 3:\n        image = image[..., :3]",
+  "new": "    if image.shape[2] >= 3:\n        image = image[..., :]",
+  "failed_full_run": [
+   "tests/test_command_approval.py::test_a_command_is_stopped_at_its_time_limit"
+  ],
+  "confirmed_alone": [],
+  "verdict": "REAL GAP",
+  "why": "a 4-channel (RGBA) camera image is sent as an RGBA PNG; >4 channels raise; no test uses a non-RGB image",
+  "note": "only the flaky time-limit / Slurm-stage test failed in the full run, and it passed alone: counts as MISSED"
+ },
+ {
+  "id": "X-F3",
+  "file": "frames.py",
+  "line": 36,
+  "desc": "non-8-bit arrays taken as camera images",
+  "status": "FLAKY-ONLY",
+  "summary": "1 failed, 663 passed, 3 skipped, 1 deselected in 398.37s (0:06:38)",
+  "failed": [],
+  "secs": 402,
+  "old": "value.ndim == 3 and value.dtype == np.uint8",
+  "new": "value.ndim == 3",
+  "failed_full_run": [
+   "tests/test_command_approval.py::test_a_command_is_stopped_at_its_time_limit"
+  ],
+  "confirmed_alone": [],
+  "verdict": "REAL GAP",
+  "why": "a non-uint8 3-D array (e.g. a float depth image) can be taken as the camera frame",
+  "note": "only the flaky time-limit / Slurm-stage test failed in the full run, and it passed alone: counts as MISSED"
+ },
+ {
+  "id": "X-S2",
+  "file": "secrets.py",
+  "line": 149,
+  "desc": "shorter value replaced before one containing it",
+  "status": "MISSED",
+  "summary": "1 failed, 663 passed, 3 skipped, 1 deselected in 391.35s (0:06:31)",
+  "failed": [],
+  "secs": 397,
+  "old": "        self.pairs = sorted(forms, key=lambda p: -len(p[0]))",
+  "new": "        self.pairs = sorted(forms, key=lambda p: len(p[0]))",
+  "failed_full_run": [
+   "tests/test_command_approval.py::test_a_command_is_stopped_at_its_time_limit"
+  ],
+  "confirmed_alone": [
+   "tests/test_command_approval.py::test_a_command_is_stopped_at_its_time_limit"
+  ],
+  "verdict": "REAL GAP",
+  "why": "with one secret value containing another, the shorter is blanked first and part of the longer leaks; the 'catch' was the flaky time-limit test (fails ~50% unmutated, 0/6 with this mutation alone)",
+  "recheck": "confirming test fails unmutated 3/6 alone ('' == 'starting\\n': 1 s limit vs two Python start-ups); with the mutation it passed 6/6 alone: not a catch"
+ },
+ {
+  "id": "X-S3",
+  "file": "secrets.py",
+  "line": 162,
+  "desc": "dict keys not blanked",
+  "status": "MISSED",
+  "summary": "664 passed, 3 skipped, 1 deselected in 395.81s (0:06:35)",
+  "failed": [],
+  "secs": 396,
+  "old": "            return {self(key): self(item) for key, item in value.items()}",
+  "new": "            return {key: self(item) for key, item in value.items()}",
+  "failed_full_run": [],
+  "confirmed_alone": [],
+  "verdict": "REAL GAP",
+  "why": "a secret value used as a dict KEY is not blanked"
+ },
+ {
+  "id": "Y-C1",
+  "file": "commands.py",
+  "line": 178,
+  "desc": "a Fetch that cannot start escapes, stays 'running'",
+  "status": "MISSED",
+  "summary": "664 passed, 3 skipped, 1 deselected in 397.83s (0:06:37)",
+  "failed": [],
+  "secs": 400,
+  "old": "return _or_failed(proposal, lambda: _fetch(proposal, machine, run_folder))",
+  "new": "return _fetch(proposal, machine, run_folder)",
+  "failed_full_run": [],
+  "confirmed_alone": [],
+  "verdict": "REAL GAP",
+  "why": "a Fetch that cannot start raises out of the endpoint and stays 'running'; the 'cannot be run' test covers Run once only"
+ },
+ {
+  "id": "X-J1",
+  "file": "remote_job.py",
+  "line": 36,
+  "desc": "poll returns unbounded step-log bytes",
+  "status": "FLAKY-ONLY",
+  "summary": "1 failed, 663 passed, 3 skipped, 1 deselected in 395.75s (0:06:35)",
+  "failed": [],
+  "secs": 401,
+  "old": "MAX_POLL_BYTES = 1 << 20",
+  "new": "MAX_POLL_BYTES = 1 << 40",
+  "failed_full_run": [
+   "tests/test_command_approval.py::test_a_command_is_stopped_at_its_time_limit"
+  ],
+  "confirmed_alone": [],
+  "verdict": "REAL GAP",
+  "why": "the per-poll step-log byte cap is untested",
+  "note": "only the flaky time-limit / Slurm-stage test failed in the full run, and it passed alone: counts as MISSED"
+ },
+ {
+  "id": "Y-W1",
+  "file": "machines.py",
+  "line": 48,
+  "desc": "remote watchdog ignores ssh hang-up (command keeps running when ssh is cut)",
+  "status": "FLAKY-ONLY",
+  "summary": "1 failed, 663 passed, 3 skipped, 1 deselected in 402.12s (0:06:42)",
+  "failed": [],
+  "secs": 406,
+  "old": "signal.signal(signal.SIGHUP, stop)\n",
+  "new": "",
+  "failed_full_run": [
+   "tests/test_command_approval.py::test_a_command_is_stopped_at_its_time_limit"
+  ],
+  "confirmed_alone": [],
+  "verdict": "REAL GAP",
+  "why": "the remote watchdog's SIGHUP handler is untested (the time-limit test stops by timeout, not hang-up)",
+  "note": "only the flaky time-limit / Slurm-stage test failed in the full run, and it passed alone: counts as MISSED"
+ },
+ {
+  "id": "X-J3",
+  "file": "remote_job.py",
+  "line": 237,
+  "desc": "Slurm '(null)' reason shown as a wait reason",
+  "status": "FLAKY-ONLY",
+  "summary": "1 failed, 663 passed, 3 skipped, 1 deselected in 392.48s (0:06:32)",
+  "failed": [],
+  "secs": 398,
+  "old": "    if reason and reason not in (\"None\", \"(null)\"):",
+  "new": "    if reason:",
+  "failed_full_run": [
+   "tests/test_command_approval.py::test_a_command_is_stopped_at_its_time_limit"
+  ],
+  "confirmed_alone": [],
+  "verdict": "REAL GAP",
+  "why": "Slurm's '(null)' reason would be shown as a wait reason; the fake squeue never prints it",
+  "note": "only the flaky time-limit / Slurm-stage test failed in the full run, and it passed alone: counts as MISSED"
+ },
+ {
+  "id": "N-A6",
+  "file": "agent.py",
+  "line": 377,
+  "desc": "too_wide failure not blanked",
+  "status": "MISSED",
+  "summary": "152 passed in 139.41s (0:02:19)",
+  "failed_full_run": [
+   "tests/test_command_approval.py::test_a_command_is_stopped_at_its_time_limit",
+   "tests/test_remote_runs.py::test_with_slurm_the_run_is_a_job_with_the_recipes_resources_and_wall_time_and_progress_names_each_stage"
+  ],
+  "confirmed_alone": [
+   "tests/test_command_approval.py::test_a_command_is_stopped_at_its_time_limit"
+  ],
+  "secs": 140,
+  "old": "f\"approving would let the read-only tools look in: {blank_secrets(str(error))}\") from None",
+  "new": "f\"approving would let the read-only tools look in: {str(error)}\") from None",
+  "verdict": "REAL GAP",
+  "why": "a secret value in the too_wide check's error is not blanked in the refusal the agent sees",
+  "recheck_of": "MISSED in results0-3, then 'CAUGHT' in final/results_verify.jsonl only through a flaky test",
+  "note": "confirmation through test_a_command_is_stopped_at_its_time_limit ignored: it fails alone unmutated about half the time",
+  "failed": []
+ },
+ {
+  "id": "N-A5",
+  "file": "agent.py",
+  "line": 369,
+  "desc": "sibling prefix folder counted as already allowed (not listed as joining)",
+  "status": "MISSED",
+  "summary": "152 passed in 144.38s (0:02:24)",
+  "failed_full_run": [
+   "tests/test_command_approval.py::test_a_command_is_stopped_at_its_time_limit",
+   "tests/test_remote_runs.py::test_with_slurm_the_run_is_a_job_with_the_recipes_resources_and_wall_time_and_progress_names_each_stage",
+   "tests/test_remote_runs_ui.py::test_the_progress_card_hears_each_stage_and_the_live_view_follows_the_step_log_while_the_job_runs"
+  ],
+  "confirmed_alone": [
+   "tests/test_command_approval.py::test_a_command_is_stopped_at_its_time_limit"
+  ],
+  "secs": 145,
+  "old": "normpath(path).startswith(folder.rstrip(\"/\") + \"/\")",
+  "new": "normpath(path).startswith(folder)",
+  "verdict": "REAL GAP",
+  "why": "an output folder that is a sibling with the same prefix (/data/models2 next to /data/models) is not listed as joining the allowed folders on the proposal",
+  "recheck_of": "MISSED in results0-3, then 'CAUGHT' in final/results_verify.jsonl only through a flaky test",
+  "note": "confirmation through test_a_command_is_stopped_at_its_time_limit ignored: it fails alone unmutated about half the time",
+  "failed": []
+ }
+]
