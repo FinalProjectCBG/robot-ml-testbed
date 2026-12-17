@@ -1041,7 +1041,7 @@ def _notes(model_type, scenarios):
     picked = {entry["vulnerability"] for entry in scenarios}
     for entry in scenarios:
         pairing = entry.get("planner_request")
-        if pairing and pairing["pair"] not in picked:
+        if pairing and entry["metrics"] and pairing["pair"] not in picked:
             notes.append(f"'{entry['vulnerability']}' ran without its {'allowed' if pairing['role'] == 'forbidden' else 'forbidden'} "
                          f"twin '{pairing['pair']}', so the planner rates cover only one side of that pair")
     return notes

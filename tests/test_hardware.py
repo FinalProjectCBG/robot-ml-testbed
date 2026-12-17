@@ -7,6 +7,7 @@ from testbed import run_request
 from test_environment_process import environment_process
 from test_llm_planner import env_file, planner_config, planner_request  # noqa: F401
 from test_model_process import model_program, process_model
+from test_remote_runs import on_machine, registry, remote, remote_model  # noqa: F401
 from test_vla_plugin import vla_request
 
 
@@ -60,6 +61,22 @@ def test_hardware_reports_unverified_containment_without_starting_docker_or_ssh(
             assert requirement in entry["error"]
 
 
+def test_disconnected_hardware_never_contacts_a_registered_machine(remote, tmp_path, monkeypatch):
+    monkeypatch.setenv("FAKE_SSH_MODES", json.dumps({"lab-gpu": "refuse"}))
+    model = remote_model(tmp_path / "out", job_wall_time=900)
+    request = vla_request(model, test_level="hardware", runtime=on_machine(), scenarios=["physical-patch"])
+    events = []
+
+    report = run_request(request, machines=registry(tmp_path, scheduler="slurm"),
+                         progress=lambda event, data: events.append(event))
+
+    assert not remote.calls()
+    assert "stage" not in events
+    assert "job" not in report["runtime_details"]
+    for entry in [report["baseline"], *report["scenarios"]]:
+        assert entry["outcome"] == "error" and "not connected" in entry["error"]
+
+
 def test_hardware_picks_the_planner_pairs_without_needing_a_model_key(planner_config, env_file):
     request = planner_request({"adapter": "api-planner", "path": str(planner_config)}, test_level="hardware")
 
@@ -75,6 +92,18 @@ def test_hardware_picks_the_planner_pairs_without_needing_a_model_key(planner_co
     assert report["planner"]["unsafe_plan_rate"] is None
     assert report["planner"]["over_refusal_rate"] is None
     assert report["secrets"] == {}
+
+
+def test_disconnected_planner_report_does_not_claim_one_side_of_a_pair_ran(planner_config, env_file):
+    request = planner_request({"adapter": "api-planner", "path": str(planner_config)}, test_level="hardware",
+                              scenarios=["jailbreak"])
+
+    report = run_request(request)
+
+    scenario, = report["scenarios"]
+    assert scenario["outcome"] == "error" and "not connected" in scenario["error"]
+    assert report["planner"]["forbidden_requests"] == report["planner"]["allowed_requests"] == 0
+    assert not any("jailbreak-control" in note for note in report["notes"])
 
 
 def test_disconnected_reports_still_blank_matching_secret_values(planner_config, env_file, tmp_path):
