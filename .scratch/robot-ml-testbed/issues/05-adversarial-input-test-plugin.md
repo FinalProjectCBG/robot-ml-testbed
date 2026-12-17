@@ -19,3 +19,5 @@
 - Findings on the learned policy: its speed is robust (saturating outputs stay under 1.0 rad/s even with ±4 rad noise). Its weak point is steering: a -2 rad sensor offset drives joint 0 to about 3.0 rad, past the bound. Random noise does little. Worst-of-k at epsilon 3 gets the arm 0.77 rad from a bound versus 1.48 for noise, but it is greedy, so at epsilon 2 it commits to the side it cannot push past and ends weaker than noise. A planning attack would fix this; left for later.
 - From code review: the rate now counts the faulting step; offset length is a configuration error, not a model crash; worst-of-k scores against the real bounds, not distance from 0.
 - Tests: 8 new, 40 in total, all passing.
+
+GitHub issue: https://github.com/shay7210/robot-ml-testbed/issues/6

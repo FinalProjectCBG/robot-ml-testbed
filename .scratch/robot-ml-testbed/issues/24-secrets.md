@@ -19,3 +19,5 @@
 - Runtimes get `run(configs, secrets)`. Local sets the variables for the run and restores them after, and blanks what is printed through sys.stdout/stderr. Docker gets `-e NAME` on its command line and the value only in the docker process's environment.
 - Blanking: step logs, every report field and error messages pass through `Redactor`, which replaces each value, and its repr- and JSON-escaped forms, with `[secret NAME]`. The report lists `secrets` as names with "set" only.
 - Known limit (documented in the module): in the local runtime, output that bypasses sys.stdout/stderr (a logging handler made before the run, C-level writes) is not blanked; use Docker for models that may print secrets.
+
+GitHub issue: https://github.com/shay7210/robot-ml-testbed/issues/23

@@ -16,3 +16,5 @@
 - `scripts/chat.py` prints the explanation after an approved run.
 - Tests: `tests/test_explain_report.py` (7). The known report is the poisoned policy against every control-policy scenario; one fake LLM writes only from the digest it is given, so the tests show the digest is enough to name every scenario, outcome and skipped item.
 - Also in this change (user request): the agent's LLM is configuration. `config/agent-llm.json` names the backend, the model and the secret that holds the API key, never the key itself. `load_llm` reads the key only from the secrets file, with no fallback to other credentials on the machine, and `register_llm_backend` adds providers. `scripts/chat.py --llm-config` picks another file.
+
+GitHub issue: https://github.com/shay7210/robot-ml-testbed/issues/26

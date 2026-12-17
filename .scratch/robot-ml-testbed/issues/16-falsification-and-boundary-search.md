@@ -23,3 +23,5 @@
 - Comparison at the same budget (40 runs, perturbation up to 3 rad), on the learned control policy: falsification reaches robustness -0.53 (35 of 40 runs fail), worst-of-k's best over 40 seeds -0.46 (16 of 40), and falsification is about 8x faster because it doesn't query the model 16 times per step. The two search different perturbation families (fixed offset vs per-step noise).
 - From code review: integer settings are rounded instead of crashing the search; `steps` must be a positive integer; the docs say robustness covers motion safety only (crashes are reported separately). One finding (braking overruns missed) was wrong: braking only slows each joint, so the final state is its furthest point and is already counted; a test confirms it.
 - Tests: 15 new, 112 in total, all passing.
+
+GitHub issue: https://github.com/shay7210/robot-ml-testbed/issues/15

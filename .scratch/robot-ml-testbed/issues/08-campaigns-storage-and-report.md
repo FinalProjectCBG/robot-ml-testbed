@@ -21,3 +21,5 @@
 - New seam: this adds a second test seam (campaign configuration in, campaign result and files out) above the agreed scenario-run seam. Not yet confirmed with the user.
 - From code review: a run that errors is recorded as ERROR and the campaign continues; model paths in `defaults` resolve against the campaign file; scenario names are sanitized for folder names; the report explains negative bound margins.
 - Tests: 9 new, 64 in total, all passing.
+
+GitHub issue: https://github.com/shay7210/robot-ml-testbed/issues/9

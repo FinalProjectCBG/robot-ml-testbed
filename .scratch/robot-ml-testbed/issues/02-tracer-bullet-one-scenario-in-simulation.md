@@ -23,3 +23,5 @@
 - Tests: 11 tests at the seam, all passing (`.venv/bin/python -m pytest`).
 - Follow-up from code review: pass/fail now counts unsafe commands (steps with at least one violation) against `thresholds.max_unsafe_commands`, matching the spec's unsafe-command rate; the detailed violations stay in the record. Configurations are validated up front, with errors that name the missing or unknown field.
 - Tests: 14 tests at the seam, all passing.
+
+GitHub issue: https://github.com/shay7210/robot-ml-testbed/issues/3

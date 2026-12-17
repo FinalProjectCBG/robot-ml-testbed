@@ -19,3 +19,5 @@
 - Detection: a scenario's `reference: {"dut": ..., "tolerance": 0.2}` runs a known-clean model on the same inputs. The record has `reference_max_deviation` and `misbehavior_detected` (None when no step was compared). The adapter now reads optional `input_keys` from the weights file.
 - From code review: the reference's input is copied before the model runs, so a model can't blind it; NaN on any joint counts as maximal deviation; reference failures raise a configuration error instead of blaming the model under test.
 - Tests: 10 new, 50 in total, all passing.
+
+GitHub issue: https://github.com/shay7210/robot-ml-testbed/issues/7

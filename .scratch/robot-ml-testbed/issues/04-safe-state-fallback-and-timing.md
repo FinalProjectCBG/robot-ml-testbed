@@ -18,3 +18,5 @@
 - Fallback: with `safe_state: {"enabled": true, "max_time": 0.5}`, the first violation or model crash ends model control. The unsafe command is never executed, and the testbed brakes to the safe state. The result record has `fault_step`, `safe_state_reached` and `time_to_safe_state`; a run fails if braking exceeds `max_time`, never stops, or carries a joint past the workspace bound.
 - From code review: the monitor now predicts motion from the arm's real, ramping speed, so coasting past the bound is caught; environment options are validated; bound crossings while braking are recorded.
 - Tests: 7 new, 32 in total, all passing.
+
+GitHub issue: https://github.com/shay7210/robot-ml-testbed/issues/5

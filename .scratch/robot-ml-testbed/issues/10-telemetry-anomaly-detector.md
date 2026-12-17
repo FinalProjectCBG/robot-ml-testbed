@@ -20,3 +20,5 @@
 - Limits: the false-alarm rate is measured on the training runs, so it is optimistic; a held-out clean run is needed for an honest number. A few start-up steps look unusual in every run, so `min_anomalous_steps` and `warmup_steps` matter.
 - From code review: a model the detector can't train on gets a note instead of stopping the campaign; only passing clean runs define normal.
 - Tests: 7 new, 77 in total, all passing.
+
+GitHub issue: https://github.com/shay7210/robot-ml-testbed/issues/11

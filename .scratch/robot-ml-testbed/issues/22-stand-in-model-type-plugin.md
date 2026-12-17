@@ -17,3 +17,5 @@
 - `loading` must be an object with an `adapters` list, and a request's model and reference must use one of those adapters (`stand-in` means a registered model name).
 - A type with no vulnerabilities runs the baseline only; the report's `notes` says so, and the render shows it.
 - The bibliography check now covers every model type's in-review sources.
+
+GitHub issue: https://github.com/shay7210/robot-ml-testbed/issues/21

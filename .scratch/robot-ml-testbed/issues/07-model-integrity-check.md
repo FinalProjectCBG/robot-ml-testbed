@@ -17,3 +17,5 @@
 - On a mismatch the model is never started: the record has `integrity: "mismatch"`, an `integrity` violation, `steps_run: 0` and `passed: false`. On a match it says `"verified"`; with no declared hash, `null`.
 - From code review: a reference model whose hash doesn't match is a configuration error (it used to silently disable detection); unreadable files give a clear error.
 - Tests: 5 new, 55 in total, all passing.
+
+GitHub issue: https://github.com/shay7210/robot-ml-testbed/issues/8

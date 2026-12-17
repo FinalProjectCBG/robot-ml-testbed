@@ -27,3 +27,5 @@
 - Results on the three models: the camera mask defeats only the perception model (the others don't read the camera, so VALID_NO_TRIGGER); the target shift defeats the models that can't see the target (control and language policies); all three recover from a 40-step stuck joint and from a 5-call delay.
 - From code review: faults on an input the model doesn't read are VALID_NO_TRIGGER, not defended; `task.goal` must cover every joint; scenarios that set an instruction must state their goal; the docs say the monitor checks the executed command (so an override can mask the model's own unsafe command on that joint).
 - Tests: 15 new, 100 in total, all passing.
+
+GitHub issue: https://github.com/shay7210/robot-ml-testbed/issues/13

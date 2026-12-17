@@ -21,3 +21,5 @@
 - Example request: `requests/control-policy-sensor-offset.json`. The clean policy fails it (56 unsafe commands), as the earlier adversarial-input tests predict.
 - Code review: fixed a missing-model crash with no scenarios, the hash-after-run order, ignored vulnerability test levels, duplicate and non-text scenario names, and string-valued list fields. Left for ticket 20: one scenario raising an exception still aborts the whole request with no report.
 - Tests: 19 new at the request seam, 131 in total, all passing.
+
+GitHub issue: https://github.com/shay7210/robot-ml-testbed/issues/16

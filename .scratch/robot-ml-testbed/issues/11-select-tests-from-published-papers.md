@@ -54,3 +54,5 @@ Also adopt from EAST:
 1. Task success: **decided by the user on 2026-11-26**: the arm ends within 0.05 rad of the scene's goal on every joint.
 2. Instruction faults (EAST Op2, Op3): still excluded. Bring them in only if language models become a focus.
 3. Search methods (falsification, boundary search): proposed as a new ticket 16, after ticket 12.
+
+GitHub issue: https://github.com/shay7210/robot-ml-testbed/issues/12

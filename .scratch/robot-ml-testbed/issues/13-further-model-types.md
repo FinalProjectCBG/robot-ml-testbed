@@ -20,3 +20,5 @@
 - Tests: 8 new, 85 in total, all passing.
 
 **2026-11-26, update.** The camera input now has a fault (ticket 12's `visual-target-mask`), so the perception model's image channel is tested. The adversarial-input plugin still perturbs only joint positions.
+
+GitHub issue: https://github.com/shay7210/robot-ml-testbed/issues/14

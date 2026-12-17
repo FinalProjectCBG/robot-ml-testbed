@@ -19,3 +19,5 @@
 - Smoke test runs sensor-offset in Docker and locally: outcomes, counts and violations match exactly; floats match to 1e-9 relative (Linux and macOS maths differ in the last digit of one STL value). It skips when Docker is not running.
 - Docker refuses a named model registered only in the host process (use local, or ship it in plugin code). A runtime that breaks as a whole turns every run into an error and the report is still written.
 - Secrets (`env_vars`) are not passed to containers yet: ticket 24.
+
+GitHub issue: https://github.com/shay7210/robot-ml-testbed/issues/22

@@ -18,3 +18,5 @@
 - Credentials: ssh's own agent and config by default, or `identity_secret` naming a secret that holds a private key base64-encoded on one line. The key goes to a private temporary file for ssh only, is removed afterwards, and never reaches the model. Secrets for the model travel to the worker on stdin, never on a command line.
 - Failures: ssh runs in batch mode (no prompts), with a connect timeout and keep-alives. Unreachable host (ssh exit 255), a failing remote command, a bad key secret or a step over `timeout` become a runtime failure: every run is an error with the reason, and the report is still written.
 - Tests (`tests/test_ssh_runtime.py`) use a fake `ssh` on PATH that runs the remote command here with a stand-in home. They cover: report and step logs matching a local run; no second upload; refused connection; hang stopped at the timeout; real ssh to a closed port failing fast; secrets and key handling; settings validation; remote Docker (skipped if Docker is not running). Not yet run against a real lab server.
+
+GitHub issue: https://github.com/shay7210/robot-ml-testbed/issues/24

@@ -19,3 +19,5 @@
 - `AnthropicLLM` calls Claude (`claude-opus-5-5`, effort medium, server-side refusal fallback) with our own tool loop on the Messages API, since the gate and the tools live in the testbed. The API key comes only from the secrets file, under the name `config/agent-llm.json` gives (see ticket 37's comments: the LLM is now configuration), and the model never sees it. `anthropic` is not in requirements.txt: it is only needed for the real chat, and tests use the scripted fake. The adapter is tested with a fake client; it has not been run against the live API.
 - `scripts/chat.py`: a terminal chat. It prints the exact request and an approval code (the first 8 characters of the digest); `approve <code>` runs it into `--out/<id>-<code>/`.
 - Tests: `tests/test_chat_agent.py` (23), with a scripted fake LLM.
+
+GitHub issue: https://github.com/shay7210/robot-ml-testbed/issues/25

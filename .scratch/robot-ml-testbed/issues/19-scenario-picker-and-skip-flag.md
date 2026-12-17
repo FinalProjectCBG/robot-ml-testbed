@@ -18,3 +18,5 @@
 - Overrides: optional request field `overrides`, `{vulnerability: {test-plugin name or trigger/environment_options: {settings}}}`. Settings are merged over the database defaults for that run only; `plugin` cannot be changed, a plugin used twice cannot be set by name, and overrides for a vulnerability that is not picked are rejected. Each scenario entry records the `settings` it ran with.
 - Report `skipped` is now `{"by_choice": [...], "no_environment": [...]}`. By choice: marked skip, not selected in a subset request, or no reference model in the request. No environment: wrong test level, an input the model type does not read, or no environment with the needed capabilities.
 - Capabilities: a vulnerability needs the model type's `required_capabilities`, its own optional `required_capabilities`, and the inputs its plugins act on. Each scenario runs in the first environment at the level that provides them all; entries record their `environment`. `run_request(..., environments=...)` lets tests supply other environments.
+
+GitHub issue: https://github.com/shay7210/robot-ml-testbed/issues/18
