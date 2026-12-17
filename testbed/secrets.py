@@ -97,13 +97,15 @@ def status(names=None):
     return {check_name(name): ("set" if values.get(name) else "missing") for name in names}
 
 
-def resolve(names):
-    """The values for these names. Raises ValueError naming every missing one."""
+def resolve(names, *, required=True):
+    """Resolve named secrets. For redaction without execution, only existing values are needed."""
     if not names:
         return {}
     for name in names:
         check_name(name)
     values = read_all()
+    if not required:
+        names = [name for name in names if values.get(name)]
     missing = [name for name in names if not values.get(name)]
     if missing:
         raise ValueError(

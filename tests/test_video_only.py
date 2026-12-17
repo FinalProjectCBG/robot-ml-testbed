@@ -122,6 +122,7 @@ def test_capabilities_for_a_level_must_name_a_level_the_type_supports(tmp_path):
     folder = tmp_path / "llm-planner"
     shutil.copytree(load_model_types()["llm-planner"].folder, folder)
     manifest = json.loads((folder / "manifest.json").read_text())
+    manifest["test_levels"] = ["video-only", "simulation"]
     manifest["level_capabilities"] = {"hardware": ["instruction"]}
     (folder / "manifest.json").write_text(json.dumps(manifest))
 

@@ -150,7 +150,7 @@ def test_the_vla_manifest_has_every_agreed_field():
     assert {"camera", "instruction"} <= set(manifest["inputs"])
     assert {"camera", "instruction", "end-effector-command"} <= set(manifest["required_capabilities"])
     assert "smolvla" in manifest["loading"]["adapters"]
-    assert manifest["test_levels"] == ["video-only", "simulation"]  # video-only since ticket 34
+    assert manifest["test_levels"] == ["video-only", "simulation", "hardware"]
     examples = {m.get("source"): m for m in manifest["example_models"]}
     assert examples["HuggingFaceVLA/smolvla_libero"]["adapter"] == "smolvla"
     docker = manifest["runtime"]["docker"]
