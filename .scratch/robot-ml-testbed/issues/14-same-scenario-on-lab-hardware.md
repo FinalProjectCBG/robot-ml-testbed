@@ -11,3 +11,5 @@
 - [ ] The same scenario configuration runs on hardware with only the environment setting changed
 - [ ] The hardware run produces a result record in the same format as simulation
 - [ ] This ticket is split further if the lab setup decided in ticket 01 requires it
+
+GitHub issue: https://github.com/shay7210/robot-ml-testbed/issues/36

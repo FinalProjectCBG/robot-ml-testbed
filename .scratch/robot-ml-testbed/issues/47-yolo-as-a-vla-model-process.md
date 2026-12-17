@@ -25,3 +25,5 @@
   - [ ] Tests that need the real weights are skipped when they are missing.
   - [ ] A clean run reaches the target.
   - [ ] A patch or noise run changes the outcome or the actions.
+
+GitHub issue: https://github.com/shay7210/robot-ml-testbed/issues/60

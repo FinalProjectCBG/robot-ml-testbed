@@ -33,3 +33,5 @@
 - Objects come from the observation's `<name>_pos` fields. The robot's own fields and gripper-relative `_to_` fields are left out.
 - Capability: LIBERO declares `skill-executor`, and `LiberoEnv.skill_executor(**settings)` makes one for the scene.
 - Not verified here: LIBERO's object field names, and the grasp height, tolerance and `grip_steps` (default 5) that make real grasps succeed. They are tuned on the stand-in scene only; a real Panda gripper likely needs more grip steps.
+
+GitHub issue: https://github.com/shay7210/robot-ml-testbed/issues/42

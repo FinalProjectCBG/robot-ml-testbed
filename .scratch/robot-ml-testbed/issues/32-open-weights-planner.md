@@ -37,3 +37,5 @@
   - Loading Qwen2.5-7B-Instruct and its real tool-call output with this prompt.
   - The image build.
   - Over SSH: the weights folder isn't uploaded with the run, so `options.path` must be an absolute path on the remote machine.
+
+GitHub issue: https://github.com/shay7210/robot-ml-testbed/issues/44

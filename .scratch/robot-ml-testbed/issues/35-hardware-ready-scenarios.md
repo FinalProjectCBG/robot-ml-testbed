@@ -9,3 +9,5 @@
 - [ ] Requests at the hardware level validate and are picked against the placeholder adapter
 - [ ] Running them reports "not connected" as an error outcome, not a crash
 - [ ] Hardware runs require the containment from spec v1 before the adapter will start
+
+GitHub issue: https://github.com/shay7210/robot-ml-testbed/issues/47

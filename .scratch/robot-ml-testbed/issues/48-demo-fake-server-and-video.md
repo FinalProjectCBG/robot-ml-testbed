@@ -139,3 +139,5 @@ The recording stops the fake server and starts it again on camera (on the port i
 shows bgu-cluster connect; `--no-connect-on-camera` leaves it as it is. Without `--llm-config` it uses the scripted
 remote demo agent. With real Docker: if your shell sets `DOCKER_HOST` to something else (the test suite uses
 `unix:///nonexistent/docker.sock`), unset it for these commands. The SSH port is 2232 on 127.0.0.1 (`--port` to change).
+
+GitHub issue: https://github.com/shay7210/robot-ml-testbed/issues/57

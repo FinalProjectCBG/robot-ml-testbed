@@ -50,3 +50,5 @@ Each criterion lists the tests that cover it (all under `tests/`). The drawing w
 - Tests: full suite at b8110a3 on `feat/remote-machines`: 798 passed, 4 skipped. 8 criteria: all 8 have tests for their data. The drawing (red forbidden steps, frames, graphs, arm, timeline) is page only and was checked by hand in the browser.
 - Changed by ticket 55 (2026-12-11, user request): each view is drawn once the run has ended, as a smooth replay of each scenario's step log, then the report and the explanation. While the run goes the page shows its progress only. The views themselves (shapes and drawing) are unchanged; the card's title is now "Each scenario, replayed from its step log".
 - Open items for the user: none of the three (hostile-model sandbox, "replaced" waiting commands, early-stopped runs skipping the final drain) belongs to this ticket.
+
+GitHub issue: https://github.com/shay7210/robot-ml-testbed/issues/56

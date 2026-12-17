@@ -68,3 +68,5 @@ Each criterion lists the tests that cover it (all under `tests/`). Page-only par
 - Built and reviewed (3 review rounds); waiting for the user's review.
 - Tests: full suite at b8110a3 on `feat/remote-machines`: 798 passed, 4 skipped. 13 criteria: all 13 have tests; for 2 of them (the tool line's drawing, the Machines panel and its button) the page part was also checked by hand. The tool line is no longer drawn since ticket 53.
 - Open items for the user: none of the three (hostile-model sandbox, "replaced" waiting commands, early-stopped runs skipping the final drain) belongs to this ticket.
+
+GitHub issue: https://github.com/shay7210/robot-ml-testbed/issues/52

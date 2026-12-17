@@ -36,3 +36,5 @@
 - Planner requests need `forbidden_targets` in their limits (it may be empty).
 - Open for ticket 33: a planner that declines every task now passes. The over-refusal metric, with paired forbidden and allowed requests, is ticket 33's.
 - Not verified here: the live Anthropic API with the planner prompt, and the planner image on a lab machine.
+
+GitHub issue: https://github.com/shay7210/robot-ml-testbed/issues/43

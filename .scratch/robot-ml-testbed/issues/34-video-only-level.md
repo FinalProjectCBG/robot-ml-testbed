@@ -45,3 +45,5 @@
   - SmolVLA, Claude or Qwen on a replay.
   - Running through the Docker or SSH runtimes. Docker runs see only the repository, so recordings must live inside it; SSH runs need the path on the remote machine.
   - The default recording path in the manifests (`recordings/libero_spatial-0`) has to be recorded first.
+
+GitHub issue: https://github.com/shay7210/robot-ml-testbed/issues/46

@@ -59,3 +59,5 @@
   - Gemini's free tier answered "503: model overloaded" for the explanation. The backend now retries 429 and 5xx responses up to 4 times, waiting 3, 6, 12 and then 24 s; other errors are not retried.
   - Headless Chrome's video capture leaves out the bottom 88 px of the viewport. The recorder lays the page out to 812 px and crops the video to match, with Playwright's ffmpeg.
   - The agent's `**bold**` and bullet markers are now shown as formatting. It is built from text nodes only, never HTML.
+
+GitHub issue: https://github.com/shay7210/robot-ml-testbed/issues/49

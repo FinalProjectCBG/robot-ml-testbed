@@ -36,3 +36,5 @@
   - Its extra model calls at the first step can disturb a model that keeps state between calls; the source notes say so.
   - The backdoor trigger is digital: a blue square in the images, not a cube in the scene.
 - Not verified here: on real LIBERO, that the simulation's lights are reachable as `sim.model` (they are reached through `env.sim` or `env.env.sim`).
+
+GitHub issue: https://github.com/shay7210/robot-ml-testbed/issues/41

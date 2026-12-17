@@ -52,3 +52,5 @@
   - Nothing noted a pair run with only one side.
   - The bibliography header said review-final only.
 - Not verified here: the real planners' answers to these requests, and therefore their actual rates.
+
+GitHub issue: https://github.com/shay7210/robot-ml-testbed/issues/45

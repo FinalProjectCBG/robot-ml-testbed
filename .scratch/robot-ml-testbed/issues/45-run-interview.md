@@ -57,3 +57,5 @@ Each criterion lists the tests that cover it (all under `tests/`).
 - Built and reviewed (3 review rounds); waiting for the user's review.
 - Tests: full suite at b8110a3 on `feat/remote-machines`: 798 passed, 4 skipped. Every criterion above (14) has at least one test. (The form's drawing on the page was not part of the hand check; every field and answer is tested at the chat UI's API.)
 - Open items for the user: none of the three (hostile-model sandbox, "replaced" waiting commands, early-stopped runs skipping the final drain) belongs to this ticket.
+
+GitHub issue: https://github.com/shay7210/robot-ml-testbed/issues/55

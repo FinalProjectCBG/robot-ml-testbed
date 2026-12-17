@@ -66,3 +66,5 @@ Built and reviewed; waiting for the user's review.
   - Updated: the screenshot names in tickets 44 and 46 and UI-CHECK.md, after the re-run.
   - Kept: the planted step-log test keeps its four parameters. They still show that no planted value reaches the page.
 - Open item for the user (not new): a local run sends no stage events, and reports its scenarios only when the whole batch has run. So while it runs, the progress list keeps "baseline" as current, even when a later scenario is running. Before this ticket, the early drawing hid that. Fixing it needs a per-scenario progress event from the local runtime. Say if you want it as a ticket.
+
+GitHub issue: https://github.com/shay7210/robot-ml-testbed/issues/59

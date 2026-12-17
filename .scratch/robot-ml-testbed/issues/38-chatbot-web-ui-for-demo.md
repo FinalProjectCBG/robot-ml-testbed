@@ -80,3 +80,5 @@
 - Not verified:
   - A session with the real chat LLM (Claude, needs your key).
   - Whether Claude proposes the video-only planner request from the demo script's wording. If not, the user asks it to fix the request.
+
+GitHub issue: https://github.com/shay7210/robot-ml-testbed/issues/48

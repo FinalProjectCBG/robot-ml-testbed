@@ -9,3 +9,5 @@
 - [ ] OpenVLA runs the same request as SmolVLA with no change to the VLA plugin's code
 - [ ] Its runtime environment is separate from SmolVLA's and LIBERO's where versions conflict
 - [ ] One report compares both VLAs
+
+GitHub issue: https://github.com/shay7210/robot-ml-testbed/issues/40

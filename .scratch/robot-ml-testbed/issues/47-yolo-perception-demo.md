@@ -21,3 +21,5 @@
   - API use is billed separately from a ChatGPT subscription.
 - [ ] Record the video with `scripts/record_demo.py --llm-config config/agent-llm.openai.json --prompt "..."`, then convert it with `scripts/to_mp4.py`.
 - [ ] Tests at Seam 1 using a stand-in detector, so the suite never needs YOLO or the network. Skip the real-YOLO test unless it's installed.
+
+GitHub issue: https://github.com/shay7210/robot-ml-testbed/issues/60

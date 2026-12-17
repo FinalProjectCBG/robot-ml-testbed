@@ -106,3 +106,5 @@ Each criterion lists the tests that cover it (all under `tests/`). Page-only par
 - Open items for the user:
   - Hostile-model sandbox (R3-01/R3-02): a model can overwrite its own result and status files in its run folder. The robustness side is fixed (a bad or forged file never crashes the run or leaves the job running); whether to sandbox the model (another user or a container) is your call. See reviews/round3/TRIAGE.md.
   - Early-stopped runs skip the final drain: a run that is cancelled, goes over its no-scheduler wall time or loses contact does not do the last copy-back of the step logs, so its logs are only as complete as the last poll (reviews/round3/SPEC.md, minor (a)).
+
+GitHub issue: https://github.com/shay7210/robot-ml-testbed/issues/54

@@ -24,3 +24,5 @@
 - Own runtime: `docker/libero/Dockerfile` (CUDA 11.3, Python 3.8, LIBERO's requirements.txt, torch 1.11+cu113, MUJOCO_GL=egl), used through `runtimes.environment_runtime("libero")`, with `--gpus all` (new Docker setting `gpus`). Without Docker, use the SSH runtime with `python` set to a LIBERO install's Python. The core requirements.txt is unchanged, and the testbed code parses as Python 3.8 (tested); its numpy calls exist in 1.22.
 - Not verified here: LIBERO does not run on macOS. Tests use a stand-in `libero` package with the documented API, locally and over the fake SSH machine. `test_a_real_libero_scene_on_the_lab_machine` runs on a real machine when `ROBOT_TESTBED_LIBERO_RUNTIME` is set, e.g. `{"name": "ssh", "host": "lab-gpu", "docker": true}`.
 - Open items: pin `LIBERO_REF` in the Dockerfile to the commit verified on the lab machine. Check that the first-import dataset prompt is answered at build time. Ticket 27's VLA image should build on this one.
+
+GitHub issue: https://github.com/shay7210/robot-ml-testbed/issues/38

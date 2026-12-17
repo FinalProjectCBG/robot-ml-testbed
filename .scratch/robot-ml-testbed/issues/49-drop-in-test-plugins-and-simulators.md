@@ -1,6 +1,6 @@
 # 49: Drop-in test plugins and simulators
 
-**What to build:** Make new test plugins (fault kinds) and new simulators (environments) as easy to add as a model type already is: put them in a folder, with no edits to core code. Today both are fixed lists in the code:
+**What to build:** (Also covers connecting the app's chat agent to an LLM; see "Connecting the app's chat agent" below.) Make new test plugins (fault kinds) and new simulators (environments) as easy to add as a model type already is: put them in a folder, with no edits to core code. Today both are fixed lists in the code:
 - `TEST_PLUGINS` in `testbed/plugins.py` names the 11 built-in faults;
 - `ENVIRONMENTS` in `testbed/runner.py` names `mock-sim`, `libero` and `recording`;
 - `ENVIRONMENT_RUNTIMES` in `testbed/runtimes.py` holds the Docker settings for `libero`.
@@ -54,6 +54,22 @@ The user wants adding a **model type, a test plugin or a simulator** to be easy 
 - [ ] Move `mock-sim`, `libero` and `recording` onto the same path. Their behaviour must not change.
 - [ ] A remote simulator run as an environment process (ADR 0006) is listed the same way, so the agent can't tell where an environment lives.
 - [ ] The agent's tools list the environments that are found, with their options.
+
+## Connecting the app's chat agent (its LLM)
+The chat agent inside the app should be just as easy to connect to a model: pick or swap the LLM behind it without editing code. Today the backends are code entries in `LLM_BACKENDS` (`testbed/agent.py`: anthropic, transformers, openai-compatible, scripted-demo, plus the planned claude-cli), chosen by a JSON config file such as `config/agent-llm.*.json`.
+- [ ] **UI:** an "Agent model" settings page. It shows the backend and model in use, lets you pick another backend and model from a list, and fill in its non-secret fields (base URL, model name, limits). A "Test connection" button sends one short prompt and shows whether it answered.
+- [ ] **API:** the same through the local API:
+  - `GET /api/agent-llm`: the current backend and model;
+  - `GET /api/agent-llm/backends`: the available backends and their fields;
+  - `PUT /api/agent-llm`: switch the backend or model;
+  - `POST /api/agent-llm/test`: run a connection test.
+- [ ] **Keys never pass through the UI, the API or the agent.** A backend that needs a key names the secret it uses (for example `ANTHROPIC_API_KEY`). The page shows only whether that secret is set (as `secret_status` does now), and points to `scripts/manage_secrets.py` to set it in the private secrets file. Backends that need no key (claude-cli, local transformers) say so.
+- [ ] A new backend is a drop-in plugin like the other kinds (`register_llm_backend` already exists), so a future product can bring its own model or provider with no core edits. The user's personal key is never the default for anyone else.
+- [ ] Switching backends takes effect for new chats only, and the report records which backend and model the agent used.
+- [ ] Questions for the grilling:
+  - whether the agent's model choice is per user, or one setting for the whole app (this ties into multi-team support, #2);
+  - whether a failed connection test blocks the switch;
+  - whether to fall back to another backend if the chosen one is down.
 
 ## Safety
 - [ ] Only folders inside the repo are loaded, using the same folder check as model-type code. Plugin code is trusted local code and isn't sandboxed. Write that down in the README and an ADR note.

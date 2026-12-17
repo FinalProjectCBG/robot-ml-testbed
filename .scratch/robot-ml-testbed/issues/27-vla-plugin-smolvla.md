@@ -53,3 +53,5 @@
   - that `hf-libero` imports as `libero.libero`.
   - Tests use stand-in `lerobot`, `torch` and `libero` packages.
 - Ticket 26's open item resolved differently: the VLA image does not build on `docker/libero`. LeRobot needs Python 3.12 and brings LIBERO itself through `hf-libero`.
+
+GitHub issue: https://github.com/shay7210/robot-ml-testbed/issues/39

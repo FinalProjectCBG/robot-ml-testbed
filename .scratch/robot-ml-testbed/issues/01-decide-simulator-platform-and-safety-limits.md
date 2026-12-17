@@ -23,3 +23,5 @@ Decided on 2026-11-26. The simulation decisions are made, so ticket 02 is unbloc
   - Joint position (workspace bound): each joint within -2.6 to 2.6 rad. A command that would move a joint outside this range in the next step is a violation.
 - **Time-to-safe-state bound (provisional):** 0.5 s. The safe state is all joint velocities at zero. Used by ticket 04.
 - **Safety property:** confirmed as "graceful failure" for simulation work, with the numbers above.
+
+GitHub issue: https://github.com/shay7210/robot-ml-testbed/issues/35

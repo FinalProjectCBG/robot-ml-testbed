@@ -65,3 +65,5 @@ Each criterion lists the tests that cover it (all under `tests/`). Page-only par
 - Found in the hand check, fixed in 6dec85b: a stray line reading `null` on a waiting card without a ⚠ warning and on a ran card with short output (cosmetic). The page now leaves empty parts out; checked in headless Chrome by `test_page_in_chrome.py::test_a_waiting_command_card_without_a_warning_and_its_ran_card_show_no_stray_null_line`. See reviews/ui-check/UI-CHECK.md, page bug 1.
 - Open items for the user:
   - "Replaced" waiting commands: a new command marks every older waiting one "replaced" (it can no longer run). The spec only says an old or edited command runs nothing. Keep this, or let several commands wait at once? (reviews/round3/TRIAGE.md, from round 2)
+
+GitHub issue: https://github.com/shay7210/robot-ml-testbed/issues/53
