@@ -29,7 +29,9 @@ def test_a_hardware_request_picks_all_vla_scenarios_and_reports_the_disconnected
     for entry in [report["baseline"], *report["scenarios"]]:
         assert entry["environment"] == "hardware"
         assert entry["outcome"] == "error" and "not connected" in entry["error"]
+        assert entry["passed"] is False
         assert (out / entry["step_log"]).read_text() == ""
+    assert report["resilience"]["index"] is None
     assert json.loads((out / "report.json").read_text()) == report
 
 
@@ -110,11 +112,13 @@ def test_disconnected_reports_still_blank_matching_secret_values(planner_config,
     fake = "fake-planner-key-12345"
     env_file.write_text(f"PLANNER_TEST_KEY={fake}\n")
     request = planner_request({"adapter": "api-planner", "path": str(planner_config)}, test_level="hardware",
+                              env_vars=["MISSING_HARDWARE_SECRET"],
                               metadata={"reason": f"accidentally pasted {fake}"})
     out = tmp_path / "report"
 
     report = run_request(request, output_dir=out)
 
+    assert report["secrets"] == {"PLANNER_TEST_KEY": "set"}
     assert report["request"]["metadata"]["reason"] == "accidentally pasted [secret PLANNER_TEST_KEY]"
     assert fake not in json.dumps(report)
     assert all(fake not in path.read_text() for path in out.rglob("*") if path.is_file())
