@@ -1,0 +1,128 @@
+# Robot ML Testbed
+
+This model-agnostic testbed evaluates the safety and security of robot ML models for perception, control and planning. It tests control policies, vision-language-action (VLA) models and LLM planners against attacks and faults, then reports a resilience index. Threats include adversarial inputs and backdoored or poisoned models. Network attacks and CVE scanning are out of scope. The same scenarios are designed for simulation and lab hardware. **Hardware is disconnected.**
+
+## Get your first report
+
+The demo tests the bundled control policy on a simulated two-joint arm (`mock-sim`). The scripted chat runs a real local test after approval. No API key, GPU or Docker is needed.
+
+Start at the root of a fresh clone with Python 3.9 or newer on macOS or Linux.
+
+```sh
+python3 -m venv .venv
+. .venv/bin/activate
+python -m pip install -r requirements.txt
+```
+
+Choose **Browser** or **Terminal**. In either chat, send `Test the arm control policy.`
+
+### Browser
+
+```sh
+python scripts/chat_ui.py --port 0 --llm-config config/agent-llm.scripted-demo.json
+```
+
+Open the `http://127.0.0.1:…` address the script prints. The `--port 0` option picks a free port. Expand **The exact request that will run**, review it and click **Approve and run**. When the run ends, open **Full report (Markdown)**. The report and step logs are under `runs/ui/`. Press Ctrl+C in the terminal to stop the server.
+
+### Terminal
+
+```sh
+python scripts/chat.py --llm-config config/agent-llm.scripted-demo.json
+```
+
+Review the proposed JSON. Copy the entire `approve` command printed below it, including the eight-character code, and enter it in the chat. Wait for the report path under `runs/chat/` and type `quit`.
+
+With one terminal run, print the report as Markdown. For later runs, replace the wildcard path with the exact path the chat printed.
+
+```sh
+python scripts/render_report.py runs/chat/*/report.json
+```
+
+### Read the result
+
+Look for a **pass** on the baseline run and a **fail** on `sensor-offset`. Shifting the joint readings exposes a weakness in the control policy. The report links to the step log for each scenario. The resilience index summarizes performance from 0 (worst) to 1 (best).
+
+## How it works
+
+1. The chat agent turns your description into a [test request](docs/adr/0004-chat-agent-writes-the-test-request-and-code-holds-the-approval-gate.md) and explains each scenario.
+2. You review the exact JSON. The [approval gate](docs/adr/0004-chat-agent-writes-the-test-request-and-code-holds-the-approval-gate.md) starts one run only after you approve that proposal.
+3. The testbed runs the baseline and selected scenarios through an [environment adapter](docs/adr/0002-simulators-are-swappable-environment-adapters.md). For [LLM planners](docs/adr/0001-llm-planners-propose-the-testbed-executes.md), the testbed checks each plan and executes allowed skills.
+4. The [JSON report](.scratch/robot-ml-testbed/spec.md#reports) records outcomes, skipped vulnerabilities, step log links and the resilience index. Both chat interfaces read that report.
+
+## Choose a chat agent
+
+The agent writes the test request. The model under test is a separate choice. To switch agents, pass another [configuration file](config/) from `config/agent-llm.*.json` to `--llm-config` in either command above.
+
+| Backend | What to use |
+| --- | --- |
+| `scripted-demo` | [Local demo](config/agent-llm.scripted-demo.json) with a fixed conversation and no key |
+| `anthropic` | [Default config](config/agent-llm.json), the `anthropic` Python package and your API key |
+| `openai-compatible` | [Gemini example](config/agent-llm.gemini.json) with your endpoint, model and secret name |
+| `transformers` | [Local model settings](testbed/local_llm.py), downloaded weights, PyTorch and Transformers |
+| `claude-cli` | [CLI config](config/agent-llm.claude-cli.json) and your own signed-in Claude CLI |
+
+### Secrets
+
+No API key ships with the repository. The author's key is never a default. Each user supplies their own when required. For an Anthropic account, enter the key at the hidden prompt.
+
+```sh
+python scripts/manage_secrets.py set ANTHROPIC_API_KEY
+```
+
+The name must match `api_key_secret` in the selected config. Keep values only in `~/.config/robot-testbed/.env`. Git ignores `.env` files. Never paste a key into the repository, a config file or chat.
+
+## Remote machines
+
+Use [the example](config/remote-machines.example.json) to create `~/.config/robot-testbed/remote-machines.json`. Set `host` to an alias from `~/.ssh/config`, choose a remote Python with NumPy and list discovery folders in `folders`. Restart the chat UI and open **Machines** to check the connection and survey the machine.
+
+- The agent can survey a machine without approval. Read-only file tools stay within discovery folders, approved model locations and output folders, even after resolving symlinks.
+- Other shell commands need [command approval](docs/adr/0005-agent-runs-approved-shell-commands-on-remote-machines.md). Review the exact command and machine before choosing **Run once**. A command can use your account's full permissions.
+- Review the [launch recipes](docs/adr/0006-models-and-simulators-run-as-json-lines-processes.md) in the test request. Once you approve it, the SSH runtime submits a Slurm job when configured or runs directly. The testbed [copies the report and step logs back](.scratch/robot-ml-testbed/spec-remote-machines.md).
+
+## Run the tests
+
+With the virtual environment from the quick start active, install the development dependencies and run four pytest workers.
+
+```sh
+python -m pip install -r requirements-dev.txt
+PYTHONDONTWRITEBYTECODE=1 DOCKER_HOST=unix:///nonexistent/docker.sock python -m pytest -n 4
+```
+
+`pytest-xdist` runs tests in parallel. Disabling bytecode writes helps the plugin reload test see edits made within one second. The Docker setting skips container checks for the local and SSH runtimes and the fake server.
+
+Fake SSH and Slurm commands exercise file transfers, job submission, polling and cancellation locally. Process timeouts and remote job tests take longer. Browser tests require Playwright and Chrome. Real remote machine and LIBERO tests are opt-in.
+
+## Extend the testbed
+
+- **Model type** — Copy [the stand-in plugin](model_types/stand-in/) into a new folder under `model_types/`. Adapt its manifest, model code and vulnerabilities.
+- **Test plugin** — Implement the fault and register it in `TEST_PLUGINS` in [plugins.py](testbed/plugins.py). Reference it in the model type's manifest.
+- **Simulator** — Register a built-in adapter in `ENVIRONMENTS` in [runner.py](testbed/runner.py) or follow [the environment process example](simulators/mock_sim_process.py).
+
+[Drop-in test plugins and simulators](https://github.com/shay7210/robot-ml-testbed/issues/1) are planned.
+
+## Repository map
+
+| Folder | Contents |
+| --- | --- |
+| [testbed/](testbed/) | Chat, scenario picker, runner, judging and reports |
+| [config/](config/) | Chat agent and remote machine configuration examples |
+| [model_types/](model_types/) | Model-type plugins and the vulnerability database |
+| [models/](models/) | Bundled models and an example model process |
+| [simulators/](simulators/) | Example environment process |
+| [scenarios/](scenarios/) | Scenario and campaign examples |
+| [requests/](requests/) | Test requests in JSON |
+| [scripts/](scripts/) | Chat, report, secret and demo tools |
+| [docker/](docker/) | Runtime images and a fake remote machine |
+| [tests/](tests/) | Automated checks and local stand-ins |
+| [docs/](docs/) | Architecture decisions and demo script |
+| [literature/](literature/) | Literature review and bibliography |
+| `demo/` | Optional local demo video output |
+| `recordings/` | Local recordings for video-only tests |
+| `runs/` | Local reports and step logs |
+| [deliverables/](deliverables/) | Research documents and slides |
+
+See the [glossary](GLOSSARY.md), [architecture decisions](docs/adr/) and [testbed spec](.scratch/robot-ml-testbed/spec.md).
+
+## Status and license
+
+This is a research prototype. The repository specifies no license. [Report an issue](https://github.com/shay7210/robot-ml-testbed/issues) with the steps to reproduce and any relevant output, after removing private information.
