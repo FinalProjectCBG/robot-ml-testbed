@@ -21,10 +21,27 @@ from .processes import RunProcesses
 from .recording import OPTIONS as RECORDING_OPTIONS, RecordingEnv
 from .stl import RobustnessTracker
 
+
+class HardwareEnv:
+    """A placeholder for checking scenarios before the lab rig exists."""
+
+    action_space = "end-effector-delta"
+    unavailable = ("hardware not connected. Containment cannot be verified without the rig "
+                   "(safety cage, emergency stop, safe-state watchdog and command limits).")
+
+    @staticmethod
+    def check_options(options):
+        if options:
+            raise ValueError("the hardware placeholder takes no environment options")
+
+    def __init__(self, **options):
+        raise RuntimeError(self.unavailable)
+
+
 # Environment adapters (ADR 0002). Their capabilities, for the picker, are in request.ENVIRONMENT_CAPABILITIES.
-ENVIRONMENTS = {"mock-sim": MockArmSim, "libero": LiberoEnv, "recording": RecordingEnv}
+ENVIRONMENTS = {"mock-sim": MockArmSim, "libero": LiberoEnv, "recording": RecordingEnv, "hardware": HardwareEnv}
 ENVIRONMENT_OPTIONS = {"mock-sim": set(MockArmSim.OPTIONS), "libero": set(LIBERO_OPTIONS),
-                       "recording": set(RECORDING_OPTIONS)}
+                       "recording": set(RECORDING_OPTIONS), "hardware": set()}
 PROBE_MAX_STEPS = 1000
 
 
@@ -332,6 +349,8 @@ def _build_environment(config, processes):
 
 def _run_scenario(config, trace, processes):
     validate_scenario(config)
+    if config["environment"] == "hardware":  # stop before the end-effector runner loads a model
+        raise RuntimeError(HardwareEnv.unavailable)
     if action_space(config["environment"]) == "end-effector-delta":
         from .end_effector import run_end_effector_scenario
 

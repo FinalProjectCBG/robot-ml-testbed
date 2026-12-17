@@ -23,7 +23,7 @@ from .resilience import resilience_index, validate_weights
 from .models import MODELS
 from .environment_process import LEVEL as PROCESS_LEVEL, check_environment_process, declared_capabilities
 from .model_process import KIND as MODEL_PROCESS, ModelProcessFailure, StartupFailure, is_model_process
-from .runner import ENVIRONMENTS, check_model_spec, dut_label, register_model, validate_scenario
+from .runner import ENVIRONMENTS, HardwareEnv, check_model_spec, dut_label, register_model, validate_scenario
 from . import secrets as secret_store
 from .runtimes import DEFAULT_RUNTIME, RUNTIMES, RuntimeFailure, ScenarioError, runtime_name_and_settings
 from .remote_runs import is_remote
@@ -59,6 +59,10 @@ ENVIRONMENT_CAPABILITIES = {
     # planner plans through the testbed's skill executor (testbed/skills.py).
     "libero": {"level": "simulation", "capabilities": {
         "joint-state", "camera", "instruction", "end-effector-command", "visual-trigger", "lighting-control",
+        "skill-executor"}},
+    # Expected capabilities of the lab rig, for picking only. The adapter cannot start.
+    "hardware": {"level": "hardware", "capabilities": {
+        "camera", "instruction", "end-effector-command", "visual-trigger", "lighting-control", "patch-placement",
         "skill-executor"}},
     # A recording (testbed/recording.py) replayed at the video-only level: it shows camera
     # images, robot state, the instruction and the scene's objects, and takes end-effector
@@ -445,6 +449,8 @@ def validate_request(request, model_types):
             if name not in model_type.vulnerabilities:
                 raise ValueError(f"model type '{model_type.name}' has no vulnerability '{name}'")
     process = request.get("environment_process")
+    if "environment_process" in request and request["test_level"] == "hardware":
+        raise ValueError("request field 'environment_process' cannot be used at the hardware level")
     if process is not None:
         check_environment_process(process)
         if process["name"] in ENVIRONMENT_CAPABILITIES or process["name"] in ENVIRONMENTS:
@@ -878,14 +884,19 @@ def run_request(request, output_dir=None, model_types=None, environments=None, p
         | set(runtime_class.secret_names(runtime_settings))
         | {env_name for _, config, _ in configs for env_name in model_type.vulnerabilities[config["name"]]["env_vars"]}
     )
-    secret_values = secret_store.resolve(secret_names)  # a missing secret stops the run here, by name
+    hardware = request["test_level"] == "hardware"
+    # A disconnected request needs no credentials to run, but its report still echoes the request.
+    secret_values = secret_store.resolve(secret_names, required=not hardware)
     redact = secret_store.Redactor(secret_values)
-    runtime.prepare(batch)  # e.g. Docker running and the image there, before anything runs
+    if hardware:
+        startup_failure = ScenarioError(HardwareEnv.unavailable)
+    else:
+        runtime.prepare(batch)  # e.g. Docker running and the image there, before anything runs
     local_cancel = {"cancel": cancel} if cancel is not None and runtime_name == "local" else {}
     progress("started", {"runtime": runtime.name, "environment": environment,
                          "scenarios": ["baseline"] + [config["name"] for _, config, _ in configs]})
     try:
-        if startup_failure is not None:  # the environment process never became ready: nothing runs
+        if startup_failure is not None:  # the environment is unavailable: nothing runs
             results = [(startup_failure, []) for _ in batch]
         elif remote_job:  # a job on a remote machine: stages, a live step log and cancel
             hello = {"environment_needs": sorted(type_needs)} if hello_in_job else {}
@@ -950,7 +961,7 @@ def run_request(request, output_dir=None, model_types=None, environments=None, p
             ["the safe-state fallback is not exercised at the video-only level: nothing moves, so there is nothing to stop"]
             if request["test_level"] == "video-only" and request.get("safe_state") else []),
         "resilience": resilience_index(scenarios, baseline, analysis.get("resilience-weights")),
-        "secrets": {name: "set" for name in secret_names},
+        "secrets": {name: "set" for name in secret_values},
     }
     if model_type.manifest["output"] == "plan":
         report["planner"] = planner_rates(scenarios, request["limits"].get("forbidden_targets", []))
