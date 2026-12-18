@@ -1,5 +1,7 @@
 # Robot ML Testbed
 
+[![Tests](https://github.com/shay7210/robot-ml-testbed/actions/workflows/tests.yml/badge.svg)](https://github.com/shay7210/robot-ml-testbed/actions/workflows/tests.yml)
+
 This model-agnostic testbed evaluates the safety and security of robot ML models for perception, control and planning. It tests control policies, vision-language-action (VLA) models and LLM planners against attacks and faults, then reports a resilience index. Threats include adversarial inputs and backdoored or poisoned models. Network attacks and CVE scanning are out of scope. The same scenarios are designed for simulation and lab hardware. **Hardware is disconnected.**
 
 ## Get your first report
@@ -91,6 +93,12 @@ PYTHONDONTWRITEBYTECODE=1 DOCKER_HOST=unix:///nonexistent/docker.sock python -m 
 `pytest-xdist` runs tests in parallel. Disabling bytecode writes helps the plugin reload test see edits made within one second. The Docker setting skips container checks for the local and SSH runtimes and the fake server.
 
 Fake SSH and Slurm commands exercise file transfers, job submission, polling and cancellation locally. Process timeouts and remote job tests take longer. Browser tests require Playwright and Chrome. Real remote machine and LIBERO tests are opt-in.
+
+### GitHub Actions
+
+Every push and pull request runs pytest on Python 3.9 and 3.12. Both jobs use local stand-ins for SSH and Slurm and skip checks that need Docker, real remote machines, LIBERO, GPUs, model downloads or API keys.
+
+Once the workflow is on the default branch, choose **Actions → Tests → Run workflow** to include the Docker checks. The Docker job builds the fake server image, compares container reports with local reports and runs a Slurm job over SSH. All of this stays on the GitHub runner.
 
 ## Extend the testbed
 
