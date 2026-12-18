@@ -9,6 +9,7 @@ fake answers: "ok", "login" (ssh cannot authenticate without prompting) or "refu
 import base64
 import json
 import os
+import shutil
 import sys
 import textwrap
 import threading
@@ -73,7 +74,12 @@ def remote(tmp_path, monkeypatch):
     monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
     monkeypatch.setenv("FAKE_SSH_HOME", str(home))
     monkeypatch.setenv("FAKE_SSH_LOG", str(log))
-    monkeypatch.setenv("FAKE_REMOTE_PATH", f"{tools}{os.pathsep}/usr/bin{os.pathsep}/bin")
+    # Only expose the utilities used here. Tests add container tools and timeout explicitly.
+    utilities = tmp_path / "remote-utils"
+    utilities.mkdir()
+    for name in ("sh", "cat", "head", "sleep", "touch", "yes"):
+        (utilities / name).symlink_to(shutil.which(name, path="/usr/bin:/bin"))
+    monkeypatch.setenv("FAKE_REMOTE_PATH", f"{tools}{os.pathsep}{utilities}")
 
     class Remote:
         pass
