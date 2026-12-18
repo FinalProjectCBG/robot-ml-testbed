@@ -51,4 +51,19 @@ jobs:
             requirements-dev.txt
       - run: python -m pip install -r requirements.txt -r requirements-dev.txt
       - run: python scripts/fake_server.py build
-      - run: python -m pytest -q -rs -k docker tests/test_runtimes.py tests/test_ssh_runtime.py tests/test_fake_server.py
+      - name: Run all three Docker integration tests
+        run: |
+          python -m pytest -q -rs --junitxml="$RUNNER_TEMP/docker.xml" \
+            tests/test_runtimes.py::test_docker_smoke_test_matches_the_local_report \
+            tests/test_ssh_runtime.py::test_with_docker_on_the_remote_machine_the_report_matches_a_local_run \
+            tests/test_fake_server.py::test_the_fake_server_in_docker_is_surveyed_over_real_ssh_and_runs_a_job_through_its_slurm
+
+          # pytest exits successfully when a required integration test skips.
+          python - "$RUNNER_TEMP/docker.xml" <<'PY'
+          import sys
+          import xml.etree.ElementTree as ET
+
+          report = ET.parse(sys.argv[1])
+          if len(report.findall(".//testcase")) != 3 or report.find(".//skipped") is not None:
+              sys.exit("All three Docker integration tests must run without skips.")
+          PY
