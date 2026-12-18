@@ -50,7 +50,9 @@ FAKE_SSH = textwrap.dedent(
     # FAKE_REMOTE_TEST marks every process started on the fake machine, so a test's teardown finds them all
     env = {"HOME": os.environ["FAKE_SSH_HOME"], "PATH": os.environ["FAKE_REMOTE_PATH"],
            "FAKE_REMOTE_TEST": os.environ["FAKE_REMOTE_TEST"]}
-    sys.exit(subprocess.run(["sh", "-c", " ".join(args)], env=env).returncode)
+    # Linux teardown checks the test folder before looking for the process marker.
+    cwd = env["HOME"] if sys.platform.startswith("linux") else None
+    sys.exit(subprocess.run(["sh", "-c", " ".join(args)], env=env, cwd=cwd).returncode)
     """
 )
 
@@ -237,13 +239,12 @@ class Remote:
                 return []
 
         marker = f"FAKE_REMOTE_TEST={root}"
-        found = [line for line in listed() if str(root) in line.strip().partition(" ")[2]]
-        linux = sys.platform.startswith("linux")
-        if not linux:
+        if sys.platform.startswith("linux"):
+            pids = _linux_test_pids(root, marker)
+        else:
+            found = [line for line in listed() if str(root) in line.strip().partition(" ")[2]]
             found += [line for line in listed("-E") if f" {marker} " in f" {line} "]
-        pids = {int(pid) for line in found if (pid := line.strip().partition(" ")[0]).isdigit()}
-        if linux:
-            pids = _linux_test_pids(marker, pids)
+            pids = {int(pid) for line in found if (pid := line.strip().partition(" ")[0]).isdigit()}
         for pid in pids - {os.getpid()}:
             try:
                 os.kill(pid, signal.SIGKILL)
@@ -251,8 +252,9 @@ class Remote:
                 pass
 
 
-def _linux_test_pids(marker, command_pids):
-    """Match whole environment entries, including when ps omits a detached process's environment."""
+def _linux_test_pids(root, marker):
+    """Only inspect the environment of processes working inside this test's folder."""
+    root = Path(root).resolve()
     entry = os.fsencode(marker)
     pids = set()
     for process in Path("/proc").glob("[0-9]*"):
@@ -260,7 +262,9 @@ def _linux_test_pids(marker, command_pids):
         try:
             if pid == os.getpid() or process.stat().st_uid != os.getuid():
                 continue
-            if pid in command_pids or entry in (process / "environ").read_bytes().split(b"\0"):
+            if not (process / "cwd").resolve(strict=True).is_relative_to(root):
+                continue
+            if entry in (process / "environ").read_bytes().split(b"\0"):
                 pids.add(pid)
         except OSError:  # processes can exit or deny access during teardown
             continue
