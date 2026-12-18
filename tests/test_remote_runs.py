@@ -238,16 +238,33 @@ class Remote:
 
         marker = f"FAKE_REMOTE_TEST={root}"
         found = [line for line in listed() if str(root) in line.strip().partition(" ")[2]]
-        # Include the environment without truncating the marker on Linux.
-        environment = "eww" if sys.platform.startswith("linux") else "-E"
-        found += [line for line in listed(environment) if f" {marker} " in f" {line} "]
-        for line in found:
-            pid, _, command = line.strip().partition(" ")
-            if pid.isdigit() and int(pid) != os.getpid():
-                try:
-                    os.kill(int(pid), signal.SIGKILL)
-                except (ProcessLookupError, PermissionError):
-                    pass
+        linux = sys.platform.startswith("linux")
+        if not linux:
+            found += [line for line in listed("-E") if f" {marker} " in f" {line} "]
+        pids = {int(pid) for line in found if (pid := line.strip().partition(" ")[0]).isdigit()}
+        if linux:
+            pids = _linux_test_pids(marker, pids)
+        for pid in pids - {os.getpid()}:
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except (ProcessLookupError, PermissionError):
+                pass
+
+
+def _linux_test_pids(marker, command_pids):
+    """Match whole environment entries, including when ps omits a detached process's environment."""
+    entry = os.fsencode(marker)
+    pids = set()
+    for process in Path("/proc").glob("[0-9]*"):
+        pid = int(process.name)
+        try:
+            if pid == os.getpid() or process.stat().st_uid != os.getuid():
+                continue
+            if pid in command_pids or entry in (process / "environ").read_bytes().split(b"\0"):
+                pids.add(pid)
+        except OSError:  # processes can exit or deny access during teardown
+            continue
+    return pids
 
 
 def _signal_groups(groups, number):
