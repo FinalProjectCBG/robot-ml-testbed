@@ -341,6 +341,7 @@ def docker(tmp_path, monkeypatch, home):
 
 def test_start_publishes_ssh_on_localhost_only_and_copies_in_the_servers_own_keys(docker, remote, home):  # noqa: F811
     script = fake_server_script()
+    script.PYTHON = sys.executable  # Fake SSH runs the readiness check locally.
     folder = script.default_folder()
     docker.answer({"image inspect": ["[]", 0], "container inspect": ["", 1]})  # built; no container yet
 
@@ -364,6 +365,7 @@ def test_start_publishes_ssh_on_localhost_only_and_copies_in_the_servers_own_key
 
 def test_start_builds_the_image_from_the_local_base_when_it_is_not_there_yet(docker, remote, home):  # noqa: F811
     script = fake_server_script()
+    script.PYTHON = sys.executable  # Fake SSH runs the readiness check locally.
     docker.answer({"image inspect": ["", 1], "container inspect": ["", 1]})
 
     script.start(script.default_folder(), port=2232)
