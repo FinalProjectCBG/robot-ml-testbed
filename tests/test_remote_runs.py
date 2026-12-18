@@ -238,7 +238,9 @@ class Remote:
 
         marker = f"FAKE_REMOTE_TEST={root}"
         found = [line for line in listed() if str(root) in line.strip().partition(" ")[2]]
-        found += [line for line in listed("-E") if f" {marker} " in f" {line} "]  # -E: each one's environment too
+        # Include the environment without truncating the marker on Linux.
+        environment = "eww" if sys.platform.startswith("linux") else "-E"
+        found += [line for line in listed(environment) if f" {marker} " in f" {line} "]
         for line in found:
             pid, _, command = line.strip().partition(" ")
             if pid.isdigit() and int(pid) != os.getpid():

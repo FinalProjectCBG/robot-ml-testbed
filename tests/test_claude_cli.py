@@ -39,6 +39,10 @@ def result(text, **extra):
 
 @pytest.fixture
 def fake_claude(tmp_path, monkeypatch):
+    # Tests opt into login, proxy and certificate settings explicitly.
+    for name in ("CLAUDE_CONFIG_DIR", "XDG_CONFIG_HOME", "HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY",
+                 "https_proxy", "http_proxy", "no_proxy", "NODE_EXTRA_CA_CERTS", "SSL_CERT_FILE"):
+        monkeypatch.delenv(name, raising=False)
     folder = tmp_path / "bin"
     folder.mkdir()
     (folder / "fake_claude.py").write_text(FAKE)
@@ -227,6 +231,7 @@ def test_login_proxy_and_certificate_settings_reach_the_cli(fake_claude, monkeyp
 
     env = fake_claude.call()["env"]
     assert env["CLAUDE_CONFIG_DIR"] == "/test/claude_config_dir" and env["HTTPS_PROXY"] == "/test/https_proxy"
+    assert env["XDG_CONFIG_HOME"] == "/test/xdg_config_home"
     assert env["NODE_EXTRA_CA_CERTS"] == "/test/node_extra_ca_certs"
 
 
