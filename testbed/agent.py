@@ -12,7 +12,8 @@ version of the model (another path or hash than those that ran) needs the user's
 is a fix; the approved text says of which run, with the old and new path and hash.
 After a run, `ChatSession.explain(report)` gives the agent a
 digest of the JSON report to explain; any scenario or skipped vulnerability the explanation
-does not name, and any crash, is then listed apart from it, from the report itself (`left_out`).
+does not name, a baseline run that did not pass included, and any crash, is then listed apart from it, from the report
+itself (`left_out`).
 
 With remote machines registered (testbed/machines.py), the agent also gets four read-only
 tools there: list a folder, find files by pattern, inspect a model file without loading it,
@@ -333,13 +334,14 @@ def _names(text, name):
 
 
 def not_named(report, text=""):
-    """From the report, each scenario and skipped vulnerability that the explanation `text` (none if it failed) does
-    not name, and every start-up failure and crash (the baseline run's too), named or not. An error is quoted and
-    labelled as untrusted, in one text: nothing can show the quote without its label."""
+    """From the report, each scenario, skipped vulnerability and baseline run that did not pass that the explanation
+    `text` (none if it failed) does not name, and every start-up failure and crash (the baseline run's too), named or
+    not. An error is quoted and labelled as untrusted, in one text: nothing can show the quote without its label."""
     items = []
     baseline = dict(report.get("baseline") or {}, vulnerability="baseline")
-    for entry in ([baseline] if _process_failed(baseline) else []) + list(report.get("scenarios") or []):
-        if _process_failed(entry) or not _names(text, entry.get("vulnerability")):
+    unnamed = baseline.get("outcome") not in (None, "pass") and not _names(text.lower(), "baseline")
+    for entry in ([baseline] if unnamed or _process_failed(baseline) else []) + list(report.get("scenarios") or []):
+        if entry is baseline or _process_failed(entry) or not _names(text, entry.get("vulnerability")):
             item = {"vulnerability": entry.get("vulnerability"), "outcome": entry.get("outcome")}
             if entry.get("error"):
                 item["error"] = (("a model or environment process crashed or did not start; its error "

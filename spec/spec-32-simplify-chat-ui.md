@@ -105,7 +105,7 @@ Two rules hold everywhere:
 - **The page** gets most of the change: the command approval card, the layout, the header, the proposal and the report. It keeps using plain HTML and the browser's own expandable sections, with no new dependency.
 - **Command approval data:** the server adds the time limit in seconds, so that the page doesn't read it out of the wrapped line. The line and the approval digest are unchanged.
 - **Agent instructions:** the standing instructions gain the reply-length rule. The instructions for the explanation stop asking the agent to name every item, and ask for failures, meaning and uncertainty instead. They still ask it to point out a crash and propose a fix.
-- **Explanation data:** the testbed returns the items the agent didn't mention, and any crash, as a separate list instead of adding them to the text. Error output in that list stays quoted and labelled as untrusted, as today.
+- **Explanation data:** the testbed returns the items the agent didn't mention, a baseline run that did not pass included, and any crash, as a separate list instead of adding them to the text. Error output in that list stays quoted and labelled as untrusted, as today.
 - **Terminal chat:** it uses the same explanation, so it prints the whole list below the text.
 - **Unchanged:** the approval gate, command approval, the report data the agent receives, the report files, the replay, and showing results only after the run (ticket 55).
 - **Documents to update when this is built:** the Chat UI section of `spec-remote-machines.md`, and the demo script, which still tells the presenter to show the agent's steps.
@@ -163,7 +163,7 @@ Tests that check today's always-visible line or the appended text are changed to
 - [ ] A proposal shows its warnings and recipe changes without a click. The exact request and the "Not run" list, with its count, are collapsed. (Chrome)
 - [ ] The report shows outcomes, the resilience index, any planner rates, problems, warnings, notes and "not verified" without a click. The model hash, remote files and "Not run" list are collapsed. (Chrome)
 - [ ] The instructions for the explanation ask for failures, meaning and uncertainty, and no longer ask the agent to name every item. (API)
-- [ ] Every scenario and skipped vulnerability the explanation doesn't name is in the separate list with its outcome or reason, and none is added to the text. (API)
+- [ ] Every scenario, skipped vulnerability and baseline run that did not pass that the explanation doesn't name is in the separate list with its outcome or reason, and none is added to the text. (API)
 - [ ] In that list, a fail, an unsafe success, an error, a crash and a start-up failure are visible without a click. Passes and skipped vulnerabilities are collapsed. (Chrome)
 - [ ] Error output in the list is quoted and labelled as untrusted. (API)
 - [ ] The terminal chat prints the whole list below the explanation. (Terminal chat tests)

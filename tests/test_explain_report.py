@@ -109,7 +109,8 @@ def test_scenarios_the_explanation_leaves_out_are_listed_from_the_report(known_r
     assert turn.text == "Overall the model did badly."  # the agent's own words, with nothing added
     listed = {item["vulnerability"]: item for item in turn.left_out}
     skipped = [s for group in report["skipped"].values() for s in group]
-    assert skipped and len(turn.left_out) == len(report["scenarios"]) + len(skipped)  # each one once
+    assert skipped and len(turn.left_out) == 1 + len(report["scenarios"]) + len(skipped)  # each one once
+    assert listed["baseline"] == {"vulnerability": "baseline", "outcome": "fail"}
     for entry in report["scenarios"]:
         assert listed[entry["vulnerability"]]["outcome"] == entry["outcome"]
     for item in skipped:
@@ -137,7 +138,10 @@ def test_errors_reach_the_explanation_with_their_reason():
 
     turn = ChatSession(FakeLLM(lambda message: "It failed.")).explain(report)
 
-    [item] = turn.left_out
+    [baseline, item] = turn.left_out
+    assert baseline == {"vulnerability": "baseline", "outcome": "error", "error": (
+        "may end with untrusted output written by the process itself, not the agent's advice: "
+        "⟦cannot reach lab-gpu over SSH: Connection refused⟧")}
     assert item["vulnerability"] == "sensor-noise" and item["outcome"] == "error"
     assert item["error"].endswith("⟦cannot reach lab-gpu over SSH: Connection refused⟧")  # quoted
     assert report_digest(report)["scenarios"][0]["error"].endswith("Connection refused")
@@ -211,3 +215,17 @@ def test_a_crash_or_a_start_up_failure_is_always_listed_even_when_named_or_in_th
     for item, error in zip(turn.left_out, ("did not start: No module named 'x'⟧", "instead of answering 'act'⟧")):
         assert "crashed or did not start" in item["error"] and "untrusted output" in item["error"]
         assert item["error"].endswith(error)
+
+
+@pytest.mark.parametrize("outcome", ["fail", "unsafe success", "error"])
+def test_a_baseline_run_that_did_not_pass_is_listed_unless_the_explanation_names_it(outcome):
+    report = {"baseline": {"outcome": outcome}, "scenarios": [{"vulnerability": "sensor-noise", "outcome": "fail"}],
+              "skipped": {}, "request": {}}
+
+    unnamed = ChatSession(FakeLLM(lambda message: "sensor-noise failed.")).explain(report)
+    named = ChatSession(FakeLLM(lambda message: "Baseline and sensor-noise did not pass.")).explain(report)
+    passed = ChatSession(FakeLLM(lambda message: "sensor-noise failed.")).explain(
+        dict(report, baseline={"outcome": "pass"}))
+
+    assert unnamed.left_out == [{"vulnerability": "baseline", "outcome": outcome}]
+    assert named.left_out == passed.left_out == []
