@@ -57,6 +57,7 @@ class JsonLinesProcess:
     """One running program; `what` names it in errors ("the model process")."""
 
     what = "the process"
+    _decode_hello = staticmethod(json.loads)
 
     def __init__(self, recipe, start_up_limit, stderr_path, redact=None, env=None):
         """`redact` blanks secret values in each line of standard error before it is kept;
@@ -111,7 +112,7 @@ class JsonLinesProcess:
             raise ProcessFailure(f"{self.what} ended (exit code {self._process.returncode}) instead of "
                                  f"answering '{message['kind']}'{self._stderr_tail()}")
         try:
-            answer = json.loads(line)
+            answer = self._decode_hello(line) if message["kind"] == "hello" else json.loads(line)
         except ValueError:
             answer = None
         if not isinstance(answer, dict):
@@ -173,6 +174,7 @@ class RunProcesses:
         self._redact = redact
         self._started = 0
         self._running = {}  # (role, record) -> running process
+        self.environment = None  # what the first environment process to start declared in its hello
         self.stopped = False  # the run was cancelled: no process starts any more
         self._stopping = threading.Lock()  # stop_all and a process just started never miss each other
 
@@ -190,6 +192,8 @@ class RunProcesses:
             self._started += 1
             name = re.sub(r"[^A-Za-z0-9._-]", "-", scenario)
             started = start(spec, folder / f"{self._started:02d}-{name}.stderr.log", self._redact)
+            if role == "environment" and self.environment is None:
+                self.environment = started.declaration()
             with self._stopping:
                 if not self.stopped:
                     self._running[key] = started

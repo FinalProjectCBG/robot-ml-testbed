@@ -23,6 +23,7 @@ from test_chat_agent import call, last_tool_results, say
 from test_chat_ui import http, private_secrets, ui, wait_for_run  # noqa: F401
 from test_remote_runs import (_approx, every_file_under, local_model, on_machine, registry, remote as lab,  # noqa: F401
                               remote_model, run_folder, without_dut)
+from test_remote_runs_review3 import ssh_wrapper
 from test_ssh_runtime import remote, ssh  # noqa: F401
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -1558,3 +1559,96 @@ def test_a_request_can_replace_the_recipe_on_a_remote_machine_too(tmp_path, lab)
     assert report["baseline"]["outcome"] == "pass", report["baseline"]
     assert (tmp_path / "started-in").read_text().strip() == str(lab.home)
     assert "the request replaced the launch recipe of 'grid-world' with its own" in report["notes"]
+
+
+# --- a named simulator's details in the report (ticket 76, with ticket 57's simulator details) ------
+
+def declaring(root, details, first_only_marker=None):
+    """The grid world, saying this of itself in its hello (Python source); with a marker file, only on its first start."""
+    program = root / "grid-world" / "grid_world.py"
+    said = f"HELLO['simulator_details'] = {details}\n"
+    if first_only_marker is not None:
+        said += (f"import os\nif os.path.exists({str(first_only_marker)!r}):\n"
+                 f"    HELLO['simulator_details'] = {{'name': 'a later start'}}\n"
+                 f"open({str(first_only_marker)!r}, 'a').close()\n")
+    program.write_text(program.read_text().replace("\n\nclass GridWorld:", f"\n{said}\n\nclass GridWorld:"))
+    return load_environments(root)
+
+
+def test_a_named_simulators_details_are_in_the_report_from_its_first_start_here_and_on_a_machine(tmp_path, lab):  # noqa: F811
+    from testbed import secrets
+
+    secrets.set_secret("DEMO_VALUE", "violet-penguin")
+    details = "{'name': 'Grid <world>', 'version': '3.2', 'scene': 'by ' + __import__('os').environ['DEMO_VALUE']}"
+    reports = []
+    for place in ("here", "there"):
+        environments = declaring(simulators(tmp_path / place, "grid-world"), details, tmp_path / f"{place}-started")
+        asked = (request(["sensor-offset"], environment="grid-world") if place == "here"
+                 else on_the_lab(tmp_path, ["sensor-offset"]))
+        reports.append(run_request(dict(asked, env_vars=["DEMO_VALUE"]), environments=environments,
+                                   machines=registry(tmp_path, scheduler="none"), output_dir=tmp_path / place / "run"))
+
+    for report in reports:
+        assert report["baseline"]["outcome"] == "pass", report["baseline"]
+        assert report["simulator_details"] == {"source": "declared by the simulator", "name": "Grid <world>",
+                                               "version": "3.2", "scene": "by [secret DEMO_VALUE]"}
+        assert "- Version: 3.2" in render_report(report).splitlines()
+    assert not [path for path in every_file_under(tmp_path / "out") if b"violet-penguin" in path.read_bytes()]
+
+
+def test_a_named_simulator_that_declares_no_details_or_wrong_ones_still_runs(tmp_path):
+    root = simulators(tmp_path, "grid-world")
+    asked = request(["sensor-offset"], environment="grid-world")
+
+    silent = run_request(asked, environments=load_environments(root))
+    wrong = run_request(asked, environments=declaring(root, "{'name': 3}"))
+
+    assert silent["baseline"]["outcome"] == wrong["baseline"]["outcome"] == "pass"
+    assert "simulator_details" not in silent and "simulator_details" not in wrong
+    assert not [note for note in silent["notes"] if "Simulator details" in note]
+    assert [note for note in wrong["notes"] if "Simulator details omitted" in note]
+
+
+def test_a_cancelled_remote_run_keeps_the_named_simulators_details(tmp_path, lab):  # noqa: F811
+    root = simulators(tmp_path, "grid-world")
+    program = root / "grid-world" / "grid_world.py"
+    marker = str(tmp_path / "baseline-started")
+    program.write_text(program.read_text().replace(  # slow after the baseline run, so that cancel finds it busy
+        "\n\nclass GridWorld:", f"\nimport os, time\nSLOW = os.path.exists({marker!r})\nopen({marker!r}, 'a').close()\n"
+        "\n\nclass GridWorld:").replace(
+        "    def step(self, speeds):\n", "    def step(self, speeds):\n        time.sleep(2 if SLOW else 0)\n"))
+    cancel = threading.Event()
+
+    def progress(kind, data):
+        if data.get("stage") == "scenario" and data["name"] == "sensor-offset":
+            cancel.set()
+
+    report = run_request(on_the_lab(tmp_path, ["sensor-offset"]), machines=registry(tmp_path, scheduler="none"),
+                         environments=declaring(root, "{'name': 'Grid world'}"), progress=progress, cancel=cancel)
+
+    [scenario] = report["scenarios"]
+    assert report["baseline"]["outcome"] == "pass" and "cancelled by the user" in scenario["error"]
+    assert report["simulator_details"] == {"source": "declared by the simulator", "name": "Grid world"}
+
+
+@pytest.mark.parametrize("own_recipe", [False, True], ids=["named", "the requests own"])
+def test_a_declaration_the_machine_garbled_leaves_the_results_as_they_are(tmp_path, lab, own_recipe):  # noqa: F811
+    root = simulators(tmp_path, "grid-world")
+    environments, chosen = declaring(root, "{'name': 'Grid world'}"), {}
+    if own_recipe:
+        manifest = json.loads((root / "grid-world" / "manifest.json").read_text())
+        chosen = {"environment": None, "environment_process": {
+            "name": "my-own", "time_limits": manifest["time_limits"],
+            "launch_recipe": {"start": f"'{sys.executable}' '{root}/grid-world/grid_world.py'"}}}
+    ssh_wrapper(lab, f"""
+        if " collect " in " ".join(argv):
+            path, = glob.glob({str(tmp_path / "out")!r} + "/*/environment.json")
+            open(path, "w").write('["capabilities", "simulator_details"]')
+        answer(real())
+    """)
+    asked = {key: value for key, value in on_the_lab(tmp_path, ["sensor-offset"], **chosen).items() if value is not None}
+
+    report = run_request(asked, environments=environments, machines=registry(tmp_path, scheduler="none"))
+
+    assert report["baseline"]["outcome"] == "pass" and report["scenarios"][0]["outcome"] == "fail"
+    assert "simulator_details" not in report

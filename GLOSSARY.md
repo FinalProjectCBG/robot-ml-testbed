@@ -170,6 +170,9 @@ _Avoid_: host, backend, environment (for the machine)
 Something an environment adapter provides and a model type needs, such as a camera image, joint-command input or a skill executor.
 _Avoid_: feature, requirement (for the thing provided)
 
+**Simulator details**:
+The optional simulator name and version, scene name and SHA-256 hash, and physics settings an environment process declares when it starts. The report records what the simulator says. The testbed does not verify those claims.
+
 **Report**:
 The JSON result of one test request, the source of truth that the render script and the chat agent read.
 _Avoid_: results file, summary (for the whole report)

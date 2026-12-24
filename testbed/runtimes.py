@@ -80,6 +80,7 @@ class LocalRuntime(Runtime):
     """Runs in this Python process."""
 
     name = "local"
+    environment = None  # what the run's environment process declared in its first hello, if there was one
 
     def run(self, configs, secrets=None, run_folder=None, trace_for=None, finished=None, cancel=None):
         """`run_folder`: where model and environment processes keep their standard error (default: a folder deleted after).
@@ -140,6 +141,7 @@ class LocalRuntime(Runtime):
         finally:
             finished_all.set()
             processes.finish()
+            self.environment = processes.environment
             sys.stdout, sys.stderr = saved_streams
             for name, value in saved_env.items():
                 if value is None:

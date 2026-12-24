@@ -33,6 +33,31 @@ picker checks against the model type's needs (for an added simulator it uses the
 options, `trigger_at_step` when a backdoor trigger appears in the scene, `task` the
 scenario's task (goal, tolerance) if it states one. What it prints to standard error is kept.
 
+For joint commands a `step` reply may also include `"joint_position_extrema": [[0, -0.2], [0.1, 0]]`.
+These are the minimum and maximum angles in radians, each a list of one finite number per
+joint over the whole step, including both endpoints. The testbed logs and judges them
+without adding them to the model's observation. Omit them to judge only the endpoints.
+
+An environment process can add `simulator_details` to its `hello` answer. For example,
+
+    {"kind": "hello", "capabilities": ["joint-state", "joint-command"],
+     "time_step": 0.05, "joint_count": 2,
+     "simulator_details": {"name": "Pendulum", "version": "3.2", "scene": "steel arm",
+                           "physics": {"time_step": 0.002, "integrator": "Euler"}}}
+
+The only fields are `name`, `version`, `scene` (text), `scene_sha256` (64 hex digits) and
+`physics`. In `physics`, `integrator` is text and `time_step` (seconds per physics step),
+`velocity_gain`, `force_limit` and `damping` are finite numbers. All fields are optional.
+Each object must have at least one field. Text must be nonblank and printable, at most
+128 characters. The details object may use up to 512 UTF-8 bytes as compact JSON.
+
+The report quotes the declaration from the same start that supplied the scenario picker
+with capabilities, including on a remote machine. For a simulator added as a folder, whose
+manifest says what it provides, that is the first start of the run. The testbed blanks secrets and adds
+`"source": "declared by the simulator"`. Invalid or oversized details, including any that
+cannot be blanked within the format, leave a note in the report and the run continues.
+Omit `simulator_details` to leave the report unchanged.
+
 A simulator that takes end-effector actions (as a VLA's or a planner's, like LIBERO) says so in
 its hello, giving `action_size` instead of `joint_count`:
 
@@ -49,11 +74,15 @@ attacks change the frames between the simulator and the model. A simulator that 
 'skill-executor' runs planners' plans through the testbed's skill executor, which reads the
 scene's objects from `<name>_pos` fields of the observation.
 """
+import json
+import math
 import os
+import re
 import tempfile
 import time
 from pathlib import Path
 
+from .mock_sim import JOINT_STOP_SPEED
 from .model_wrapper import decode_value
 from .plugin_folders import files_sha256, folder_files
 from .processes import JsonLinesProcess, ProcessFailure, StartupFailure, check_recipe, check_time_limits
@@ -75,6 +104,27 @@ def _number(value):
     return isinstance(value, (int, float)) and not isinstance(value, bool)
 
 
+def _joint_vector(values, count, field):
+    if isinstance(values, list):
+        # Preserve conversion errors for the redacted diagnostic, but require actual JSON numbers.
+        converted = [float(v) for v in values]
+        if len(values) == count and all(_number(v) for v in values) and all(map(math.isfinite, converted)):
+            return converted
+    raise ValueError(f"expected {count} joint {field} as a list of finite numbers")
+
+
+def _joint_extrema(values, before, after):
+    """Both endpoints must be in range so the extrema cannot hide a crossing."""
+    count = len(after)
+    if not (isinstance(values, list) and len(values) == 2
+            and all(isinstance(v, list) and len(v) == count and all(map(_number, v)) for v in values)):
+        raise ValueError("expected joint_position_extrema as [minima, maxima] with one number per joint")
+    low, high = [_joint_vector(v, count, "extrema") for v in values]
+    if not all(lo <= a <= hi and lo <= b <= hi for lo, hi, a, b in zip(low, high, before, after)):
+        raise ValueError("joint_position_extrema must include both step endpoints")
+    return [low, high]
+
+
 def _count(value):
     return isinstance(value, int) and not isinstance(value, bool) and value > 0
 
@@ -83,6 +133,21 @@ def _numpy():
     import numpy
 
     return numpy
+
+
+def _check_velocity_array(tag):
+    """Check the wire values before an array conversion can turn a moving joint's speed into zero."""
+    values = tag.get("array")
+    if not (isinstance(values, list) and all(_number(v) for v in values)
+            and isinstance(tag.get("dtype"), str)):
+        raise ValueError("expected a numeric array of joint velocities")
+    dtype = _numpy().dtype(tag["dtype"])
+    if dtype.kind in "iu":
+        limits = _numpy().iinfo(dtype)
+        if not all(limits.min <= v <= limits.max and v == int(v) for v in values):
+            raise ValueError("joint velocities do not fit their integer dtype")
+    elif dtype.kind != "f":
+        raise ValueError("expected an integer or floating point dtype for joint velocities")
 
 
 def check_environment_process(spec, added=False):
@@ -105,8 +170,78 @@ def check_environment_process(spec, added=False):
         raise ValueError("'environment_process.machine' must name the registered remote machine of its model")
 
 
-def declared_capabilities(spec, secrets=None):
-    """Start the environment process once to hear its `hello`: the capabilities it declares.
+def _detail_text(value):
+    return isinstance(value, str) and 0 < len(value) <= 128 and value.isprintable() and bool(value.strip())
+
+
+def _valid_simulator_details(details):
+    """Reject the whole declaration of details if any field is invalid."""
+    if not isinstance(details, dict) or not details or not details.keys() <= {
+            "name", "version", "scene", "scene_sha256", "physics"}:
+        return False
+    for field in ("name", "version", "scene"):
+        if field in details and not _detail_text(details[field]):
+            return False
+    if "scene_sha256" in details:
+        digest = details["scene_sha256"]
+        if not isinstance(digest, str) or not re.fullmatch("[0-9a-fA-F]{64}", digest):
+            return False
+    if "physics" in details:
+        settings = details["physics"]
+        if not isinstance(settings, dict) or not settings or not settings.keys() <= {
+                "time_step", "integrator", "velocity_gain", "force_limit", "damping"}:
+            return False
+        for key, value in settings.items():
+            if key == "integrator":
+                if not _detail_text(value):
+                    return False
+            elif not _number(value) or not -math.inf < value < math.inf:
+                return False
+    encoded = json.dumps(details, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    return len(encoded) <= 512
+
+
+def simulator_details(details, redact):
+    """Return bounded, blanked details or None to signal that the report should note their omission."""
+    if not _valid_simulator_details(details):
+        return None
+    # A numeric setting must stay a number, so it cannot hold a redaction label.
+    for value in details.get("physics", {}).values():
+        if _number(value) and redact(str(value)) != str(value):
+            return None
+    blanked = redact(details)
+    return blanked if blanked == details or _valid_simulator_details(blanked) else None
+
+
+def decode_environment_declaration(line):
+    """Decode a hello or a saved remote declaration, keeping invalid details out of the reply."""
+    # An integer this long cannot fit in the declaration. Avoid converting it at all.
+    decoder = json.JSONDecoder(parse_int=lambda digits: int(digits) if len(digits) <= 512 else None)
+    try:
+        declaration = decoder.decode(line)
+    except RecursionError:
+        # An excessively nested declaration cannot be valid. Skip just its top-level
+        # value, ignoring delimiters inside strings, and decode the original hello again.
+        depth, start = 0, None
+        for part in re.finditer(r'("(?:[^"\\]|\\.)*")\s*(:)?|[][{},]', line):
+            if part[1]:
+                if depth == 1 and part[2] and json.loads(part[1]) == "simulator_details":
+                    start = part.end()
+            elif depth == 1 and start is not None and part[0] in ",}":
+                return decoder.decode(line[:start] + "null" + line[part.start():])
+            elif part[0] in "[{":
+                depth += 1
+            elif part[0] in "]}":
+                depth -= 1
+        raise
+    if isinstance(declaration, dict) and "simulator_details" in declaration:
+        if not _valid_simulator_details(declaration["simulator_details"]):
+            declaration["simulator_details"] = None
+    return declaration
+
+
+def environment_declaration(spec, secrets=None):
+    """Start the environment process once for its capabilities and optional simulator details.
 
     `secrets` ({name: value}) are set in its environment, as they are for the run's processes.
     Raises StartupFailure (secret values blanked) if it does not become ready within its start-up limit."""
@@ -119,7 +254,7 @@ def declared_capabilities(spec, secrets=None):
         except StartupFailure as failure:
             raise StartupFailure(redact(str(failure))) from None
         environment.close()
-    return environment.capabilities
+    return environment.declaration()
 
 
 def _check_folder(spec):
@@ -141,6 +276,17 @@ class EnvironmentProcess(JsonLinesProcess):
     what = "the environment process"
     action_space = "joint-velocity"
 
+    def _decode_hello(self, line):
+        # Never quote a malformed hello. It may include untrusted simulator details.
+        try:
+            hello = decode_environment_declaration(line)
+            if isinstance(hello, dict):
+                return hello
+        except (ValueError, RecursionError):
+            pass
+        self._kill()
+        raise ProcessFailure(f"its answer to 'hello' is not a JSON object{self._stderr_tail()}")
+
     def __init__(self, spec, stderr_path, redact=None, env=None):
         self.limits = spec["time_limits"]
         if "folder" in spec:
@@ -158,6 +304,7 @@ class EnvironmentProcess(JsonLinesProcess):
                 and self.action_space in ACTION_SPACES and _count(size)
                 and isinstance(idle, list) and len(idle) == size and all(_number(v) for v in idle)):
             self._kill()
+            hello.pop("simulator_details", None)  # startup errors can reach the chat agent
             raise StartupFailure(f"{self.what}'s answer to 'hello' must declare its 'capabilities' (a list of names), "
                                  f"'time_step' (seconds) and 'joint_count', or for end-effector actions "
                                  f"'action_space': '{END_EFFECTOR}' and 'action_size': {hello!r}")
@@ -182,6 +329,13 @@ class EnvironmentProcess(JsonLinesProcess):
             self._kill()
             raise StartupFailure(f"'{spec['name']}' is not what its manifest says: {' and '.join(differences)}")
 
+    def declaration(self):
+        """What it said of itself in its hello: its capabilities and any simulator details, secret values blanked."""
+        said = {"capabilities": self.capabilities}
+        if "simulator_details" in self.hello:
+            said["simulator_details"] = simulator_details(self.hello["simulator_details"], self._redact)
+        return said
+
     def prepare(self, trigger_at_step=None, options=None, task=None):
         """The scenario's settings, sent with the next reset."""
         self._settings = {"options": options or {}, "trigger_at_step": trigger_at_step, "task": task}
@@ -197,17 +351,28 @@ class EnvironmentProcess(JsonLinesProcess):
             answer = self._ask(message, self.limits["step"], "step")
         end_effector = self.action_space == END_EFFECTOR
         try:
-            observation = decode_value(dict(answer["observation"]), _numpy())  # camera frames: images again
+            raw = dict(answer["observation"])
+            if not end_effector and isinstance(raw.get("joint_velocities"), dict):
+                _check_velocity_array(raw["joint_velocities"])
+            observation = decode_value(raw, _numpy())  # camera frames: images again
             if end_effector:
                 position = [float(p) for p in answer["end_effector_position"]]
                 joints = answer.get("joint_positions")  # optional: only shown in the live view
                 joints = None if joints is None else [float(q) for q in joints]
             else:
-                observation["joint_positions"] = [float(q) for q in answer["joint_positions"]]
-                self.joint_velocities = [float(v) for v in observation["joint_velocities"]]
+                observation["joint_positions"] = _joint_vector(answer["joint_positions"], self.joint_count, "positions")
+                self.joint_position_extrema = None
+                if message["kind"] == "step" and "joint_position_extrema" in answer:
+                    self.joint_position_extrema = _joint_extrema(
+                        answer["joint_position_extrema"], self.joint_positions, observation["joint_positions"]
+                    )
+                velocities = observation["joint_velocities"]
+                if isinstance(velocities, _numpy().ndarray):
+                    velocities = velocities.tolist()
+                self.joint_velocities = _joint_vector(velocities, self.joint_count, "velocities")
             observation["instruction"] = answer["instruction"]
             self._task_success = bool(answer["task_success"])
-        except (KeyError, TypeError, ValueError) as error:
+        except (KeyError, TypeError, ValueError, OverflowError) as error:
             self._kill()
             fields = ("observation, end_effector_position" if end_effector
                       else "observation with joint_velocities, joint_positions")
@@ -247,5 +412,5 @@ class EnvironmentProcess(JsonLinesProcess):
         """As the environment process last reported it (it judges the scenario's task, sent with reset)."""
         return self._task_success
 
-    def is_stopped(self, tolerance=1e-9):
+    def is_stopped(self, tolerance=JOINT_STOP_SPEED):
         return all(abs(velocity) <= tolerance for velocity in self.joint_velocities)

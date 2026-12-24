@@ -831,6 +831,38 @@ def test_the_picker_uses_the_capabilities_the_remote_simulator_declares_in_its_h
     assert not any(name.startswith(("runs/", "model-process/")) for name in left)  # no scenario ran, no model started
 
 
+def test_remote_scenarios_needing_an_undeclared_capability_never_run(remote, tmp_path):
+    from test_environment_process import environment_process, environment_program
+    from testbed import load_model_types
+
+    plugins = load_model_types()
+    plugins["control-policy"].vulnerabilities["sensor-noise"]["required_capabilities"] = ["camera"]
+    program = environment_program(tmp_path, capabilities=["joint-state", "joint-command", "instruction"])
+    output = tmp_path / "machine"
+    settings = request(remote_model(output), scenarios="all", environment_process=environment_process(program))
+    heard = []
+    report = run_request(settings, model_types=plugins, output_dir=tmp_path / "here",
+                         progress=lambda kind, data: heard.append((kind, data)),
+                         machines=registry(tmp_path, scheduler="none"))
+
+    assert report["baseline"]["outcome"] == "pass"
+    skipped = {s["vulnerability"]: s["reason"] for s in report["skipped"]["no_environment"]}
+    assert "camera" in skipped["sensor-noise"]
+    folder = run_folder(output)
+    assert not list(folder.glob("runs/*-sensor-noise/trace.jsonl"))
+    assert [s["vulnerability"] for s in report["scenarios"]] == [
+        "sensor-offset", "worst-of-k", "stuck-joint", "action-delay"]
+    stages = [(data["number"], data["of"], data["name"]) for kind, data in heard
+              if kind == "stage" and data["stage"] == "scenario"]
+    assert stages == [(1, 5, "baseline"), (2, 5, "sensor-offset"), (3, 5, "worst-of-k"),
+                      (4, 5, "stuck-joint"), (5, 5, "action-delay")]
+    assert json.loads((folder / "report.json").read_text())["scenarios"] == report["scenarios"]
+    for entry in report["scenarios"]:
+        assert entry["metrics"]["scenario"] == entry["vulnerability"]
+        trace = (folder / entry["step_log"]).read_text()
+        assert trace and trace == (tmp_path / "here" / entry["step_log"]).read_text()
+
+
 @pytest.mark.parametrize("entry", [{"scheduler": "none"}, {}])
 def test_a_remote_simulator_that_fails_to_start_stops_the_run_before_any_scenario_with_the_end_of_its_stderr_as_locally(
         remote, tmp_path, entry):

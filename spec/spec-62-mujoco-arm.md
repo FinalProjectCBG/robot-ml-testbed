@@ -1,10 +1,10 @@
 # Spec #62: MuJoCo as a Standalone Simulator, Starting with a Two-Joint Arm
 
-Status: draft, waiting for review
+[Local tickets 57–59](README.md#task-triage) implement the [initial version](https://github.com/shay7210/robot-ml-testbed/blob/285ad55/spec/spec-62-mujoco-arm.md) with an explicit launch recipe. The [setup instructions](../README.md#run-the-arm-with-mujoco) cover that version.
 
 Task: [#62](https://github.com/shay7210/robot-ml-testbed/issues/62). Source: a grilling session on 2026-12-24 (two rounds), plus measurements with the bundled control policy on a rough MuJoCo arm (see Further Notes). It follows [ADR 0002](../docs/adr/0002-simulators-are-swappable-environment-adapters.md) and [ADR 0006](../docs/adr/0006-models-and-simulators-run-as-json-lines-processes.md), and uses the words in the [glossary](../GLOSSARY.md).
 
-**Built after the simulator part of [spec #1](spec-1-drop-in-plugins.md).** The arm is that spec's first real simulator folder. This was agreed later on the same day, and the parts about choosing the arm were updated to match.
+**Named selection is pending.** The simulator folder and selection by name described below depend on the registry in [spec #1](spec-1-drop-in-plugins.md). The arm will be its first real simulator folder.
 
 ## Problem Statement
 

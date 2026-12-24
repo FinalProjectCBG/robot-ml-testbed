@@ -19,7 +19,7 @@ model and environment processes there, and writes, in the run folder:
     simulator/                 its input too: the folder of the added simulator the request names, if it names one
     status.json, stages.jsonl  the stage it is at ("starting", "scenario" n of N, "done"), and every one so far
     model.json                 the model's fingerprint and hash
-    environment.json           the capabilities the environment process declared in its hello, heard here first
+    environment.json           the capabilities and optional simulator details from the first hello
     runs/NN-name/trace.jsonl   each scenario's step log, written as it runs
     runs/NN-name/result.json   each scenario's result, once it has one
     model-process/ ...         what the model and environment processes wrote to standard error
@@ -32,6 +32,8 @@ import re
 import signal
 import subprocess
 import sys
+import tempfile
+import time
 from pathlib import Path
 
 MAX_POLL_BYTES = 1 << 20  # of each step log, per poll
@@ -41,9 +43,10 @@ ALIVE = {"PENDING", "RUNNING", "CONFIGURING", "COMPLETING", "REQUEUED", "RESIZIN
 
 def _write_json(path, data):
     path = Path(path)
-    temporary = path.with_name(path.name + ".tmp")
-    temporary.write_text(json.dumps(data))
-    os.replace(temporary, path)  # a reader sees the old or the new file, never half of one
+    # A child can leave links in its working folder. Create a fresh file and replace the name atomically.
+    with tempfile.NamedTemporaryFile("w", dir=path.parent, suffix=".tmp", delete=False) as temporary:
+        json.dump(data, temporary)
+    os.replace(temporary.name, path)
 
 
 def _read_json(path, default=None):
@@ -112,22 +115,31 @@ def model_hash(path):
 
 
 def _hear_environment(folder, configs, needs, secrets):
-    """Start the environment process once, here, to hear the capabilities it declares in its hello (kept in
-    environment.json for the testbed's picker). Returns whether the scenarios may run: False if it provides less
-    than the model type needs, or if it never became ready (then every scenario's result is why, as locally)."""
-    from .environment_process import declared_capabilities
+    """Return the picker's declaration and the indices of scenarios this simulator can run."""
+    from .environment_process import environment_declaration
     from .processes import StartupFailure
 
     try:
-        capabilities = declared_capabilities(configs[0]["environment_process"], secrets)
+        declaration = environment_declaration(configs[0]["environment_process"], secrets)
     except StartupFailure as failure:  # its text is already blanked of secret values
         for index, config in enumerate(configs):
             log = folder / step_log_folder(index, config["name"])
             log.mkdir(parents=True, exist_ok=True)
             _write_json(log / "result.json", {"error": str(failure)})
-        return False
-    _write_json(folder / "environment.json", {"capabilities": capabilities})
-    return set(needs) <= set(capabilities)
+        return None, []
+    available = set(declaration["capabilities"])
+    if not set(needs) <= available:
+        return declaration, []
+    indices = [index for index, config in enumerate(configs)
+               if set(config.get("required_capabilities", [])) <= available]
+    return declaration, indices
+
+
+def _has_environment_process(job):
+    """Whether the job's scenarios (all of them) run in an environment process, whose declaration it writes at its end."""
+    configs = job.get("configs") if isinstance(job, dict) else None
+    return isinstance(configs, list) and any(isinstance(config, dict) and config.get("environment_process")
+                                             for config in configs)
 
 
 def run(folder):
@@ -150,13 +162,16 @@ def run(folder):
             _write_json(folder / "model.json", model_hash(job["model_path"]))
         model_types = load_model_types(skip_broken=True)
         configs = job["configs"]
-        if "environment_needs" in job and not _hear_environment(folder, configs, job["environment_needs"], secrets):
-            _stage(folder, {"stage": DONE})  # the simulator did not start, or lacks what is needed: nothing runs
-            return
+        indices = range(len(configs))
+        declaration, runtime = None, LocalRuntime(None)
+        if "environment_needs" in job:
+            declaration, indices = _hear_environment(folder, configs, job["environment_needs"], secrets)
+            configs = [configs[i] for i in indices]
         traces = {}
 
         def trace_for(index, config):
-            log = folder / step_log_folder(index, config["name"])
+            # Progress counts runnable scenarios. File names retain the batch indices used by collect().
+            log = folder / step_log_folder(indices[index], config["name"])
             log.mkdir(parents=True, exist_ok=True)
             _stage(folder, {"stage": "scenario", "number": index + 1, "of": len(configs),
                                                   "name": config["name"], "step_log": f"{log.relative_to(folder)}/trace.jsonl"})
@@ -171,9 +186,17 @@ def run(folder):
                 result = {"error": redact(error)}
             else:
                 result = {"record": redact(dataclasses.asdict(outcome))}
-            _write_json(folder / step_log_folder(index, config["name"]) / "result.json", result)
+            _write_json(folder / step_log_folder(indices[index], config["name"]) / "result.json", result)
 
-        LocalRuntime(None).run(configs, secrets, run_folder=folder, trace_for=trace_for, finished=finished)
+        try:
+            if configs:
+                runtime.run(configs, secrets, run_folder=folder, trace_for=trace_for, finished=finished)
+        finally:
+            # SIGTERM also unwinds LocalRuntime. Publish after its children stop writing in the run folder,
+            # before either terminal stage lets a cancelled job's partial report be collected.
+            if _has_environment_process(job):  # an added simulator's was not asked for before the run
+                _write_json(folder / "environment.json",
+                            declaration if "environment_needs" in job else runtime.environment)
     except BaseException as error:
         _stage(folder, {"stage": FAILED, "error": redact(repr(error))})
         raise
@@ -300,7 +323,13 @@ KEPT = {"job.json", "status.json", "stages.jsonl", "model.json", "environment.js
 def collect(folder, count, names, sent):
     """Each scenario's result (None if it has none), the model's hash, and the files that stay on the machine, but for
     those that were `sent` (their paths in the folder)."""
+    from .environment_process import decode_environment_declaration
+
     folder = Path(folder)
+    try:
+        environment = decode_environment_declaration((folder / "environment.json").read_text())
+    except (OSError, ValueError, RecursionError):
+        environment = None
     results = [_read_json(folder / step_log_folder(index, names[index]) / "result.json") for index in range(count)]
     files = []
     for path in sorted(p for p in folder.rglob("*") if p.is_file()):
@@ -309,7 +338,7 @@ def collect(folder, count, names, sent):
             continue
         files.append({"path": str(path), "size": path.stat().st_size})
     return {"results": results, "model": _read_json(folder / "model.json"),
-            "environment": _read_json(folder / "environment.json"), "files": files,
+            "environment": environment, "files": files,
             "err_tail": _tail(folder / "job.err")}
 
 
@@ -324,15 +353,28 @@ def _tail(path, size=2000):
 
 
 def cancel(folder):
-    job = (Path(folder) / "job-id").read_text().strip()
+    folder = Path(folder)
+    job = (folder / "job-id").read_text().strip()
     if job.startswith("pid:"):
         try:
             os.killpg(int(job[4:]), signal.SIGTERM)
         except (ProcessLookupError, PermissionError):
-            pass
-        return {"cancelled": job}
-    done = subprocess.run(["scancel", job], capture_output=True, text=True)
-    return {"cancelled": job, "error": done.stderr.strip()} if done.returncode else {"cancelled": job}
+            return {"cancelled": job}
+    else:
+        done = subprocess.run(["scancel", job], capture_output=True, text=True)
+        if done.returncode:
+            return {"cancelled": job, "error": done.stderr.strip()}
+
+    # Both cancellation commands can return before the job finishes closing its processes.
+    # A queued job has no declaration. Bound the wait in case the scheduler killed the job outright.
+    if _has_environment_process(_read_json(folder / "job.json")):
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            status = _read_json(folder / "status.json")
+            if not isinstance(status, dict) or status.get("stage") != "scenario":
+                break
+            time.sleep(0.05)
+    return {"cancelled": job}
 
 
 def main(argv=None):

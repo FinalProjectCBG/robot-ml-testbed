@@ -28,7 +28,7 @@ from .resilience import resilience_index, validate_weights
 from .models import MODELS
 from .environments import ENVIRONMENTS, HardwareEnv, is_program, load_environments
 from .environment_process import (LEVEL as PROCESS_LEVEL, TIME_LIMITS, check_environment_process,
-                                  declared_capabilities)
+                                  environment_declaration, simulator_details)
 from .model_process import KIND as MODEL_PROCESS, ModelProcessFailure, StartupFailure, is_model_process
 from .runner import check_model_spec, dut_label, register_model, validate_scenario
 from . import secrets as secret_store
@@ -1057,6 +1057,7 @@ def run_request(request, output_dir=None, model_types=None, environments=None, p
             raise ValueError(f"output folder '{output_dir}' is not empty; choose a new one")
     process, named, replaced = request.get("environment_process"), named_environment(request), []
     startup_failure, known_environments = None, environments
+    declaration = {}  # what the environment process said of itself in its first hello
     # On a remote machine the simulator starts only inside the job, which hears its hello there: until then
     # the picker assumes it provides everything, and picks again with what it declared (after the run).
     hello_in_job = process is not None and is_remote(request["model"])
@@ -1065,8 +1066,9 @@ def run_request(request, output_dir=None, model_types=None, environments=None, p
                                           "capabilities": _every_capability(model_type, request["test_level"])}}
     elif process is not None:  # the user's simulator is the only environment adapter; its hello says what it provides
         try:  # with the secrets the request names, as the run's processes will have them
-            capabilities = declared_capabilities(process, secret_store.resolve(sorted(
+            declaration = environment_declaration(process, secret_store.resolve(sorted(
                 set(request.get("env_vars", [])) | set(model_type.manifest.get("env_vars", [])))))
+            capabilities = declaration["capabilities"]
         except StartupFailure as error:  # the run stops before any scenario, and every run reports why
             startup_failure = error
             capabilities = _every_capability(model_type, request["test_level"])
@@ -1092,10 +1094,8 @@ def run_request(request, output_dir=None, model_types=None, environments=None, p
     for name in names:
         vulnerability = model_type.vulnerabilities[name]
         settings = _apply_overrides(vulnerability, request.get("overrides", {}).get(name, {}))
-        scenario_environment = _pick_environment(
-            _needed_capabilities(vulnerability, model_type, request["test_level"]), request["test_level"], environments,
-            named
-        )
+        needed = _needed_capabilities(vulnerability, model_type, request["test_level"])
+        scenario_environment = _pick_environment(needed, request["test_level"], environments, named)
         config = {
             "steps": defaults.get("steps", 120),
             "name": name,
@@ -1108,6 +1108,8 @@ def run_request(request, output_dir=None, model_types=None, environments=None, p
             "thresholds": request["thresholds"],
             **copy.deepcopy(settings),
         }
+        if hello_in_job:
+            config["required_capabilities"] = sorted(needed)
         if "environment_options" in settings:  # the vulnerability's options go over the type's defaults
             config["environment_options"] = dict(
                 _default_options(defaults, scenario_environment, request).get("environment_options", {}),
@@ -1180,21 +1182,27 @@ def run_request(request, output_dir=None, model_types=None, environments=None, p
     except RuntimeFailure as error:  # the runtime itself broke: every run is an error, the report survives
         results = [(error, []) for _ in batch]
     results = [(outcome, redact(trace)) for outcome, trace in results]
-    heard = (runtime.job.environment if hello_in_job and runtime.job is not None else None) or {}
-    if "capabilities" in heard:  # pick again, as locally, with what the simulator declared in the job
+    # Keep the job's original indices for both the results and the report's step log paths.
+    indexed_configs = list(enumerate(configs, 1))
+    # What the simulator declared in the job, or in the run if nothing was asked of it before.
+    heard = getattr(runtime.job if remote_job else runtime, "environment", None)
+    heard = heard if isinstance(heard, dict) else {}
+    if named is not None:  # the manifest said what it provides, and the run held it to that
+        declaration = heard
+    elif hello_in_job and "capabilities" in heard:  # pick again, as locally, with what it declared
+        declaration = heard
         environments = {process["name"]: {"level": PROCESS_LEVEL, "capabilities": set(heard["capabilities"])}}
         if _pick_environment(type_needs, request["test_level"], environments) is None:
             raise ValueError(_no_environment(type_needs, request["test_level"]))
         names, skipped = pick_scenarios(model_type, request, environments)
-        kept = [index for index, (_, config, _) in enumerate(configs, 1) if config["name"] in names]
-        configs, results = [configs[index - 1] for index in kept], [results[0]] + [results[index] for index in kept]
+        indexed_configs = [(index, item) for index, item in indexed_configs if item[1]["name"] in names]
 
     baseline, baseline_trace = _run_entry(
         {"environment": environment}, BASELINE, baseline_config, output_dir, 0, results[0]
     )
     progress("scenario", _heard("baseline", baseline, redact))
     scenarios, traces = [], []
-    for index, (vulnerability, config, settings) in enumerate(configs, 1):
+    for index, (vulnerability, config, settings) in indexed_configs:
         entry = {
             "vulnerability": vulnerability["name"],
             "environment": config["environment"],
@@ -1236,6 +1244,14 @@ def run_request(request, output_dir=None, model_types=None, environments=None, p
         "resilience": resilience_index(scenarios, baseline, analysis.get("resilience-weights")),
         "secrets": {name: "set" for name in secret_values},
     }
+    if "simulator_details" in declaration:
+        # A process on the remote machine can rewrite the job's files before collection.
+        details = simulator_details(declaration["simulator_details"], redact)
+        if details is None:
+            report["notes"].append("Simulator details omitted because the declaration was invalid, too large "
+                                   "or could not be safely blanked.")
+        else:
+            report["simulator_details"] = {"source": "declared by the simulator", **details}
     if model_type.manifest["output"] == "plan":
         report["planner"] = planner_rates(scenarios, request["limits"].get("forbidden_targets", []))
     if "telemetry-anomaly" in analysis:

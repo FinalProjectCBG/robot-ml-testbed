@@ -180,7 +180,7 @@ class MachineJob:
         self.sent = []  # the files of an added simulator, by their path in the run folder
         self.notes = []  # for the report
         self.model = None
-        self.environment = None  # what the environment process declared in its hello in the job, if there is one
+        self.environment = None  # what the environment process declared in its first hello in the job, if there is one
         self.live_root = None
         self.redact = Redactor({})
         self.over = False  # the job is known to have ended, or was sent cancel

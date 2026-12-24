@@ -17,5 +17,6 @@
 - [x] A request that replaces the recipe or the time limits runs with the replacement, and the report records that it was replaced. (Request)
 - [x] Limits looser than the named simulator's own give the same warning as today, with its name and numbers. A simulator that states no limits gives none. (Request)
 - [x] A vulnerability that needs something the named simulator doesn't provide is skipped with its reason, or refused if the request asks for it by name. (Request)
+- [x] Added when `main` was merged, for the [simulator details of ticket 57](57-simulator-details.md): the report quotes the details a named simulator declares at its first start in the run, here and on a remote machine, also when the run is cancelled. (Request)
 
 GitHub issue: https://github.com/shay7210/robot-ml-testbed/issues/1

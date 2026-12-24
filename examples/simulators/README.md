@@ -48,6 +48,8 @@ Run these commands in the repo's main folder.
 
 **The manifest is a promise.** When a run starts the program, the testbed compares its answer to `hello` with `capabilities` and `action_space`. If the program provides less, or takes another kind of action, the run stops before any scenario and says what differs. Listing simulators doesn't start them.
 
+**The answer to `hello` can also give `simulator_details`:** a name, version, scene and physics settings, which the report quotes as the simulator's own words. [environment_process.py](../../testbed/environment_process.py) lists the fields.
+
 **Every report names the added plugins the run used,** each with a hash of its whole folder. If a file in the folder is edited, added or removed after the testbed loaded it, runs that need it are refused until you restart the testbed. So the program must not write into its own folder. Opening the folder in Finder can add a `.DS_Store` file, which counts too: delete it or restart.
 
 ## How the program is started
