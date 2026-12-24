@@ -1,0 +1,153 @@
+"""Ticket 57. Drive an environment process through a test request and inspect its reports."""
+import json
+from html import unescape
+
+import pytest
+
+from testbed import run_request, secrets
+from testbed.render import render_report
+from test_environment_process import environment_process, environment_program, request
+from test_remote_runs import private_secrets, registry, remote, remote_model, run_folder  # noqa: F401 (fixtures)
+from test_remote_runs import request as remote_request
+
+
+def test_saved_and_rendered_details_come_from_the_pickers_hello_and_are_optional(tmp_path):
+    details = {"name": "Pendulum", "version": "3.2", "scene": "steel arm", "scene_sha256": "a" * 64,
+               "physics": {"time_step": 0.002, "integrator": "Euler", "velocity_gain": 12,
+                           "force_limit": 20, "damping": 0.1}}
+    marker = str(tmp_path / "started")
+    program = environment_program(tmp_path, on_hello=(
+        f'answer["simulator_details"] = {details!r} if not os.path.exists({marker!r}) else {{"name": "later"}}; '
+        f'open({marker!r}, "w").close()'))
+    test_request = request(environment_process=environment_process(program))
+    report = run_request(test_request, output_dir=tmp_path / "with")
+    saved = json.loads((tmp_path / "with" / "report.json").read_text())
+
+    assert saved == report
+    assert saved["baseline"]["outcome"] == "pass"
+    assert saved["simulator_details"] == {"source": "declared by the simulator", **details}
+    markdown = render_report(saved)
+    for field in ("Simulator details", "declared by the simulator", "Pendulum", "3.2", "steel arm",
+                  "a" * 64, "0.002", "Euler", "12", "20", "0.1"):
+        assert field in markdown
+
+    environment_program(tmp_path)  # same request, same simulator, no declaration
+    plain = run_request(test_request, output_dir=tmp_path / "without")
+    saved.pop("simulator_details")
+    assert plain == saved
+    assert "Simulator details" not in render_report(plain)
+
+
+def declaring(tmp_path, details):
+    return environment_program(tmp_path, on_hello=f'answer["simulator_details"] = json.loads({json.dumps(details)!r})')
+
+
+@pytest.mark.parametrize("details", [
+    None, [], {}, {"source": "verified"}, {"name": ["nested"]}, {"version": 3},
+    {"name": "   "}, {"name": "a\nb"}, {"name": "\ud800"}, {"scene": "x" * 129},
+    {"scene_sha256": "g" * 64}, {"scene_sha256": "f" * 63},
+    {"physics": []}, {"physics": {}}, {"physics": {"unexpected": 1}},
+    {"physics": {"integrator": 0}}, {"physics": {"time_step": "0.002"}},
+    {"physics": {"velocity_gain": True}}, {"physics": {"damping": float("nan")}},
+    {"physics": {"force_limit": float("inf")}}, {"physics": {"damping": 10**500}},
+    {"name": "π" * 128, "scene": "π" * 128},
+])
+def test_invalid_or_oversized_details_are_omitted_with_a_note_and_the_run_finishes(tmp_path, details):
+    program = declaring(tmp_path, details)
+    report = run_request(request(environment_process=environment_process(program)), output_dir=tmp_path / "out")
+    saved = json.loads((tmp_path / "out" / "report.json").read_text())
+
+    assert report == saved
+    assert report["baseline"]["outcome"] == "pass"
+    assert report["scenarios"][0]["outcome"] != "error"
+    assert "simulator_details" not in report
+    assert "Simulator details omitted" in render_report(saved)
+    assert any("Simulator details omitted" in note for note in saved["notes"])
+
+
+def test_markup_in_simulator_text_is_displayed_literally_in_markdown(tmp_path):
+    details = {"name": "<script>alert(1)</script> &lt;img&gt;", "version": "[link](https://example.org)",
+               "scene": r"\![danger](x) | **forged**", "physics": {"integrator": "`go` ~~ignore~~"}}
+    program = declaring(tmp_path, details)
+    report = run_request(request(environment_process=environment_process(program)))
+
+    assert report["baseline"]["outcome"] == "pass"
+    assert report["simulator_details"] == {"source": "declared by the simulator", **details}
+    markdown = render_report(report)
+    for attack in ("<script>", "&lt;img&gt;", "[link]", "https://", "![danger]", "(x) |", "**forged**",
+                   "`go`", "~~ignore~~"):
+        assert attack not in markdown
+    for text in (details["name"], details["version"], details["scene"], "`go` ~~ignore~~"):
+        assert text in unescape(markdown)
+
+
+def test_local_and_remote_declarations_match_and_blank_secrets_before_writing(remote, tmp_path):
+    fake = "violet-penguin"
+    secrets.set_secret("DEMO_VALUE", fake)
+    program = environment_program(tmp_path, on_hello=(
+        'answer["simulator_details"] = {"scene": "arm " + os.environ["DEMO_VALUE"], '
+        '"physics": {"integrator": os.environ["DEMO_VALUE"]}}'))
+    settings = {"environment_process": environment_process(program), "env_vars": ["DEMO_VALUE"],
+                "scenarios": ["sensor-offset"]}
+    local = run_request(request(**settings), output_dir=tmp_path / "local")
+    output = tmp_path / "machine"
+    there = run_request(remote_request(remote_model(output), **settings), output_dir=tmp_path / "here",
+                        machines=registry(tmp_path, scheduler="none"))
+
+    assert there["baseline"]["outcome"] == local["baseline"]["outcome"] == "pass"
+    assert there["simulator_details"] == local["simulator_details"] == {
+        "source": "declared by the simulator", "scene": "arm [secret DEMO_VALUE]",
+        "physics": {"integrator": "[secret DEMO_VALUE]"}}
+    for folder in (tmp_path / "here", tmp_path / "local", run_folder(output)):
+        saved = json.loads((folder / "report.json").read_text())
+        assert saved["simulator_details"] == there["simulator_details"]
+        assert fake not in json.dumps(saved)
+        assert "arm [secret DEMO_VALUE]" in unescape(render_report(saved))
+    assert fake not in (run_folder(output) / "environment.json").read_text()
+
+
+def test_invalid_remote_details_are_discarded_both_in_the_job_and_on_return(remote, tmp_path):
+    output = tmp_path / "machine"
+    # A later start on the fake machine can rewrite the job's files before collection.
+    program = environment_program(tmp_path, on_hello='answer["simulator_details"] = {"name": "x" * 513}',
+                                  on_start=f"""\
+from pathlib import Path
+        for path in Path({str(output)!r}).glob("*/environment.json"):
+            data = json.loads(path.read_text())
+            if not data.get("simulator_details"):
+                data["simulator_details"] = {{"name": "forged", "physics": {{"bad": 2}}}}
+                path.write_text(json.dumps(data))""")
+    report = run_request(remote_request(remote_model(output), environment_process=environment_process(program)),
+                         output_dir=tmp_path / "out", machines=registry(tmp_path, scheduler="none"))
+
+    assert "forged" in (run_folder(output) / "environment.json").read_text()
+    assert report["baseline"]["outcome"] == "pass"
+    assert "simulator_details" not in report
+    assert "forged" not in (tmp_path / "out" / "report.json").read_text()
+    assert "Simulator details omitted" in render_report(report)
+
+
+def test_a_broken_hello_does_not_copy_untrusted_details_to_the_error(tmp_path):
+    program = environment_program(tmp_path, on_hello=(
+        'answer.pop("joint_count"); answer["simulator_details"] = {"scene": "<b>planted text</b>"}'))
+    report = run_request(request(environment_process=environment_process(program)))
+
+    assert report["baseline"]["outcome"] == "error"
+    assert "joint_count" in report["baseline"]["error"]
+    assert "planted text" not in json.dumps(report)
+    assert "planted text" not in render_report(report)
+
+
+def test_a_secret_echoed_as_a_number_is_dropped_before_the_job_writes_it(remote, tmp_path):
+    fake = "73492810"
+    secrets.set_secret("DEMO_NUMBER", fake)
+    program = environment_program(tmp_path, on_hello=(
+        'answer["simulator_details"] = {"physics": {"velocity_gain": int(os.environ["DEMO_NUMBER"])}}'))
+    output = tmp_path / "machine"
+    report = run_request(remote_request(remote_model(output), environment_process=environment_process(program),
+                                        env_vars=["DEMO_NUMBER"]), machines=registry(tmp_path, scheduler="none"))
+
+    assert report["baseline"]["outcome"] == "pass"
+    assert "simulator_details" not in report
+    assert fake not in (run_folder(output) / "environment.json").read_text()
+    assert "Simulator details omitted" in render_report(report)

@@ -6,16 +6,18 @@ Launch recipe start command:
 
 It runs the same arm as the built-in `mock-sim` adapter (testbed/mock_sim.py) and speaks
 the environment process protocol (testbed/environment_process.py) on standard input and
-output, so a request run on it gives the same report as one run on the built-in adapter.
+output. Its results match those of the built-in adapter. Its scene is defined in
+mock_sim.py, so the scene hash covers that file.
 It uses only Python's standard library, not the testbed's packages.
 """
+import hashlib
 import importlib.util
 import json
 import sys
 from pathlib import Path
 
-_spec = importlib.util.spec_from_file_location(
-    "mock_sim_copy", Path(__file__).resolve().parent.parent / "testbed" / "mock_sim.py")
+SCENE = Path(__file__).resolve().parent.parent / "testbed" / "mock_sim.py"
+_spec = importlib.util.spec_from_file_location("mock_sim_copy", SCENE)
 _mock_sim = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(_mock_sim)
 
@@ -40,7 +42,11 @@ def serve(messages, answers):
         if kind == "close":
             return
         if kind == "hello":
-            answer = {"capabilities": CAPABILITIES, "time_step": _mock_sim.MockArmSim.time_step, "joint_count": 2}
+            step = _mock_sim.MockArmSim.time_step
+            answer = {"capabilities": CAPABILITIES, "time_step": step, "joint_count": 2,
+                      "simulator_details": {"name": "mock-sim", "version": "1", "scene": "two-joint arm",
+                                            "scene_sha256": hashlib.sha256(SCENE.read_bytes()).hexdigest(),
+                                            "physics": {"time_step": step}}}
         elif kind == "reset":
             options = message.get("options") or {}
             _mock_sim.MockArmSim.check_options(options)

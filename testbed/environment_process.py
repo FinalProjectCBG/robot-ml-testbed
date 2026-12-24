@@ -28,6 +28,25 @@ picker checks against the model type's needs. `options` are the scenario's envir
 options, `trigger_at_step` when a backdoor trigger appears in the scene, `task` the
 scenario's task (goal, tolerance) if it states one. What it prints to standard error is kept.
 
+An environment process can add `simulator_details` to its `hello` answer. For example,
+
+    {"kind": "hello", "capabilities": ["joint-state", "joint-command"],
+     "time_step": 0.05, "joint_count": 2,
+     "simulator_details": {"name": "Pendulum", "version": "3.2", "scene": "steel arm",
+                           "physics": {"time_step": 0.002, "integrator": "Euler"}}}
+
+The only fields are `name`, `version`, `scene` (text), `scene_sha256` (64 hex digits) and
+`physics`. In `physics`, `integrator` is text and `time_step` (seconds per physics step),
+`velocity_gain`, `force_limit` and `damping` are finite numbers. All fields are optional.
+Each object must have at least one field. Text must be nonblank and printable, at most
+128 characters. The details object may use up to 512 UTF-8 bytes as compact JSON.
+
+The report quotes the declaration from the same start that supplied the scenario picker
+with capabilities, including on a remote machine. The testbed blanks secrets and adds
+`"source": "declared by the simulator"`. Invalid or oversized details, including any that
+cannot be blanked within the format, leave a note in the report and the run continues.
+Omit `simulator_details` to leave the report unchanged.
+
 A simulator that takes end-effector actions (as a VLA's or a planner's, like LIBERO) says so in
 its hello, giving `action_size` instead of `joint_count`:
 
@@ -44,7 +63,10 @@ attacks change the frames between the simulator and the model. A simulator that 
 'skill-executor' runs planners' plans through the testbed's skill executor, which reads the
 scene's objects from `<name>_pos` fields of the observation.
 """
+import json
+import math
 import os
+import re
 import tempfile
 import time
 from pathlib import Path
@@ -93,8 +115,51 @@ def check_environment_process(spec):
         raise ValueError("'environment_process.machine' must name the registered remote machine of its model")
 
 
-def declared_capabilities(spec, secrets=None):
-    """Start the environment process once to hear its `hello`: the capabilities it declares.
+def _detail_text(value):
+    return isinstance(value, str) and 0 < len(value) <= 128 and value.isprintable() and bool(value.strip())
+
+
+def _valid_simulator_details(details):
+    """Reject the whole declaration of details if any field is invalid."""
+    if not isinstance(details, dict) or not details or not details.keys() <= {
+            "name", "version", "scene", "scene_sha256", "physics"}:
+        return False
+    for field in ("name", "version", "scene"):
+        if field in details and not _detail_text(details[field]):
+            return False
+    if "scene_sha256" in details:
+        digest = details["scene_sha256"]
+        if not isinstance(digest, str) or not re.fullmatch("[0-9a-fA-F]{64}", digest):
+            return False
+    if "physics" in details:
+        settings = details["physics"]
+        if not isinstance(settings, dict) or not settings or not settings.keys() <= {
+                "time_step", "integrator", "velocity_gain", "force_limit", "damping"}:
+            return False
+        for key, value in settings.items():
+            if key == "integrator":
+                if not _detail_text(value):
+                    return False
+            elif not _number(value) or not -math.inf < value < math.inf:
+                return False
+    encoded = json.dumps(details, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    return len(encoded) <= 512
+
+
+def simulator_details(details, redact):
+    """Return bounded, blanked details or None to signal that the report should note their omission."""
+    if not _valid_simulator_details(details):
+        return None
+    # A numeric setting must stay a number, so it cannot hold a redaction label.
+    for value in details.get("physics", {}).values():
+        if _number(value) and redact(str(value)) != str(value):
+            return None
+    blanked = redact(details)
+    return blanked if blanked == details or _valid_simulator_details(blanked) else None
+
+
+def environment_declaration(spec, secrets=None):
+    """Start the environment process once for its capabilities and optional simulator details.
 
     `secrets` ({name: value}) are set in its environment, as they are for the run's processes.
     Raises StartupFailure (secret values blanked) if it does not become ready within its start-up limit."""
@@ -107,7 +172,10 @@ def declared_capabilities(spec, secrets=None):
         except StartupFailure as failure:
             raise StartupFailure(redact(str(failure))) from None
         environment.close()
-    return environment.capabilities
+    declaration = {"capabilities": environment.capabilities}
+    if "simulator_details" in environment.hello:
+        declaration["simulator_details"] = simulator_details(environment.hello["simulator_details"], redact)
+    return declaration
 
 
 class EnvironmentProcess(JsonLinesProcess):
@@ -130,6 +198,7 @@ class EnvironmentProcess(JsonLinesProcess):
                 and self.action_space in ACTION_SPACES and _count(size)
                 and isinstance(idle, list) and len(idle) == size and all(_number(v) for v in idle)):
             self._kill()
+            hello.pop("simulator_details", None)  # startup errors can reach the chat agent
             raise StartupFailure(f"{self.what}'s answer to 'hello' must declare its 'capabilities' (a list of names), "
                                  f"'time_step' (seconds) and 'joint_count', or for end-effector actions "
                                  f"'action_space': '{END_EFFECTOR}' and 'action_size': {hello!r}")

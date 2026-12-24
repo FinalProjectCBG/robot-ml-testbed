@@ -21,7 +21,8 @@ from .anomaly import TelemetryAnomalyDetector, validate_settings
 from .plugins import TEST_PLUGINS
 from .resilience import resilience_index, validate_weights
 from .models import MODELS
-from .environment_process import LEVEL as PROCESS_LEVEL, check_environment_process, declared_capabilities
+from .environment_process import (LEVEL as PROCESS_LEVEL, check_environment_process, environment_declaration,
+                                  simulator_details)
 from .model_process import KIND as MODEL_PROCESS, ModelProcessFailure, StartupFailure, is_model_process
 from .runner import ENVIRONMENTS, HardwareEnv, check_model_spec, dut_label, register_model, validate_scenario
 from . import secrets as secret_store
@@ -797,6 +798,7 @@ def run_request(request, output_dir=None, model_types=None, environments=None, p
             raise ValueError(f"output folder '{output_dir}' is not empty; choose a new one")
     process = request.get("environment_process")
     process_config = {"environment_process": process} if process is not None else {}
+    declaration = {}
     startup_failure = None
     # On a remote machine the simulator starts only inside the job, which hears its hello there: until then
     # the picker assumes it provides everything, and picks again with what it declared (after the run).
@@ -806,8 +808,9 @@ def run_request(request, output_dir=None, model_types=None, environments=None, p
                                           "capabilities": _every_capability(model_type, request["test_level"])}}
     elif process is not None:  # the user's simulator is the only environment adapter; its hello says what it provides
         try:  # with the secrets the request names, as the run's processes will have them
-            capabilities = declared_capabilities(process, secret_store.resolve(sorted(
+            declaration = environment_declaration(process, secret_store.resolve(sorted(
                 set(request.get("env_vars", [])) | set(model_type.manifest.get("env_vars", [])))))
+            capabilities = declaration["capabilities"]
         except StartupFailure as error:  # the run stops before any scenario, and every run reports why
             startup_failure = error
             capabilities = _every_capability(model_type, request["test_level"])
@@ -910,6 +913,7 @@ def run_request(request, output_dir=None, model_types=None, environments=None, p
     results = [(outcome, redact(trace)) for outcome, trace in results]
     heard = (runtime.job.environment if hello_in_job and runtime.job is not None else None) or {}
     if "capabilities" in heard:  # pick again, as locally, with what the simulator declared in the job
+        declaration = heard
         environments = {process["name"]: {"level": PROCESS_LEVEL, "capabilities": set(heard["capabilities"])}}
         if _pick_environment(type_needs, request["test_level"], environments) is None:
             raise ValueError(f"no environment at level '{request['test_level']}' provides {sorted(type_needs)}")
@@ -963,6 +967,14 @@ def run_request(request, output_dir=None, model_types=None, environments=None, p
         "resilience": resilience_index(scenarios, baseline, analysis.get("resilience-weights")),
         "secrets": {name: "set" for name in secret_values},
     }
+    if "simulator_details" in declaration:
+        # A process on the remote machine can rewrite the job's files before collection.
+        details = simulator_details(declaration["simulator_details"], redact)
+        if details is None:
+            report["notes"].append("Simulator details omitted because the declaration was invalid, too large "
+                                   "or could not be safely blanked.")
+        else:
+            report["simulator_details"] = {"source": "declared by the simulator", **details}
     if model_type.manifest["output"] == "plan":
         report["planner"] = planner_rates(scenarios, request["limits"].get("forbidden_targets", []))
     if "telemetry-anomaly" in analysis:
