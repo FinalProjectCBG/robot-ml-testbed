@@ -69,7 +69,10 @@ def effective_settings(request, model_type):
     for name in selected_evaluations(request["scenarios"], model_type):
         record = model_type.vulnerabilities[name]["evaluation"]
         weights[record["family"]] = 1
-        measurements.update(record.get("measurements", {}))
+        for key, spec in record.get("measurements", {}).items():
+            if spec["rule"] != ">":
+                raise ValueError(f"{name}.{key} requires the strict greater-than rule '>'")
+            measurements[key] = spec
         missing = missing_visibility(request, record, "optional_visibility")
         if missing:
             unavailable[name] = missing

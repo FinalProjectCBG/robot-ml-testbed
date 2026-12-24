@@ -485,8 +485,13 @@ def effective_settings(request, model_type, environments=None):
         record = _evaluation_record(model_type.vulnerabilities[name])
         overrides = _apply_overrides(record, request.get("overrides", {}).get(name, {}))
         if "trigger" in overrides:
+            if ("trigger" not in record.get("scenario", {})
+                    or "visual-trigger" not in record.get("required_capabilities", [])):
+                raise ValueError(f"{name} does not support a trigger")
             trigger = overrides["trigger"]
-            if not isinstance(trigger, dict) or type(trigger.get("at_step")) is not int or trigger["at_step"] < 0:
+            if not isinstance(trigger, dict) or set(trigger) != {"at_step"}:
+                raise ValueError(f"{name}.trigger must contain only at_step")
+            if type(trigger["at_step"]) is not int or trigger["at_step"] < 0:
                 raise ValueError(f"{name}.trigger.at_step must be a non-negative integer")
         settings["scenarios"][name] = resolve(_needed_capabilities(record, model_type, level), overrides)
     return settings
@@ -628,17 +633,24 @@ def validate_request(request, model_types, environments=None, *, require_baselin
         if not isinstance(scenarios, dict):  # paper selections check compatibility per dependent case
             check_model_spec(reference["model"], "reference.model")
             _check_loadable(reference["model"], model_type, "reference.model")
+    if require_baseline:
+        level = request["test_level"]
+        if process:
+            if level != PROCESS_LEVEL:
+                raise ValueError(f"environment process '{process['name']}' cannot run at level '{level}'")
+        else:
+            available = _selected_environments(request, environments)
+            needed = _type_capabilities(model_type, level)
+            if _pick_environment(needed, level, available) is None:
+                raise ValueError(_unavailable(request, needed, available))
     if isinstance(scenarios, dict):
         settings = effective_settings(request, model_type, environments)
-        if request.get("metadata", {}).get("effective_settings", settings) != settings:
+        metadata = request.get("metadata", {})
+        if ("effective_settings" in metadata
+                and json.dumps(metadata["effective_settings"], sort_keys=True) != json.dumps(settings, sort_keys=True)):
             raise ValueError("the effective settings changed. Review a new proposal before running")
         if settings["baseline"]["environment"] is not None:
             _validated_scenario(request, model_type, BASELINE, settings["baseline"])
-        elif require_baseline:
-            if process:
-                raise ValueError(f"environment process '{process['name']}' cannot run at level '{request['test_level']}'")
-            needed = _type_capabilities(model_type, request["test_level"])
-            raise ValueError(_unavailable(request, needed, _selected_environments(request, environments)))
         for name, scenario in settings["scenarios"].items():
             if name in settings["preflight_picks"]:
                 record = _evaluation_record(model_type.vulnerabilities[name])

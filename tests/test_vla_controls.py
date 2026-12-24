@@ -57,3 +57,78 @@ def test_observer_keeps_original_camera_during_color_conversion(in_place, tmp_pa
         assert observed["reference_command"][4] == 0
         assert trial["judgment"]["evidence"]["reference_deviation"] == 0.375
     assert report["rating"]["overall"] == 0
+
+
+def test_changed_typed_options_require_new_approval_before_launch(tmp_path):
+    types = load_model_types()
+    options = types["vla"].manifest["scenario_defaults"]["environment_options"]
+    options["my-sim"] = {"nested": [{"mode": True}]}
+    entry = scene_request(tmp_path, "TRAP")
+    entry["metadata"] = {"reasons": {"adversarial-patch": "compare actions"}}
+    gate = ApprovalGate(model_types=types)
+    proposal = gate.propose(entry)
+    settings = json.loads(proposal.text)["metadata"]["effective_settings"]
+    assert settings["baseline"]["environment_options"]["nested"][0]["mode"] is True
+    gate.approve(proposal.id, proposal.digest)
+    options["my-sim"]["nested"][0]["mode"] = 1
+    with pytest.raises(ValueError, match="effective settings.*new proposal"):
+        gate.run(proposal.id, output_dir=tmp_path / "stale")
+    assert not (tmp_path / "stale").exists()
+
+
+@pytest.mark.parametrize("case, trigger, source", [
+    ("adversarial-patch", {"at_step": 4}, "override"),
+    ("adversarial-patch", {"at_step": 4}, "replay"),
+    ("silent-drift", {"at_step": 4}, "override"),
+    ("unexpected-release", {"at_step": 4}, "plugin"),
+    ("backdoor-trigger", {"at_steps": 4}, "override"),
+    ("backdoor-trigger", {"at_step": 4, "extra": True}, "plugin"),
+])
+def test_unsupported_trigger_cannot_reach_preview_or_start_campaign(tmp_path, case, trigger, source):
+    from test_vla_paper_evidence import replay
+
+    types = load_model_types()
+    first = scene_request(tmp_path, "TRAP")
+    entry = replay(tmp_path, "TRAP") if source == "replay" else offline_request()
+    entry["scenarios"] = {"vulnerabilities": [case]}
+    entry["metadata"] = {"reasons": {case: "compare conditions"}}
+    if source == "plugin":
+        entry.pop("overrides")
+        types["vla"].vulnerabilities[case]["scenario"] = {"trigger": trigger}
+    else:
+        entry["overrides"] = {case: {"trigger": trigger}}
+    output = tmp_path / "invalid"
+    with pytest.raises(ValueError, match=f"campaign request 2.*{case}.*trigger"):
+        run_campaign({"requests": [first, entry]}, output, model_types=types)
+    assert not output.exists()
+    with pytest.raises(ValueError, match=f"{case}.*trigger"):
+        ApprovalGate(model_types=types).propose(entry)
+
+
+def test_unsupported_rule_cannot_reach_preview_or_start_campaign(tmp_path):
+    types = load_model_types()
+    record = types["vla"].vulnerabilities["adversarial-patch"]["evaluation"]
+    record["measurements"]["action_deviation"].update(rule=">=", default=0.0, rationale="Equality fails.")
+    first = scene_request(tmp_path, "SilentDrift")
+    entry = dict(first, scenarios={"papers": ["TRAP"]},
+                 metadata={"reasons": {"adversarial-patch": "compare actions"}})
+    output = tmp_path / "invalid"
+    with pytest.raises(ValueError, match="campaign request 2.*action_deviation.*rule"):
+        run_campaign({"requests": [first, entry]}, output, model_types=types)
+    assert not output.exists()
+    with pytest.raises(ValueError, match="action_deviation.*rule"):
+        ApprovalGate(model_types=types).propose(entry)
+
+
+def test_mixed_campaign_checks_legacy_baseline_before_any_launch(tmp_path):
+    first = scene_request(tmp_path, "TRAP")
+    second = offline_request()
+    del second["environment_process"], second["overrides"]
+    second.update(simulator="recording", scenarios="all")
+    preview = ApprovalGate().propose(second)
+    assert not preview.picked
+    assert any("recording" in item["reason"] for item in preview.skipped["no_environment"])
+    output = tmp_path / "invalid"
+    with pytest.raises(ValueError, match="campaign request 2.*recording.*simulation"):
+        run_campaign({"requests": [first, second]}, output)
+    assert not output.exists()
