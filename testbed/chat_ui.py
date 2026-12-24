@@ -46,7 +46,7 @@ from urllib.parse import parse_qs, unquote, urlparse
 
 from . import secrets as secret_store
 from . import commands as command_approval
-from .agent import RUN_WORDS, ChatSession, _as_data, _left_out, _unprintable
+from .agent import RUN_WORDS, ChatSession, _as_data, _unprintable, not_named
 from .machines import MACHINE_TOOLS, blank_secrets
 from .mock_sim import DEFAULT_TARGET
 from .render import render_report
@@ -311,11 +311,7 @@ class ChatApp:
     def _agent_turn(self, send):
         with self._turn:
             before = len(self.session.messages)
-            try:
-                turn = send()
-            except Exception:
-                del self.session.messages[before:]  # a failed turn leaves no half of itself in the conversation
-                raise
+            turn = send()  # a failed turn leaves nothing in the conversation
             new = self.session.messages[before:]
         blocks = [block for message in new if isinstance(message["content"], list) for block in message["content"]]
         results = {block.get("tool_use_id"): block for block in blocks if block.get("type") == "tool_result"}
@@ -370,16 +366,11 @@ class ChatApp:
             return
         try:
             with self._turn:
-                before = len(self.session.messages)
-                try:
-                    turn = self.session.explain(report)
-                except Exception:
-                    del self.session.messages[before:]
-                    raise
+                turn = self.session.explain(report)
             explanation, left_out, fix = turn.text, turn.left_out, turn.proposal
             form, commands = turn.form, turn.commands
         except Exception as error:  # the run is done and its report stands; only the explanation is missing
-            left_out, fix, form, commands = _left_out(report, ""), None, None, []
+            left_out, fix, form, commands = not_named(report), None, None, []
             explanation = (f"The agent could not explain the report ({error!r}). The results are in the report "
                            "on the right and in report.md.")
         with self._state:

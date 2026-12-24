@@ -329,8 +329,9 @@ def _names(text, name):
     return re.search(rf"(?<![\w-]){re.escape(str(name))}(?![\w-])", text) is not None
 
 
-def _left_out(report, text):
-    """From the report, each scenario and skipped vulnerability that the explanation `text` does not name, and every
+def not_named(report, text=""):
+    """From the report, each scenario and skipped vulnerability that the explanation `text` (none if it failed) does
+    not name, and every
     start-up failure and crash (the baseline run's too), named or not. An error is quoted and labelled as untrusted,
     in one text: nothing can show the quote without its label."""
     items = []
@@ -1084,7 +1085,7 @@ class ChatSession:
         """Have the agent explain a finished report (a dict, report.json or its folder), in this conversation."""
         report = _load_report(report)
         turn = self.send(EXPLAIN % {"fix": self._how_to_fix()} + EXPLAIN_MARKER + json.dumps(report_digest(report), indent=1))
-        turn.left_out = _left_out(report, turn.text)
+        turn.left_out = not_named(report, turn.text)
         return turn
 
     def _how_to_fix(self):
@@ -1109,10 +1110,12 @@ class ChatSession:
         """Give the agent the user's message, after the conversation context and the testbed's notes; return its
         reply and any proposal it made."""
         notes, self.notes = self.notes, []
+        before = len(self.messages)
         try:
             turn, calls = self._send("\n".join([_context_note(self.context())] + notes + [text]))
-        except Exception:
-            self.notes = notes + self.notes  # a failed turn keeps them for the next one
+        except Exception:  # a failed turn leaves no half of itself in the conversation, and keeps the notes for the next
+            del self.messages[before:]
+            self.notes = notes + self.notes
             raise
         self._happened(calls)
         return turn
