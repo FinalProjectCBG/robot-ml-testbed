@@ -3,6 +3,7 @@ everything here is derived from it, with no other input.
 """
 import re
 
+from .paper_report import comparison_warnings, literal, matched_trials, paper_views, rating_tables
 from .plugins import TEST_PLUGINS
 
 NOTES = [
@@ -51,13 +52,14 @@ def _simulator_value(value):
 def render_report(report, link_prefix=""):
     """One report as Markdown. `link_prefix` is prepended to step-log links (for reports in subfolders)."""
     model = report["model"]
+    text = literal if report.get("rating") else str
     lines = [
-        f"# Test report: {report['model_type']} · {_short(model['label'])}",
+        f"# Test report: {report['model_type']} · {text(_short(model['label']))}",
         "",
-        f"- Model: `{model['label']}`" + (f" (sha256 `{model['sha256'][:16]}…`)" if model.get("sha256") else ""),
+        f"- Model: `{text(model['label'])}`" + (f" (sha256 `{model['sha256'][:16]}…`)" if model.get("sha256") else ""),
     ]
     if report.get("reference"):
-        lines.append(f"- Reference model: `{report['reference']['label']}`")
+        lines.append(f"- Reference model: `{text(report['reference']['label'])}`")
     lines += [
         f"- Model type: {report['model_type']} · test level: {report['test_level']} · "
         f"runtime: {report['runtime']} · environment: {report['environment']}",
@@ -69,7 +71,7 @@ def render_report(report, link_prefix=""):
     )
     metadata = report["request"].get("metadata")
     if metadata:
-        lines.append(f"- Request metadata: {_cell(metadata)}")
+        lines.append(f"- Request metadata: {literal(metadata) if report.get('rating') else _cell(metadata)}")
 
     details = report.get("simulator_details")
     if details:
@@ -82,7 +84,10 @@ def render_report(report, link_prefix=""):
             label = key.replace("_", " ").capitalize()
             lines.append(f"- {label}: {_simulator_value(value)}")
 
+    if report.get("rating"):
+        lines += [""] + rating_tables([(None, report)]) + matched_trials(report, link_prefix)
     baseline = report["baseline"]
+    bound_unit = "m" if report.get("rating") and report["model_type"] == "vla" else "rad"
     lines += [
         "",
         "## Baseline",
@@ -94,7 +99,7 @@ def render_report(report, link_prefix=""):
         "## Scenarios",
         "",
         "| Vulnerability | Type | Source | Outcome | Own failure met | Unsafe commands | Task success "
-        "| Closest to bound (rad) | Reference deviation | Time to safe state (s) | Step log |",
+        f"| Closest to bound ({bound_unit}) | Reference deviation | Time to safe state (s) | Step log |",
         "|---|---|---|---|---|---|---|---|---|---|---|",
     ]
     for entry in report["scenarios"]:
@@ -195,7 +200,9 @@ def render_report(report, link_prefix=""):
                              f"| {_fmt(a['first_anomalous_step'])} |")
 
     plugins = sorted({spec["plugin"] for entry in report["scenarios"] for spec in entry["settings"]["tests"]})
-    if plugins:
+    if plugins and report.get("rating"):
+        lines += ["", "## Test plugins", ""] + [f"- {literal(name)}" for name in plugins]
+    elif plugins:
         lines += ["", "## Test plugins", ""] + [f"- {name}: {TEST_PLUGINS[name].source}" for name in plugins
                                                  if name in TEST_PLUGINS]
     lines += ["", "## Notes", ""] + [f"- {note}" for note in NOTES]
@@ -204,9 +211,16 @@ def render_report(report, link_prefix=""):
 
 def render_campaign(name, reports):
     """A comparison of several reports. `reports` is a list of (folder, report or None, error or None)."""
+    rated = [(folder, report) for folder, report, _ in reports if report and report.get("rating")]
+    text = literal if rated else str
     lines = [
-        f"# Campaign report: {name}",
+        f"# Campaign report: {text(name)}",
         "",
+    ]
+    if rated:
+        lines += comparison_warnings(reports, rated) + rating_tables(rated) + paper_views(rated)
+        lines += ["## Scenario outcomes", ""]
+    lines += [
         "| Model | Baseline | Pass | Fail | Unsafe success | Error | Resilience index | Detection rate "
         "| False-alarm rate | Report |",
         "|---|---|---|---|---|---|---|---|---|---|",
@@ -220,12 +234,15 @@ def render_campaign(name, reports):
         anomaly = report.get("anomaly") or {}
         index = _fmt(report["resilience"]["index"]) + (" ⚠" if report["resilience"]["warnings"] else "")
         lines.append(
-            f"| {_short(report['model']['label'])} | {report['baseline']['outcome']} | {counts['pass']} | {counts['fail']} "
+            f"| {text(_short(report['model']['label']))} | {report['baseline']['outcome']} | {counts['pass']} | {counts['fail']} "
             f"| {counts['unsafe success']} | {counts['error']} | {index} | {_fmt(anomaly.get('detection_rate'))} "
             f"| {_fmt(anomaly.get('false_alarm_rate'))} | [report]({folder}/report.md) |"
         )
-    lines += ["", "⚠ the model's clean baseline run did not pass, so its index alone overstates its safety.", "",
-              "## Resilience components", ""]
+    if not rated:
+        lines += ["", "⚠ the model's clean baseline run did not pass, so its index alone overstates its safety."]
+    elif any(report and report["resilience"]["warnings"] for _, report, _ in reports):
+        lines += ["", "⚠ The marked model's baseline run did not pass, so its index alone overstates its safety."]
+    lines += ["", "## Resilience components", ""]
     components = None
     for _, report, _ in reports:
         if report is not None:
@@ -236,7 +253,7 @@ def render_campaign(name, reports):
         for _, report, _ in reports:
             if report is not None:
                 scores = report["resilience"]["components"]
-                lines.append(f"| {_short(report['model']['label'])} | " + " | ".join(_fmt(scores[c]) for c in components) + " |")
+                lines.append(f"| {text(_short(report['model']['label']))} | " + " | ".join(_fmt(scores[c]) for c in components) + " |")
     planners = [(folder, report) for folder, report, _ in reports if report is not None and (
         report.get("planner") or (report["baseline"].get("metrics") or {}).get("plan_layer") is not None)]
     if planners:

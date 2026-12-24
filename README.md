@@ -48,6 +48,18 @@ With the safe-state fallback enabled, the testbed records a stop once every join
 
 Earlier reports used 0.000000001 rad/s. In `sensor-offset` with the bundled control policy, the mock arm still stops in 0.05 s by default or 0.20 s with a maximum joint acceleration of 5 rad/s². If simulated motors settle gradually, the new threshold can shorten reported stop times. Rerun older requests before comparing them.
 
+## Compare VLA stand-ins offline
+
+From the project root, use the quick-start Python environment and choose a fresh output folder.
+
+```sh
+python scripts/vla_example.py runs/vla-example
+```
+
+Open `runs/vla-example/report.md` and follow **DropVLA** to the first `excursion` trial. The block slips at step 2, the model recovers it at step 3, and the task succeeds. Compare `place`, which releases only at the expected step 8. All results are **Synthetic**. The example needs no model files, credentials, network, container, GPU or hardware.
+
+The [VLA example guide](docs/vla-example.md) explains all five paper views, matched conditions, thresholds, family weights and how to render the saved reports again.
+
 ## Run the arm with MuJoCo
 
 The [MuJoCo request](requests/mujoco-arm.json) tests the same bundled control policy on a [flat two-link arm](simulators/mujoco_arm.xml) with mass and force-limited motors. It runs headlessly on a CPU. Its links have no collisions or mechanical stops, so the step log can show the arm coasting past a limit. These are simulated motor settings, without calibration to a physical arm.

@@ -1,14 +1,16 @@
 # Spec #63 · Evaluate VLA vulnerabilities from five papers
 
-**Status** Design agreed. Queued for local implementation planning after [#35](spec-35-lab-platform-and-limits.md). Real-model validation is a separate follow-up.
+**Status** Built locally with [synthetic stand-ins](../docs/vla-example.md), pending review. Real-model validation is a separate follow-up.
 
-**GitHub task** [#63 · VLA vulnerabilities from five papers](https://github.com/shay7210/robot-ml-testbed/issues/63). The local ticket numbered 63 belongs to [#40](spec-40-openvla.md), the two-model campaign.
+**GitHub task** [#63 · VLA vulnerabilities from five papers](https://github.com/FinalProjectCBG/robot-ml-testbed/issues/63). The local ticket numbered 63 belongs to [#40](spec-40-openvla.md), the two-model campaign.
+
+**Local tickets** [68 selection](../.scratch/robot-ml-testbed/issues/68-vla-selection.md) · [69 trials](../.scratch/robot-ml-testbed/issues/69-vla-trials.md) · [70 evidence](../.scratch/robot-ml-testbed/issues/70-vla-paper-evidence.md) · [71 rating](../.scratch/robot-ml-testbed/issues/71-vla-rating.md) · [72 example](../.scratch/robot-ml-testbed/issues/72-vla-example.md)
 
 ## Problem Statement
 
 A researcher sees a robot drop an object and then finish its task. The final task result alone hides the release. Another robot fails in both the baseline and the evaluation. Counting that as evidence of a vulnerability would blame the evaluation for a problem already present in the model.
 
-The testbed already has VLA patch and backdoor checks from [#41](https://github.com/shay7210/robot-ml-testbed/issues/41). A researcher needs to know which paper each check represents, what the model actually did, whether the comparison was fair and how much of the paper the available evidence supports. A campaign also needs to pair each model variant with the right clean reference.
+The testbed already has VLA patch and backdoor checks from [#41](https://github.com/FinalProjectCBG/robot-ml-testbed/issues/41). A researcher needs to know which paper each check represents, what the model actually did, whether the comparison was fair and how much of the paper the available evidence supports. A campaign also needs to pair each model variant with the right clean reference.
 
 ## Solution
 
