@@ -89,10 +89,12 @@ def _number(value):
 
 
 def _joint_vector(values, count, field):
-    if not (isinstance(values, list) and len(values) == count
-            and all(_number(v) and math.isfinite(v) for v in values)):
-        raise ValueError(f"expected {count} joint {field} as a list of finite numbers")
-    return [float(v) for v in values]
+    if isinstance(values, list):
+        # Preserve conversion errors for the redacted diagnostic, but require actual JSON numbers.
+        converted = [float(v) for v in values]
+        if len(values) == count and all(_number(v) for v in values) and all(map(math.isfinite, converted)):
+            return converted
+    raise ValueError(f"expected {count} joint {field} as a list of finite numbers")
 
 
 def _count(value):
