@@ -6,7 +6,8 @@ explanation. `make_server` serves it and one page (testbed/ui/index.html) on loc
 
 The approval gate is unchanged: the Approve button sends the proposal's id and the digest of
 the text the page showed, and only the newest proposal can be approved, so an approval
-always means the request on screen. Nothing the agent says can start a run.
+always means the request on screen. Nothing the agent says can start a run. For a changed model
+the approval must also carry the user's confirmation that it is a fix of the one tested before.
 
 Command approvals (ADR 0005) work the same way for the agent's shell commands on a remote machine:
 Run once sends the command's id and the digest of the machine and text the card showed, only the

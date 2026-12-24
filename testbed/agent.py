@@ -7,7 +7,9 @@ for every scenario that would run, and is shown to the user as exact JSON. Nothi
 agent can say or call starts a run: only `ApprovalGate.approve`, called by the user
 interface with the digest of the text the user saw, followed by `ApprovalGate.run`.
 One approval starts one run. The first one sets the conversation's model type and machine: a
-proposal or a run interview answer for another one is refused, with a pointer to New run.
+proposal or a run interview answer for another one is refused, with a pointer to New run. A changed
+version of the model (another path or hash than those that ran) needs the user's confirmation that it
+is a fix; the approved text says of which run, with the old and new path and hash.
 After a run, `ChatSession.explain(report)` gives the agent a
 digest of the JSON report to explain; any scenario or skipped vulnerability the explanation
 does not name, and any crash, is then listed apart from it, from the report itself (`left_out`).

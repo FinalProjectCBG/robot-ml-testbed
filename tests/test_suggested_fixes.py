@@ -61,9 +61,10 @@ def process_request(model_program, setup=(), scenarios=("sensor-offset",)):
             "metadata": {"reasons": {name: "a check" for name in scenarios}}}
 
 
-def approve_and_finish(base, turn):
+def approve_and_finish(base, turn, **confirmation):
     proposal = turn["proposal"]
-    _, started = http("POST", base + "/api/approve", {"proposal": proposal["id"], "digest": proposal["digest"]})
+    _, started = http("POST", base + "/api/approve",
+                      dict({"proposal": proposal["id"], "digest": proposal["digest"]}, **confirmation))
     return wait_for_run(base, started["run"])
 
 
@@ -112,7 +113,9 @@ def test_a_model_that_fails_to_start_gets_a_suggested_recipe_fix_as_a_new_propos
     assert list(app.runs) == ["R1"] and not starts.exists()
     status, _ = http("POST", base + "/api/approve", {"proposal": fix["id"], "digest": "0" * 64})
     assert status == 400 and list(app.runs) == ["R1"]
-    run = approve_and_finish(base, {"proposal": fix})  # only the user's approval runs the fix
+    status, _ = http("POST", base + "/api/approve", {"proposal": fix["id"], "digest": fix["digest"]})
+    assert status == 400 and list(app.runs) == ["R1"]  # its model file is another one, so the user confirms that too
+    run = approve_and_finish(base, {"proposal": fix}, confirm_fix=True)  # only the user's approval runs the fix
     assert run["state"] == "done" and run["report"]["baseline"]["outcome"] == "pass"
     assert starts.read_text().count("started") >= 1
 

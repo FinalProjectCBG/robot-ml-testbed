@@ -229,6 +229,18 @@ def test_a_model_file_that_changed_while_its_proposal_waited_does_not_run_as_the
     assert sent_approval(base, again, confirm_fix=True) == (400, OUT_OF_DATE)
 
 
+def test_after_new_run_no_model_is_a_fix_of_one_from_the_conversation_before(ui):
+    base, _ = ui({}, *proposing(policy_at(TESTED), policy_at(RETRAINED)))
+    wait_for_run(base, approve(base, message(base, "Test my policy.")["proposal"]))
+    assert http("POST", base + "/api/new-run", {"confirm": True})[0] == 200
+
+    proposal = message(base, "Test this other model.")["proposal"]
+
+    assert fix_in_text(proposal) is None
+    assert sent_approval(base, proposal) == (200, {"run": "R2"})
+    wait_for_run(base, "R2")
+
+
 # --- a model on a remote machine, which only its job hashes ---------------------------------------------------------
 
 def on_lab_gpu(tmp_path, path):
