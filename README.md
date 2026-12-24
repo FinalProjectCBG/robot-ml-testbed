@@ -102,7 +102,7 @@ Once the workflow is on the default branch, choose **Actions → Tests → Run w
 
 ### Pull request descriptions
 
-Every change reaches `main` through a pull request, and the `pr-docs` check reads its description. Fill in [the template](.github/pull_request_template.md): what changed, evidence from before and after, whether it can be undone, and the ticket, terms, decision and docs that go with it. Name every changed code file and new test file by its full path.
+Every change reaches `main` through a pull request, and the `pr-docs` check reads its description. Fill in [the template](.github/pull_request_template.md): what changed, evidence from before and after, whether it can be undone, and the ticket, terms, decision and docs that go with it. Name every new test file, and every changed file in the code folders, by its full path. The code folders are `testbed/`, `model_types/`, `scripts/`, `.github/`, `docker/` and `simulators/`.
 
 A red check lists everything that is missing. Edit the description and it runs again; no new commit is needed. For a change outside the code folders, such as docs, tickets or tests, add the `no-docs-needed` label and write `No docs needed: <reason>` instead. [The spec](spec/spec-27-pr-documentation.md) has all the rules.
 

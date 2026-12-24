@@ -5,7 +5,7 @@
 | [Plugin-based testbed](spec.md) | **Current.** Start here for test requests, model types, scenario selection, judging and reports. |
 | [Remote machines](spec-remote-machines.md) | **Extension.** Covers machine surveys, command approval, model and environment processes, scheduling and live views. |
 | [#32 · Simpler chat UI](spec-32-simplify-chat-ui.md) | **Draft extension.** Covers command approval cards, reply length, page layout, and the proposal, report and explanation. |
-| [#27 · Pull request documentation](spec-27-pr-documentation.md) | **Draft.** Covers the pull request template, the `pr-docs` check and the repo settings for merging. |
+| [#27 · Pull request documentation](spec-27-pr-documentation.md) | **Extension.** Covers the pull request template, the `pr-docs` check and the repo settings for merging. |
 | [Original testbed design](spec-v1.md) | **Superseded.** Preserves the design behind local tickets 01–16. |
 
 See the [glossary](../GLOSSARY.md) for project terms and the [architecture decisions](../docs/adr/) for the reasoning behind the design.
@@ -24,7 +24,7 @@ Ten of the thirteen open tasks need grilling. Discuss [#34](https://github.com/s
 | --- | --- | --- | --- |
 | [#1 · Drop-in plugins, simulators and chat backends](https://github.com/shay7210/robot-ml-testbed/issues/1) | [49](../.scratch/robot-ml-testbed/issues/49-drop-in-test-plugins-and-simulators.md) · [49 brief](../.scratch/robot-ml-testbed/issues/49-github-fr.md) | Yes | Which plugins can run directly, and which require isolation? Who chooses the chat backend, and what happens when its connection test fails? Coordinate ownership with #2. |
 | [#2 · Teams and saved sessions](https://github.com/shay7210/robot-ml-testbed/issues/2) | [50](../.scratch/robot-ml-testbed/issues/50-multi-team-support.md) | Yes | Will teams share one installation? Decide who can see sessions, manage credentials and approve runs before choosing storage. |
-| [#27 · CI and PR documentation](https://github.com/shay7210/robot-ml-testbed/issues/27) | [51](../.scratch/robot-ml-testbed/issues/51-ci-tests.md) | No | Pytest runs in CI. The [draft spec](spec-27-pr-documentation.md) settles the documentation check and waits for shshalom's approval. |
+| [#27 · CI and PR documentation](https://github.com/shay7210/robot-ml-testbed/issues/27) | [51](../.scratch/robot-ml-testbed/issues/51-ci-tests.md) | No | Pytest runs in CI. The [spec](spec-27-pr-documentation.md) settles the documentation check, which is built. The settings on GitHub and one Docker run are left. |
 | [#32 · Simpler chat](https://github.com/shay7210/robot-ml-testbed/issues/32) | [54](../.scratch/robot-ml-testbed/issues/54-simplify-chat-ui.md) | Yes | Issue #58 already hides tool output. Should the exact command stay visible before approval? Decide where proposals and results appear once #34 settles the flow. |
 | [#33 · Machine management](https://github.com/shay7210/robot-ml-testbed/issues/33) | [53](../.scratch/robot-ml-testbed/issues/53-add-machine-in-the-app.md) | Yes | Who can accept a new SSH host key? Can a user save a machine after a failed connection test? Align machine ownership with #2. |
 | [#34 · Conversation flow](https://github.com/shay7210/robot-ml-testbed/issues/34) | [56](../.scratch/robot-ml-testbed/issues/56-keep-the-agent-on-task.md) | Yes | Which phases must the server enforce? Decide when a retry stays in the current conversation and what carries over to a new run. |

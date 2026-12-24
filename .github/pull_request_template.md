@@ -1,10 +1,11 @@
-<!-- The pr-docs check reads this description. For a change outside the code folders (docs, tickets,
-     tests), add the no-docs-needed label and replace everything with one line: No docs needed: <reason> -->
+<!-- The pr-docs check reads this description. The code folders are testbed/, model_types/,
+     scripts/, .github/, docker/ and simulators/. For a change outside them, add the no-docs-needed label and
+     replace everything with one line: No docs needed: <reason> -->
 
 ## Summary
 
 <!-- At least one fenced block that shows the change: a tree, a diagram, pseudocode or a diff sketch.
-     Name every changed code file and every new test file by its full path. -->
+     Name every changed file in a code folder, and every new test file, by its full path. -->
 
 ## Evidence
 

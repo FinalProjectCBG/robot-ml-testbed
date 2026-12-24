@@ -7,7 +7,7 @@ Use the Matt Pocock skills for all work here. The project copies live in `.claud
 2. **Spec, then tickets.** Save the agreed design as a spec (`to-spec`) in [`spec/`](spec/). Link it from [the index](spec/README.md). GitHub issues track tasks. Break each task into [local implementation tickets](.scratch/robot-ml-testbed/issues/) with acceptance criteria and dependencies (`to-tickets`). Link each ticket to its task.
 3. **Build test-first.** Implement each ticket with `implement`, which uses `tdd`: one failing test at an agreed seam, then the least code that passes it. Never weaken a test to make it pass.
 4. **Review before merging.** Review each change (`code-review`) and fix what it finds before it is merged.
-5. **Merge through a pull request.** Every change reaches `main` through a pull request; nobody pushes to `main`. Fill in every section of [the template](.github/pull_request_template.md). Never merge a pull request with a red check: GitHub can't block it here, so this rule does.
+5. **Merge through a pull request.** Every change reaches `main` through a pull request; nobody pushes to `main`. Fill in every section of [the template](.github/pull_request_template.md), or use the `no-docs-needed` label when no code folder changes. Never merge a pull request with a red check: GitHub can't block it here, so this rule does.
 
 Small fixes (a typo, a one-line bug) may skip steps 1 and 2, but are still built test-first and still go through a pull request.
 

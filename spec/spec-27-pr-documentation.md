@@ -1,6 +1,6 @@
 # Spec #27: Every Pull Request Documents Itself
 
-Status: approved by shshalom on 2026-12-24, including the points in "Added while writing". It is being built with local ticket 51.
+Status: approved by shshalom on 2026-12-24, including the points in "Added while writing". Built with local ticket 51, except the settings on GitHub.
 
 Source: [GitHub issue 27](https://github.com/shay7210/robot-ml-testbed/issues/27) and [local ticket 51](../.scratch/robot-ml-testbed/issues/51-ci-tests.md). This spec covers the part of the issue that isn't built: the documentation check and the repo settings around it. The test workflow is already on `main`. Where this spec and the issue's comments differ, this spec holds.
 
@@ -95,7 +95,7 @@ The first three sections are the `pr` skill's template. "Records" is this repo's
 - **Decided:** three rules.
   1. The `Ticket:` line has `Refs #N` or `Closes #N`. A small fix can write `No ticket: <reason>` instead.
   2. If a local ticket links to that issue, the line names the ticket file, and the pull request ticks at least one of its boxes.
-  3. `Closes #N` fails while the ticket still has an open box.
+  3. `Closes #N` fails while the ticket still has an open box. So does any other word GitHub closes an issue for, such as "Fixes #N", and it also counts in the title and in a commit message.
 - **Cost:** work that waits for a lab machine stays on `Refs` until it is verified.
 
 ### D9: When the checks run
@@ -107,7 +107,7 @@ The first three sections are the `pr` skill's template. "Records" is this repo's
 ### D10: What closes #27
 
 - **Decided:** #27 needs the manual Docker job to pass once. It can run for the first time when `main` is the default branch.
-- **Dropped from #27:** lint, a build check of the model-type images, and scheduled mutation tests. The two images are large, need a GPU to run and haven't been verified on a lab machine.
+- **Dropped from #27:** lint, a build check of the model-type images, and scheduled mutation tests. The two images are large, need a GPU to run and haven't been verified on a lab machine. Lint and mutation tests can become their own issues; nothing in #27 depends on them.
 
 ## Added while writing
 
@@ -115,7 +115,7 @@ These were not discussed in the grilling. shshalom approved them with the spec:
 
 - **A1:** `docker/` and `simulators/` count as code folders. The agreed list had only the first four, but both hold code, such as the fake Slurm.
 - **A2:** if an issue has several local tickets, `Closes #N` needs all of them finished. Issue #60 has two.
-- **A3:** if the pull request changes a test, "Evidence" names at least one of the changed test files or test functions. This comes from the issue's third comment.
+- **A3:** if the pull request changes a test, the "Evidence" section names at least one of the changed test files or test functions. This comes from the issue's third comment.
 - **A4:** a doc, for the `Docs:` line, is any Markdown file except the local tickets.
 
 ## User Stories
@@ -136,10 +136,12 @@ These were not discussed in the grilling. shshalom approved them with the spec:
 
 ## Implementation Decisions
 
-- **The check** is a small script that uses only Python's standard library. It takes the pull request event file that GitHub provides, plus the base and head commits. It prints every problem with what to add, and exits with an error if there is one.
-- **No secrets and no API calls.** The description, labels and number come from the event file, and the changes come from git. The job has read-only access to the repo.
+- **The check** is a small script that uses only Python's standard library. It takes the pull request event file that GitHub provides, which also names the base and head commits. It prints every problem with what to add, and exits with an error if there is one.
+- **No secrets and no API calls.** The description, title and labels come from the event file, and the changes and commit messages come from git. The job has read-only access to the repo.
 - **The description is untrusted text.** The script reads it from the file. It is never placed in a shell command.
 - **Its own workflow file.** Editing a description must rerun `pr-docs`, not the whole test suite.
+- **Code is not read as prose.** A heading, a name or a closing word inside a fenced block or backticks doesn't count, as on GitHub. File paths count anywhere.
+- **A footer isn't a reason.** Each line under "Records" ends at a blank line, because some tools add a footer to every description.
 - **An unfilled template counts as empty.** HTML comments and the template's placeholders don't count as content.
 - **Files are named by their full path** in the repo, anywhere in the description. A renamed file goes by its new path, and a deleted file is named too.
 - **Tickets are matched by their issue link,** not by number. The local tickets and GitHub issues are numbered separately, and three ticket numbers (47, 49 and 53) are used twice.
