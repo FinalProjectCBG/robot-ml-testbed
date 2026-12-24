@@ -659,6 +659,41 @@ def test_the_recorded_remote_flow_goes_through_every_step_of_the_demo_on_the_pag
     assert run["state"] == "done" and "stand-in-vla: loaded" in fetched.read_text()  # the model's own log
 
 
+def test_the_recorded_arm_flow_opens_the_exact_request_on_the_proposal_before_it_approves(tmp_path):
+    sync_api = pytest.importorskip("playwright.sync_api")
+    from testbed.agent import load_llm
+    from testbed.chat_ui import ChatApp, make_server
+
+    script = record_demo_script()
+    app = ChatApp(load_llm(ROOT / "config" / "agent-llm.scripted-demo.json"), out_dir=tmp_path / "runs")
+    server = make_server(app, port=0)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        with sync_api.sync_playwright() as playwright:
+            try:
+                browser = playwright.chromium.launch(channel="chrome", headless=True)
+            except Exception as error:  # noqa: BLE001  (no Google Chrome here)
+                pytest.skip(f"Google Chrome is not available: {error}")
+            try:
+                page = browser.new_page(viewport=script.SIZE)
+                page.add_init_script("""window.opened = [];
+                  document.addEventListener("toggle", (event) => {
+                    if (event.target.open) window.opened.push(event.target.querySelector("summary").textContent);
+                  }, true);""")
+                page.goto(f"http://127.0.0.1:{server.server_address[1]}/")
+                script.arm_steps(page, script.PROMPT, 120_000)
+                opened = page.evaluate("window.opened")
+                panel = page.locator("#panel").inner_text()
+            finally:
+                browser.close()
+    finally:
+        server.shutdown()
+        server.server_close()
+
+    assert opened == ["The exact request that will run"]
+    assert "Resilience index" in panel
+
+
 # --- the real container (skipped unless Docker answers and the image is built) --------------------------------------
 
 def _docker_answers():
