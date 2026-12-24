@@ -86,6 +86,33 @@ def test_the_page_is_served_and_the_chat_shows_the_exact_proposal(ui):
     assert proposal["would_run"] == ["sensor-noise", "sensor-offset"]
 
 
+def standing_instructions(ui):
+    """The standing instructions the LLM gets with a message typed on the page, as one line of text."""
+    base, llm, app = ui(say("Which model shall I test?"))
+    http("POST", base + "/api/message", {"text": "Hello."})
+    return " ".join(llm.calls[0]["system"].split())
+
+
+def test_the_agent_is_told_to_keep_a_reply_to_three_short_sentences_and_not_to_repeat_a_card(ui):
+    told = standing_instructions(ui)
+
+    assert "at most three short sentences" in told
+    assert "do not repeat what a card" in told
+
+
+def test_the_agent_is_told_that_brevity_never_costs_an_answer_a_warning_or_a_question(ui):
+    told = standing_instructions(ui)
+
+    assert "a direct question gets the answer it needs, even if that takes more" in told
+    assert "never leave out a warning, an error or a question to the user" in told
+
+
+def test_the_agent_is_told_that_the_explanation_after_a_run_follows_its_own_instructions(ui):
+    told = standing_instructions(ui)
+
+    assert "explain a finished run, follow the instructions in that message instead" in told
+
+
 def test_approving_runs_the_request_and_the_report_view_lists_every_scenario(ui):
     base, llm, app = ui(*PROPOSE, say("The baseline passed. sensor-noise passed; sensor-offset failed."))
     _, turn = http("POST", base + "/api/message", {"text": "Test my policy."})
