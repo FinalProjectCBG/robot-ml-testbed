@@ -548,7 +548,10 @@ def _requested(request, name):
     model = request["model"]
     if isinstance(model, str):  # a built-in stand-in model
         return {"machine": THIS_COMPUTER, "model": _model(model, request["model_type"], None, has_hash=False)}
-    return {"machine": model.get("machine", THIS_COMPUTER), "model": _model(name, request["model_type"], model["path"])}
+    about = {"machine": model.get("machine", THIS_COMPUTER), "model": _model(name, request["model_type"], model["path"])}
+    if is_remote(model):  # the testbed's own lookup: the hash a job left there, if any
+        about["model"]["sha256"] = request["metadata"]["model_identity"].get("sha256")
+    return about
 
 
 def _model_words(model, with_type=True):
@@ -651,10 +654,7 @@ class ChatSession:
                 elif call["name"] == "show_run_interview":
                     self.about = _asked_about(call["made"], call["made"]["saved"])
                 elif call["name"] == "propose_request":
-                    request = call["made"].request
-                    self.about = _requested(request, self.record_of.get(call["made"].id))
-                    if is_remote(request["model"]):  # the testbed's own lookup: the hash a job left there, if any
-                        self.about["model"]["sha256"] = request["metadata"]["model_identity"].get("sha256")
+                    self.about = _requested(call["made"].request, self.record_of.get(call["made"].id))
 
     def _tool(self, name, tool_input):
         """Run one tool call. Returns (result text, is_error, the proposal or command proposal made, or None)."""
@@ -803,7 +803,8 @@ class ChatSession:
                 run["error"], run["state"] = str(error) or repr(error), "error"
             raise
         with self.lock:
-            run["about"]["model"]["sha256"] = (report.get("model") or {}).get("sha256")
+            model = run["about"]["model"]  # its hash is the report's, or the approved one if the job took none
+            model["sha256"] = (report.get("model") or {}).get("sha256") or model["sha256"]
             run["state"] = "explaining"
         return report
 

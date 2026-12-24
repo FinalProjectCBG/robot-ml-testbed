@@ -19,6 +19,9 @@ header h1 { font-size: 17px; margin: 0; font-weight: 650; }
 header .secrets { margin-left: auto; display: flex; gap: 6px; flex-wrap: wrap; }
 .chip { font-size: 12px; padding: 3px 9px; border-radius: 999px; border: 1px solid var(--line); white-space: nowrap; }
 .chip.missing { background: var(--warn-bg); color: var(--warn); border-color: transparent; }
+/* Where the user is in the conversation: its text takes the width it needs, and the right end of the line stays free. */
+#status { display: flex; align-items: center; gap: 16px; min-height: 40px; padding: 5px 20px; background: var(--panel); border-bottom: 1px solid var(--line); font-size: 13px; }
+#status .name { display: inline-block; max-width: 40ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: bottom; }
 main { flex: 1; display: grid; grid-template-columns: minmax(340px, 2fr) 3fr; gap: 16px; padding: 16px; min-height: 0; }
 main.chat-only { grid-template-columns: 1fr; }  /* until the first proposal: the chat fills the page */
 main.chat-only > #results { display: none; }
@@ -146,6 +149,7 @@ button.cancel { height: 30px; padding: 0 12px; font-size: 13px; margin-top: 8px;
   <button id="machines-button" type="button">Machines</button>
 </header>
 <div id="machines" hidden></div>
+<div id="status"><div id="status-line"></div></div>
 <main class="chat-only">
   <section>
     <h2>Chat</h2>
@@ -211,8 +215,37 @@ function chatPlace() {
   return () => { const now = first.getBoundingClientRect(); box.scrollTop += now.top + part * now.height - top(); };
 }
 
+// The status line: where the user is in the conversation, as the testbed works it out; only what is known.
+function drawStatus(where) {
+  const named = (name) => el("span", { class: "name", text: name });  // from outside, and of any length
+  const items = [["Phase: " + where.phase[0].toUpperCase() + where.phase.slice(1)]];
+  if (where.machine) items.push(["Machine: ", named(where.machine)]);
+  const model = where.model;
+  if (model) {
+    items.push(["Model: ", named(model.name || model.path.split("/").filter(Boolean).pop()),
+      model.sha256 ? ` (hash ${model.sha256.slice(0, 8)})` : model.has_hash ? "" : " (no hash)"]);
+  }
+  if (where.runs.length) items.push(["Run: " + where.runs[where.runs.length - 1].id]);
+  fill($("status-line"), ...items.flatMap((item, i) => i ? [" · ", ...item] : item));
+}
+
+// Draw the status line again, and keep doing so while a run goes on or is being explained: nothing else says when that
+// ends. Only the newest look counts, so an older answer that comes late draws nothing.
+let statusLook = 0, statusTimer = null;
+async function refreshStatus() {
+  const look = ++statusLook;
+  clearTimeout(statusTimer);
+  let where = null;
+  try { where = (await api("GET", "/api/state")).conversation; } catch (error) { /* no answer: the line stays, and it looks again */ }
+  if (look !== statusLook) return;
+  if (where) drawStatus(where);
+  const again = !where || where.runs.some((run) => run.state === "running" || run.state === "explaining");
+  if (again) statusTimer = setTimeout(refreshStatus, 1000);
+}
+
 async function loadState() {
   const state = await api("GET", "/api/state");
+  refreshStatus();
   const badge = el("span", { class: "agent-badge" + (state.agent.scripted ? " scripted" : ""), text: "Agent: " + state.agent.label });
   const missing = Object.keys(state.secrets).filter((name) => state.secrets[name] === "missing");
   fill($("secrets"), badge, ...missing.map((name) => el("span", { class: "chip missing", text: `${name}: missing` })));
@@ -442,6 +475,7 @@ function showTurn(turn) {
   if (turn.proposal) proposalReady(turn.proposal);
   showCommands(turn.commands);
   if (goBack) goBack();
+  refreshStatus();
 }
 
 // A proposal has arrived: one note in the chat, and the proposal in the right pane.
@@ -496,6 +530,7 @@ async function approve(p, button) {
     say("note", `You approved ${p.id} (code ${p.code}). Run ${run} started.`);
     current = null;
     follow(run, p);
+    refreshStatus();
   } catch (error) {
     button.disabled = false;
     say("note", "Not approved: " + error.message);
