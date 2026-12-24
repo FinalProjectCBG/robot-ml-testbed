@@ -1,4 +1,5 @@
 .venv/
+.venv-mujoco
 .claude/*
 !.claude/skills/
 !.claude/settings.json

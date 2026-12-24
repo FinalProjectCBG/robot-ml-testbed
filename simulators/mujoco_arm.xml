@@ -1,0 +1,23 @@
+<mujoco model="flat two-link arm">
+  <option timestep="0.002" integrator="implicitfast"/>
+  <default>
+    <!-- Rotate in the horizontal plane. Joint limits are judged by the testbed. -->
+    <joint type="hinge" axis="0 0 1" damping="0.1" limited="false"/>
+    <geom type="capsule" size="0.03" density="1000" contype="0" conaffinity="0"/>
+    <velocity kv="10" forcelimited="true" forcerange="-20 20"/>
+  </default>
+  <worldbody>
+    <body>
+      <joint name="shoulder"/>
+      <geom fromto="0 0 0 0.3 0 0"/>
+      <body pos="0.3 0 0">
+        <joint name="elbow"/>
+        <geom fromto="0 0 0 0.3 0 0"/>
+      </body>
+    </body>
+  </worldbody>
+  <actuator>
+    <velocity joint="shoulder"/>
+    <velocity joint="elbow"/>
+  </actuator>
+</mujoco>
