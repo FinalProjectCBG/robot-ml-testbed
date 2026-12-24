@@ -20,10 +20,12 @@ from .adapters import ADAPTERS, MODEL_SPEC_TEXT_FIELDS, content_sha256, register
 from .anomaly import TelemetryAnomalyDetector, validate_settings
 from .plugin_folders import MANIFEST, REPO, broken_among, load_plugins, plugin_folders, read_manifest, why_broken
 from .plugins import TEST_PLUGINS
+from .processes import check_recipe, check_time_limits
 from .resilience import resilience_index, validate_weights
 from .models import MODELS
 from .environments import ENVIRONMENTS, HardwareEnv, is_program, load_environments
-from .environment_process import LEVEL as PROCESS_LEVEL, check_environment_process, declared_capabilities
+from .environment_process import (LEVEL as PROCESS_LEVEL, TIME_LIMITS, check_environment_process,
+                                  declared_capabilities)
 from .model_process import KIND as MODEL_PROCESS, ModelProcessFailure, StartupFailure, is_model_process
 from .runner import check_model_spec, dut_label, register_model, validate_scenario
 from . import secrets as secret_store
@@ -53,6 +55,7 @@ MEDIA = ("digital", "physical")
 REQUEST_REQUIRED = ("model", "model_type", "test_level", "scenarios", "limits", "thresholds")
 REQUEST_OPTIONAL = ("runtime", "metadata", "reference", "overrides", "analysis", "safe_state", "env_vars",
                     "environment", "environment_options", "environment_process")
+ENVIRONMENT_FIELDS = ("name", "launch_recipe", "time_limits")  # of `environment`, if it isn't just the name
 SAFE_STATE_FIELDS = ("max_time", "max_joint_acceleration")
 ANALYSES = ("telemetry-anomaly", "resilience-weights")
 REPORT_VERSION = 1
@@ -434,14 +437,24 @@ def _fields(mapping, required, field_name):
             raise ValueError(f"request field '{field_name}' is missing '{key}'")
 
 
+def named_environment(request):
+    """The name of the environment adapter that the request asks for in `environment`; None if it asks for none.
+
+    `environment` is the name, or for a simulator added as a folder an object with the `name` and what to replace of
+    its manifest for this request: the `launch_recipe` as a whole, or some of the `time_limits`."""
+    named = request.get("environment")
+    return named.get("name") if isinstance(named, dict) else named
+
+
 def _check_named_environment(request, model_type, environments, runtime):
     """The request's `environment` must be a listed adapter that can run this model type at this level, and on this runtime."""
-    name, level = request["environment"], request["test_level"]
+    name, level = named_environment(request), request["test_level"]
     if "environment_process" in request:
         raise ValueError("a request names a listed simulator in 'environment' or describes one of its own in "
                          "'environment_process', not both")
     if not isinstance(name, str):
-        raise ValueError("request field 'environment' must be the name of a simulator (or another environment adapter)")
+        raise ValueError("request field 'environment' must be the name of a simulator (or another environment adapter), "
+                         f"or an object with {', '.join(ENVIRONMENT_FIELDS)}")
     if name not in environments:
         problem = why_broken(environments, name)
         raise ValueError(f"the simulator '{name}' can't be used: {problem}" if problem else
@@ -456,12 +469,35 @@ def _check_named_environment(request, model_type, environments, runtime):
     if is_program(entry) and runtime != "local":
         raise ValueError(f"'{name}' is a program of its own that the testbed starts next to the model, so it runs on "
                          f"the local runtime, not the {runtime} runtime")
+    if isinstance(request["environment"], dict):
+        _check_replacements(request["environment"], entry)
+
+
+def _check_replacements(named, entry):
+    """What the request replaces of the named simulator's launch recipe and time limits must fit it."""
+    unknown = sorted(set(named) - set(ENVIRONMENT_FIELDS))
+    if unknown:
+        raise ValueError(f"request field 'environment' has unknown fields: {', '.join(unknown)}")
+    replaced = [key for key in ENVIRONMENT_FIELDS if key in named and key != "name"]
+    if replaced and not is_program(entry):
+        raise ValueError(f"'{named['name']}' is built in, so it has no {' or '.join(replaced)} to replace")
+    if "launch_recipe" in named:
+        check_recipe(named["launch_recipe"])
+    if "time_limits" in named:
+        if not isinstance(named["time_limits"], dict):
+            raise ValueError(f"'environment.time_limits' must be an object with some of {', '.join(TIME_LIMITS)} (seconds)")
+        check_time_limits(dict(entry["time_limits"], **named["time_limits"]), TIME_LIMITS, "a simulator")
+
+
+def _unlisted_options(options, entry):
+    """Those of these options that a simulator added as a folder does not list in its manifest."""
+    return sorted(set(options) - set(entry["options"])) if is_program(entry) else []
 
 
 def _check_option_names(name, options, environments):
     """Raise ValueError if the simulator `name`, added as a folder, does not list one of these options in its manifest."""
     entry = environments.get(name, {})
-    unknown = sorted(set(options) - set(entry["options"])) if is_program(entry) else []
+    unknown = _unlisted_options(options, entry)
     if unknown:
         raise ValueError(f"'{name}' takes no option {', '.join(map(repr, unknown))} (its options: "
                          f"{', '.join(entry['options']) or 'none'})")
@@ -635,7 +671,7 @@ def limit_warnings(request, model_types, environments=None):
     environments = environments if environments is not None else ENVIRONMENTS
     model_type = model_types[request["model_type"]]
     name = _pick_environment(_type_capabilities(model_type, request["test_level"]), request["test_level"], environments,
-                             request.get("environment"))
+                             named_environment(request))
     reference = (environments.get(name) or {}).get("reference_limits") or {}
     limits, warnings = request.get("limits") or {}, []
     speed, own_speed = limits.get("max_joint_velocity"), reference.get("max_joint_velocity")
@@ -671,12 +707,30 @@ def _pick_environment(needed, test_level, environments, named=None):
     return None
 
 
-def _added_process(name, entry):
-    """The environment process that a simulator added as a folder runs as; None for a built-in one."""
+def _added_process(named, environments):
+    """The environment process that the simulator in the request's `environment` runs as; None for a built-in one."""
+    given = named if isinstance(named, dict) else {"name": named}
+    entry = environments[given["name"]]
     if not is_program(entry):
         return None
-    return {"name": name, "launch_recipe": entry["launch_recipe"], "time_limits": entry["time_limits"],
-            "folder": str(entry["folder"])}
+    return {"name": given["name"], "launch_recipe": given.get("launch_recipe", entry["launch_recipe"]),
+            "time_limits": dict(entry["time_limits"], **given.get("time_limits", {})), "folder": str(entry["folder"]),
+            "expects": {"capabilities": sorted(entry["capabilities"]), "action_space": entry["action_space"]}}
+
+
+def _replacements(process, entry):
+    """What the request replaced of an added simulator's own launch recipe and time limits, for the report's notes."""
+    def lines(recipe):
+        return dict(recipe, setup=recipe.get("setup") or [])  # none given means none
+
+    notes = []
+    if lines(process["launch_recipe"]) != lines(entry["launch_recipe"]):
+        notes.append(f"the request replaced the launch recipe of '{process['name']}' with its own")
+    limits = [f"{name} {process['time_limits'][name]} s instead of {own} s"
+              for name, own in entry["time_limits"].items() if process["time_limits"][name] != own]
+    if limits:
+        notes.append(f"the request replaced time limits of '{process['name']}': {', '.join(limits)}")
+    return notes
 
 
 def _no_environment(needed, test_level):
@@ -728,14 +782,21 @@ def _drop(vulnerability, model_type, request, environments):
     unread = _unread_input(vulnerability, model_type)
     if unread:
         return "no_environment", f"targets the '{unread}' input, which this model type does not read"
-    in_a_process = "environment_process" in request or is_program(environments.get(request.get("environment"), {}))
+    name = named_environment(request)
+    entry = environments.get(name, {})
+    in_a_process = "environment_process" in request or is_program(entry)
     if in_a_process and any(
             TEST_PLUGINS[spec["plugin"]].hook == "scene" for spec in vulnerability["test_plugins"]):
         return "no_environment", ("a scene fault changes the simulator itself, which the testbed cannot reach "
                                   "inside an environment process (it sits only between the simulator and the model)")
     needed = _needed_capabilities(vulnerability, model_type, level)
-    if _pick_environment(needed, level, environments, request.get("environment")) is None:
-        return "no_environment", _no_environment(needed, level)
+    if _pick_environment(needed, level, environments, name) is None:
+        lacking = sorted(needed - set(entry.get("capabilities", needed)))
+        return "no_environment", (f"'{name}' does not provide {', '.join(map(repr, lacking))}" if lacking else
+                                  _no_environment(needed, level))
+    unlisted = _unlisted_options(vulnerability.get("scenario", {}).get("environment_options", {}), entry)
+    if unlisted:
+        return "no_environment", f"'{name}' takes no option {', '.join(map(repr, unlisted))}, which this vulnerability sets"
     return None
 
 
@@ -900,7 +961,7 @@ def run_request(request, output_dir=None, model_types=None, environments=None, p
         output_dir = Path(output_dir)
         if output_dir.exists() and any(output_dir.iterdir()):
             raise ValueError(f"output folder '{output_dir}' is not empty; choose a new one")
-    process, named = request.get("environment_process"), request.get("environment")
+    process, named, replaced = request.get("environment_process"), named_environment(request), []
     startup_failure = None
     # On a remote machine the simulator starts only inside the job, which hears its hello there: until then
     # the picker assumes it provides everything, and picks again with what it declared (after the run).
@@ -917,7 +978,8 @@ def run_request(request, output_dir=None, model_types=None, environments=None, p
             capabilities = _every_capability(model_type, request["test_level"])
         environments = {process["name"]: {"level": PROCESS_LEVEL, "capabilities": set(capabilities)}}
     elif named is not None:
-        process = _added_process(named, environments[named])
+        process = _added_process(request["environment"], environments)
+        replaced = _replacements(process, environments[named]) if process is not None else []
     process_config = {"environment_process": process} if process is not None else {}
     type_needs = _type_capabilities(model_type, request["test_level"])
     environment = _pick_environment(type_needs, request["test_level"], environments, named)
@@ -1069,7 +1131,7 @@ def run_request(request, output_dir=None, model_types=None, environments=None, p
         "scenarios": scenarios,
         "skipped": skipped,
         "summary": _summary(scenarios),
-        "notes": _notes(model_type, scenarios) + [w["message"] for w in limit_warnings(request, model_types, environments)] + (
+        "notes": _notes(model_type, scenarios) + replaced + [w["message"] for w in limit_warnings(request, model_types, environments)] + (
             ["the safe-state fallback is not exercised at the video-only level: nothing moves, so there is nothing to stop"]
             if request["test_level"] == "video-only" and request.get("safe_state") else []),
         "resilience": resilience_index(scenarios, baseline, analysis.get("resilience-weights")),

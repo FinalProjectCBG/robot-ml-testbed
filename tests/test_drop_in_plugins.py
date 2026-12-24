@@ -769,3 +769,149 @@ def test_a_plugin_folder_that_is_a_link_to_another_place_is_refused(tmp_path):
 
     with pytest.raises(ValueError, match="simulators/my-sim: this link leads outside the plugin folders"):
         run_request(request(environment="my-sim"), environments=environments)
+
+
+# --- a run holds the simulator to its manifest (ticket 76) ----------------------------------------
+
+def start_of(root, name="grid-world"):
+    """The start command in a simulator's manifest."""
+    return json.loads((root / name / "manifest.json").read_text())["launch_recipe"]["start"]
+
+
+@pytest.mark.parametrize("manifest, difference", [
+    ({"capabilities": ["joint-state", "joint-command", "instruction", "camera", "gripper"]},
+     "it does not provide 'camera', 'gripper'"),
+    ({"action_space": "end-effector-delta"}, "it takes joint-velocity actions, not end-effector-delta"),
+])
+def test_a_simulator_that_is_not_what_its_manifest_says_stops_the_run_before_any_scenario(tmp_path, manifest, difference):
+    root = simulators(tmp_path, "grid-world")
+    edit_manifest(root / "grid-world", **manifest)
+
+    report = run_request(request(["sensor-offset", "stuck-joint"], environment="grid-world"),
+                         environments=load_environments(root), output_dir=tmp_path / "run")
+
+    for entry in (report["baseline"], *report["scenarios"]):
+        assert entry["outcome"] == "error" and entry["metrics"] is None
+        assert f"'grid-world' is not what its manifest says: {difference}" in entry["error"]
+        assert (tmp_path / "run" / entry["step_log"]).read_text() == ""
+
+
+def test_a_simulator_may_provide_more_than_its_manifest_says(tmp_path):
+    root = simulators(tmp_path, "grid-world")
+    edit_manifest(root / "grid-world", capabilities=["joint-state", "joint-command"])
+
+    report = run_request(request(["sensor-offset"], environment="grid-world"), environments=load_environments(root))
+
+    assert report["baseline"]["outcome"] == "pass"
+
+
+def test_a_request_can_replace_the_whole_launch_recipe_and_the_report_says_so(tmp_path):
+    root = simulators(tmp_path, "grid-world")
+    edit_manifest(root / "grid-world",
+                  launch_recipe={"setup": [f"touch '{tmp_path}/from-the-folder'"], "start": start_of(root)})
+    mine = {"setup": [f"touch '{tmp_path}/from-the-request'"], "start": start_of(root)}
+
+    report = run_request(request(["sensor-offset"], environment={"name": "grid-world", "launch_recipe": mine}),
+                         environments=load_environments(root))
+
+    assert report["environment"] == "grid-world" and report["baseline"]["outcome"] == "pass"
+    assert (tmp_path / "from-the-request").exists() and not (tmp_path / "from-the-folder").exists()
+    assert report["notes"] == ["the request replaced the launch recipe of 'grid-world' with its own"]
+    assert report["request"]["environment"]["launch_recipe"] == mine
+
+
+def test_a_request_can_replace_some_time_limits_and_the_report_says_which(tmp_path):
+    root = simulators(tmp_path, "grid-world")
+    edit_manifest(root / "grid-world", launch_recipe={"start": f"sleep 1; {start_of(root)}"})
+
+    report = run_request(request(["sensor-offset"], environment={"name": "grid-world", "time_limits": {"start_up": 0.2}}),
+                         environments=load_environments(root))
+
+    assert "start-up limit of 0.2 s" in report["baseline"]["error"]
+    assert "the request replaced time limits of 'grid-world': start_up 0.2 s instead of 20 s" in report["notes"]
+
+
+def test_a_request_that_repeats_the_simulators_own_recipe_and_limits_replaces_nothing(tmp_path):
+    root = simulators(tmp_path, "grid-world")
+    same = {"name": "grid-world", "launch_recipe": {"start": start_of(root)}, "time_limits": {"step": 5}}
+
+    report = run_request(request(["sensor-offset"], environment=same), environments=load_environments(root))
+
+    assert report["baseline"]["outcome"] == "pass" and report["notes"] == []
+
+
+@pytest.mark.parametrize("environment, problem", [
+    ({"launch_recipe": {"start": "sim"}}, "'environment' must be the name of a simulator"),
+    ({"name": "grid-world", "folder": "/elsewhere"}, "'environment' has unknown fields: folder"),
+    ({"name": "mock-sim", "launch_recipe": {"start": "sim"}}, "'mock-sim' is built in, so it has no launch_recipe to replace"),
+    ({"name": "mock-sim", "time_limits": {"step": 1}}, "'mock-sim' is built in, so it has no time_limits to replace"),
+    ({"name": "grid-world", "launch_recipe": {"setup": []}}, "'launch_recipe.start' must be the command"),
+    ({"name": "grid-world", "launch_recipe": "python3 my_sim.py"}, "'launch_recipe' must be an object with setup, start"),
+    ({"name": "grid-world", "time_limits": 5}, "'environment.time_limits' must be an object"),
+    ({"name": "grid-world", "time_limits": {"stpe": 5}}, "'time_limits' has unknown fields: stpe"),
+    ({"name": "grid-world", "time_limits": {"step": 0}}, "'time_limits.step' must be a positive number"),
+])
+def test_a_replacement_that_makes_no_sense_is_refused(tmp_path, environment, problem):
+    environments = load_environments(simulators(tmp_path, "grid-world"))
+
+    with pytest.raises(ValueError, match=problem):
+        run_request(request(["sensor-offset"], environment=environment), environments=environments)
+
+
+@pytest.mark.parametrize("environment", ["grid-world", {"name": "grid-world"}])
+def test_limits_looser_than_the_named_simulators_own_give_a_warning_with_its_name_and_numbers(tmp_path, environment):
+    root = simulators(tmp_path, "grid-world")
+    edit_manifest(root / "grid-world", reference_limits={"max_joint_velocity": 0.5, "joint_position_range": [-1.5, 1.5]})
+
+    report = run_request(request(["sensor-offset"], environment=environment), environments=load_environments(root))
+
+    assert report["notes"] == [
+        "max_joint_velocity 1.0 rad/s is looser than grid-world's own limit of 0.5 rad/s",
+        "joint_position_range [-2.6, 2.6] rad is looser than grid-world's own range [-1.5, 1.5] rad, so an arm that "
+        "goes past its real limit could pass"]
+
+
+def test_a_simulator_that_states_no_limits_gives_no_warning(tmp_path):
+    root = simulators(tmp_path, "grid-world")
+    edit_manifest(root / "grid-world", reference_limits=None)
+    loose = {"max_joint_velocity": 50.0, "joint_position_range": [-9.0, 9.0]}
+
+    report = run_request(request(["sensor-offset"], environment="grid-world", limits=loose),
+                         environments=load_environments(root))
+
+    assert report["notes"] == []
+
+
+@pytest.mark.parametrize("needs, reason", [
+    ({"required_capabilities": ["gripper"]}, "'grid-world' does not provide 'gripper'"),
+    ({"scenario": {"environment_options": {"gravity": 3.7}}}, "'grid-world' takes no option 'gravity', which this vulnerability sets"),
+])
+def test_a_vulnerability_that_needs_what_the_named_simulator_lacks_is_skipped_or_refused(tmp_path, needs, reason):
+    root = model_types(tmp_path)
+    vulnerabilities = json.loads((root / "control-policy" / "manifest.json").read_text())["vulnerabilities"]
+    demanding = dict(vulnerabilities[0], name="demanding", **needs)
+    edit_manifest(root / "control-policy", vulnerabilities=[demanding, *vulnerabilities])
+    plugins = {"model_types": load_model_types(root), "environments": load_environments(simulators(tmp_path, "grid-world"))}
+
+    report = run_request(request(environment="grid-world"), **plugins)
+
+    assert {"vulnerability": "demanding", "reason": reason} in report["skipped"]["no_environment"]
+    assert report["baseline"]["outcome"] == "pass" and report["scenarios"]
+    with pytest.raises(ValueError, match=f"vulnerability 'demanding' cannot be picked: {reason}"):
+        run_request(request(["demanding"], environment="grid-world"), **plugins)
+
+
+def test_the_chat_lists_and_checks_simulators_without_starting_one(tmp_path, ui, monkeypatch):  # noqa: F811
+    root = simulators(tmp_path, "grid-world")
+    edit_manifest(root / "grid-world", launch_recipe={"start": f"touch '{tmp_path}/started'; {start_of(root)}"})
+    monkeypatch.setattr("testbed.environments.SIMULATORS_DIR", root)
+    named = request(["sensor-offset"], environment={"name": "grid-world", "time_limits": {"step": 9}},
+                    metadata={"reasons": {"sensor-offset": "a miscalibrated sensor"}})
+    base, llm, _ = ui(call("list_model_types"), call("propose_request", request=named), say("Not yet."))
+
+    status, _ = http("POST", base + "/api/message", {"text": "what can you run on?"})
+
+    assert status == 200
+    [refusal] = last_tool_results(llm)
+    assert refusal["is_error"] and "the chat can't run on 'grid-world' yet" in refusal["content"]
+    assert not (tmp_path / "started").exists()

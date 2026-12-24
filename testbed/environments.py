@@ -18,9 +18,11 @@ The picker takes the first entry that fits, in the order they were registered.
 testbed starts as an environment process (ADR 0006), so its entry has no ``adapter`` but
 
 - ``folder``: its plugin folder;
-- ``launch_recipe`` and ``time_limits``: how it is started, and how long it may take.
+- ``launch_recipe`` and ``time_limits``: how it is started, and how long it may take;
+- ``action_space``: the kind of action it takes.
 
-An added simulator is used only when a request names it.
+An added simulator is used only when a request names it. It is started only by a run, never to list it: the run
+stops if the program does not do what its manifest says (testbed/environment_process.py).
 """
 import copy
 import math
@@ -141,7 +143,7 @@ def load_simulator(folder):
     except ValueError as error:
         raise ValueError(f"{where}: {error}") from error
     entry = {"level": manifest["test_level"], "capabilities": set(manifest["capabilities"]),
-             "options": tuple(manifest["options"]), "folder": folder,
+             "options": tuple(manifest["options"]), "folder": folder, "action_space": manifest["action_space"],
              "launch_recipe": manifest["launch_recipe"], "time_limits": manifest["time_limits"]}
     if "reference_limits" in manifest:
         entry["reference_limits"] = manifest["reference_limits"]

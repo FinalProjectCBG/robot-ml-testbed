@@ -184,7 +184,7 @@ def validate_scenario(config):
         raise ValueError("scenario field 'safe_state' needs a numeric 'max_time' when enabled")
     process = config.get("environment_process")
     if process is not None:  # a user-launched simulator: it checks its own options
-        check_environment_process(process, allow_folder=True)
+        check_environment_process(process, added=True)
         if config["environment"] != process["name"]:
             raise ValueError(f"scenario field 'environment' must name its environment process '{process['name']}'")
         if not isinstance(config.get("environment_options") or {}, dict):

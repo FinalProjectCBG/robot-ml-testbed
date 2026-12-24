@@ -46,6 +46,8 @@ Run these commands in the repo's main folder.
 
 **If something is wrong with a folder,** the testbed skips it and the others still work. Both chats print the problem when they start, and a request that names the simulator is refused with the same message. Copy the folder into place: a link to another place is refused.
 
+**The manifest is a promise.** When a run starts the program, the testbed compares its answer to `hello` with `capabilities` and `action_space`. If the program provides less, or takes another kind of action, the run stops before any scenario and says what differs. Listing simulators doesn't start them.
+
 ## How the program is started
 
 - **Its own files:** the recipe finds them through the variable `ROBOT_TESTBED_PLUGIN_FOLDER`, which the testbed sets. The current folder is not the plugin's.
@@ -53,3 +55,17 @@ Run these commands in the repo's main folder.
 - **The messages:** the program answers `hello`, `reset`, `step` and `close`, one JSON object per line. [environment_process.py](../../testbed/environment_process.py) describes each of them, including camera images and end-effector actions. Standard output carries only these messages. Print anything else to standard error, which is kept with the run.
 - **Where it runs:** next to the model, on the local runtime. It doesn't run in Docker, which is the default, so the request must say `"runtime": "local"`.
 - **In the chat:** added simulators can't be used there yet, because the proposal doesn't show their launch recipe.
+
+## Change how it starts for one request
+
+A request can replace the launch recipe or some of the time limits without a change to the folder. Give `environment` as an object:
+
+```json
+"environment": {
+  "name": "my-sim",
+  "launch_recipe": {"setup": ["export QUALITY=low"], "start": "python3 \"$ROBOT_TESTBED_PLUGIN_FOLDER/my_sim.py\""},
+  "time_limits": {"start_up": 120}
+}
+```
+
+The recipe is replaced as a whole. Time limits that aren't given stay as in the manifest. The report notes what was replaced.

@@ -13,7 +13,8 @@ processes. A request describes one as
 It runs where the model runs: on the user's computer, or in the job on the model's remote
 machine (testbed/remote_job.py), which hears its hello there. `machine`, if given, must be
 the model's own. A simulator added as a folder gives the launch recipe and time limits in its
-manifest, and its recipe finds the folder in the variable ROBOT_TESTBED_PLUGIN_FOLDER.
+manifest, and its recipe finds the folder in the variable ROBOT_TESTBED_PLUGIN_FOLDER. If its
+`hello` declares less than its manifest says, or another kind of action, the run stops there.
 
 The testbed starts it from its launch recipe and always sits between it and the model, so
 observation, instruction and execution attacks and faults still apply. One JSON object per
@@ -59,6 +60,9 @@ from .secrets import Redactor
 
 KIND = "environment-process"
 RECORD_FIELDS = ("name", "launch_recipe", "time_limits", "machine")  # machine: optional
+# What the testbed itself fills in for a simulator added as a folder: where it is, and the capabilities and
+# action space its manifest states.
+ADDED_FIELDS = ("folder", "expects")
 FOLDER_VARIABLE = "ROBOT_TESTBED_PLUGIN_FOLDER"  # where a simulator added as a folder finds its own files
 TIME_LIMITS = ("start_up", "step", "scenario")
 LEVEL = "simulation"  # an environment process is a simulator
@@ -80,14 +84,14 @@ def _numpy():
     return numpy
 
 
-def check_environment_process(spec, allow_folder=False):
-    """Raise ValueError if a request's environment process is incomplete.
+def check_environment_process(spec, added=False):
+    """Raise ValueError if an environment process is incomplete.
 
-    `allow_folder`: it may also give its `folder`. A request may not: the testbed fills it in for an added simulator."""
+    `added`: it is a simulator added as a folder, with the ADDED_FIELDS. A request's own may not give those."""
     if not isinstance(spec, dict):
         raise ValueError("request field 'environment_process' must be an object with "
                          f"{', '.join(RECORD_FIELDS)}")
-    unknown = set(spec) - set(RECORD_FIELDS) - ({"folder"} if allow_folder else set())
+    unknown = set(spec) - set(RECORD_FIELDS) - set(ADDED_FIELDS if added else ())
     if unknown:
         raise ValueError(f"request field 'environment_process' has unknown fields: {', '.join(sorted(unknown))}")
     if not (isinstance(spec.get("name"), str) and spec["name"].strip()):
@@ -142,6 +146,7 @@ class EnvironmentProcess(JsonLinesProcess):
             raise StartupFailure(f"{self.what}'s answer to 'hello' must declare its 'capabilities' (a list of names), "
                                  f"'time_step' (seconds) and 'joint_count', or for end-effector actions "
                                  f"'action_space': '{END_EFFECTOR}' and 'action_size': {hello!r}")
+        self._check_manifest(spec, capabilities)
         self.capabilities, self.time_step = capabilities, time_step
         if self.action_space == END_EFFECTOR:
             self.action_size, self.joint_positions = size, None
@@ -149,6 +154,18 @@ class EnvironmentProcess(JsonLinesProcess):
             self.joint_count = size
         self._idle = [float(v) for v in idle]
         self._settings = {}
+
+    def _check_manifest(self, spec, capabilities):
+        """Raise StartupFailure if the program does not do what the manifest of its folder says (if it has one)."""
+        if "expects" not in spec:
+            return
+        lacking = sorted(set(spec["expects"]["capabilities"]) - set(capabilities))
+        differences = [f"it does not provide {', '.join(map(repr, lacking))}"] if lacking else []
+        if self.action_space != spec["expects"]["action_space"]:
+            differences.append(f"it takes {self.action_space} actions, not {spec['expects']['action_space']}")
+        if differences:
+            self._kill()
+            raise StartupFailure(f"'{spec['name']}' is not what its manifest says: {' and '.join(differences)}")
 
     def prepare(self, trigger_at_step=None, options=None, task=None):
         """The scenario's settings, sent with the next reset."""
