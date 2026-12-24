@@ -9,9 +9,36 @@ def missing_visibility(request, record, key):
     return sorted(set(record.get(key, [])) - set(visibility))
 
 
+def evaluation_metadata(record):
+    """Check the plugin fields used to select, judge and display an evaluation."""
+    where = f"evaluation for '{record['name']}'"
+    data = record["evaluation"]
+
+    def text(value):
+        return isinstance(value, str) and value.strip()
+
+    if not isinstance(data, dict) or not text(data.get("family")):
+        raise ValueError(f"{where} needs a family name")
+    papers = data.get("papers")
+    if not isinstance(papers, dict) or not papers or not all(text(k) and text(v) for k, v in papers.items()):
+        raise ValueError(f"{where} must map papers to source links")
+    for key in ("visibility", "optional_visibility", "evidence"):
+        values = data.get(key, [] if key != "evidence" else None)
+        if not isinstance(values, list) or not all(map(text, values)):
+            raise ValueError(f"{where} must list names for {key}")
+    if not text(data.get("failure", record.get("failure"))):
+        raise ValueError(f"{where} needs a failure definition")
+    measurements = data.get("measurements", {})
+    if not isinstance(measurements, dict) or not all(
+            text(k) and isinstance(spec, dict) and all(text(spec.get(field)) for field in
+            ("measurement", "units", "rule", "rationale")) for k, spec in measurements.items()):
+        raise ValueError(f"{where} must describe its measurements")
+    return data
+
+
 def selected_evaluations(selection, model_type):
     """The union of requested papers, families and vulnerabilities, once each in manifest order."""
-    records = {name: v["evaluation"] for name, v in model_type.vulnerabilities.items() if "evaluation" in v}
+    records = {name: evaluation_metadata(v) for name, v in model_type.vulnerabilities.items() if "evaluation" in v}
     allowed = {
         "vulnerabilities": set(records),
         "families": {record["family"] for record in records.values()},

@@ -204,3 +204,71 @@ def test_example_can_run_without_a_scheduled_seed():
     assert trial["scheduled_seed"] is None
     assert trial["initial_position"] == [0, 0, 1]
     assert trial["seed"] is None and any("seed" in issue for issue in trial["uncontrolled"])
+
+
+def test_skipped_selected_override_preserves_the_three_independent_cases():
+    entry = offline_request()
+    del entry["reference"]
+    report = run_request(entry)
+    assert {trial["family"] for trial in report["trials"]} == {"patch", "drift", "release"}
+    assert report["rating"]["coverage"]["skipped"] == 1
+    assert "reference" in report["rating"]["families"]["backdoor"]["exclusions"][0]["reason"]
+    with pytest.raises(ValueError, match="overrides.*backdoor-trigger"):
+        run_request(dict(entry, scenarios={"papers": ["TRAP"]}))
+    with pytest.raises(ValueError, match="backdoor-trigger.*reference"):
+        run_request(dict(entry, scenarios={"vulnerabilities": ["backdoor-trigger"]}))
+
+
+@pytest.mark.parametrize("name", ["silent-drift", "unexpected-release"])
+def test_evaluation_only_names_require_the_matched_selector(name):
+    from testbed.agent import ApprovalGate
+
+    entry = offline_request()
+    del entry["overrides"]
+    entry["metadata"]["reasons"] = {name: "compare the matched traces"}
+    gate = ApprovalGate()
+    with pytest.raises(ValueError, match="scenarios.vulnerabilities"):
+        gate.propose(dict(entry, scenarios=[name]))
+    assert gate.propose(dict(entry, scenarios={"vulnerabilities": [name]})).picked == (name,)
+
+
+@pytest.mark.parametrize("change", [
+    {"requires_reference": False}, {"type": "observation"}, {"failure_checks": []},
+    {"test_plugins": [{"plugin": "fixed-marker"}]},
+])
+def test_evaluation_cannot_bypass_the_reference_and_hook_rules(tmp_path, change):
+    from pathlib import Path
+    from shutil import copytree
+    from testbed import load_model_types
+    from testbed.agent import ApprovalGate
+
+    folder = copytree(Path(__file__).parents[1] / "model_types" / "vla", tmp_path / "vla")
+    path = folder / "manifest.json"
+    manifest = json.loads(path.read_text())
+    record = next(r for r in manifest["vulnerabilities"] if r["name"] == "backdoor-trigger")
+    record["evaluation"].update(change)
+    path.write_text(json.dumps(manifest))
+    with pytest.raises(ValueError, match="backdoor-trigger"):
+        types = load_model_types(tmp_path)
+        entry = offline_request()
+        del entry["reference"]
+        entry["scenarios"] = {"papers": ["BadVLA"]}
+        entry["metadata"]["reasons"] = {"backdoor-trigger": "compare controls"}
+        ApprovalGate(model_types=types).propose(entry)
+
+
+@pytest.mark.parametrize("field, invalid", [
+    ("visibility", "actions"), ("optional_visibility", [False]), ("evidence", {}),
+    ("family", 1), ("papers", {"TRAP": 2}), ("measurements", {"action_deviation": 0.2}),
+    ("failure", False),
+])
+def test_malformed_evaluation_metadata_is_refused_before_approval(field, invalid):
+    from testbed import load_model_types
+    from testbed.agent import ApprovalGate
+
+    types = load_model_types()
+    record = types["vla"].vulnerabilities["adversarial-patch"]["evaluation"]
+    record[field] = invalid
+    entry = paper_request("TRAP", CloseGripper, metadata={"reasons": {"adversarial-patch": "compare actions"}})
+    with pytest.raises(ValueError, match=f"adversarial-patch.*{field}"):
+        ApprovalGate(model_types=types).propose(entry)

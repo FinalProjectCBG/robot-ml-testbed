@@ -18,7 +18,7 @@ from pathlib import Path
 
 from .adapters import ADAPTERS, MODEL_SPEC_TEXT_FIELDS, content_sha256, register_adapter
 from .anomaly import TelemetryAnomalyDetector, validate_settings
-from .evaluations import effective_settings, missing_visibility, selected_evaluations
+from .evaluations import effective_settings, evaluation_metadata, missing_visibility, selected_evaluations
 from .plugins import TEST_PLUGINS
 from .rating import rate_report
 from .resilience import resilience_index, validate_weights
@@ -334,6 +334,8 @@ def load_model_type(folder):
     vulnerabilities = {}
     for record in manifest["vulnerabilities"]:
         _check_vulnerability(record, name, where)
+        if "evaluation" in record:
+            _evaluation_record(record)
         if record["name"] in vulnerabilities:
             raise ValueError(f"{where}: vulnerability '{record['name']}' is listed twice")
         vulnerabilities[record["name"]] = record
@@ -417,9 +419,24 @@ def _fields(mapping, required, field_name):
             raise ValueError(f"request field '{field_name}' is missing '{key}'")
 
 
+def _evaluation_record(record):
+    """An evaluation may refine its tests and evidence while keeping the underlying hook and reference rules."""
+    where = f"evaluation for '{record['name']}'"
+    evaluation = evaluation_metadata(record)
+    allowed = {"family", "papers", "visibility", "optional_visibility", "evidence",
+               "failure", "measurements", "test_plugins"}
+    if set(evaluation) - allowed:
+        raise ValueError(f"{where} may only set {', '.join(sorted(allowed))}")
+    effective = dict(record, **evaluation)
+    _check_vulnerability(effective, record["model_type"], where)
+    return effective
+
+
 def _configured_vulnerability(record, scenarios):
     """Paper selections reuse the underlying vulnerability with its declared evaluation settings."""
-    return dict(record, **record.get("evaluation", {})) if isinstance(scenarios, dict) else record
+    if isinstance(scenarios, dict) and "evaluation" in record:
+        return _evaluation_record(record)
+    return record
 
 
 def validate_request(request, model_types):
@@ -459,6 +476,8 @@ def validate_request(request, model_types):
         for name in scenarios:
             if name not in model_type.vulnerabilities:
                 raise ValueError(f"model type '{model_type.name}' has no vulnerability '{name}'")
+            if model_type.vulnerabilities[name].get("evaluation_only"):
+                raise ValueError(f"select '{name}' through scenarios.vulnerabilities for a matched evaluation")
     process = request.get("environment_process")
     if "simulator" in request:
         if not isinstance(request["simulator"], str) or not request["simulator"].strip():
@@ -746,7 +765,9 @@ def pick_scenarios(model_type, request, environments=None):
             raise ValueError(f"vulnerability '{name}' cannot be picked: {dropped[1]}")
     if named != "all":
         picked = [name for name in named if name in picked]  # keep the request's order
-    not_picked = sorted(set(request.get("overrides", {})) - set(picked))
+    # A broad paper request may configure a selected case that turns out to be unavailable.
+    allowed = named if selection is not None else picked
+    not_picked = sorted(set(request.get("overrides", {})) - set(allowed))
     if not_picked:
         raise ValueError(f"request field 'overrides' sets vulnerabilities that are not picked: {', '.join(not_picked)}")
     return picked, skipped
