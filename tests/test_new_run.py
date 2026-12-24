@@ -1,7 +1,7 @@
 """Ticket 70: New run starts a new conversation without restarting the testbed.
 
-At the chat UI's HTTP API and in headless Google Chrome, with the scripted LLM and the fake remote machine of the
-other tests.
+At the chat UI's HTTP API, with the scripted LLM and the fake remote machine of the other tests. The page's part is in
+tests/test_new_run_in_chrome.py.
 """
 import json
 import threading

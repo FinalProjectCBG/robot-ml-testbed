@@ -240,9 +240,9 @@ One chat with the agent about one model on one machine: its first approved run, 
 _Avoid_: session, thread, chat (for the unit)
 
 **Phase**:
-Where the user is in a conversation: setup, model selection, running or debugging. The testbed works it out from what has happened; it describes and never blocks.
+Where the user is in a **Conversation**: setup, model selection, running or debugging. The testbed works it out from what has happened; it describes and never blocks.
 _Avoid_: stage (that is a run's progress), step, mode
 
 **Fixed model**:
-A changed version of the model already tested in this conversation, which the user has confirmed is a fix of it. It has its own hash, and may have its own path.
+A changed version of the model already tested in this **Conversation**, which the user has confirmed is a fix of it. It has its own hash, and may have its own path.
 _Avoid_: new model, retrained model (alone)

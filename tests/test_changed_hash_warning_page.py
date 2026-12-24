@@ -7,7 +7,7 @@ from testbed.chat_ui import ChatApp
 
 from test_changed_hash_warning import WARNING, replaced_after_approval, since_approval
 from test_chat_agent import ScriptedLLM
-from test_confirm_a_fix import (NEW_HASH, OLD_HASH, RETRAINED, TESTED, cluster_model, forget_hashes, on_lab_gpu, policy_at,
+from test_confirm_a_fix import (NEW_HASH, OLD_HASH, RETRAINED, TESTED, model_on_lab_gpu, forget_hashes, on_lab_gpu, policy_at,
                                 proposing)
 from test_confirm_a_fix_page import run_the_first
 from test_page_in_chrome import (REPORTED_RUN, STRAY, asked, chrome, page, reported_in_page,  # noqa: F401  (two fixtures)
@@ -19,7 +19,7 @@ STATUS = "Phase: Debugging · Machine: lab-gpu · Model: policy.npz (hash {}) ·
 
 
 def test_the_status_line_and_the_report_show_the_change_without_a_click(page, tmp_path, remote):
-    model, machines = cluster_model(tmp_path)
+    model, machines = model_on_lab_gpu(tmp_path)
     run = on_lab_gpu(tmp_path, model)
     with served(ChatApp(ScriptedLLM(*proposing(run, run)), out_dir=tmp_path / "runs", machines=machines)) as base:
         run_the_first(page, base, timeout=120000)

@@ -348,7 +348,7 @@ def on_lab_gpu(tmp_path, path):
                           metadata={"reasons": {"sensor-offset": "a check"}})
 
 
-def cluster_model(tmp_path):
+def model_on_lab_gpu(tmp_path):
     """A model in a folder of its own on lab-gpu, and the machines, whose read-only tools may look in that folder."""
     model = tmp_path / "models" / "policy.npz"
     model.parent.mkdir()
@@ -357,7 +357,7 @@ def cluster_model(tmp_path):
 
 
 def test_a_remote_file_known_to_have_changed_needs_the_confirmation_while_its_new_hash_is_not_known(ui, tmp_path):
-    model, machines = cluster_model(tmp_path)
+    model, machines = model_on_lab_gpu(tmp_path)
     run = on_lab_gpu(tmp_path, model)
     base, _ = ui(machines, *proposing(run, run))
     wait_for_run(base, approve(base, message(base, "Test my cluster model.")["proposal"]), timeout=90)
@@ -379,7 +379,7 @@ def forget_hashes(remote):
 
 def test_a_remote_model_whose_hash_is_no_longer_known_needs_the_confirmation_only_if_its_file_looks_changed(
         ui, remote, tmp_path):
-    model, machines = cluster_model(tmp_path)
+    model, machines = model_on_lab_gpu(tmp_path)
     run = on_lab_gpu(tmp_path, model)
     base, _ = ui(machines, *proposing(run), call("propose_request", request=run), say("Approve it to run."),
                  call("propose_request", request=run), say("Approve it to run."))
@@ -396,7 +396,7 @@ def test_a_remote_model_whose_hash_is_no_longer_known_needs_the_confirmation_onl
 
 
 def test_a_remote_link_that_leads_to_another_file_now_is_a_new_path(ui, tmp_path):
-    model, machines = cluster_model(tmp_path)
+    model, machines = model_on_lab_gpu(tmp_path)
     shutil.copy(RETRAINED, model.with_name("fixed.npz"))
     latest = model.with_name("latest.npz")
     latest.symlink_to(model)
@@ -414,7 +414,7 @@ def test_a_remote_link_that_leads_to_another_file_now_is_a_new_path(ui, tmp_path
 
 def test_a_remote_model_that_could_not_be_looked_at_before_its_first_run_is_the_same_one_after_it(ui, tmp_path):
     """The first proposal is outside the user's folders, so the testbed doesn't look; approving it adds the folder."""
-    model, _ = cluster_model(tmp_path)
+    model, _ = model_on_lab_gpu(tmp_path)
     link = tmp_path / "scratch"
     link.symlink_to(model.parent)
     run = on_lab_gpu(tmp_path, link / model.name)
@@ -432,7 +432,7 @@ def test_a_remote_model_that_could_not_be_looked_at_before_its_first_run_is_the_
 
 def test_a_fix_proposed_while_the_run_it_names_was_going_can_be_approved_once_that_runs_hash_is_known(
         ui, tmp_path, monkeypatch):
-    model, machines = cluster_model(tmp_path)
+    model, machines = model_on_lab_gpu(tmp_path)
     fixed = model.with_name("fixed.npz")
     shutil.copy(RETRAINED, fixed)
     go_on = threading.Event()

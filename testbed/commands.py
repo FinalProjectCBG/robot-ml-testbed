@@ -2,8 +2,8 @@
 
 The agent's `propose_command` tool only records a proposal: the machine, the exact command text and the
 agent's reason. The user sees them on a command approval card and clicks Run once or Reject. Running needs
-the digest of the machine and text the card showed, so an edited command runs nothing; one approval runs
-the command once.
+the digest of the machine and the full line that runs there, which the card holds folded, so an edited
+command runs nothing; one approval runs the command once.
 """
 import hashlib
 import posixpath
@@ -44,7 +44,7 @@ class CommandProposal:
     machine: str
     command: str  # the exact text the agent proposed, shown to the user
     reason: str
-    line: str  # the exact line that runs there, also shown: the command inside its remote time limit
+    line: str  # the exact line that runs there, folded on the card: the command inside its remote time limit
     time_limit: int  # the time limit of that line, in seconds
     digest: str  # sha256 of the machine's name and the line: approving means approving these
     folders: tuple = ()  # the machine's allowed folders when it was proposed

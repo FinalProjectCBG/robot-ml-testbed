@@ -10,16 +10,17 @@ always means the request on screen. Nothing the agent says can start a run. For 
 the approval must also carry the user's confirmation that it is a fix of the one tested before.
 
 Command approvals (ADR 0005) work the same way for the agent's shell commands on a remote machine:
-Run once sends the command's id and the digest of the machine and text the card showed, only the
-newest command can run, and it runs once. They are separate from proposals: neither approval can
-stand in for the other.
+Run once sends the command's id and the digest of the machine and the full line that runs there, which
+the card holds folded; only the newest command can run, and it runs once. They are separate from
+proposals: neither approval can stand in for the other.
 
 The run interview form (testbed/run_interview.py) is answered with Use these, which sends the form's id and
 the answers: they are saved to the model record and the agent writes the proposal. Use these never starts
 a run and is not an approval: the proposal it leads to still needs Approve.
 
 New run ends the conversation and starts a new one. The page asks first, with what the server says would be lost, and
-the confirmation counts only while that is still what would be lost. The server refuses it while a run goes or is explained, an approved command runs, or the agent answers.
+the confirmation counts only while that is still what would be lost. The server refuses it while a run goes or is
+explained, an approved command runs, or the agent answers.
 
 A page names the conversation it shows in every request that acts on it, and one that has ended (New run, or the testbed
 was restarted) is refused: nothing is done, and the page tells the user to reload. A script may leave the name out and
@@ -203,7 +204,7 @@ class ChatApp:
 
     @property
     def runs(self):
-        """The conversation's runs, which the chat session keeps."""
+        """The conversation's runs, which `ChatSession` keeps."""
         return self.session.runs
 
     def _proposal(self, proposal):

@@ -8,6 +8,7 @@ shows is in tests/test_changed_hash_warning_page.py.
 import json
 import os
 import shutil
+from pathlib import Path
 
 import pytest
 
@@ -15,7 +16,7 @@ import testbed
 import testbed.agent as agent
 from test_chat_agent import ROOT
 from test_chat_ui import http, wait_for_run
-from test_confirm_a_fix import (NEW_HASH, OLD_HASH, RETRAINED, TESTED, cluster_model, fix_in_text, forget_hashes,
+from test_confirm_a_fix import (NEW_HASH, OLD_HASH, RETRAINED, TESTED, model_on_lab_gpu, fix_in_text, forget_hashes,
                                 on_lab_gpu, policy_at, proposing, sent_approval)
 from test_conversation_context import approve, conversation, message
 from test_remote_runs import model_program, private_secrets, remote, remote_model, wrapped  # noqa: F401  (two fixtures)
@@ -46,7 +47,7 @@ def changed_in_job(base, remote, model, hash_known=False):
 
 def test_a_changed_hash_that_only_the_job_finds_leaves_the_run_going_and_is_a_warning_in_its_report(
         ui, remote, tmp_path):
-    model, machines = cluster_model(tmp_path)
+    model, machines = model_on_lab_gpu(tmp_path)
     run = on_lab_gpu(tmp_path, model)
     base, _ = ui(machines, *proposing(run, run))
     first = run_it(base)
@@ -61,14 +62,14 @@ def test_a_changed_hash_that_only_the_job_finds_leaves_the_run_going_and_is_a_wa
 
 
 def test_the_saved_report_files_here_and_on_the_machine_carry_the_same_warning(ui, remote, tmp_path):
-    model, machines = cluster_model(tmp_path)
+    model, machines = model_on_lab_gpu(tmp_path)
     run = on_lab_gpu(tmp_path, model)
-    base, app = ui(machines, *proposing(run, run))
+    base, _ = ui(machines, *proposing(run, run))
     run_it(base)
 
     changed_in_job(base, remote, model)
 
-    before, after = (app.runs[run_id]["folder"] for run_id in ("R1", "R2"))
+    before, after = (Path(run["folder"]) for run in conversation(base)["runs"])
     saved = json.loads((after / "report.json").read_text())
     assert saved["model"]["changed_since"] == {"run": "R1", "sha256": OLD_HASH, "warning": WARNING}
     copies = [json.loads(path.read_text()) for path in (tmp_path / "out").rglob("report.json")]
@@ -80,7 +81,7 @@ def test_the_saved_report_files_here_and_on_the_machine_carry_the_same_warning(u
 
 
 def test_the_agent_gets_the_warning_with_the_report_it_explains(ui, remote, tmp_path):
-    model, machines = cluster_model(tmp_path)
+    model, machines = model_on_lab_gpu(tmp_path)
     run = on_lab_gpu(tmp_path, model)
     base, app = ui(machines, *proposing(run, run))
     run_it(base)
@@ -96,7 +97,7 @@ def runs_in_context(base):
 
 
 def test_the_conversation_context_lists_the_change_with_the_run_it_was_found_in(ui, remote, tmp_path):
-    model, machines = cluster_model(tmp_path)
+    model, machines = model_on_lab_gpu(tmp_path)
     run = on_lab_gpu(tmp_path, model)
     base, _ = ui(machines, *proposing(run, run))
     run_it(base)
@@ -113,7 +114,7 @@ def assert_no_warning(base, ended):
 
 
 def test_a_confirmed_fix_whose_hash_only_its_job_finds_is_no_warning(ui, tmp_path):
-    model, machines = cluster_model(tmp_path)
+    model, machines = model_on_lab_gpu(tmp_path)
     run = on_lab_gpu(tmp_path, model)
     base, _ = ui(machines, *proposing(run, run))
     run_it(base)
@@ -129,7 +130,7 @@ def test_a_confirmed_fix_whose_hash_only_its_job_finds_is_no_warning(ui, tmp_pat
 
 
 def test_a_model_that_stays_the_same_is_no_warning(ui, remote, tmp_path):
-    model, machines = cluster_model(tmp_path)
+    model, machines = model_on_lab_gpu(tmp_path)
     run = on_lab_gpu(tmp_path, model)
     base, _ = ui(machines, *proposing(run, run))
     run_it(base)
@@ -142,7 +143,7 @@ def test_a_model_that_stays_the_same_is_no_warning(ui, remote, tmp_path):
 
 
 def test_going_back_to_a_version_that_already_ran_is_no_warning(ui, remote, tmp_path):
-    model, machines = cluster_model(tmp_path)
+    model, machines = model_on_lab_gpu(tmp_path)
     kept = shutil.copy2(model, tmp_path / "kept.npz")
     run = on_lab_gpu(tmp_path, model)
     base, _ = ui(machines, *proposing(run, run, run))
@@ -158,7 +159,7 @@ def test_going_back_to_a_version_that_already_ran_is_no_warning(ui, remote, tmp_
 
 
 def test_a_hash_the_proposal_showed_but_the_job_did_not_find_is_the_same_warning(ui, remote, tmp_path):
-    model, machines = cluster_model(tmp_path)
+    model, machines = model_on_lab_gpu(tmp_path)
     run = on_lab_gpu(tmp_path, model)
     base, _ = ui(machines, *proposing(run, run))
     run_it(base)
@@ -171,7 +172,7 @@ def test_a_hash_the_proposal_showed_but_the_job_did_not_find_is_the_same_warning
 
 def test_running_a_confirmed_fix_again_after_its_run_failed_before_hashing_it_is_no_warning(
         ui, remote, tmp_path, monkeypatch):
-    model, machines = cluster_model(tmp_path)
+    model, machines = model_on_lab_gpu(tmp_path)
     run = on_lab_gpu(tmp_path, model)
     base, _ = ui(machines, *proposing(run, run, run))
     run_it(base)
@@ -192,7 +193,7 @@ def test_running_a_confirmed_fix_again_after_its_run_failed_before_hashing_it_is
 
 
 def test_the_warning_names_the_run_of_the_same_file_not_that_of_a_fix_elsewhere(ui, remote, tmp_path):
-    model, machines = cluster_model(tmp_path)
+    model, machines = model_on_lab_gpu(tmp_path)
     fixed = shutil.copy(ROOT / "models" / "bc_policy_backdoored.npz", model.with_name("fixed.npz"))
     run = on_lab_gpu(tmp_path, model)
     base, _ = ui(machines, *proposing(run, on_lab_gpu(tmp_path, fixed), run))
@@ -206,7 +207,7 @@ def test_the_warning_names_the_run_of_the_same_file_not_that_of_a_fix_elsewhere(
 
 
 def test_a_run_whose_job_never_hashed_the_model_is_no_warning(ui, remote, tmp_path, monkeypatch):
-    model, machines = cluster_model(tmp_path)
+    model, machines = model_on_lab_gpu(tmp_path)
     run = on_lab_gpu(tmp_path, model)
     base, _ = ui(machines, *proposing(run, run))
     run_it(base)
@@ -273,7 +274,7 @@ def test_a_first_run_whose_file_is_not_the_one_approved_is_a_warning(ui, tmp_pat
 
 def test_a_hash_known_when_an_earlier_run_was_approved_counts_although_that_run_never_started(
         ui, remote, tmp_path, monkeypatch):
-    model, machines = cluster_model(tmp_path)
+    model, machines = model_on_lab_gpu(tmp_path)
     run = on_lab_gpu(tmp_path, model)
     run_it(ui(machines, *proposing(run))[0])  # in another conversation: the hash is known on the machine now
     base, _ = ui(machines, *proposing(run, run))
@@ -353,7 +354,7 @@ def test_text_that_the_model_wrote_as_its_hash_is_in_no_sentence_of_the_testbed(
 
 
 def test_text_in_the_hash_cache_of_the_machine_counts_as_no_hash(ui, remote, tmp_path):
-    model, machines = cluster_model(tmp_path)
+    model, machines = model_on_lab_gpu(tmp_path)
     run = on_lab_gpu(tmp_path, model)
     base, _ = ui(machines, *proposing(run, run))
     run_it(base)

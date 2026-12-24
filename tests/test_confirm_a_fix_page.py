@@ -6,7 +6,7 @@ import shutil
 from testbed.chat_ui import ChatApp
 
 from test_chat_agent import ScriptedLLM, call, request, say
-from test_confirm_a_fix import (NEW_HASH, OLD_HASH, RETRAINED, TESTED, cluster_model, on_lab_gpu,
+from test_confirm_a_fix import (NEW_HASH, OLD_HASH, RETRAINED, TESTED, model_on_lab_gpu, on_lab_gpu,
                                 policy_at, proposing)
 from test_page_in_chrome import STRAY, asked, chrome, opened, page, served  # noqa: F401  (two fixtures)
 from test_remote_runs import private_secrets, remote  # noqa: F401  (two fixtures)
@@ -45,8 +45,8 @@ def test_a_changed_models_card_shows_old_and_new_in_sight_and_approve_is_off_unt
         assert page.evaluate(STRAY, "main") == []
 
 
-def test_the_card_says_when_the_new_models_hash_is_not_known_yet(page, tmp_path, remote):
-    model, machines = cluster_model(tmp_path)
+def test_the_card_says_when_the_changed_models_hash_is_not_known_yet(page, tmp_path, remote):
+    model, machines = model_on_lab_gpu(tmp_path)
     run = on_lab_gpu(tmp_path, model)
     llm = ScriptedLLM(*proposing(run, run))
     with served(ChatApp(llm, out_dir=tmp_path / "runs", machines=machines)) as base:

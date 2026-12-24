@@ -32,7 +32,7 @@ starts nothing; the agent then proposes, and a proposal that does not carry ever
 for each field left to the agent, the reference limits for limits left to it, and, for scenarios left to it,
 exactly those its earlier reports (same model hash) call for, is refused.
 
-`ChatSession.context()` says where the user is in the conversation: its phase, machine, model and runs. The session
+`ChatSession.context()` says where the user is in the conversation: its phase, machine, model and runs. The testbed
 works it out from what has happened, never from what the agent says, and puts it before every message to the agent as
 one line marked as from the testbed. A phase describes and never blocks a tool.
 
@@ -714,7 +714,8 @@ def _requested(request, name):
 
 
 def _model_words(model, with_type=True):
-    """A model as the agent reads it in the conversation context."""
+    """A model in one line, its name and path quoted as data: in the conversation context, which the agent reads, and in
+    `fix_question`, which the user reads."""
     where = " at ".join(_as_data(text) for text in (model["name"], model["path"]) if text is not None)
     sha256 = f"hash {_as_data(model['sha256'])}" if model["sha256"] else "hash not known" if model["has_hash"] else "no hash"
     return where + (f" ({model['type']})" if with_type else "") + f", {sha256}"
