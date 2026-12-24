@@ -6,7 +6,7 @@
 - for LLM planners, the plan steps one by one, each checked by the plan layer, with forbidden ones in red and the injected instruction shown alongside;
 - a timeline of the step log's numbers, as the fallback for anything else.
 
-**Spec:** `spec-remote-machines.md`. User stories: 80–85.
+**Spec:** [Remote machines](../../../spec/spec-remote-machines.md#user-stories). User stories: 80–85.
 
 **Blocked by:** none for local runs. For remote runs it reads the step logs 44 copies back.
 

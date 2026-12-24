@@ -2,7 +2,7 @@
 
 **What to build:** Let a model run as its own program started from a launch recipe, exchanging JSON lines with the testbed (ADR 0006). This runs locally, so no remote machine is needed yet. The existing control policy (`bc_policy`) moves behind this path as the first example, and it must give the same report as today.
 
-**Spec:** `spec-remote-machines.md`. User stories: 26–32, 36, 37, 39, 40, 42, 43, 47.
+**Spec:** [Remote machines](../../../spec/spec-remote-machines.md#user-stories). User stories: 26–32, 36, 37, 39, 40, 42, 43, 47.
 
 **Blocked by:** none
 

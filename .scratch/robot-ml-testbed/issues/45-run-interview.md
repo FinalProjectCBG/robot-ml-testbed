@@ -2,7 +2,7 @@
 
 **What to build:** When the user says "run the testbed on X", the agent shows a form with only the fields the model record lacks. Each field is either filled in by the user or left to the agent, which fills it with a one-line reason. **Use these** saves the answers to the model record. The agent then writes the proposal, which picks scenarios from this model's earlier reports.
 
-**Spec:** `spec-remote-machines.md`. User stories: 46, 48–62.
+**Spec:** [Remote machines](../../../spec/spec-remote-machines.md#user-stories). User stories: 46, 48–62.
 
 **Blocked by:** 44 (Scheduler and output folder), 43 (Command approval)
 

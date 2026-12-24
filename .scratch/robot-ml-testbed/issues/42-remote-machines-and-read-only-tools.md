@@ -2,7 +2,7 @@
 
 **What to build:** Register a remote machine by its `~/.ssh/config` host alias. Check whether it can be reached, run a machine survey, and give the chat agent read-only tools that work only inside model locations and output folders. Add a Machines panel to the chat UI.
 
-**Spec:** `spec-remote-machines.md`. User stories: 1–14.
+**Spec:** [Remote machines](../../../spec/spec-remote-machines.md#user-stories). User stories: 1–14.
 
 **Blocked by:** none (it can be built alongside 40 and 41)
 

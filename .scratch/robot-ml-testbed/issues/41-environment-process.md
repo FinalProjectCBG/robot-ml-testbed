@@ -2,7 +2,7 @@
 
 **What to build:** Let a simulator start from its own launch recipe and talk to the testbed in JSON lines, with the testbed always between it and the model (ADR 0006). Environment adapters then come in two kinds: built in, or an environment process.
 
-**Spec:** `spec-remote-machines.md`. User stories: 33–35, 37, 44.
+**Spec:** [Remote machines](../../../spec/spec-remote-machines.md#user-stories). User stories: 33–35, 37, 44.
 
 **Blocked by:** 40 (Model process)
 

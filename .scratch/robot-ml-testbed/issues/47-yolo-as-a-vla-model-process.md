@@ -2,7 +2,7 @@
 
 **What to build:** A real perception model that stands in for a VLA model in demos. A small YOLO detector (yolov8n) looks at each camera frame and finds the target object. A small head turns the detection into end-effector actions that move toward the object. It runs as a model process (ADR 0006) from a launch recipe, both on this computer and on a remote machine. Camera attacks (patches, noise) visibly change what it detects and so what it does.
 
-**Spec:** `spec-remote-machines.md`. User stories 26, 29, 30 and 81 (the VLA live view shows the frame the model saw).
+**Spec:** [Remote machines](../../../spec/spec-remote-machines.md#user-stories). User stories 26, 29, 30 and 81 (the VLA live view shows the frame the model saw).
 
 **Blocked by:** 40, 41, 44, 46, and the review-round-1 fix that runs VLA models as model processes.
 

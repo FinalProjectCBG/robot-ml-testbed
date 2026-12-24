@@ -2,7 +2,7 @@
 
 **What to build:** Let the agent propose a shell command for a remote machine. It runs once, only after the user approves its exact text on a command approval card (ADR 0005). A command approval never starts a run.
 
-**Spec:** `spec-remote-machines.md`. User stories: 15–25.
+**Spec:** [Remote machines](../../../spec/spec-remote-machines.md#user-stories). User stories: 15–25.
 
 **Blocked by:** 42 (Remote machines)
 

@@ -4,7 +4,7 @@ Use the Matt Pocock skills for all work here. The project copies live in `.claud
 
 ## Required workflow
 1. **Design first.** For any new feature or change of behaviour, grill the design (`grill-with-docs`, which runs `grilling` and `domain-modeling`) before writing code. Record terms in `GLOSSARY.md` and hard-to-reverse decisions as ADRs in `docs/adr/`.
-2. **Spec, then tickets.** Turn the agreed design into a spec (`to-spec`), then into tickets with their blocking edges (`to-tickets`).
+2. **Spec, then tickets.** Save the agreed design as a spec (`to-spec`) in [`spec/`](spec/). Link it from [the index](spec/README.md), then create tickets with their blocking edges (`to-tickets`).
 3. **Build test-first.** Implement each ticket with `implement`, which uses `tdd`: one failing test at an agreed seam, then the least code that passes it. Never weaken a test to make it pass.
 4. **Review before merging.** Review each change (`code-review`) and fix what it finds before it is merged.
 

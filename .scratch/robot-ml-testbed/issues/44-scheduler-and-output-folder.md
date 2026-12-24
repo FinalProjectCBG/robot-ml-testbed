@@ -2,7 +2,7 @@
 
 **What to build:** Run a request whose model lives on a remote machine, where it is read in place rather than copied. When there's a scheduler, the run goes through Slurm; otherwise it starts directly over SSH. Each run writes to its own folder inside the output folder. The testbed polls that folder (the page shows the run's progress only while it goes, and its live view once it has ended: ticket 55). The report and step logs are copied back, and large files stay on the remote machine. The model is hashed inside the first job.
 
-**Spec:** `spec-remote-machines.md`. User stories: 45, 63–79, 86–88.
+**Spec:** [Remote machines](../../../spec/spec-remote-machines.md#user-stories). User stories: 45, 63–79, 86–88.
 
 **Blocked by:** 40 (Model process), 41 (Environment process), 42 (Remote machines)
 

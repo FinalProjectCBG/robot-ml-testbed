@@ -49,7 +49,7 @@ Look for a **pass** on the baseline run and a **fail** on `sensor-offset`. Shift
 1. The chat agent turns your description into a [test request](docs/adr/0004-chat-agent-writes-the-test-request-and-code-holds-the-approval-gate.md) and explains each scenario.
 2. You review the exact JSON. The [approval gate](docs/adr/0004-chat-agent-writes-the-test-request-and-code-holds-the-approval-gate.md) starts one run only after you approve that proposal.
 3. The testbed runs the baseline and selected scenarios through an [environment adapter](docs/adr/0002-simulators-are-swappable-environment-adapters.md). For [LLM planners](docs/adr/0001-llm-planners-propose-the-testbed-executes.md), the testbed checks each plan and executes allowed skills.
-4. The [JSON report](.scratch/robot-ml-testbed/spec.md#reports) records outcomes, skipped vulnerabilities, step log links and the resilience index. Both chat interfaces read that report.
+4. The [JSON report](spec/spec.md#reports) records outcomes, skipped vulnerabilities, step log links and the resilience index. Both chat interfaces read that report.
 
 ## Choose a chat agent
 
@@ -79,7 +79,7 @@ Use [the example](config/remote-machines.example.json) to create `~/.config/robo
 
 - The agent can survey a machine without approval. Read-only file tools stay within discovery folders, approved model locations and output folders, even after resolving symlinks.
 - Other shell commands need [command approval](docs/adr/0005-agent-runs-approved-shell-commands-on-remote-machines.md). Review the exact command and machine before choosing **Run once**. A command can use your account's full permissions.
-- Review the [launch recipes](docs/adr/0006-models-and-simulators-run-as-json-lines-processes.md) in the test request. Once you approve it, the SSH runtime submits a Slurm job when configured or runs directly. The testbed [copies the report and step logs back](.scratch/robot-ml-testbed/spec-remote-machines.md).
+- Review the [launch recipes](docs/adr/0006-models-and-simulators-run-as-json-lines-processes.md) in the test request. Once you approve it, the SSH runtime submits a Slurm job when configured or runs directly. The testbed [copies the report and step logs back](spec/spec-remote-machines.md).
 
 ## Run the tests
 
@@ -122,6 +122,7 @@ Once the workflow is on the default branch, choose **Actions → Tests → Run w
 | [scripts/](scripts/) | Chat, report, secret and demo tools |
 | [docker/](docker/) | Runtime images and a fake remote machine |
 | [tests/](tests/) | Automated checks and local stand-ins |
+| [spec/](spec/) | Project specifications and [grilling status for every issue](spec/README.md#issue-triage) |
 | [docs/](docs/) | Architecture decisions and demo script |
 | [literature/](literature/) | Literature review and bibliography |
 | `demo/` | Optional local demo video output |
@@ -129,7 +130,7 @@ Once the workflow is on the default branch, choose **Actions → Tests → Run w
 | `runs/` | Local reports and step logs |
 | [deliverables/](deliverables/) | Research documents and slides |
 
-See the [glossary](GLOSSARY.md), [architecture decisions](docs/adr/) and [testbed spec](.scratch/robot-ml-testbed/spec.md).
+See the [glossary](GLOSSARY.md), [architecture decisions](docs/adr/) and [testbed spec](spec/spec.md).
 
 ## Status and license
 
