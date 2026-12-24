@@ -54,6 +54,7 @@ class JsonLinesProcess:
     """One running program; `what` names it in errors ("the model process")."""
 
     what = "the process"
+    _decode_hello = staticmethod(json.loads)
 
     def __init__(self, recipe, start_up_limit, stderr_path, redact=None, env=None):
         """`redact` blanks secret values in each line of standard error before it is kept;
@@ -108,7 +109,7 @@ class JsonLinesProcess:
             raise ProcessFailure(f"{self.what} ended (exit code {self._process.returncode}) instead of "
                                  f"answering '{message['kind']}'{self._stderr_tail()}")
         try:
-            answer = json.loads(line)
+            answer = self._decode_hello(line) if message["kind"] == "hello" else json.loads(line)
         except ValueError:
             answer = None
         if not isinstance(answer, dict):

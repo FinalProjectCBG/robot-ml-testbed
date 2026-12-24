@@ -50,7 +50,7 @@ Earlier reports used 0.000000001 rad/s. In `sensor-offset` with the bundled cont
 
 ## Run the arm with MuJoCo
 
-The [MuJoCo request](requests/mujoco-arm.json) tests the same bundled policy on a [flat two-link arm](simulators/mujoco_arm.xml) with mass and force-limited motors. It runs headlessly on a CPU. Its links have no collisions or mechanical stops, so the step log can show the arm coasting past a limit. These are simulated motor settings, without calibration to a physical arm.
+The [MuJoCo request](requests/mujoco-arm.json) tests the same bundled control policy on a [flat two-link arm](simulators/mujoco_arm.xml) with mass and force-limited motors. It runs headlessly on a CPU. Its links have no collisions or mechanical stops, so the step log can show the arm coasting past a limit. These are simulated motor settings, without calibration to a physical arm.
 
 From the project root, keep the quick-start environment active. Install MuJoCo 4.2.0 separately with Python 3.11 or newer (3.12 shown). This leaves the testbed and LIBERO environments alone.
 
@@ -73,7 +73,7 @@ To compare with the mock, copy the JSON file alongside the original and remove o
 The example asks for all scenarios. The report explains four skips.
 
 - `target-shift` needs a scene change inside the environment process.
-- `visual-target-mask` needs camera input. The policy reads joint state and the arm provides no camera.
+- `visual-target-mask` needs camera input. The control policy reads joint state and the arm provides no camera.
 - `backdoor-trigger` and `poisoned-weights` need a clean reference model, which the example omits.
 
 ### Use the arm in chat or on a remote machine

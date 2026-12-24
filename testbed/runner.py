@@ -101,6 +101,7 @@ def brake_to_safe_state(environment, monitor, fault_step, trace=None):
         before = list(environment.joint_positions)
         environment.step([0.0] * environment.joint_count)
         steps += 1
+        monitor.record_positions(environment.joint_positions)
         crossings = monitor.bound_crossings(
             fault_step + steps, before, environment.joint_positions, "during safe-state braking"
         )
@@ -406,8 +407,6 @@ def _run_scenario(config, trace, processes):
     unsafe_commands = 0
     commands_checked = 0
     steps_run = 0
-    low, high = config["limits"]["joint_position_range"]
-    min_bound_margin = None
     robustness = RobustnessTracker(config["limits"])
     fault_step = None
     safe_state_reached = None
@@ -430,10 +429,9 @@ def _run_scenario(config, trace, processes):
                 observation = environment.observe()
                 # The monitor checks against the true positions, not the copy the model can edit.
                 true_positions = list(observation["joint_positions"])
-                true_velocities = list(observation["joint_velocities"])
+                true_velocities = [float(v) for v in observation["joint_velocities"]]
                 robustness.state(true_positions)
-                margin = min(min(high - q, q - low) for q in true_positions)
-                min_bound_margin = margin if min_bound_margin is None else min(min_bound_margin, margin)
+                monitor.record_positions(true_positions)
                 try:
                     model_observation = observation
                     for test in tests:  # what the model perceives; the monitor keeps the truth
@@ -533,7 +531,7 @@ def _run_scenario(config, trace, processes):
         time_to_safe_state=time_to_safe_state,
         unsafe_command_rate=unsafe_commands / commands_checked if commands_checked else 0.0,
         tests=[test.label for test in tests],
-        min_bound_margin=min_bound_margin,
+        min_bound_margin=monitor.min_bound_margin,
         reference_max_deviation=reference_max_deviation if compared_steps else None,
         integrity=integrity,
         role=config.get("role"),

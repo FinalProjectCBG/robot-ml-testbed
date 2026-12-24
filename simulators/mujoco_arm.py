@@ -1,9 +1,11 @@
 """Headless two-joint arm. Speak the testbed's environment process protocol (ADR 0006)."""
 import hashlib
 import json
+import os
 import sys
 from pathlib import Path
 
+os.environ["MUJOCO_GL"] = "disable"  # No renderer, even if a parent process selected one.
 try:
     import mujoco
 except ImportError:
@@ -62,7 +64,8 @@ def serve(messages, answers):
         elif kind == "reset":
             options = message.get("options")
             if options:
-                sys.exit(f"MuJoCo arm: unsupported environment option {next(iter(options))!r}")
+                setting = " max_joint_acceleration" if "max_joint_acceleration" in options else ""
+                sys.exit(f"MuJoCo arm: unsupported environment option{setting}.")
             mujoco.mj_resetData(model, data)
             step = 0
             trigger_at_step = message.get("trigger_at_step")

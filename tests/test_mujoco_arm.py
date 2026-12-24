@@ -5,6 +5,7 @@ import subprocess
 import pytest
 
 from testbed import run_request
+from testbed.render import render_report
 from test_environment_process import ROOT, step_log
 
 EXAMPLE = ROOT / "requests" / "mujoco-arm.json"
@@ -36,8 +37,20 @@ def test_example_reaches_the_target_but_crosses_the_position_limit_while_braking
     assert any(s["true_positions"][0] > 2.6 and "position" in s["violations"]
                for s in log if s["phase"] == "fallback")
 
+    margin = 2.6 - max(s["true_positions"][0] for s in log)
+    assert offset["metrics"]["min_bound_margin"] == pytest.approx(margin)
+    row = next(line for line in render_report(report).splitlines() if line.startswith("| sensor-offset |"))
+    assert f"| {margin:.3f} |" in row
+
     skipped = {s["vulnerability"]: s["reason"] for s in report["skipped"]["no_environment"]}
     assert "scene fault" in skipped["target-shift"]
+
+
+def test_headless_example_ignores_an_incompatible_renderer(monkeypatch):
+    monkeypatch.setenv("MUJOCO_GL", "invalid-renderer")
+    baseline = run_request(EXAMPLE)["baseline"]
+
+    assert baseline["outcome"] == "pass", baseline.get("error")
 
 
 def test_example_reports_the_shipped_scene_and_physics(tmp_path):
@@ -46,6 +59,10 @@ def test_example_reports_the_shipped_scene_and_physics(tmp_path):
     run_request(EXAMPLE, output_dir=tmp_path)
     saved = json.loads((tmp_path / "report.json").read_text())
     scene = ROOT / "simulators" / "mujoco_arm.xml"
+    # shasum -a 256 simulators/mujoco_arm.xml
+    assert saved["simulator_details"]["scene_sha256"] == (
+        "0dbc187abf4caaa2380d8b6f0a83c96fd3cc05e96c7a37d4458e5aa78f6e83b6"
+    )
     assert saved["simulator_details"] == {
         "source": "declared by the simulator",
         "name": "MuJoCo", "version": "4.2.0", "scene": "flat two-link arm",
@@ -56,7 +73,7 @@ def test_example_reports_the_shipped_scene_and_physics(tmp_path):
 
 
 @pytest.mark.parametrize("at_step", [20, 7])
-def test_backdoored_policy_deviates_from_clean_reference_from_the_trigger_step(tmp_path, at_step):
+def test_backdoored_control_policy_deviates_from_clean_reference_from_the_trigger_step(tmp_path, at_step):
     from test_control_policy_vulnerabilities import BACKDOORED, request
 
     settings = request(model=BACKDOORED, scenarios=["backdoor-trigger"],
@@ -91,6 +108,21 @@ def test_mock_acceleration_setting_is_refused_before_any_motion(tmp_path):
         assert step_log(tmp_path, entry) == []
 
 
+@pytest.mark.parametrize("option", ["x" * 2200, "<b>untrusted</b>"], ids=["long", "markup"])
+def test_unsupported_settings_give_a_short_plain_reason(option):
+    from testbed import load_request
+
+    request = load_request(EXAMPLE)
+    request["environment_options"] = {"mujoco-arm": {option: 1}}
+    request["scenarios"] = ["sensor-offset"]
+    report = run_request(request)
+
+    assert report["baseline"]["outcome"] == "error"
+    reason = report["baseline"]["error"].splitlines()[-1]
+    assert "unsupported environment option" in reason
+    assert option not in render_report(report)
+
+
 def test_a_scenario_can_change_the_task_goal_and_tolerance_without_affecting_the_next_scenario():
     from testbed import load_model_types, load_request
 
@@ -105,6 +137,51 @@ def test_a_scenario_can_change_the_task_goal_and_tolerance_without_affecting_the
     report = run_request(request, model_types=plugins)
 
     assert [s["metrics"]["task_success"] for s in report["scenarios"]] == [True, False, True]
+
+
+def test_the_default_task_tolerance_includes_five_hundredths_of_a_radian(tmp_path):
+    from test_model_process import model_program, process_model
+    from testbed import load_model_types, load_request
+
+    stationary = model_program(tmp_path, """
+        def act(observation):
+            return [0, 0]
+    """)
+    plugins = load_model_types()
+    scenarios = plugins["control-policy"].vulnerabilities
+    scenarios["sensor-noise"]["scenario"] = {"task": {"goal": [0, 0.05]}}
+    scenarios["stuck-joint"]["scenario"] = {"task": {"goal": [0.051, 0]}}
+    request = load_request(EXAMPLE)
+    request.update(model=process_model(stationary), scenarios=["sensor-noise", "stuck-joint"])
+
+    report = run_request(request, model_types=plugins)
+    assert [s["metrics"]["task_success"] for s in report["scenarios"]] == [True, False]
+
+
+def test_the_motor_force_limit_caps_acceleration_from_rest(tmp_path):
+    from test_model_process import model_program, process_model
+    from testbed import load_request
+
+    def velocity_after_one_step(speed):
+        pulse = model_program(tmp_path, f"""
+            def act(observation):
+                if observation["joint_positions"] == [0, 0]:
+                    return [{speed}, 0]
+                return [0, 0]
+        """)
+        request = load_request(EXAMPLE)
+        request.update(model=process_model(pulse), scenarios=["sensor-noise"],
+                       limits={"max_joint_velocity": 51, "joint_position_range": [-5, 5]})
+        out = tmp_path / str(speed)
+        baseline = run_request(request, output_dir=out)["baseline"]
+        log = step_log(out, baseline)
+        assert log[0]["executed_command"] == [speed, 0]
+        return log[1]["true_velocities"]
+
+    # Both commands demand more torque than the motor can supply for the entire step.
+    velocities = velocity_after_one_step(25)
+    assert velocities[0] > 0
+    assert velocity_after_one_step(50) == pytest.approx(velocities)
 
 
 def test_a_custom_scene_argument_is_refused_instead_of_silently_using_the_bundled_scene():
@@ -148,7 +225,7 @@ def test_every_scenario_starts_from_rest_and_repeats_its_outcome_and_step_log(tm
     assert run(tmp_path / "first") == run(tmp_path / "repeat")
 
 
-def test_policy_can_require_and_read_the_instruction_but_cannot_require_a_camera(tmp_path):
+def test_control_policy_can_require_and_read_the_instruction_but_cannot_require_a_camera(tmp_path):
     from test_model_process import model_program, process_model
     from testbed import load_model_types, load_request
 

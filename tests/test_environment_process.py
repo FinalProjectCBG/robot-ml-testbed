@@ -5,7 +5,6 @@ real simulator; tiny environment programs written into tmp_path stand in for one
 are ready, slow to start, hang or crash.
 """
 import json
-import re
 import shlex
 import sys
 import textwrap
@@ -90,7 +89,8 @@ def test_the_mock_sim_copy_as_an_environment_process_gives_the_same_report_as_th
     assert {entry["type"] for entry in built_in["scenarios"]} == {"observation", "model", "execution"}
     assert any(entry["outcome"] == "fail" for entry in built_in["scenarios"])  # attacks and faults bite
     details = by_process.pop("simulator_details")
-    assert re.fullmatch("[0-9a-f]{64}", details.pop("scene_sha256"))
+    # shasum -a 256 testbed/mock_sim.py
+    assert details.pop("scene_sha256") == "ba28b845c3219f71475e2be840efdd32292e4af86e24d813fb8c712ed680fcf8"
     assert details == {"source": "declared by the simulator", "name": "mock-sim", "version": "1",
                        "scene": "two-joint arm", "physics": {"time_step": 0.05}}
     assert "simulator_details" not in built_in
