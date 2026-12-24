@@ -28,7 +28,6 @@ import json
 import posixpath
 import re
 import threading
-import unicodedata
 from concurrent.futures import ThreadPoolExecutor
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -37,7 +36,7 @@ from urllib.parse import parse_qs, unquote, urlparse
 
 from . import secrets as secret_store
 from . import commands as command_approval
-from .agent import ChatSession
+from .agent import ChatSession, _as_data, _unprintable
 from .machines import MACHINE_TOOLS, blank_secrets
 from .mock_sim import DEFAULT_TARGET
 from .render import render_report
@@ -141,16 +140,6 @@ class NeedsConfirmation(Exception):
     """An action the user must confirm first (Cancel run)."""
 
 
-def _unprintable(char):
-    """A control or format character (a line break, a right-to-left override, ...)."""
-    return unicodedata.category(char) in ("Cc", "Cf", "Zl", "Zp")
-
-
-def _as_data(text):
-    """`text` (a name a remote run chose) as a JSON string: in double quotes, with quotes, backslashes, line breaks and
-    other control or format characters escaped, so it shows as one quoted name."""
-    return "".join(json.dumps(char)[1:-1] if _unprintable(char) else char for char in json.dumps(text, ensure_ascii=False))
-
 
 class ChatApp:
     """One user's chat in the browser. Agent turns run one at a time."""
@@ -202,6 +191,7 @@ class ChatApp:
         agent = {"scripted": bool(getattr(llm, "scripted", False)), "label": getattr(llm, "label", None) or "LLM agent"}
         return {"requester": self.requester, "agent": agent, "secrets": secret_store.status(self.secret_names),
                 "proposal": self._proposal(self.latest), "runs": runs, "form": self.form,
+                "conversation": self.session.context(),  # where the user is, as the agent is told
                 "commands": [self._command(c) for c in self.session.commands.proposals.values()]}
 
     def message(self, text):
@@ -319,7 +309,7 @@ class ChatApp:
             run = self.runs.get(run_id)
             if run is None:
                 raise KeyError(run_id)
-            shown = {key: value for key, value in run.items() if key not in ("folder", "request", "cancel")}
+            shown = {key: value for key, value in run.items() if key not in ("folder", "request", "about", "cancel")}
             return dict(shown, events=list(run["events"]), id=run_id)
 
     def cancel(self, run_id, confirm=False):

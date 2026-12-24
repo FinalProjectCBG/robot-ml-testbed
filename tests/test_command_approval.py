@@ -68,8 +68,8 @@ def test_run_once_runs_that_exact_text_once_on_that_machine_and_the_agent_gets_t
     assert shown["state"] == "ran" and shown["command"] == "module avail cuda 2>&1"
     assert shown["result"]["exit_status"] == 0
     assert shown["result"]["output_start"] == "cuda/12.1\ncuda/12.4\n"
-    note = llm.calls[-1]["messages"][-1]["content"]
-    assert note.startswith("[From the testbed, not the user:")
+    note = llm.calls[-1]["messages"][-1]["content"].partition("\n")[2]  # after the conversation context
+    assert note.startswith(f"[From the testbed, not the user: the user ran your command {card['id']}")
     data = json.loads(note[note.index("{"):])
     assert "untrusted" in data["notice"] and "cluster" in data["notice"]
     assert data["data"]["output"] == "cuda/12.1\ncuda/12.4\n" and data["data"]["exit_status"] == 0
@@ -213,7 +213,7 @@ def test_a_secret_cut_by_the_start_of_the_output_shows_no_part_of_its_value(ui, 
 
 def agent_saw(llm):
     """The command result the agent was given on its last turn."""
-    note = llm.calls[-1]["messages"][-1]["content"]
+    note = llm.calls[-1]["messages"][-1]["content"].partition("\n")[2]  # after the conversation context
     return json.loads(note[note.index("{"):])["data"]
 
 

@@ -184,7 +184,9 @@ def test_a_failed_turn_leaves_the_conversation_usable(tmp_path):
     turn = app.message("second try")
 
     assert turn["reply"] == "Hello again."
-    assert [m["content"] for m in app.session.messages if m["role"] == "user"] == ["second try"]
+    [heard] = [m["content"] for m in app.session.messages if m["role"] == "user"]  # nothing left of the first try
+    context, _, own = heard.partition("\n")
+    assert "Phase: setup." in context and own == "second try"
 
 
 def test_when_only_the_explanation_fails_the_run_is_done_with_its_report(tmp_path):

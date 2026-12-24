@@ -334,7 +334,7 @@ def test_rejecting_a_fetch_is_not_told_to_the_agent(ui, remote, tmp_path):
 
     assert status == 200 and rejected["command"]["state"] == "rejected"
     told = app.session.llm.calls[-1]["messages"][-1]["content"]
-    assert told == "Anything else?"  # the user's own Fetch never reaches the agent, rejected or not
+    assert told.partition("\n")[2] == "Anything else?"  # after the conversation context: the user's own Fetch never reaches the agent, rejected or not
     assert recording["path"] not in json.dumps(app.session.messages)
 
 

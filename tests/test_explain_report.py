@@ -153,7 +153,10 @@ def test_the_explanation_continues_the_same_conversation(known_report):
 
     session.explain(report)
 
-    assert llm.calls[1][0] == {"role": "user", "content": "test my policy"}  # the user's question is still there
+    first = llm.calls[1][0]  # the user's question is still there, after the conversation context it was sent with
+    context, _, own = first["content"].partition("\n")
+    assert first["role"] == "user" and own == "test my policy"
+    assert context.startswith("[From the testbed, not the user: where this conversation is now.")
 
 
 def test_a_name_inside_a_longer_name_does_not_count_as_mentioned():
