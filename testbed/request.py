@@ -21,6 +21,7 @@ from .anomaly import TelemetryAnomalyDetector, validate_settings
 from .evaluations import effective_settings, missing_visibility, selected_evaluations
 from .plugins import TEST_PLUGINS
 from .resilience import resilience_index, validate_weights
+from .trials import baseline_record, schedule, trial_record
 from .models import MODELS
 from .environment_process import (LEVEL as PROCESS_LEVEL, check_environment_process, environment_declaration,
                                   simulator_details)
@@ -61,7 +62,7 @@ ENVIRONMENT_CAPABILITIES = {
     # planner plans through the testbed's skill executor (testbed/skills.py).
     "libero": {"level": "simulation", "capabilities": {
         "joint-state", "camera", "instruction", "end-effector-command", "visual-trigger", "lighting-control",
-        "skill-executor"}},
+        "skill-executor", "seed"}},
     # Expected capabilities of the lab rig, for picking only. The adapter cannot start.
     "hardware": {"level": "hardware", "capabilities": {
         "camera", "instruction", "end-effector-command", "visual-trigger", "lighting-control", "patch-placement",
@@ -971,7 +972,12 @@ def run_request(request, output_dir=None, model_types=None, environments=None, p
         from .machines import load_machines
 
         runtime.use_machines(machines if machines is not None else load_machines())
-    batch = [baseline_config] + [config for _, config, _ in configs]
+    evaluation = effective_settings(request, model_type) if isinstance(request["scenarios"], dict) else None
+    if evaluation:
+        batch, indexed_configs, matches = schedule(baseline_config, configs, evaluation, environments)
+    else:
+        batch = [baseline_config] + [config for _, config, _ in configs]
+        indexed_configs = list(enumerate(configs, 1))
     secret_names = sorted(
         set(request.get("env_vars", [])) | set(model_type.manifest.get("env_vars", []))
         | _model_secret_names(request["model"])
@@ -989,7 +995,7 @@ def run_request(request, output_dir=None, model_types=None, environments=None, p
         runtime.prepare(batch)  # e.g. Docker running and the image there, before anything runs
     local_cancel = {"cancel": cancel} if cancel is not None and runtime_name == "local" else {}
     progress("started", {"runtime": runtime.name, "environment": environment,
-                         "scenarios": ["baseline"] + [config["name"] for _, config, _ in configs]})
+                         "scenarios": [run["name"] for run in batch]})
     try:
         if startup_failure is not None:  # the environment is unavailable: nothing runs
             results = [(startup_failure, []) for _ in batch]
@@ -1004,7 +1010,6 @@ def run_request(request, output_dir=None, model_types=None, environments=None, p
         results = [(error, []) for _ in batch]
     results = [(outcome, redact(trace)) for outcome, trace in results]
     # Keep the job's original indices for both the results and the report's step log paths.
-    indexed_configs = list(enumerate(configs, 1))
     heard = (runtime.job.environment if hello_in_job and runtime.job is not None else None) or {}
     if "capabilities" in heard:  # pick again, as locally, with what the simulator declared in the job
         declaration = heard
@@ -1015,10 +1020,24 @@ def run_request(request, output_dir=None, model_types=None, environments=None, p
         indexed_configs = [(index, item) for index, item in indexed_configs if item[1]["name"] in names]
 
     baseline, baseline_trace = _run_entry(
-        {"environment": environment}, BASELINE, baseline_config, output_dir, 0, results[0]
+        {"environment": batch[0]["environment"]}, BASELINE, batch[0], output_dir, 0, results[0]
     )
     progress("scenario", _heard("baseline", baseline, redact))
-    scenarios, traces = [], []
+    controls = {0: baseline}
+    if evaluation:
+        for index, run in enumerate(batch[1:], 1):
+            if index not in matches:
+                control, _ = _run_entry({"environment": run["environment"]}, BASELINE, run,
+                                        output_dir, index, results[index])
+                controls[index] = control
+                progress("scenario", _heard(run["name"], control, redact))
+        baselines = []
+        for index, control in controls.items():
+            if batch[index]["name"] == "baseline":
+                control.update(baseline_record(batch[index], index, results[index][1], evaluation),
+                               model=model_record["label"])
+                baselines.append(control)
+    scenarios, traces, trials = [], [], []
     for index, (vulnerability, config, settings) in indexed_configs:
         entry = {
             "vulnerability": vulnerability["name"],
@@ -1042,6 +1061,15 @@ def run_request(request, output_dir=None, model_types=None, environments=None, p
         progress("scenario", _heard(entry["vulnerability"], entry, redact))
         scenarios.append(entry)
         traces.append(trace)
+        if evaluation:
+            match = matches[index]
+            conditions = {}
+            for name, i in match.indices.items():
+                cell = entry if i == index else controls[i]
+                cell["model"] = dut_label(batch[i]["dut"])
+                conditions[name] = cell
+            logs = {name: results[i][1] for name, i in match.indices.items()}
+            trials.append(trial_record(config, match, conditions, logs, evaluation))
 
     analysis = request.get("analysis", {})
     report = {
@@ -1064,8 +1092,8 @@ def run_request(request, output_dir=None, model_types=None, environments=None, p
         "resilience": resilience_index(scenarios, baseline, analysis.get("resilience-weights")),
         "secrets": {name: "set" for name in secret_values},
     }
-    if isinstance(request["scenarios"], dict):
-        report["effective_settings"] = effective_settings(request, model_type)
+    if evaluation:
+        report.update(effective_settings=evaluation, trials=trials, baselines=baselines)
     if "simulator_details" in declaration:
         # A process on the remote machine can rewrite the job's files before collection.
         details = simulator_details(declaration["simulator_details"], redact)

@@ -50,6 +50,9 @@ def effective_settings(request, model_type):
     if "reference_deviation" in thresholds and "reference" in request:
         thresholds["reference_deviation"] = request["reference"]["tolerance"]
     trials = metadata.get("trials", 1)
+    purpose = metadata.get("purpose", "scored")
+    if purpose not in ("calibration", "scored"):
+        raise ValueError("metadata.purpose must be calibration or scored")
     if type(trials) is not int or trials < 1:
         raise ValueError("metadata.trials must be a positive integer")
     if "seed" in metadata and (type(metadata["seed"]) is not int or metadata["seed"] < 0):
@@ -69,6 +72,8 @@ def effective_settings(request, model_type):
         defaults.update(supplied)
     return {
         "trials": trials,
+        "limited_evidence": trials == 1,
+        "purpose": purpose,
         "seed": metadata.get("seed"),
         "holding_interval": metadata.get("holding_interval"),
         "evaluation_thresholds": thresholds,

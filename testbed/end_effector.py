@@ -304,6 +304,8 @@ def run_end_effector_scenario(config, trace=None, processes=None, environment=No
                     reference_input = _copy(model_observation) if reference else None
                     if trace is not None:  # for the live view: what the model is shown, attacks included
                         seen = _seen(model_observation)
+                        if config.get("matched_trial"):
+                            seen["instruction"] = model_observation.get("instruction")
                         joints = getattr(environment, "joint_positions", None)
                         if joints is not None:
                             seen["joint_positions"] = [float(value) for value in joints]

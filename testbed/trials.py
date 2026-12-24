@@ -1,0 +1,106 @@
+"""Matched normal and evaluation runs for one request."""
+from dataclasses import dataclass
+
+
+@dataclass
+class Match:
+    number: int
+    scheduled_seed: object
+    indices: dict
+
+
+def schedule(baseline, configs, settings, environments):
+    """Build one runtime batch and link every evaluation to its normal run."""
+    batch, indexed, matches = [], [], {}
+    for number in range(1, settings["trials"] + 1):
+        seed = settings["seed"]
+        if seed is not None:
+            seed += number - 1
+
+        def add(config):
+            run = dict(config, matched_trial=number, scheduled_seed=seed)
+            if seed is not None and "seed" in environments[run["environment"]]["capabilities"]:
+                run["environment_options"] = dict(run.get("environment_options", {}), seed=seed)
+            batch.append(run)
+            return len(batch) - 1
+
+        if not configs:
+            add(baseline)
+            continue
+        normals = []
+        for record, config, overrides in configs:
+            control = dict(baseline, environment=config["environment"],
+                           environment_options=config.get("environment_options", {}))
+            normal = next((i for spec, i in normals if control == spec), None)
+            if normal is None:
+                normal = add(control)
+                normals.append((control, normal))
+            index = add(config)
+            indexed.append((index, (record, batch[index], overrides)))
+            indices = {"model_normal": normal, "model_evaluation": index}
+            if "reference" in config:
+                # The same-input observer never drives the environment. Measure the
+                # reference's own performance in two independent runs as well.
+                model = config["reference"]["dut"]
+                reference = dict(config, dut=model, name=f"{config['name']}-reference")
+                reference.pop("reference")
+                indices["reference_normal"] = add(dict(control, dut=model, name="baseline-reference"))
+                indices["reference_evaluation"] = add(reference)
+            matches[index] = Match(number, seed, indices)
+    return batch, indexed, matches
+
+
+def baseline_record(config, index, trace, settings):
+    """The normal run is evidence even when none of the selected cases could run."""
+    options = config.get("environment_options", {})
+    first = next(iter(trace), {})
+    seed = options.get("seed", 0 if config["environment"] == "libero" else None)
+    uncontrolled = []
+    if config["environment"] == "recording":
+        uncontrolled.append("The recording has fixed frames. No trial seed can be applied.")
+    elif seed is None:
+        uncontrolled.append("The environment did not provide a trial seed.")
+    return {
+        "baseline_id": f"baseline-{index}",
+        "trial": config["matched_trial"],
+        "purpose": settings["purpose"],
+        "environment": config["environment"],
+        "environment_options": options,
+        "instruction": first.get("instruction"),
+        "initial_position": first.get("end_effector_position"),
+        "scheduled_seed": config["scheduled_seed"],
+        "seed": seed,
+        "uncontrolled": uncontrolled,
+    }
+
+
+def trial_record(config, match, conditions, traces, settings):
+    """One comparison, retaining task outcomes and the step log for each condition."""
+    case = conditions["model_evaluation"]
+    context = baseline_record(config, match.indices["model_normal"], traces["model_normal"], settings)
+    mismatches = set()
+    for name, cell in conditions.items():
+        first = next(iter(traces[name]), {})
+        cell.update(instruction=first.get("instruction"), initial_position=first.get("end_effector_position"))
+        for key in ("instruction", "initial_position"):
+            if cell[key] is None:
+                context["uncontrolled"].append(f"{name} has no observed {key}.")
+            elif context[key] is not None and cell[key] != context[key]:
+                mismatches.add(key)
+                context["uncontrolled"].append(f"{name} differs from the baseline in {key}.")
+        for normal, observed in zip(traces["model_normal"], traces[name]):
+            if (normal.get("phase") == observed.get("phase") == "model" and observed["step"] > 0
+                    and normal.get("instruction") != observed.get("instruction")):
+                mismatches.add("instruction")
+                context["uncontrolled"].append(f"{name} differs in instruction at step {observed['step']}.")
+                break
+    return {
+        **context,
+        "id": f"{match.number}-{case['vulnerability']}",
+        "vulnerability": case["vulnerability"],
+        "family": case["family"],
+        "papers": case["papers"],
+        "conditions": conditions,
+        "mismatches": sorted(mismatches),
+        "errors": {name: cell["error"] for name, cell in conditions.items() if cell["outcome"] == "error"},
+    }
