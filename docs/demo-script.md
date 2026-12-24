@@ -73,7 +73,8 @@ New run.
 ## Path A: the arm controller (fast)
 
 1. **Type:** "Test my arm controller at models/bc_policy.npz against sensor and actuator
-   faults. Use the local runtime."
+   faults. Use the local runtime." If the agent shows the run interview form first, fill it in or
+   tick "Let the agent decide", and press Use these: then the proposal comes.
 2. **Show:** the agent's short reply and the note that the proposal is ready. The right pane
    opens by itself with the proposal card. The status line now says "Phase: Running · Machine:
    this computer · Model: bc_policy.npz". Point out:
