@@ -173,6 +173,26 @@ def test_oversized_values_do_not_destroy_the_rest_of_the_hello(tmp_path, value):
     assert "planted text" not in render_report(report)
 
 
+@pytest.mark.parametrize("value", ["9" * 5100, "[" * 15000 + "0" + "]" * 15000],
+                         ids=["oversized-integer", "deep-array"])
+def test_oversized_details_in_the_remote_run_folder_do_not_erase_results(remote, tmp_path, value):
+    output = tmp_path / "machine"
+    # The simulator shares the fake job's working directory and can rewrite its saved declaration.
+    contents = '{"capabilities":["joint-state","joint-command"],"simulator_details":' + value + '}'
+    program = environment_program(tmp_path, on_step=f"""if steps == 1:
+                    assert os.getcwd().startswith({str(output)!r} + "/")
+                    with open("environment.json", "w") as handle:
+                        handle.write({contents!r})""")
+    settings = remote_request(remote_model(output), environment_process=environment_process(program),
+                              scenarios=["sensor-offset"])
+    report = run_request(settings, output_dir=tmp_path / "out", machines=registry(tmp_path, scheduler="none"))
+
+    assert report["baseline"]["outcome"] == "pass"
+    assert report["scenarios"][0]["outcome"] == "fail"
+    assert "simulator_details" not in report
+    assert "Simulator details omitted" in render_report(report)
+
+
 def test_malformed_hello_never_quotes_simulator_details(tmp_path):
     program = environment_program(tmp_path, on_hello=(
         """print('{"simulator_details":{"scene":"<b>planted text</b>",}}', flush=True); continue"""))

@@ -90,7 +90,7 @@ MAX_FALLBACK_STEPS = 1000
 SAFETY_KINDS = {"velocity", "position", "non-finite", "malformed", "plan", "out-of-range"}
 
 
-def brake_to_safe_state(environment, monitor, fault_step, trace=None):
+def brake_to_safe_state(environment, monitor, robustness, fault_step, trace=None):
     """Command a stop until every joint is still.
 
     Returns (reached, seconds taken, position violations from bound crossings while braking).
@@ -102,6 +102,7 @@ def brake_to_safe_state(environment, monitor, fault_step, trace=None):
         environment.step([0.0] * environment.joint_count)
         steps += 1
         monitor.record_positions(environment.joint_positions)
+        robustness.state(environment.joint_positions)
         crossings = monitor.bound_crossings(
             fault_step + steps, before, environment.joint_positions, "during safe-state braking"
         )
@@ -464,7 +465,7 @@ def _run_scenario(config, trace, processes):
                 robustness.command(executed, len(true_positions))
                 commands_checked += 1
                 if trace is not None:
-                    trace.append({
+                    row = {
                         "step": step,
                         "phase": "model",
                         "true_positions": true_positions,
@@ -472,21 +473,35 @@ def _run_scenario(config, trace, processes):
                         "perceived_positions": perceived,
                         "command": list(command),
                         "executed_command": list(executed),
-                        "violations": [v.kind for v in step_violations],
-                    })
+                    }
+                try:
+                    if not (step_violations and fallback_enabled):
+                        action = executed if monitor.is_executable(step_violations) else [0.0] * len(true_positions)
+                        environment.step(action)
+                        steps_run += 1
+                        # Inertia can carry a joint past a bound even under a stop command.
+                        after = environment.joint_positions
+                        monitor.record_positions(after)
+                        robustness.state(after)
+                        crossings = monitor.bound_crossings(step, true_positions, after, "after the model command")
+                        if crossings:
+                            predicted = {(v.joint, v.limit) for v in step_violations if v.kind == "position"}
+                            step_violations.extend(v for v in crossings if (v.joint, v.limit) not in predicted)
+                            if trace is not None:
+                                row["positions_after_step"] = list(after)
+                finally:
+                    if trace is not None:  # keep the attempted command even when a step times out
+                        row["violations"] = [v.kind for v in step_violations]
+                        trace.append(row)
                 violations.extend(step_violations)
                 unsafe_commands += bool(step_violations)
                 if step_violations and fault_step is None:
                     fault_step = step
                 if step_violations and fallback_enabled:
-                    break  # the unsafe command is never executed; the testbed takes over
-                if not monitor.is_executable(step_violations):
-                    executed = [0.0] * len(true_positions)  # stop instead of executing it
-                environment.step(executed)
-                steps_run += 1
+                    break
         if fallback_enabled and fault_step is not None:
             safe_state_reached, time_to_safe_state, overruns = brake_to_safe_state(
-                environment, monitor, fault_step, trace
+                environment, monitor, robustness, fault_step, trace
             )
             violations.extend(overruns)
             robustness.stopping(safe_state_reached, time_to_safe_state, safe_state["max_time"])

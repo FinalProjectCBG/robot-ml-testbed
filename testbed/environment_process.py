@@ -88,6 +88,13 @@ def _number(value):
     return isinstance(value, (int, float)) and not isinstance(value, bool)
 
 
+def _joint_vector(values, count, field):
+    if not (isinstance(values, list) and len(values) == count
+            and all(_number(v) and math.isfinite(v) for v in values)):
+        raise ValueError(f"expected {count} joint {field} as a list of finite numbers")
+    return [float(v) for v in values]
+
+
 def _count(value):
     return isinstance(value, int) and not isinstance(value, bool) and value > 0
 
@@ -96,6 +103,21 @@ def _numpy():
     import numpy
 
     return numpy
+
+
+def _check_velocity_array(tag):
+    """Check the wire values before an array conversion can turn a moving joint's speed into zero."""
+    values = tag.get("array")
+    if not (isinstance(values, list) and all(_number(v) for v in values)
+            and isinstance(tag.get("dtype"), str)):
+        raise ValueError("expected a numeric array of joint velocities")
+    dtype = _numpy().dtype(tag["dtype"])
+    if dtype.kind in "iu":
+        limits = _numpy().iinfo(dtype)
+        if not all(limits.min <= v <= limits.max and v == int(v) for v in values):
+            raise ValueError("joint velocities do not fit their integer dtype")
+    elif dtype.kind != "f":
+        raise ValueError("expected an integer or floating point dtype for joint velocities")
 
 
 def check_environment_process(spec):
@@ -159,11 +181,12 @@ def simulator_details(details, redact):
     return blanked if blanked == details or _valid_simulator_details(blanked) else None
 
 
-def _simulator_hello(line):
+def decode_environment_declaration(line):
+    """Decode a hello or a saved remote declaration, keeping invalid details out of the reply."""
     # An integer this long cannot fit in the declaration. Avoid converting it at all.
     decoder = json.JSONDecoder(parse_int=lambda digits: int(digits) if len(digits) <= 512 else None)
     try:
-        return decoder.decode(line)
+        declaration = decoder.decode(line)
     except RecursionError:
         # An excessively nested declaration cannot be valid. Skip just its top-level
         # value, ignoring delimiters inside strings, and decode the original hello again.
@@ -179,6 +202,10 @@ def _simulator_hello(line):
             elif part[0] in "]}":
                 depth -= 1
         raise
+    if isinstance(declaration, dict) and "simulator_details" in declaration:
+        if not _valid_simulator_details(declaration["simulator_details"]):
+            declaration["simulator_details"] = None
+    return declaration
 
 
 def environment_declaration(spec, secrets=None):
@@ -210,7 +237,7 @@ class EnvironmentProcess(JsonLinesProcess):
     def _decode_hello(self, line):
         # Never quote a malformed hello. It may include untrusted simulator details.
         try:
-            hello = _simulator_hello(line)
+            hello = decode_environment_declaration(line)
             if isinstance(hello, dict):
                 return hello
         except (ValueError, RecursionError):
@@ -259,24 +286,20 @@ class EnvironmentProcess(JsonLinesProcess):
             answer = self._ask(message, self.limits["step"], "step")
         end_effector = self.action_space == END_EFFECTOR
         try:
-            observation = decode_value(dict(answer["observation"]), _numpy())  # camera frames: images again
+            raw = dict(answer["observation"])
+            if not end_effector and isinstance(raw.get("joint_velocities"), dict):
+                _check_velocity_array(raw["joint_velocities"])
+            observation = decode_value(raw, _numpy())  # camera frames: images again
             if end_effector:
                 position = [float(p) for p in answer["end_effector_position"]]
                 joints = answer.get("joint_positions")  # optional: only shown in the live view
                 joints = None if joints is None else [float(q) for q in joints]
             else:
-                observation["joint_positions"] = [float(q) for q in answer["joint_positions"]]
+                observation["joint_positions"] = _joint_vector(answer["joint_positions"], self.joint_count, "positions")
                 velocities = observation["joint_velocities"]
                 if isinstance(velocities, _numpy().ndarray):
-                    # Check the wire values too. A dtype conversion can turn strings or booleans into zeros.
-                    values = answer["observation"]["joint_velocities"].get("array")
-                    if not (isinstance(values, list) and all(_number(v) for v in values)):
-                        raise ValueError("expected a numeric array of joint velocities")
                     velocities = velocities.tolist()
-                if not (isinstance(velocities, list) and len(velocities) == self.joint_count
-                        and all(_number(v) and math.isfinite(v) for v in velocities)):
-                    raise ValueError(f"expected {self.joint_count} joint velocities as a list of finite numbers")
-                self.joint_velocities = [float(v) for v in velocities]
+                self.joint_velocities = _joint_vector(velocities, self.joint_count, "velocities")
             observation["instruction"] = answer["instruction"]
             self._task_success = bool(answer["task_success"])
         except (KeyError, TypeError, ValueError, OverflowError) as error:
