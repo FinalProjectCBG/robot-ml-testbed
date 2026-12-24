@@ -143,6 +143,8 @@ def summarize(report):
         # and the model's hash as the job took it.
         "remote_files": report.get("remote_files"),
         "sha256": (report.get("model") or {}).get("sha256"), "verified": (report.get("model") or {}).get("verified"),
+        # the model is not the version that ran before in this conversation, and no fix was confirmed
+        "model_warning": ((report.get("model") or {}).get("changed_since") or {}).get("warning"),
     }
 
 
@@ -365,7 +367,8 @@ class ChatApp:
             run = self.runs.get(run_id)
             if run is None:
                 raise KeyError(run_id)
-            shown = {key: value for key, value in run.items() if key not in ("folder", "request", "about", "version", "cancel")}
+            shown = {key: value for key, value in run.items() if key not in (
+                "folder", "request", "about", "version", "hashed", "changed_since", "cancel")}
             return dict(shown, events=list(run["events"]), id=run_id,  # and only the form and commands still waiting:
                         form=run["form"] if run["form"] is self.form else None,
                         commands=[self._command(c) for c in run["commands"] if c.state == "waiting"])

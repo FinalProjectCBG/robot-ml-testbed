@@ -555,16 +555,19 @@ class ApprovalGate:
         self._approved.add(proposal_id)
         return version
 
-    def run(self, proposal_id, output_dir=None, progress=None, cancel=None):
+    def run(self, proposal_id, output_dir=None, progress=None, cancel=None, complete=None):
         """Run an approved proposal exactly as shown. One approval starts one run.
 
-        `cancel` (a threading.Event), once set, cancels a run on a remote machine."""
+        `cancel` (a threading.Event), once set, cancels a run on a remote machine. `complete(report)` may add to the
+        report before it is written."""
         if proposal_id not in self._approved:
             raise NotApproved(f"proposal '{proposal_id}' has not been approved by the user")
         self._approved.discard(proposal_id)
         extra = {"progress": progress} if progress is not None else {}
         if cancel is not None:
             extra["cancel"] = cancel
+        if complete is not None:
+            extra["complete"] = complete
         if self.machines is not None:  # the registered remote machines a run may go to
             extra["machines"] = self.machines
         return run_request(json.loads(self.proposals[proposal_id].text), output_dir=output_dir,
@@ -782,7 +785,8 @@ class ChatSession:
     def _context(self):
         with self.lock:
             runs = [{"id": run_id, "state": run["state"], "machine": run["about"]["machine"],
-                     "model": dict(run["about"]["model"]), "folder": str(run["folder"])} for run_id, run in self.runs.items()]
+                     "model": dict(run["about"]["model"]), "changed_since": run["changed_since"],
+                     "folder": str(run["folder"])} for run_id, run in self.runs.items()]
             if runs:  # what was run counts, not what is looked at or proposed since
                 phase = "running" if any(run["state"] in ("running", "explaining") for run in runs) else "debugging"
                 return {"phase": phase, "machine": runs[-1]["machine"], "model": runs[-1]["model"], "runs": runs}
@@ -945,16 +949,40 @@ class ChatSession:
                                  "explanation": None, "left_out": [], "fix": None, "form": None, "commands": [],
                                  "error": None, "request": proposal.request, "folder": Path(folder(run_id)),
                                  "about": _requested(proposal.request, self.record_of.get(proposal.id)),
-                                 "version": version,
+                                 "version": version, "hashed": False, "changed_since": None,
                                  "cancel": threading.Event(), "cancelling": False}
         return run_id
+
+    def _warn_of_change(self, run_id, report):
+        """Say in the report, before it is written, if this run's model is not the version that ran before in this
+        conversation although nobody confirmed a fix: a remote model may be hashed only inside its job."""
+        model = report["model"]
+        with self.lock:
+            confirmed = {one for one, run in self.runs.items() if "fix_of" in run["request"]["metadata"]}
+            if not model.get("sha256") or run_id in confirmed:  # nothing to compare, or simply the fix's hash
+                return
+            now = dict(self.runs[run_id]["version"], sha256=model["sha256"])
+            earlier = self._tested()[:list(self.runs).index(run_id)]
+            hashed = [(one, version) for one, version in earlier if self.runs[one]["hashed"]]
+            fixes = [(one, version) for one, version in earlier if one in confirmed]  # also one that was never hashed
+        if _fix_of(now, hashed + fixes) is None:
+            return
+        same_file = dict(now, sha256=None, seen=None)  # approved as a version that ran, so its file is one that ran
+        changed = _fix_of(now, [(one, version) for one, version in hashed if _same_version(same_file, version)])
+        if changed is not None:
+            before, sha256 = changed["run"], changed["old"]["sha256"]
+            model["changed_since"] = {"run": before, "sha256": sha256, "warning": (
+                f"The model changed since {before}, and no fix was confirmed: {before} tested the version with hash "
+                f"{sha256}, and this run, {run_id}, the one with hash {now['sha256']}. Their results are for two "
+                "different versions of the model.")}
 
     def run(self, run_id, progress=None, finish=None):
         """Run an approved run to its end and return its report. `finish(report)` does what must be done before the run
         counts as finished. If either fails, so did the run. The run is then being explained, until `explained`."""
         run = self.runs[run_id]
         try:
-            report = self.gate.run(run["proposal"], output_dir=run["folder"], progress=progress, cancel=run["cancel"])
+            report = self.gate.run(run["proposal"], output_dir=run["folder"], progress=progress, cancel=run["cancel"],
+                                   complete=lambda report: self._warn_of_change(run_id, report))
             if finish is not None:
                 finish(report)
         except Exception as error:  # the run's folder keeps whatever was written
@@ -963,7 +991,9 @@ class ChatSession:
             raise
         with self.lock:
             model = run["about"]["model"]  # its hash is the report's, or the approved one if the job took none
-            model["sha256"] = (report.get("model") or {}).get("sha256") or model["sha256"]
+            sha256 = (report.get("model") or {}).get("sha256")
+            model["sha256"], run["hashed"] = sha256 or model["sha256"], bool(sha256)
+            run["changed_since"] = (report.get("model") or {}).get("changed_since")
             run["state"] = "explaining"
         return report
 

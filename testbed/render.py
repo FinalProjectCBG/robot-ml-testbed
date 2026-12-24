@@ -49,6 +49,8 @@ def render_report(report, link_prefix=""):
         "",
         f"- Model: `{model['label']}`" + (f" (sha256 `{model['sha256'][:16]}…`)" if model.get("sha256") else ""),
     ]
+    if model.get("changed_since"):  # not the version that ran before in the conversation, with no confirmed fix
+        lines.append(f"- **Warning:** {_cell(model['changed_since']['warning'])}")
     if report.get("reference"):
         lines.append(f"- Reference model: `{report['reference']['label']}`")
     lines += [

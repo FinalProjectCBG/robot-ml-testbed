@@ -22,6 +22,7 @@ header .secrets { margin-left: auto; display: flex; gap: 6px; flex-wrap: wrap; }
 /* Where the user is in the conversation: its text takes the width it needs, and the right end of the line stays free. */
 #status { display: flex; align-items: center; gap: 16px; min-height: 40px; padding: 5px 20px; background: var(--panel); border-bottom: 1px solid var(--line); font-size: 13px; }
 #status .name { display: inline-block; max-width: 40ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: bottom; }
+#status .changed { color: var(--warn); font-weight: 600; }
 #new-run { margin-left: auto; flex: none; height: 30px; padding: 0 12px; font-size: 13px; background: var(--soft); color: var(--accent); }
 main { flex: 1; display: grid; grid-template-columns: minmax(340px, 2fr) 3fr; gap: 16px; padding: 16px; min-height: 0; }
 main.chat-only { grid-template-columns: 1fr; }  /* until the first proposal: the chat fills the page */
@@ -236,7 +237,12 @@ function drawStatus(where) {
     items.push(["Model: ", named(model.name || model.path.split("/").filter(Boolean).pop()),
       model.sha256 ? ` (hash ${model.sha256.slice(0, 8)})` : model.has_hash ? "" : " (no hash)"]);
   }
-  if (where.runs.length) items.push(["Run: " + where.runs[where.runs.length - 1].id]);
+  const run = where.runs[where.runs.length - 1];
+  if (run) items.push(["Run: " + run.id]);
+  if (run && run.changed_since) {  // its model is not the version that ran before, and no fix was confirmed
+    const { run: before, sha256 } = run.changed_since;
+    items.push([el("span", { class: "changed", text: `⚠ The model changed since ${before} (hash ${sha256.slice(0, 8)})` })]);
+  }
   fill($("status-line"), ...items.flatMap((item, i) => i ? [" · ", ...item] : item));
 }
 
@@ -726,7 +732,8 @@ function reportCard(run) {
   return el("div", { class: "card" }, el("h3", { text: "Report" }),
     el("p", { class: "small", text: `${r.model_type} · ${model} · ${r.test_level} · ${r.runtime}${r.runtime_details && r.runtime_details.variant ? " (" + r.runtime_details.variant + ")" : ""} · ${r.environment}` }),
     el("div", { class: "tiles" }, ...tiles),
-    r.verified === false ? el("p", { class: "warning", text: "⚠ Not verified: the model changed since its hash was cached" }) : null,
+    r.model_warning ? el("p", { class: "warning", text: "⚠ " + r.model_warning })  // says more than "Not verified"
+      : r.verified === false ? el("p", { class: "warning", text: "⚠ Not verified: the model changed since its hash was cached" }) : null,
     ...(r.warnings || []).map((w) => el("p", { class: "warning", text: "⚠ " + w })),
     el("table", {}, el("thead", {}, el("tr", {}, ...["Scenario", "Outcome", "Plan / what happened", "Problems", ""].map((h) => el("th", { text: h })))), el("tbody", {}, ...rows)),
     (r.notes || []).length ? el("div", { class: "small" }, el("b", { text: "Notes on this run" }),
