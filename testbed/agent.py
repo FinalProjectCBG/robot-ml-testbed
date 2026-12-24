@@ -7,7 +7,9 @@ for every scenario that would run, and is shown to the user as exact JSON. Nothi
 agent can say or call starts a run: only `ApprovalGate.approve`, called by the user
 interface with the digest of the text the user saw, followed by `ApprovalGate.run`.
 One approval starts one run. The first one sets the conversation's model type and machine: a
-proposal or a run interview answer for another one is refused, with a pointer to New run.
+proposal or a run interview answer for another one is refused, with a pointer to New run. A changed
+version of the model (another path or hash than those that ran) needs the user's confirmation that it
+is a fix; the approved text says of which run, with the old and new path and hash.
 After a run, `ChatSession.explain(report)` gives the agent a
 digest of the JSON report to explain; any scenario or skipped vulnerability the explanation
 does not name, and any crash, is then listed apart from it, from the report itself (`left_out`).
@@ -41,6 +43,7 @@ response {"stop_reason": ..., "content": [blocks]}; tests use a scripted fake, a
 import copy
 import hashlib
 import json
+import os
 import posixpath
 import re
 import threading
@@ -51,6 +54,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from . import secrets as secret_store
+from .adapters import content_sha256
 from .commands import CommandApprovals, command_tool
 from .machines import MACHINE_TOOLS, OutsideFolders, blank_secrets, machine_tools, run_machine_tool
 from .remote_runs import is_remote
@@ -362,8 +366,11 @@ class ApprovalGate:
         gate.earlier = self.earlier + len(self.proposals)
         return gate
 
-    def propose(self, request, skip_reasons=None):
+    def propose(self, request, skip_reasons=None, tested=()):
         """Check a request and keep it as a proposal. Raises ValueError naming the problem.
+
+        `tested`: each run in this conversation with the model version it tested (`ChatSession._tested`).
+        If the request's is none of them, its text says which run it is a fix of (`metadata.fix_of`).
 
         `skip_reasons` ({vulnerability: reason}) says why a vulnerability the request leaves out is left out (e.g.
         a clear pass in the model's earlier reports), instead of "not selected in the request"."""
@@ -400,6 +407,10 @@ class ApprovalGate:
             if added:
                 identity_warnings.append(f"approving adds {', '.join(added)} on {request['model']['machine']} to the "
                                          "folders the agent's read-only tools may look in")
+        request["metadata"].pop("fix_of", None)  # only the testbed writes it
+        fix_of = _fix_of(_version(request), tested) if tested else None  # nothing to compare, nothing to hash
+        if fix_of is not None:
+            request["metadata"]["fix_of"] = fix_of
         text = json.dumps(request, indent=2)
         proposal = Proposal(
             id=f"P{self.earlier + len(self.proposals) + 1}", text=text, digest=hashlib.sha256(text.encode()).hexdigest(),
@@ -497,8 +508,10 @@ class ApprovalGate:
                             "inode and status-change time)")
         return identity, warnings
 
-    def approve(self, proposal_id, digest):
-        """The user approves a proposal; `digest` must be that of the text they were shown."""
+    def approve(self, proposal_id, digest, tested=(), confirm_fix=False):
+        """The user approves a proposal; `digest` must be that of the text they were shown. If that text says the model
+        is a changed one, `confirm_fix` must be True: the user's own word that it is a fix of the model tested before.
+        `tested`: as for `propose`, but now: the text must still be right. Returns the model version approved."""
         proposal = self.proposals.get(proposal_id)
         if proposal is None:
             raise ValueError(f"no proposal '{proposal_id}'")
@@ -506,8 +519,21 @@ class ApprovalGate:
             raise ValueError("this approval does not match the request the user was shown")
         machine_and_type = _machine_and_type(proposal.request)
         self.check_conversation(*machine_and_type)  # again: it may have been proposed before the first approval
+        version, shown = _version(proposal.request), proposal.request["metadata"].get("fix_of")
+        fix_of = _fix_of(version, tested)
+        if fix_of and shown and "path" in shown["old"] and shown["old"]["sha256"] is None:
+            fix_of["old"]["sha256"] = None  # that run was still going: that its hash is known now changes nothing
+        if fix_of != shown:
+            raise ValueError("This proposal is out of date: since it was made, another run was approved or its model file "
+                             "changed, so it does not say rightly which run it is a fix of. Nothing ran; ask the agent "
+                             "to propose it again.")
+        if fix_of is not None and confirm_fix is not True:
+            raise ValueError(f"{proposal_id} is for a changed model. Nothing runs until you confirm that it is a fix of "
+                             f"the model tested in {fix_of['run']}. If it is another model, it needs its own "
+                             "conversation: start it with New run (in the terminal chat: quit and start it again).")
         self.keeps_to = self.keeps_to or machine_and_type
         self._approved.add(proposal_id)
+        return version
 
     def run(self, proposal_id, output_dir=None, progress=None, cancel=None):
         """Run an approved proposal exactly as shown. One approval starts one run.
@@ -575,6 +601,52 @@ def _machine_and_type(request):
     return model.get("machine", THIS_COMPUTER) if isinstance(model, dict) else THIS_COMPUTER, request["model_type"]
 
 
+def _version(request):
+    """The version of the model that a request tests: its path and hash (None: not known), or the name of a built-in
+    stand-in model, which has no hash. `file`: the one file or folder that the path leads to, and `seen`: what the
+    testbed saw of it; both None for a remote model it could not look at."""
+    model = request["model"]
+    if isinstance(model, str):
+        return {"name": model}
+    if is_remote(model):  # in the approved text: the machine is not asked again
+        identity = request["metadata"]["model_identity"]
+        seen = None if "error" in identity else identity
+        return {"path": model["path"], "sha256": identity.get("sha256"), "file": seen and seen["path"], "seen": seen}
+    try:
+        sha256 = content_sha256(model["path"])
+    except OSError:  # it can't be read: the run will say so
+        sha256 = None
+    return {"path": model["path"], "sha256": sha256, "file": os.path.abspath(model["path"]), "seen": None}
+
+
+def _same_version(version, ran):
+    """Whether a model version is the one that `ran`: the same path and hash, or the same name. While a hash is not
+    known, it is the same one unless its file is known to have changed."""
+    if "name" in version or "name" in ran:
+        return version == ran
+    where = "file" if version["file"] and ran["file"] else "path"
+    if version[where] != ran[where]:
+        return False
+    if version["sha256"] and ran["sha256"]:
+        return version["sha256"] == ran["sha256"]
+    now, then = version["seen"], ran["seen"]
+    return not (now and now["changed"]) and not (
+        now and then and any(now[key] != then[key] for key in ("size", "mtime_ns")))
+
+
+def _fix_of(version, tested):
+    """Which run a model version is a fix of (the latest one), with the old and new path and hash, or name; None if
+    that version has already run in this conversation, or nothing has."""
+    if not tested or any(_same_version(version, ran) for _, ran in tested):
+        return None
+    run_id, latest = tested[-1]
+    old, new = ({key: one[key] for key in ("name", "path", "sha256") if key in one} for one in (latest, version))
+    files = latest.get("file"), version.get("file")
+    if old.get("path") == new.get("path") and all(files) and files[0] != files[1]:
+        old["path"], new["path"] = files  # the path is a link that leads elsewhere now
+    return {"run": run_id, "old": old, "new": new}
+
+
 def _asked_about(form, answers):
     """The machine and model a run interview is about, as far as its answers tell."""
     machine, location = answers.get("machine") or {}, answers.get("model_location") or {}
@@ -598,6 +670,15 @@ def _model_words(model, with_type=True):
     where = " at ".join(_as_data(text) for text in (model["name"], model["path"]) if text is not None)
     sha256 = f"hash {_as_data(model['sha256'])}" if model["sha256"] else "hash not known" if model["has_hash"] else "no hash"
     return where + (f" ({model['type']})" if with_type else "") + f", {sha256}"
+
+
+def fix_question(proposal_id, fix_of):
+    """What the terminal chat asks before a changed model runs: the old and new path and hash, and whether it is a
+    fix of the model tested before."""
+    old, new = (_model_words(dict(_model(one.get("name"), None, one.get("path"), has_hash="path" in one),
+                                  sha256=one.get("sha256")), with_type=False) for one in (fix_of["old"], fix_of["new"]))
+    return (f"{proposal_id} is for a changed model.\nTested in {fix_of['run']}: {old}\nIn {proposal_id}: {new}\n"
+            f"Is it a fix of the model tested in {fix_of['run']}? Type yes or no.")
 
 
 RUN_WORDS = {"running": "going", "explaining": "being explained", "done": "finished",
@@ -732,7 +813,7 @@ class ChatSession:
                 if change:  # the old and new lines of each recipe changed since the last run, in the approved text
                     metadata = request.get("metadata") if isinstance(request.get("metadata"), dict) else {}
                     request = dict(request, metadata=dict(metadata, recipe_change=change))
-                proposal = self.gate.propose(request, skip_reasons)
+                proposal = self.gate.propose(request, skip_reasons, self._tested())
                 if self.interview is not None:
                     self.record_of[proposal.id] = self.interview["form"]["model"]
                 result = {
@@ -825,11 +906,18 @@ class ChatSession:
             except ValueError:  # the records file broke since: they stay for this session; the interview names it
                 pass
 
-    def approve(self, proposal_id, digest, folder):
-        """The user approves a proposal; `digest` must be that of the text they were shown. Returns the id of its run,
-        which `run` starts and whose files go into `folder(run id)`."""
+    def _tested(self):
+        """Each run in this conversation with the model version it tested, oldest first: [(run id, version)]."""
+        with self.lock:  # a hash in the run's report, which its job may have taken, counts before the approved one
+            return [(run_id, dict(run["version"], **{"sha256": run["about"]["model"]["sha256"]}
+                                  if run["about"]["model"]["sha256"] else {})) for run_id, run in self.runs.items()]
+
+    def approve(self, proposal_id, digest, folder, confirm_fix=False):
+        """The user approves a proposal; `digest` must be that of the text they were shown, and `confirm_fix` True if it
+        is a fix of the model tested before. Returns the id of its run, which `run` starts and whose files go into
+        `folder(run id)`."""
         with self.lock:
-            self.gate.approve(proposal_id, digest)  # raises unless the digest is that of the text shown
+            version = self.gate.approve(proposal_id, digest, self._tested(), confirm_fix)  # raises if it may not run
             proposal = self.gate.proposals[proposal_id]
             self.approved(proposal)  # a remote model's folders become looked into (the proposal said so)
             run_id = f"R{self.earlier_runs + len(self.runs) + 1}"
@@ -837,6 +925,7 @@ class ChatSession:
                                  "explanation": None, "left_out": [], "fix": None, "form": None, "commands": [],
                                  "error": None, "request": proposal.request, "folder": Path(folder(run_id)),
                                  "about": _requested(proposal.request, self.record_of.get(proposal.id)),
+                                 "version": version,
                                  "cancel": threading.Event(), "cancelling": False}
         return run_id
 

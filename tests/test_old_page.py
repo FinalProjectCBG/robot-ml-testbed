@@ -8,6 +8,7 @@ import testbed.agent as agent
 import testbed.chat_ui as chat_ui
 from test_chat_agent import call, request, say
 from test_chat_ui import http, wait_for_run
+from test_confirm_a_fix import RETRAINED, TESTED, policy_at, proposing
 from test_conversation_context import approve, conversation, message, propose_command
 from test_new_run import new_run
 from test_remote_runs import private_secrets, registry, remote, remote_model  # noqa: F401  (two fixtures)
@@ -150,6 +151,29 @@ def test_a_page_on_the_old_conversation_cannot_approve_even_the_proposal_that_wa
     status, answer = http("POST", base + "/api/approve", dict(body, conversation_id=on(base)))
     assert (status, answer) == (200, {"run": "R1"})
     wait_for_run(base, "R1")
+
+
+def test_a_page_on_the_old_conversation_cannot_approve_a_changed_model_with_or_without_the_fix_confirmation(ui):
+    base, _ = ui({}, say("Hello."), *proposing(policy_at(TESTED), policy_at(RETRAINED)))
+    message(base, "Hello.")
+    old = on(base)
+    assert new_run(base, confirm=True)[0] == 200
+    wait_for_run(base, approve(base, message(base, "Test my policy.")["proposal"]))
+    fix = message(base, "I retrained it. Test it again.")["proposal"]
+    assert fix["fix_of"]["run"] == "R1"
+    body = {"proposal": fix["id"], "digest": fix["digest"], "conversation_id": old}
+
+    refused = [http("POST", base + "/api/approve", dict(body, **said))
+               for said in ({}, {"confirm_fix": False}, {"confirm_fix": True})]
+
+    assert refused == [(410, {"error": OLD_PAGE})] * 3
+    state = http("GET", base + "/api/state")[1]
+    assert [run["id"] for run in state["runs"]] == ["R1"] and state["proposal"]["id"] == fix["id"]
+    # On the new conversation, the confirmation still decides:
+    here = dict(body, conversation_id=on(base))
+    assert http("POST", base + "/api/approve", here)[0] == 400
+    assert http("POST", base + "/api/approve", dict(here, confirm_fix=True)) == (200, {"run": "R2"})
+    wait_for_run(base, "R2")
 
 
 def a_file_left_by_a_run(ui, remote, tmp_path):

@@ -350,6 +350,63 @@ def test_the_terminal_prints_everything_the_explanation_leaves_out_below_it(monk
     assert crash.endswith("⟦the model process ended (exit code 3) instead of answering 'act'⟧")
 
 
+# --- ticket 68: a changed model runs only once the user confirms that it is a fix ------------------------------------
+
+RETRAINED = {"adapter": "numpy-mlp", "path": str(ROOT / "models" / "bc_policy_poisoned.npz")}
+
+
+def approve_the_last(shown):
+    return "approve " + shown.split("To run it, type: approve ")[-1].split()[0]
+
+
+def an_agent_that_retests_a_retrained_model():
+    """An agent that proposes a run of a model, explains it, and then proposes one of its retrained version."""
+    return ScriptedLLM(call("propose_request", request=request()), say("Proposed."), say("Explained."),
+                       call("propose_request", request=request(model=RETRAINED)), say("Here is the retrained one."),
+                       say("Explained."))
+
+
+def test_the_terminal_asks_whether_a_changed_model_is_a_fix_and_no_runs_nothing_but_yes_runs_it_once(runs, tmp_path):
+    started = []
+
+    def answer(word):
+        return lambda shown: started.append(len(runs)) or word
+
+    shown = _chat(["test my policy", approve_the_last, "I retrained it", approve_the_last, answer("no"),
+                   approve_the_last, answer(""), approve_the_last, answer("yes"), approve_the_last, "quit"],
+                  an_agent_that_retests_a_retrained_model(), tmp_path)
+
+    asked = shown.split("To run it, type: approve ")[-1].split("\n", 1)[1]
+    assert asked.startswith(
+        "P2 is for a changed model.\n"
+        f"Tested in R1: \"{CLEAN['path']}\", "
+        "hash \"0e070c7ffb1137dfed06d6955f6f9a98c1928e376102588af6ffaf2268261b1c\"\n"
+        f"In P2: \"{RETRAINED['path']}\", "
+        "hash \"777e2c0f3e501fb18dac6d7ba2c3addca72dafa9f54357d3b4f4471a512a5813\"\n"
+        "Is it a fix of the model tested in R1? Type yes or no.\n"
+        "Nothing approved. Another model needs its own conversation: quit and start the chat again.\n")
+    assert started == [1, 1, 1]  # nothing ran on "no", nor on an empty answer
+    assert [run["model"]["path"] for run in runs] == [CLEAN["path"], RETRAINED["path"]]  # and "yes" ran it once
+    assert "Nothing approved: type 'approve' followed by the code" in shown.split("Done. Report")[-1]
+
+
+def test_the_terminal_says_why_a_proposal_whose_model_file_changed_since_does_not_run_and_goes_on(runs, tmp_path):
+    model = tmp_path / "policy.npz"
+    model.write_bytes(Path(CLEAN["path"]).read_bytes())
+    its = request(model={"adapter": "numpy-mlp", "path": str(model)})
+    llm = ScriptedLLM(call("propose_request", request=its), say("Proposed."), say("Explained."),
+                      call("propose_request", request=its), say("Proposed again."), say("Still here."))
+
+    def retrain_then_approve(shown):
+        model.write_bytes(Path(RETRAINED["path"]).read_bytes())
+        return approve_the_last(shown)
+
+    shown = _chat(["test my policy", approve_the_last, "again", retrain_then_approve, "hello?", "quit"], llm, tmp_path)
+
+    assert len(runs) == 1
+    assert "This proposal is out of date" in shown and shown.endswith("Still here.")
+
+
 def test_a_requester_given_with_a_gate_is_recorded():
     gate = ApprovalGate()
     session = ChatSession(ScriptedLLM(call("propose_request", request=request()), say("ok")), gate=gate, requester="sahar")

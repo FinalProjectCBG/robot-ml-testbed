@@ -65,6 +65,8 @@ details summary { cursor: pointer; font-size: 13px; color: var(--accent); margin
 pre { background: #0f172a; color: #e2e8f0; border-radius: 8px; padding: 12px; font-size: 12px; overflow: auto; max-height: 260px; margin: 0; }
 .approve { display: flex; align-items: center; gap: 12px; margin-top: 12px; }
 .approve button { height: 40px; background: var(--pass); }
+.fix { border: 1px solid var(--line); border-radius: 8px; padding: 12px; margin-top: 12px; font-size: 13px; }
+.fix .kv { margin: 8px 0; } .fix label { display: flex; align-items: center; gap: 8px; font-weight: 600; }
 .approve .code { font-family: ui-monospace, Menlo, monospace; font-size: 12px; color: var(--muted); }
 .steps { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; font-size: 14px; }
 .steps li { display: flex; align-items: center; gap: 10px; }
@@ -567,6 +569,19 @@ function notRun(skipped) {
     el("ul", { class: "reasons" }, ...left.map((x) => el("li", { text: `${x.vulnerability} (${x.reason})` }))));
 }
 
+// A changed model: the run it would be a fix of, with the old and new path and hash (from outside: drawn as text), and
+// the box to tick before Approve works. Never folded.
+function fixCard(p, tick) {
+  const { run, old, new: now } = p.fix_of;
+  const version = (label, v, unknown) => [el("dt", { text: label }), el("dd", {},
+    el("div", { text: v.name || v.path }), el("div", { text: v.name ? "no hash" : "hash " + (v.sha256 || unknown) }))];
+  return el("div", { class: "fix" }, el("b", { text: "A changed model" }),
+    el("dl", { class: "kv" }, ...version(`Tested in ${run}`, old, "not known"),
+      ...version(`In ${p.id}`, now, "not known yet: the run's job takes it")),
+    el("label", {}, tick, `I confirm that this is a fix of the model tested in ${run}`),
+    el("div", { class: "small", text: "If it is another model, start it with New run instead." }));
+}
+
 let current = null;
 function showProposal(p) {
   current = p;
@@ -577,7 +592,12 @@ function showProposal(p) {
   const reasons = el("ul", { class: "reasons" }, ...p.would_run.map((name) =>
     el("li", {}, el("b", { text: name }), ": " + (p.reasons[name] || ""))));
   const button = el("button", { type: "button", text: "Approve and run" });
-  button.addEventListener("click", () => approve(p, button));
+  const tick = p.fix_of ? el("input", { type: "checkbox" }) : null;  // the server checks it too
+  if (tick) {
+    button.disabled = true;
+    tick.addEventListener("change", () => { button.disabled = !tick.checked; });
+  }
+  button.addEventListener("click", () => approve(p, button, tick));
   fill($("panel"), el("div", { class: "card" },
     el("h3", { text: `Proposed test request ${p.id}` }),
     el("dl", { class: "kv" },
@@ -595,19 +615,20 @@ function showProposal(p) {
     ...(p.warnings || []).map((w) => el("p", { class: "warning", text: "⚠ " + w })),
     notRun(p.skipped),
     el("details", {}, el("summary", { text: "The exact request that will run" }), el("pre", { text: p.text })),
+    tick ? fixCard(p, tick) : null,
     el("div", { class: "approve" }, button, el("span", { class: "code", text: "approval code " + p.code }))));
 }
 
-async function approve(p, button) {
+async function approve(p, button, tick) {
   button.disabled = true;
   try {
-    const { run } = await act("/api/approve", { proposal: p.id, digest: p.digest });
+    const { run } = await act("/api/approve", { proposal: p.id, digest: p.digest, confirm_fix: Boolean(tick && tick.checked) });
     say("note", `You approved ${p.id} (code ${p.code}). Run ${run} started.`);
     current = null;
     newRunWaitsFor(() => follow(run, p));
     refreshStatus();
   } catch (error) {
-    button.disabled = false;
+    button.disabled = Boolean(tick && !tick.checked);
     say("note", "Not approved: " + error.message);
   }
 }
