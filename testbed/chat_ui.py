@@ -17,6 +17,9 @@ The run interview form (testbed/run_interview.py) is answered with Use these, wh
 the answers: they are saved to the model record and the agent writes the proposal. Use these never starts
 a run and is not an approval: the proposal it leads to still needs Approve.
 
+New run ends the conversation and starts a new one. The page asks first, with what the server says would be lost, and
+the server refuses it while a run goes or is explained, an approved command runs, or the agent answers.
+
 The server listens on 127.0.0.1 only, answers only requests whose Host is that address (or
 localhost), refuses requests sent from other sites (their Origin), and takes JSON only, so
 another web page open in the same browser cannot drive it. The page names the secrets that
@@ -29,6 +32,8 @@ import posixpath
 import re
 import threading
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
+from functools import partial
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -36,7 +41,7 @@ from urllib.parse import parse_qs, unquote, urlparse
 
 from . import secrets as secret_store
 from . import commands as command_approval
-from .agent import ChatSession, _as_data, _unprintable
+from .agent import RUN_WORDS, ChatSession, _as_data, _unprintable
 from .machines import MACHINE_TOOLS, blank_secrets
 from .mock_sim import DEFAULT_TARGET
 from .render import render_report
@@ -137,7 +142,11 @@ def summarize(report):
 
 
 class NeedsConfirmation(Exception):
-    """An action the user must confirm first (Cancel run)."""
+    """An action the user must confirm first (Cancel run, New run). `question`: what the page's question must show."""
+
+    def __init__(self, message, question=None):
+        super().__init__(message)
+        self.question = question
 
 
 
@@ -146,14 +155,16 @@ class ChatApp:
 
     def __init__(self, llm, out_dir, requester=None, secret_names=(), gate=None, machines=None, model_records=None):
         self.machines = dict(machines or {})  # registered remote machines, {name: RemoteMachine}
-        self.session = ChatSession(llm, gate=gate, requester=requester, machines=self.machines,
-                                   model_records=model_records, reports=out_dir)  # each run's folder has its report
+        self._conversation = partial(ChatSession, llm, requester=requester, machines=self.machines,
+                                     model_records=model_records, reports=out_dir)  # each run's folder has its report
+        self.session = self._conversation(gate=gate)
         self.out_dir = Path(out_dir)
         self.requester = requester
         self.secret_names = list(secret_names)
         self.latest = None  # the newest proposal: the only one the page can approve
         self.form = None  # the newest run interview form: the only one the page can answer
         self._turn = threading.Lock()
+        self._answers_due = 0  # the user's messages, answers and commands whose turn of the agent has not ended yet
         self._state = self.session.lock  # one lock for what the page and the conversation share
 
     @property
@@ -197,7 +208,20 @@ class ChatApp:
     def message(self, text):
         if not isinstance(text, str) or not text.strip():
             raise ValueError("write a message first")
-        return self._agent_turn(lambda: self.session.send(text.strip()))
+        with self._answer_due():
+            return self._agent_turn(lambda: self.session.send(text.strip()))
+
+    @contextmanager
+    def _answer_due(self):
+        """Held from the user's action to the end of the agent's answer to it. New run waits for it, so that nothing
+        meant for one conversation reaches the next."""
+        with self._state:
+            self._answers_due += 1
+        try:
+            yield
+        finally:
+            with self._state:
+                self._answers_due -= 1
 
     def run_command(self, command_id, digest):
         """The user's click on Run once: runs the command shown once, then the agent reads its result."""
@@ -206,29 +230,31 @@ class ChatApp:
         if proposal.fetch is not None:  # the user's own Fetch: the file is saved in the run's folder, not shown
             command_approval.fetch(proposal, self.machines[proposal.machine], proposal.fetch["run_folder"])
             return {"reply": None, "tools": [], "proposal": None, "commands": [], "command": self._command(proposal)}
-        command_approval.run(proposal, self.machines[proposal.machine])
-        try:
-            turn = self._agent_turn(lambda: self.session.command_ran(proposal, proposal.result))
-        except Exception as error:  # the command ran; its result stands and the agent reads it next time
-            turn = {"reply": f"The agent could not answer ({error!r}). It will read the command's result with "
-                             "your next message.", "tools": [], "proposal": None, "commands": []}
+        with self._answer_due():  # from before the command ends, so New run cannot come between it and the agent
+            command_approval.run(proposal, self.machines[proposal.machine])
+            try:
+                turn = self._agent_turn(lambda: self.session.command_ran(proposal, proposal.result))
+            except Exception as error:  # the command ran; its result stands and the agent reads it next time
+                turn = {"reply": f"The agent could not answer ({error!r}). It will read the command's result with "
+                                 "your next message.", "tools": [], "proposal": None, "commands": []}
         return dict(turn, command=self._command(proposal))
 
     def use_these(self, form_id, answers):
         """The user's Use these on the run interview form: the answers are saved to the model record, then the agent
         writes the proposal. Nothing runs: the proposal still needs the user's approval."""
-        with self._state:  # one Use these per form: a double click saves once
-            if self.form is None or form_id != self.form["id"]:
-                raise ValueError("this is not the run interview form shown now")
-            interview = self.session.save_interview(form_id, answers)
-            self.form = None
-        try:
-            turn = self._agent_turn(lambda: self.session.interview_answered(interview))
-        except Exception as error:  # the answers are saved; the agent can write the proposal next time
-            turn = {"reply": f"Your answers are saved to the model record, but the agent could not answer "
-                             f"({error!r}). Ask it again for the proposal.", "tools": [], "proposal": None,
-                    "commands": [], "form": None}
-        return dict(turn, saved=interview["answers"])
+        with self._answer_due():
+            with self._state:  # one Use these per form: a double click saves once
+                if self.form is None or form_id != self.form["id"]:
+                    raise ValueError("this is not the run interview form shown now")
+                interview = self.session.save_interview(form_id, answers)
+                self.form = None
+            try:
+                turn = self._agent_turn(lambda: self.session.interview_answered(interview))
+            except Exception as error:  # the answers are saved; the agent can write the proposal next time
+                turn = {"reply": f"Your answers are saved to the model record, but the agent could not answer "
+                                 f"({error!r}). Ask it again for the proposal.", "tools": [], "proposal": None,
+                        "commands": [], "form": None}
+            return dict(turn, saved=interview["answers"])
 
     def reject_command(self, command_id):
         """The user's click on Reject: the command never runs; the agent hears so with the next message."""
@@ -334,6 +360,39 @@ class ChatApp:
             run["cancelling"] = True
             run["cancel"].set()
         return {"cancelling": run_id}
+
+    def new_run(self, confirm=False):
+        """The user's New run: ends this conversation and starts a new one, only once confirmed (an empty one needs
+        no confirmation). The registered machines, their allowed folders, the model records and the saved reports
+        stay."""
+        with self._state:
+            for run_id, run in self.runs.items():
+                if run["state"] in ("running", "explaining"):
+                    raise ValueError(f"New run waits for run {run_id}, which is {RUN_WORDS[run['state']]}")
+            for command in self.session.commands.proposals.values():
+                if command.state == "running" and command.fetch is None:  # its output goes to the agent
+                    raise ValueError(f"New run waits for command {command.id}, which is running")
+            if self._answers_due:
+                raise ValueError("New run waits for the agent, which is answering")
+            question = self._new_run_question()
+            said = self.session.messages or self.session.commands.proposals  # a failed turn can leave only a command
+            if said and confirm is not True:
+                raise NeedsConfirmation("start a new conversation? This one is cleared and cannot be reopened; send "
+                                        "confirm: true to start it", question)
+            self.session = self._conversation(after=self.session)
+            self.latest = self.form = None
+        return {"conversation": self.session.context()}
+
+    def _new_run_question(self):
+        """What the user would lose or must know before New run: the folder of the last report, the proposal and the
+        command that still wait for them, and each Fetch still copying, which goes on."""
+        reports = [run["folder"] for run in self.session.context()["runs"] if run["state"] == "done"]
+        commands = self.session.commands.proposals.values()
+        waiting = [c.id for c in commands if c.state == "waiting"]  # one at most: a newer command replaces it
+        return {"report_folder": reports[-1] if reports else None,
+                "waiting": {"proposal": self.latest.id if self.latest else None,
+                            "command": waiting[-1] if waiting else None},
+                "copying": [c.id for c in commands if c.state == "running" and c.fetch is not None]}
 
     def fetch(self, run_id, path):
         """The user's Fetch on a remote file a run left: a command approval for copying it here, shown to the user
@@ -637,6 +696,11 @@ class _Handler(BaseHTTPRequestHandler):
                     return self._error(HTTPStatus.NOT_FOUND, "no such run")
                 except NeedsConfirmation as question:
                     return self._error(HTTPStatus.CONFLICT, str(question))
+            if path == "/api/new-run":
+                try:
+                    return self._send(HTTPStatus.OK, self.app.new_run(body.get("confirm")))
+                except NeedsConfirmation as asked:
+                    return self._send(HTTPStatus.CONFLICT, {"error": str(asked), "question": asked.question})
             if path == "/api/approve":
                 return self._send(HTTPStatus.OK, {"run": self.app.approve(body.get("proposal"), body.get("digest"))})
             if path.startswith("/api/machines/") and path.endswith("/check"):

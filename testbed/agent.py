@@ -346,6 +346,10 @@ class ApprovalGate:
         self._approved = set()
         self.machines = None  # the registered remote machines ({name: RemoteMachine}); None: the registry file's
 
+    def emptied(self):
+        """A gate with the same settings and none of the proposals or approvals, for a new conversation."""
+        return ApprovalGate(self.model_types, self.environments, self.requester, self.clock)
+
     def propose(self, request, skip_reasons=None):
         """Check a request and keep it as a proposal. Raises ValueError naming the problem.
 
@@ -594,7 +598,9 @@ class ChatSession:
     """One conversation: the user's messages in, the agent's replies and proposals out."""
 
     def __init__(self, llm, gate=None, requester=None, max_rounds=20, machines=None, model_records=None,
-                 reports=None):
+                 reports=None, after=None):
+        """`after`: the conversation this one follows (New run). Nothing said or waiting in it comes along; the gate's
+        settings do, run numbers go on, and both hold one lock."""
         self.llm = llm
         self.machines = dict(machines or {})  # registered remote machines: the read-only tools look inside them
         self.records = ModelRecords(model_records)  # each model's saved run interview answers
@@ -610,7 +616,7 @@ class ChatSession:
         for name, folders in self.records.read_folders().items():  # approved earlier, kept in the model records
             if name in self.machines:
                 self.machines[name].remember(*folders, pins=pins.get(name))
-        self.gate = gate or ApprovalGate(requester=requester)
+        self.gate = gate or (after.gate.emptied() if after else ApprovalGate(requester=requester))
         if self.machines:
             self.gate.machines = self.machines
         if gate is not None and requester is not None:
@@ -618,8 +624,10 @@ class ChatSession:
                 raise ValueError("the gate already records another requester")
             gate.requester = requester
         self.max_rounds = max_rounds
-        self.lock = threading.RLock()  # held to read or change the runs: a run goes on in the background
+        # held to read or change the runs: a run goes on in the background
+        self.lock = after.lock if after else threading.RLock()
         self.runs = {}  # the runs the user approved in this conversation, by id, oldest first
+        self.earlier_runs = after.earlier_runs + len(after.runs) if after else 0  # run numbers go on: folders use them
         self.looked = False  # whether a machine was used, or one model type looked at, in this conversation
         self.looked_on = None  # the machine last used
         self.about = None  # the machine and model of the run interview or proposal last shown
@@ -782,7 +790,7 @@ class ChatSession:
             self.gate.approve(proposal_id, digest)  # raises unless the digest is that of the text shown
             proposal = self.gate.proposals[proposal_id]
             self.approved(proposal)  # a remote model's folders become looked into (the proposal said so)
-            run_id = f"R{len(self.runs) + 1}"
+            run_id = f"R{self.earlier_runs + len(self.runs) + 1}"
             self.runs[run_id] = {"state": "running", "proposal": proposal.id, "events": [], "report": None,
                                  "explanation": None, "left_out": [], "fix": None, "error": None,
                                  "request": proposal.request, "folder": Path(folder(run_id)),

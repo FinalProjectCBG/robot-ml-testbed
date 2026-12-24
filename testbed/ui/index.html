@@ -22,6 +22,7 @@ header .secrets { margin-left: auto; display: flex; gap: 6px; flex-wrap: wrap; }
 /* Where the user is in the conversation: its text takes the width it needs, and the right end of the line stays free. */
 #status { display: flex; align-items: center; gap: 16px; min-height: 40px; padding: 5px 20px; background: var(--panel); border-bottom: 1px solid var(--line); font-size: 13px; }
 #status .name { display: inline-block; max-width: 40ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: bottom; }
+#new-run { margin-left: auto; flex: none; height: 30px; padding: 0 12px; font-size: 13px; background: var(--soft); color: var(--accent); }
 main { flex: 1; display: grid; grid-template-columns: minmax(340px, 2fr) 3fr; gap: 16px; padding: 16px; min-height: 0; }
 main.chat-only { grid-template-columns: 1fr; }  /* until the first proposal: the chat fills the page */
 main.chat-only > #results { display: none; }
@@ -149,7 +150,7 @@ button.cancel { height: 30px; padding: 0 12px; font-size: 13px; margin-top: 8px;
   <button id="machines-button" type="button">Machines</button>
 </header>
 <div id="machines" hidden></div>
-<div id="status"><div id="status-line"></div></div>
+<div id="status"><div id="status-line"></div><button id="new-run" type="button" disabled>New run</button></div>
 <main class="chat-only">
   <section>
     <h2>Chat</h2>
@@ -183,7 +184,7 @@ const pct = (v) => v === null || v === undefined ? "–" : Math.round(v * 100) +
 async function api(method, path, body) {
   const response = await fetch(path, { method, headers: { "Content-Type": "application/json" }, body: body ? JSON.stringify(body) : undefined });
   const data = await response.json();
-  if (!response.ok) throw new Error(data.error || response.statusText);
+  if (!response.ok) throw Object.assign(new Error(data.error || response.statusText), { question: data.question });
   return data;
 }
 
@@ -238,10 +239,69 @@ async function refreshStatus() {
   let where = null;
   try { where = (await api("GET", "/api/state")).conversation; } catch (error) { /* no answer: the line stays, and it looks again */ }
   if (look !== statusLook) return;
-  if (where) drawStatus(where);
-  const again = !where || where.runs.some((run) => run.state === "running" || run.state === "explaining");
-  if (again) statusTimer = setTimeout(refreshStatus, 1000);
+  if (where) {
+    drawStatus(where);
+    runGoes = where.runs.some((run) => run.state === "running" || run.state === "explaining");
+    drawNewRun();
+  }
+  if (!where || runGoes) statusTimer = setTimeout(refreshStatus, 1000);
 }
+
+// The New run button is off while something of this conversation is still to come on the page: a run until its
+// explanation is shown (the page replays the run first), an answer of the agent, or a command's output. The status line
+// knows a run that this page does not follow (after a reload); until its first look, the button is off.
+let toCome = 0, runGoes = true;
+const drawNewRun = () => { $("new-run").disabled = toCome > 0 || runGoes; };
+async function newRunWaitsFor(work) {
+  toCome += 1;
+  drawNewRun();
+  try { return await work(); } finally { toCome -= 1; drawNewRun(); }
+}
+
+// What New run asks first, from the testbed's answer.
+function newRunQuestion({ report_folder, waiting, copying }) {
+  const never = "is still waiting: it will never run.";
+  const rest = [waiting.proposal && `Proposal ${waiting.proposal} ${never}`, waiting.command && `Command ${waiting.command} ${never}`];
+  return ["Start a new conversation? This one is cleared and can't be reopened.",
+    report_folder && `The last report is saved in:\n${report_folder}`,
+    rest.filter(Boolean).join("\n"),
+    copying.map((id) => `Fetch ${id} is still copying: it goes on, and saves its file in the folder of its run.`).join("\n"),
+  ].filter(Boolean).join("\n\n");
+}
+
+// The page as it opens on a new conversation. What the user is typing stays.
+const emptyChat = $("messages").firstElementChild;
+function clearConversation() {
+  $("messages").replaceChildren(emptyChat);
+  commandCards.clear();
+  current = null;
+  view = { run: null, p: null, explained: false, report: null };
+  live.reset(null, {});
+  fill($("panel"));
+  document.querySelector("main").classList.add("chat-only");
+  refreshStatus();
+}
+
+// Returns whether a new conversation started: not if the user cancels, or the testbed refuses it now.
+async function newRun() {
+  const ask = (error) => { if (error.question) return error.question; throw error; };
+  try {
+    const question = await api("POST", "/api/new-run", {}).then(() => null, ask);  // null: it was empty, and has started
+    if (question) {
+      if (!window.confirm(newRunQuestion(question))) return false;
+      await api("POST", "/api/new-run", { confirm: true });
+    }
+  } catch (error) {
+    say("note", "No new conversation: " + error.message);
+    return false;
+  }
+  clearConversation();
+  return true;
+}
+$("new-run").addEventListener("click", async () => {
+  const started = await newRunWaitsFor(newRun);
+  $(started ? "input" : "new-run").focus();  // the button was off meanwhile, which loses the keyboard's place
+});
 
 async function loadState() {
   const state = await api("GET", "/api/state");
@@ -325,7 +385,9 @@ async function runCommand(node, c, run, reject) {
   run.disabled = reject.disabled = true;
   const thinking = say("note", `Running ${c.id} once on ${c.machine}…`);
   try {
-    const turn = await api("POST", "/api/commands/run", { command: c.id, digest: c.digest });
+    const once = () => api("POST", "/api/commands/run", { command: c.id, digest: c.digest });
+    const turn = await (c.fetch ? once() : newRunWaitsFor(once));  // a Fetch goes on after New run
+    if (!node.isConnected) return;  // and then its card is gone
     thinking.remove();
     commandCards.set(c.id, [node, turn.command]);
     drawCommand(node, turn.command);
@@ -442,7 +504,7 @@ async function useThese(f, rows, node, use, problem) {
   use.disabled = true;
   const thinking = say("note", "Saved answers; the agent is writing the proposal…");
   try {
-    const turn = await api("POST", "/api/interview", { form: f.id, answers });
+    const turn = await newRunWaitsFor(() => api("POST", "/api/interview", { form: f.id, answers }));
     thinking.textContent = `You pressed Use these on ${f.id}: the answers are saved to the model record of ${f.model}.`;
     node.classList.add("done");
     node.querySelectorAll("input, select, textarea, button").forEach((x) => { x.disabled = true; });
@@ -529,7 +591,7 @@ async function approve(p, button) {
     const { run } = await api("POST", "/api/approve", { proposal: p.id, digest: p.digest });
     say("note", `You approved ${p.id} (code ${p.code}). Run ${run} started.`);
     current = null;
-    follow(run, p);
+    newRunWaitsFor(() => follow(run, p));
     refreshStatus();
   } catch (error) {
     button.disabled = false;
@@ -892,7 +954,7 @@ $("form").addEventListener("submit", async (event) => {
   $("send").disabled = true;
   const thinking = say("note", "The agent is thinking…");
   try {
-    const turn = await api("POST", "/api/message", { text });
+    const turn = await newRunWaitsFor(() => api("POST", "/api/message", { text }));
     thinking.remove();
     showTurn(turn);
   } catch (error) {
