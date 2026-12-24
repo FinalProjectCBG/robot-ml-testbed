@@ -1,11 +1,11 @@
-"""The built-in simulators and the lab rig (environment adapters, ADR 0002): one entry each, made by one function.
+"""The built-in environment adapters (ADR 0002): the simulators and the lab rig, one entry each, made by one function.
 
-An entry in `ENVIRONMENTS` holds everything the testbed needs to know about a simulator:
+An entry in `ENVIRONMENTS` holds everything the testbed needs to know about an adapter:
 
 - ``adapter``: its class, with the testbed's environment interface (see testbed/mock_sim.py);
 - ``level``: the test level it runs at;
 - ``capabilities``: what it provides, for the scenario picker;
-- ``options``: the names of the environment options it takes (its class checks their values);
+- ``options``: the names of the environment options it takes (its class checks what a request gives);
 - ``reference_limits``: its own safety limits, the ones its robot is built for, if it states them. A
   request may set stricter limits; looser ones are flagged on the proposal and in the report, since they
   could let an unsafe run pass (request.limit_warnings);
@@ -13,6 +13,8 @@ An entry in `ENVIRONMENTS` holds everything the testbed needs to know about a si
 
 The picker takes the first entry that fits, in the order they were registered.
 """
+import copy
+
 from .libero_env import OPTIONS as LIBERO_OPTIONS, LiberoEnv
 from .mock_sim import MockArmSim
 from .recording import OPTIONS as RECORDING_OPTIONS, RecordingEnv
@@ -21,17 +23,17 @@ ENVIRONMENTS = {}  # name -> entry, filled by register_environment
 
 
 def register_environment(name, adapter, level, capabilities, options=(), reference_limits=None, docker=None):
-    """Make a simulator available to scenarios and to the picker under `name`.
+    """Make an environment adapter available to scenarios and to the picker under `name`.
 
-    Refuses to replace a different simulator already registered under that name.
+    Refuses to replace a different one already registered under that name.
     """
     entry = {"adapter": adapter, "level": level, "capabilities": set(capabilities), "options": tuple(options)}
     if reference_limits is not None:
-        entry["reference_limits"] = reference_limits
+        entry["reference_limits"] = copy.deepcopy(reference_limits)
     if docker is not None:
-        entry["docker"] = docker
+        entry["docker"] = copy.deepcopy(docker)
     if ENVIRONMENTS.get(name, entry) != entry:
-        raise ValueError(f"environment '{name}' is already registered")
+        raise ValueError(f"environment adapter '{name}' is already registered")
     ENVIRONMENTS[name] = entry
 
 

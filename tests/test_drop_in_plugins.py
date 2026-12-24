@@ -48,3 +48,41 @@ def test_a_second_simulator_cannot_take_a_name_that_is_in_use():
 
     report = run_request(request(["sensor-offset"]))
     assert report["environment"] == "mock-sim" and report["baseline"]["outcome"] == "pass"
+
+
+def test_a_registered_simulators_own_limits_cannot_be_changed_from_outside(monkeypatch):
+    from testbed import environments
+    from testbed.request import limit_warnings, load_model_types
+
+    class Arm:
+        action_space = "joint-velocity"
+
+    limits = {"max_joint_velocity": 1.0}
+    monkeypatch.setattr(environments, "ENVIRONMENTS", {})
+    environments.register_environment("strict-arm", Arm, level="simulation", reference_limits=limits,
+                                      capabilities={"joint-state", "joint-command"})
+    limits["max_joint_velocity"] = 99.0  # whoever registered it changes their own copy afterwards
+
+    [warning] = limit_warnings(request(limits={"max_joint_velocity": 2.0, "joint_position_range": [-1.0, 1.0]}),
+                               load_model_types(), environments.ENVIRONMENTS)
+    assert "looser than strict-arm's own limit of 1.0 rad/s" in warning["message"]
+
+
+def test_the_chat_agents_list_gives_each_built_in_simulator_with_what_it_provides():
+    from testbed.agent import list_model_types
+    from testbed.request import load_model_types
+
+    environments = list_model_types(load_model_types())["environments"]
+
+    assert environments == {
+        "mock-sim": {"level": "simulation", "capabilities": ["camera", "instruction", "joint-command", "joint-state"],
+                     "reference_limits": {"max_joint_velocity": 1.0, "joint_position_range": [-2.6, 2.6]}},
+        "libero": {"level": "simulation", "capabilities": [
+            "camera", "end-effector-command", "instruction", "joint-state", "lighting-control", "skill-executor",
+            "visual-trigger"]},
+        "hardware": {"level": "hardware", "capabilities": [
+            "camera", "end-effector-command", "instruction", "lighting-control", "patch-placement", "skill-executor",
+            "visual-trigger"]},
+        "recording": {"level": "video-only", "capabilities": [
+            "camera", "end-effector-command", "instruction", "joint-state", "scene-description"]},
+    }
