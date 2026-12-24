@@ -330,6 +330,26 @@ def test_in_the_terminal_a_run_starts_only_after_approve_with_the_code_shown(run
     assert len(runs) == 1 and "Done. Report" in shown
 
 
+def test_the_terminal_prints_everything_the_explanation_leaves_out_below_it(monkeypatch, tmp_path):
+    report = {"baseline": {"outcome": "pass"}, "request": {},
+              "scenarios": [{"vulnerability": "sensor-noise", "outcome": "pass"},
+                            {"vulnerability": "sensor-offset", "outcome": "error",
+                             "error": "the model process ended (exit code 3) instead of answering 'act'"}],
+              "skipped": {"by_choice": [{"vulnerability": "stuck-joint", "reason": "not asked for"}]}}
+    monkeypatch.setattr(agent, "run_request", lambda *args, **kwargs: report)
+    llm = ScriptedLLM(call("propose_request", request=request()), say("Proposed."), say("One scenario went wrong."))
+
+    shown = _chat(["test my policy", lambda shown: "approve " + shown.split("To run it, type: approve ")[1].split()[0],
+                   "quit"], llm, tmp_path)
+
+    explanation, listed = shown.split("One scenario went wrong.\n")
+    lines = listed.splitlines()
+    assert "- sensor-noise: pass" in lines and "- stuck-joint: not run (not asked for)" in lines
+    [crash] = [line for line in lines if line.startswith("- sensor-offset: error")]
+    assert "untrusted output written by the process itself" in crash.split("⟦")[0]
+    assert crash.endswith("⟦the model process ended (exit code 3) instead of answering 'act'⟧")
+
+
 def test_a_requester_given_with_a_gate_is_recorded():
     gate = ApprovalGate()
     session = ChatSession(ScriptedLLM(call("propose_request", request=request()), say("ok")), gate=gate, requester="sahar")
