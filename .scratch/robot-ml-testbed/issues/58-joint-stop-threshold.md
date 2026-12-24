@@ -6,7 +6,7 @@
 
 **Blocked by** None (can start immediately)
 
-**Status** ready-for-agent
+**Status** Built locally, awaiting review
 
 - [ ] Count the arm as stopped only once each absolute joint velocity is at most 0.001 rad/s. Keep end-effector runs unchanged.
 - [ ] Check the timing and the braking evidence from requests just below, at and above the threshold. Exercise both directions of motion.

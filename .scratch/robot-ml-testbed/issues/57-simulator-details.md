@@ -6,7 +6,7 @@
 
 **Blocked by** None (can start immediately)
 
-**Status** ready-for-agent
+**Status** Built locally, awaiting review
 
 - [ ] Take optional details from the same first answer that supplies capabilities to the scenario picker. Transport them through remote jobs too. An environment process with no details keeps its existing report.
 - [ ] Use a fixed set of fields, bounded text and finite numbers. Skip invalid or oversized details with a note and continue the run. Blank secret values and escape untrusted text in Markdown. Keep simulator details out of the agent’s input.
