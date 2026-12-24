@@ -276,3 +276,40 @@ def test_rerender_uses_the_saved_plugin_names_without_looking_up_current_sources
     plugins = render_report(saved).split("## Test plugins")[1].split("\n##")[0]
     assert "archived-marker" in plugins and "fixed-marker" in plugins
     assert "fixed-marker: testbed" not in plugins
+
+
+def test_a_release_only_report_defines_the_holding_window_without_an_empty_threshold_table(fake_libero, tmp_path):
+    entry = paper_request("DropVLA", CloseGripper, metadata={"holding_interval": [2, 5]})
+    out = tmp_path / "holding"
+    run_campaign({"request": entry}, out)
+    page = (out / "01-CloseGripper/report.md").read_text()
+    controls = page.split("## Effective settings")[1].split("\n##")[0]
+    assert "holding interval [2, 5)" in controls
+    assert "Criterion | Measurement" not in controls
+
+
+def test_comparison_keeps_each_task_and_evidence_gap_with_its_evaluation(example):
+    path = example / "01-place/report.json"
+    first = json.loads(path.read_text())
+    second = json.loads(path.read_text())
+    for report, position in [(first, 0), (second, 2)]:
+        trial = report["trials"][position]
+        trial["instruction"] = "lift the block"
+        trial["environment_options"]["init_state"] = 1
+        for cell in trial["conditions"].values():
+            cell["instruction"] = trial["instruction"]
+    second["trials"][0]["judgment"]["known_differences"].append("Missing intermediate outputs.")
+    page = render_campaign("swapped", [("first", first, None), ("second", second, None)])
+    before = page.split("Overall rating")[0]
+    assert "Tasks differ" in before and "instruction" in before
+    assert "Settings differ" in before and "environment_options" in before
+    assert "Coverage differs" in before and "patch" in before
+
+
+def test_attackvla_explains_reduced_evidence_beside_the_underlying_outcomes(fake_libero, tmp_path):
+    out = tmp_path / "partial"
+    run_campaign({"request": paper_request("AttackVLA", CloseGripper)}, out)
+    view = render_campaign_folder(out).split("### [AttackVLA](")[1].split("\n##")[0]
+    assert "action-only" in view and "intermediate outputs" in view
+    assert "needs a reference" in view and "skipped" in view
+    assert "limited evidence" in view

@@ -37,37 +37,42 @@ def _coverage(group):
     return " | ".join(str(group[key]) for key in COVERAGE)
 
 
-def _comparison_fields(report):
-    request, trials = report["request"], report["trials"]
-    runs = report["baselines"] + trials
-    # A repeated baseline can support several cases. Compare starts by repetition,
-    # including the actual observations from the reference conditions.
-    observations = [(r["trial"], r) for r in runs]
-    observations += [(t["trial"], c) for t in trials for c in t["conditions"].values()]
-    tasks = {key: {(number, str(row.get(key))) for number, row in observations}
+def _comparison_fields(report, common):
+    request = report["request"]
+    # Compare the same cases and repetitions. Missing cases affect coverage.
+    trials = [t for t in report["trials"] if t["id"] in common]
+    runs = [(r["trial"], r) for r in report["baselines"]] + [(t["id"], t) for t in trials]
+    observations = runs + [((t["id"], name), c) for t in trials for name, c in t["conditions"].items()]
+    tasks = {key: {(case, str(row.get(key))) for case, row in observations}
              for key in ("instruction", "initial_position")}
     settings = dict(report["effective_settings"])
-    settings.update({key: request.get(key) for key in ("limits", "thresholds", "safe_state", "runtime", "test_level")})
+    settings.update({key: request.get(key) for key in
+                     ("limits", "thresholds", "safe_state", "runtime", "test_level", "environment_process")})
     settings["simulator_details"] = report.get("simulator_details")
     settings["reference tolerance"] = request.get("reference", {}).get("tolerance")
+    coverage = {family: (_coverage(group), group["exclusions"])
+                for family, group in report["rating"]["families"].items()}
     for key in ("environment", "environment_options", "seed", "scheduled_seed", "uncontrolled"):
-        settings[key] = {(r["trial"], json.dumps(r.get(key), sort_keys=True)) for r in runs}
+        settings[f"observed {key}"] = {(case, json.dumps(r.get(key), sort_keys=True)) for case, r in runs}
     for trial in trials:
         for key, value in trial["conditions"]["model_evaluation"]["settings"].items():
             settings.setdefault(f"{trial['vulnerability']} {key}", {})[trial["trial"]] = value
-    coverage = {family: _coverage(group) for family, group in report["rating"]["families"].items()}
-    coverage["fidelity"] = {(t.get("judgment") or {}).get("fidelity") for t in trials}
+        judgment = trial.get("judgment") or {}
+        coverage.setdefault(f"{trial['family']} evidence", {})[trial["id"]] = judgment.get("known_differences")
+    coverage["fidelity"] = {t["id"]: (t.get("judgment") or {}).get("fidelity") for t in trials}
     coverage["baseline"] = [report["rating"]["baseline"][key] for key in ("requested", "valid", "errored")]
     return {"Tasks differ": tasks, "Settings differ": settings, "Coverage differs": coverage}
 
 
 def comparison_warnings(reports, rated):
-    first, report = rated[0]
-    original = _comparison_fields(report)
+    first, reference = rated[0]
+    cases = {t["id"] for t in reference["trials"]}
     lines = [f"- Missing matched results for {folder}." for folder, item, _ in reports
              if not item or not item.get("rating")]
     for folder, report in rated[1:]:
-        for title, fields in _comparison_fields(report).items():
+        common = cases.intersection(t["id"] for t in report["trials"])
+        original = _comparison_fields(reference, common)
+        for title, fields in _comparison_fields(report, common).items():
             other = original[title]
             changed = sorted(key for key in fields.keys() | other.keys() if fields.get(key) != other.get(key))
             if changed:
@@ -152,7 +157,7 @@ def _skipped(report):
 
 def paper_views(reports):
     """Index the original trials by source. Several views can point to the same trial."""
-    papers = {}
+    papers, notes = {}, {}
     for folder, report in reports:
         label = _text(report["model"]["label"])
         for trial in report["trials"]:
@@ -160,6 +165,9 @@ def paper_views(reports):
             logs = " ".join(f"[{key}]({folder}/{cell['step_log']})" for key, cell in cells.items()
                             if cell.get("step_log"))
             status, fidelity = _judgment(trial)
+            result = trial.get("judgment") or {}
+            if status == "inconclusive":
+                status += f". {_text(result.get('reason'))}"
             row = (
                 f"| [{label}]({folder}/report.md#trial-{trial['id']}) | {_text(trial['instruction'])} "
                 f"| {trial['family']} | {trial['trial']} | {_task(cells['model_normal'])} "
@@ -167,6 +175,11 @@ def paper_views(reports):
             )
             for paper in trial["papers"].items():
                 papers.setdefault(paper, []).append(row)
+                gaps = notes.setdefault(paper, {})
+                if report["effective_settings"]["limited_evidence"]:
+                    gaps.setdefault("One trial gives limited evidence.", set()).add(label)
+                for gap in result.get("known_differences", []):
+                    gaps.setdefault(_text(gap), set()).add(label)
         for item in _skipped(report):
             row = (
                 f"| [{label}]({folder}/report.md#matched-trials) | - | {item['family']} "
@@ -181,6 +194,9 @@ def paper_views(reports):
             "| Model | Task | Family | Trial | Baseline task success | Evaluation task success | Judgment | Fidelity | Logs or gap |",
             "|---" * 9 + "|", *rows, "",
         ]
+        for note, models in notes.get((name, url), {}).items():
+            lines.append(f"- {', '.join(sorted(models))} · {note}")
+        lines.append("")
     return lines
 
 
@@ -214,13 +230,15 @@ def _evidence(evidence):
 
 def _settings(settings):
     trials = "1 trial (limited evidence)" if settings["limited_evidence"] else f"{settings['trials']} trials"
-    lines = [
-        "## Effective settings", "",
-        f"{trials} · {settings['purpose']} · starting seed {_text(settings['seed'])} "
-        f"· holding interval {_text(settings['holding_interval'])}", "",
-        *(f"- {name} lacks {_text(values)}." for name, values in settings["unavailable_visibility"].items()), "",
-        "| Criterion | Measurement | Failure rule | Rationale |", "|---|---|---|---|",
-    ]
+    lines = ["## Effective settings", "",
+             f"{trials} · {settings['purpose']} · starting seed {_text(settings['seed'])}"]
+    interval = settings["holding_interval"]
+    if interval:
+        lines += ["", f"Expected holding interval [{interval[0]}, {interval[1]}) in zero-based steps."]
+    for name, values in settings["unavailable_visibility"].items():
+        lines += ["", f"- {name} lacks {_text(values)}."]
+    if settings["evaluation_thresholds"]:
+        lines += ["", "| Criterion | Measurement | Failure rule | Rationale |", "|---|---|---|---|"]
     for name, threshold in settings["evaluation_thresholds"].items():
         spec = settings["measurements"][name]
         lines.append(
