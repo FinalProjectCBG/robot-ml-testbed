@@ -164,9 +164,13 @@ class ChatApp:
         self.secret_names = list(secret_names)
         self.latest = None  # the newest proposal: the only one the page can approve
         self.form = None  # the newest run interview form: the only one the page can answer
-        self.runs = {}
         self._turn = threading.Lock()
-        self._state = threading.Lock()
+        self._state = self.session.lock  # one lock for what the page and the conversation share
+
+    @property
+    def runs(self):
+        """The conversation's runs, which the chat session keeps."""
+        return self.session.runs
 
     def _proposal(self, proposal):
         if proposal is None:
@@ -271,34 +275,26 @@ class ChatApp:
                 raise ValueError("there is no proposal to approve")
             if proposal_id != self.latest.id:
                 raise ValueError("a newer proposal replaced this one; approve the request shown now")
-            self.session.gate.approve(proposal_id, digest)  # raises unless the digest is that of the text shown
-            self.session.approved(self.latest)  # a remote model's folders become looked into (the proposal said so)
-            proposal, self.latest = self.latest, None  # one approval, one run
-            run_id = f"R{len(self.runs) + 1}"
-            run = {"state": "running", "proposal": proposal.id, "events": [], "report": None, "explanation": None,
-                   "left_out": [], "fix": None,
-                   "error": None, "request": proposal.request, "folder": self.out_dir / f"{run_id}-{proposal.digest[:CODE_LENGTH]}",
-                   "cancel": threading.Event(), "cancelling": False}
-            self.runs[run_id] = run
-        threading.Thread(target=self._run, args=(run_id, proposal.id), daemon=True).start()
+            run_id = self.session.approve(proposal_id, digest,
+                                          lambda run_id: self.out_dir / f"{run_id}-{digest[:CODE_LENGTH]}")
+            self.latest = None  # one approval, one run
+        threading.Thread(target=self._run, args=(run_id,), daemon=True).start()
         return run_id
 
     def _event(self, run, kind, data):
         with self._state:
             run["events"].append(dict(data, kind=kind))
 
-    def _run(self, run_id, proposal_id):
+    def _run(self, run_id):
         run = self.runs[run_id]
-        try:
-            report = self.session.gate.run(proposal_id, output_dir=run["folder"],
-                                           progress=lambda kind, data: self._event(run, kind, data),
-                                           cancel=run["cancel"])
+
+        def finish(report):
             (run["folder"] / "report.md").write_text(render_report(report))
-            with self._state:
-                run["report"], run["state"] = summarize(report), "explaining"
-        except Exception as error:  # shown on the page; the run's folder keeps whatever was written
-            with self._state:
-                run["error"], run["state"] = str(error) or repr(error), "error"
+            run["report"] = summarize(report)
+
+        try:
+            report = self.session.run(run_id, lambda kind, data: self._event(run, kind, data), finish)
+        except Exception:  # the page shows the run's error
             return
         try:
             with self._turn:
@@ -316,8 +312,7 @@ class ChatApp:
         with self._state:
             if fix is not None:  # the agent's suggested fix: a new proposal, never run unless the user approves it
                 self.latest = fix
-            run["explanation"], run["left_out"] = explanation, left_out
-            run["fix"], run["state"] = self._proposal(fix), "done"
+            self.session.explained(run_id, explanation=explanation, left_out=left_out, fix=self._proposal(fix))
 
     def run_status(self, run_id):
         with self._state:

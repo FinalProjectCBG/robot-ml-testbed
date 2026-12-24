@@ -48,10 +48,10 @@ def main(argv=None, llm=None, read=input, write=print):
             if pending is None or not code or not pending.digest.startswith(code) or len(code) < CODE_LENGTH:
                 write("Nothing approved: type 'approve' followed by the code shown under the request.")
                 continue
-            session.gate.approve(pending.id, pending.digest)
             folder = Path(args.out) / f"{pending.id}-{pending.digest[:CODE_LENGTH]}"  # unique across sessions
+            run_id = session.approve(pending.id, pending.digest, lambda _: folder)
             try:
-                report = session.gate.run(pending.id, output_dir=folder)
+                report = session.run(run_id)
             except NotApproved as error:
                 write(f"Not run: {error}")
             except ValueError as error:
@@ -59,6 +59,7 @@ def main(argv=None, llm=None, read=input, write=print):
             else:
                 write(f"Done. Report: {folder / 'report.json'} (render it with scripts/render_report.py {folder})")
                 explained = session.explain(report)
+                session.explained(run_id)
                 write(explained.text)
                 if explained.left_out:
                     write("\nAlso in the report:")

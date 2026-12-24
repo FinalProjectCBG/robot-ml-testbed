@@ -37,6 +37,7 @@ import hashlib
 import json
 import posixpath
 import re
+import threading
 import unicodedata
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -541,6 +542,8 @@ class ChatSession:
                 raise ValueError("the gate already records another requester")
             gate.requester = requester
         self.max_rounds = max_rounds
+        self.lock = threading.RLock()  # held to read or change the runs: a run goes on in the background
+        self.runs = {}  # the runs the user approved in this conversation, by id, oldest first
         self.messages = []
         self.notes = []  # from the testbed, given to the agent with the next message (e.g. a rejected command)
         self.last_run = None  # the request of the last run explained: a new proposal shows its recipe change
@@ -661,6 +664,41 @@ class ChatSession:
                                                self.machines[model["machine"]].pins)
             except ValueError:  # the records file broke since: they stay for this session; the interview names it
                 pass
+
+    def approve(self, proposal_id, digest, folder):
+        """The user approves a proposal; `digest` must be that of the text they were shown. Returns the id of its run,
+        which `run` starts and whose files go into `folder(run id)`."""
+        with self.lock:
+            self.gate.approve(proposal_id, digest)  # raises unless the digest is that of the text shown
+            proposal = self.gate.proposals[proposal_id]
+            self.approved(proposal)  # a remote model's folders become looked into (the proposal said so)
+            run_id = f"R{len(self.runs) + 1}"
+            self.runs[run_id] = {"state": "running", "proposal": proposal.id, "events": [], "report": None,
+                                 "explanation": None, "left_out": [], "fix": None, "error": None,
+                                 "request": proposal.request, "folder": Path(folder(run_id)),
+                                 "cancel": threading.Event(), "cancelling": False}
+        return run_id
+
+    def run(self, run_id, progress=None, finish=None):
+        """Run an approved run to its end and return its report. `finish(report)` does what must be done before the run
+        counts as finished. If either fails, so did the run. The run is then being explained, until `explained`."""
+        run = self.runs[run_id]
+        try:
+            report = self.gate.run(run["proposal"], output_dir=run["folder"], progress=progress, cancel=run["cancel"])
+            if finish is not None:
+                finish(report)
+        except Exception as error:  # the run's folder keeps whatever was written
+            with self.lock:
+                run["error"], run["state"] = str(error) or repr(error), "error"
+            raise
+        with self.lock:
+            run["state"] = "explaining"
+        return report
+
+    def explained(self, run_id, **shown):
+        """The explanation of a run is over, given or failed: keep what the page shows of it."""
+        with self.lock:
+            self.runs[run_id].update(shown, state="done")
 
     def interview_answered(self, interview):
         """Give the agent the saved answers, so that it writes the proposal."""
