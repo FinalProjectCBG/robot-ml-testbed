@@ -26,9 +26,7 @@ Run these commands in the repo's main folder.
 
    It prints `grid-world baseline: pass`.
 
-3. Rename the folder, change `name` in its manifest, and replace the `GridWorld` class in `grid_world.py` with your own simulator.
-
-A program that is running reads the plugin folders once. Restart it after you change one.
+3. Rename the folder, change `name` in its manifest, and replace the `GridWorld` class in `grid_world.py` with your own simulator. Change `HELLO` there to say what yours provides.
 
 **A simulator's code is trusted and not sandboxed.** Review one that somebody else wrote before you copy it in. It runs with your account and gets the secrets of the run.
 

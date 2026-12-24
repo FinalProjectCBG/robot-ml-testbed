@@ -1,7 +1,7 @@
 """The environment adapters (ADR 0002): the built-in simulators and the lab rig, and simulators added as folders.
 
-`ENVIRONMENTS` holds the built-in ones, one entry each, made by one function: everything the testbed needs to
-know about an adapter:
+`ENVIRONMENTS` holds the built-in ones, filled by `register_environment`. An entry says everything the testbed needs
+to know about its adapter:
 
 - ``adapter``: its class, with the testbed's environment interface (see testbed/mock_sim.py);
 - ``level``: the test level it runs at;
@@ -33,6 +33,11 @@ ENVIRONMENTS = {}  # name -> entry, filled by register_environment
 SIMULATORS_DIR = REPO / "simulators"
 MANIFEST_FIELDS = ("name", "description", "test_level", "capabilities", "action_space", "options", "launch_recipe",
                    "time_limits")
+
+
+def is_program(entry):
+    """Whether this environment adapter is a program that the testbed starts, not a class it loads."""
+    return "launch_recipe" in entry
 
 
 def register_environment(name, adapter, level, capabilities, options=(), reference_limits=None, docker=None):

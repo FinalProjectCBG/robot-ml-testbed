@@ -203,7 +203,7 @@ The read-only check of what a remote machine offers: GPUs, scheduler, container 
 _Avoid_: environment check, probe (alone), remote environment
 
 **Launch recipe**:
-How one model or simulator is started as its own program: setup lines, the start command and, for a scheduler, the resources. The user writes it, in the model record or the test request; a simulator added as a folder brings its own. In the chat it runs only as part of an approved proposal.
+How one model or simulator is started as its own program: setup lines, the start command and, for a scheduler, the resources. The model record or the test request gives it, or the folder of an added simulator, and it runs only as part of an approved proposal.
 _Avoid_: software setup, run config, environment (for the setup)
 
 **Model process**:

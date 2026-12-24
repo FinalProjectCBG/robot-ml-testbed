@@ -1,7 +1,7 @@
 """A grid world with two joints: the example of a simulator added as a folder.
 
-Each joint stands on a grid of 0.02 rad and moves in whole cells: the commanded speed adds up, and the joint
-moves once it amounts to a cell. It has no physics, so it stops as soon as the command is zero.
+Each joint stands on a grid of 0.02 rad: the commanded speeds add up, and the joint stands on the cell nearest to
+where they lead. It has no physics, so it stops as soon as the command is zero.
 
 It is a program of its own that uses only Python's standard library. It speaks the testbed's environment
 process protocol, one JSON object per line on standard input and output:
@@ -11,14 +11,15 @@ process protocol, one JSON object per line on standard input and output:
     {"kind": "step", "action": [speed of joint 0, speed of joint 1]}  0.05 s in rad/s; answers with a state
     {"kind": "close"}
 
-Copy the folder and replace GridWorld with your own simulator; `serve` can stay as it is.
+Copy the folder, replace GridWorld with your own simulator and make HELLO say what yours provides.
 """
 import json
 import sys
 
 CELL = 0.02  # rad
 TIME_STEP = 0.05  # s
-CAPABILITIES = ["joint-state", "joint-command", "instruction"]  # the same as in manifest.json
+HELLO = {"capabilities": ["joint-state", "joint-command", "instruction"], "action_space": "joint-velocity",
+         "time_step": TIME_STEP, "joint_count": 2}  # capabilities and action_space: the same as in manifest.json
 
 
 class GridWorld:
@@ -54,7 +55,7 @@ def serve(messages, answers):
         if kind == "close":
             return
         if kind == "hello":
-            answer = {"capabilities": CAPABILITIES, "time_step": TIME_STEP, "joint_count": 2}
+            answer = HELLO
         elif kind == "reset":
             world, task = GridWorld(message.get("trigger_at_step"), **message.get("options") or {}), message.get("task")
             answer = world.state(task)

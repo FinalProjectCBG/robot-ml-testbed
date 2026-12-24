@@ -1,7 +1,8 @@
 """A user-launched simulator as an environment process (ADR 0006).
 
-An environment adapter is either built in (testbed/environments.py, such as
-`mock-sim`) or an environment process, which a test request describes as
+An environment adapter is built in (such as `mock-sim`), added as a folder with a manifest
+(testbed/environments.py) or described by the test request. The last two are environment
+processes. A request describes one as
 
     "environment_process": {
         "name": "my-sim",                                    # how the report names the adapter
@@ -11,7 +12,10 @@ An environment adapter is either built in (testbed/environments.py, such as
 
 It runs where the model runs: on the user's computer, or in the job on the model's remote
 machine (testbed/remote_job.py), which hears its hello there. `machine`, if given, must be
-the model's own. The testbed starts it from its launch recipe and always sits between it and the model, so
+the model's own. A simulator added as a folder gives the launch recipe and time limits in its
+manifest, and its recipe finds the folder in the variable ROBOT_TESTBED_PLUGIN_FOLDER.
+
+The testbed starts it from its launch recipe and always sits between it and the model, so
 observation, instruction and execution attacks and faults still apply. One JSON object per
 line goes each way over its standard input and output (testbed/processes.py):
 
@@ -76,14 +80,14 @@ def _numpy():
     return numpy
 
 
-def check_environment_process(spec, added=False):
+def check_environment_process(spec, allow_folder=False):
     """Raise ValueError if a request's environment process is incomplete.
 
-    `added`: it may also give its `folder`, which the testbed fills in for a simulator added as one."""
+    `allow_folder`: it may also give its `folder`. A request may not: the testbed fills it in for an added simulator."""
     if not isinstance(spec, dict):
         raise ValueError("request field 'environment_process' must be an object with "
                          f"{', '.join(RECORD_FIELDS)}")
-    unknown = set(spec) - set(RECORD_FIELDS) - ({"folder"} if added else set())
+    unknown = set(spec) - set(RECORD_FIELDS) - ({"folder"} if allow_folder else set())
     if unknown:
         raise ValueError(f"request field 'environment_process' has unknown fields: {', '.join(sorted(unknown))}")
     if not (isinstance(spec.get("name"), str) and spec["name"].strip()):

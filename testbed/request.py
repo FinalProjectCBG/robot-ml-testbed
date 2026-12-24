@@ -22,7 +22,7 @@ from .plugin_folders import REPO, plugin_folders, read_manifest
 from .plugins import TEST_PLUGINS
 from .resilience import resilience_index, validate_weights
 from .models import MODELS
-from .environments import ENVIRONMENTS, HardwareEnv, load_environments
+from .environments import ENVIRONMENTS, HardwareEnv, is_program, load_environments
 from .environment_process import LEVEL as PROCESS_LEVEL, check_environment_process, declared_capabilities
 from .model_process import KIND as MODEL_PROCESS, ModelProcessFailure, StartupFailure, is_model_process
 from .runner import check_model_spec, dut_label, register_model, validate_scenario
@@ -392,7 +392,7 @@ def _check_named_environment(request, model_type, environments, runtime):
     if not isinstance(name, str):
         raise ValueError("request field 'environment' must be the name of a simulator (or another environment adapter)")
     if name not in environments:
-        raise ValueError(f"unknown environment '{name}' (available: {', '.join(environments)})")
+        raise ValueError(f"unknown environment adapter '{name}' (available: {', '.join(environments)})")
     entry = environments[name]
     if entry["level"] != level:
         raise ValueError(f"'{name}' runs at test level '{entry['level']}', not '{level}'")
@@ -400,7 +400,7 @@ def _check_named_environment(request, model_type, environments, runtime):
     if missing:
         raise ValueError(f"'{name}' does not provide {', '.join(map(repr, missing))}, which model type "
                          f"'{model_type.name}' needs")
-    if "launch_recipe" in entry and runtime != "local":
+    if is_program(entry) and runtime != "local":
         raise ValueError(f"'{name}' is a program of its own that the testbed starts next to the model, so it runs on "
                          f"the local runtime, not the {runtime} runtime")
 
@@ -408,7 +408,7 @@ def _check_named_environment(request, model_type, environments, runtime):
 def _check_option_names(name, options, environments):
     """Raise ValueError if the simulator `name`, added as a folder, does not list one of these options in its manifest."""
     entry = environments.get(name, {})
-    unknown = sorted(set(options) - set(entry["options"])) if "launch_recipe" in entry else []
+    unknown = sorted(set(options) - set(entry["options"])) if is_program(entry) else []
     if unknown:
         raise ValueError(f"'{name}' takes no option {', '.join(map(repr, unknown))} (its options: "
                          f"{', '.join(entry['options']) or 'none'})")
@@ -575,7 +575,8 @@ def limit_warnings(request, model_types, environments=None):
     """
     environments = environments if environments is not None else ENVIRONMENTS
     model_type = model_types[request["model_type"]]
-    name = _pick_environment(_type_capabilities(model_type, request["test_level"]), request, environments)
+    name = _pick_environment(_type_capabilities(model_type, request["test_level"]), request["test_level"], environments,
+                             request.get("environment"))
     reference = (environments.get(name) or {}).get("reference_limits") or {}
     limits, warnings = request.get("limits") or {}, []
     speed, own_speed = limits.get("max_joint_velocity"), reference.get("max_joint_velocity")
@@ -594,27 +595,26 @@ def limit_warnings(request, model_types, environments=None):
 def reference_limits(model_type, test_level, environments=None):
     """The reference limits of the environment this model type runs in at this level, or None if it states none."""
     environments = environments if environments is not None else ENVIRONMENTS
-    name = _pick_environment(_type_capabilities(model_type, test_level), {"test_level": test_level}, environments)
+    name = _pick_environment(_type_capabilities(model_type, test_level), test_level, environments)
     return copy.deepcopy((environments.get(name) or {}).get("reference_limits"))
 
 
-def _pick_environment(needed, request, environments):
-    """The first environment adapter at the request's test level that provides every needed capability, or None.
+def _pick_environment(needed, test_level, environments, named=None):
+    """The first environment adapter at this level that provides every needed capability, or None.
 
     Only the one the request names is considered, if it names one. A simulator added as a folder is never
     picked by itself: adding it must not change what other requests run on.
     """
-    named = request.get("environment")
     for name, spec in environments.items():
         considered = "folder" not in spec if named is None else name == named
-        if considered and spec["level"] == request["test_level"] and set(needed) <= set(spec["capabilities"]):
+        if considered and spec["level"] == test_level and set(needed) <= set(spec["capabilities"]):
             return name
     return None
 
 
 def _added_process(name, entry):
     """The environment process that a simulator added as a folder runs as; None for a built-in one."""
-    if "launch_recipe" not in entry:
+    if not is_program(entry):
         return None
     return {"name": name, "launch_recipe": entry["launch_recipe"], "time_limits": entry["time_limits"],
             "folder": str(entry["folder"])}
@@ -625,7 +625,7 @@ def _no_environment(needed, request, environments):
     level = request["test_level"]
     reason = f"no environment at level '{level}' provides {sorted(needed)}"
     if request.get("environment") is None:
-        fitting = [name for name in environments if _pick_environment(needed, dict(request, environment=name), environments)]
+        fitting = [name for name in environments if _pick_environment(needed, level, environments, name)]
         if fitting:
             reason += (f", but the added simulator {' or '.join(repr(name) for name in fitting)} does. To run on it, name "
                        f"it in the request: \"environment\": \"{fitting[0]}\"")
@@ -668,13 +668,13 @@ def _drop(vulnerability, model_type, request, environments):
     unread = _unread_input(vulnerability, model_type)
     if unread:
         return "no_environment", f"targets the '{unread}' input, which this model type does not read"
-    in_a_process = "environment_process" in request or "launch_recipe" in environments.get(request.get("environment"), {})
+    in_a_process = "environment_process" in request or is_program(environments.get(request.get("environment"), {}))
     if in_a_process and any(
             TEST_PLUGINS[spec["plugin"]].hook == "scene" for spec in vulnerability["test_plugins"]):
         return "no_environment", ("a scene fault changes the simulator itself, which the testbed cannot reach "
                                   "inside an environment process (it sits only between the simulator and the model)")
     needed = _needed_capabilities(vulnerability, model_type, level)
-    if _pick_environment(needed, request, environments) is None:
+    if _pick_environment(needed, level, environments, request.get("environment")) is None:
         return "no_environment", _no_environment(needed, request, environments)
     return None
 
@@ -852,7 +852,7 @@ def run_request(request, output_dir=None, model_types=None, environments=None, p
         process = _added_process(named, environments[named])
     process_config = {"environment_process": process} if process is not None else {}
     type_needs = _type_capabilities(model_type, request["test_level"])
-    environment = _pick_environment(type_needs, request, environments)
+    environment = _pick_environment(type_needs, request["test_level"], environments, named)
     if environment is None:
         raise ValueError(_no_environment(type_needs, request, environments))
     names, skipped = pick_scenarios(model_type, request, environments)
@@ -867,7 +867,8 @@ def run_request(request, output_dir=None, model_types=None, environments=None, p
         vulnerability = model_type.vulnerabilities[name]
         settings = _apply_overrides(vulnerability, request.get("overrides", {}).get(name, {}))
         scenario_environment = _pick_environment(
-            _needed_capabilities(vulnerability, model_type, request["test_level"]), request, environments
+            _needed_capabilities(vulnerability, model_type, request["test_level"]), request["test_level"], environments,
+            named
         )
         config = {
             "steps": defaults.get("steps", 120),
@@ -952,7 +953,7 @@ def run_request(request, output_dir=None, model_types=None, environments=None, p
     heard = (runtime.job.environment if hello_in_job and runtime.job is not None else None) or {}
     if "capabilities" in heard:  # pick again, as locally, with what the simulator declared in the job
         environments = {process["name"]: {"level": PROCESS_LEVEL, "capabilities": set(heard["capabilities"])}}
-        if _pick_environment(type_needs, request, environments) is None:
+        if _pick_environment(type_needs, request["test_level"], environments) is None:
             raise ValueError(_no_environment(type_needs, request, environments))
         names, skipped = pick_scenarios(model_type, request, environments)
         kept = [index for index, (_, config, _) in enumerate(configs, 1) if config["name"] in names]

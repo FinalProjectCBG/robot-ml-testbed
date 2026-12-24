@@ -125,7 +125,7 @@ A red check lists everything that is missing. Edit the description and it runs a
 | [model_types/](model_types/) | Model-type plugins and the vulnerability database |
 | [models/](models/) | Bundled models and an example model process |
 | [simulators/](simulators/) | Simulators added as folders, and an example environment process |
-| [examples/](examples/) | Plugins to copy, with a guide for each kind; not loaded from here |
+| [examples/](examples/) | Plugins to copy, with a guide; not loaded from here |
 | [scenarios/](scenarios/) | Scenario and campaign examples |
 | [requests/](requests/) | Test requests in JSON |
 | [scripts/](scripts/) | Chat, report, secret and demo tools |

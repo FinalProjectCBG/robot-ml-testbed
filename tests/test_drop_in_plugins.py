@@ -158,7 +158,7 @@ def test_a_built_in_simulator_can_be_named_too(tmp_path):
 
 
 @pytest.mark.parametrize("name, problem", [
-    ("grid-word", "unknown environment 'grid-word' .*mock-sim.*grid-world"),
+    ("grid-word", "unknown environment adapter 'grid-word' .*mock-sim.*grid-world"),
     (["mock-sim"], "request field 'environment' must be the name of a simulator"),
     ("recording", "'recording' runs at test level 'video-only', not 'simulation'"),
     ("libero", "'libero' does not provide 'joint-command', which model type 'control-policy' needs"),
