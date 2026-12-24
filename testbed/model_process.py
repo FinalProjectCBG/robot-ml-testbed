@@ -19,11 +19,12 @@ What the model prints to standard error is kept in a file (see testbed/processes
 import os
 import time
 
+from .adapters import MODEL_SPEC_TEXT_FIELDS
 from .model_wrapper import encode_value
 from .processes import JsonLinesProcess, ProcessFailure, StartupFailure, check_recipe, check_time_limits
 
 KIND = "model-process"
-RECORD_FIELDS = ("path", "launch_recipe", "time_limits", "source", "revision")
+RECORD_FIELDS = ("path", "launch_recipe", "time_limits", *MODEL_SPEC_TEXT_FIELDS)
 TIME_LIMITS = ("start_up", "step", "scenario")
 # Where a model on a remote machine lives and where its runs write (testbed/remote_runs.py).
 REMOTE_FIELDS = ("machine", "output_folder")

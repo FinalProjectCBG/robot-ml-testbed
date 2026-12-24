@@ -84,7 +84,7 @@ class NumpyMLPPolicy:
 
 ADAPTERS = {"numpy-mlp": NumpyMLPPolicy}
 # Optional text fields a model spec may carry, copied into the report's model record.
-MODEL_SPEC_TEXT_FIELDS = ("source", "revision")
+MODEL_SPEC_TEXT_FIELDS = ("source", "revision", "architecture", "checkpoint", "variant", "paper")
 
 
 def register_adapter(name, adapter_class):

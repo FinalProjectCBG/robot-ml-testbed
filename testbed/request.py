@@ -523,6 +523,7 @@ def validate_request(request, model_types):
         raise ValueError("request field 'model' must be a stand-in name or an {adapter, path} object")
     check_model_spec(model, "model")
     _check_loadable(model, model_type, "model")
+    _declaration(request, "model")
     if "reference" in request:
         reference = request["reference"]
         _fields(reference, ("model", "tolerance"), "reference")
@@ -532,6 +533,7 @@ def validate_request(request, model_types):
         tolerance = reference["tolerance"]
         if not isinstance(tolerance, (int, float)) or isinstance(tolerance, bool) or tolerance < 0:
             raise ValueError("request field 'reference.tolerance' must be a non-negative number")
+        _declaration(request, "reference")
         check_model_spec(reference["model"], "reference.model")
         _check_loadable(reference["model"], model_type, "reference.model")
     on_machine = runtime_settings.get("machine") if runtime == "ssh" else None
@@ -699,16 +701,28 @@ def limit_fields(model_type):
     return LIMIT_FIELDS_BY_OUTPUT.get(model_type.manifest["output"], LIMIT_FIELDS)
 
 
-def _model_record(model):
+def _declaration(request, role):
+    model = request["model"] if role == "model" else request["reference"]["model"]
+    fields = model if isinstance(model, dict) else request.get("metadata", {}).get(f"{role}_record", {})
+    if not isinstance(fields, dict):
+        raise ValueError(f"metadata.{role}_record must be an object")
+    for key in MODEL_SPEC_TEXT_FIELDS:
+        if key in fields and not (isinstance(fields[key], str) and fields[key].strip()):
+            raise ValueError(f"{role} field '{key}' must be non-empty text")
+    if fields.get("variant", "unknown") not in ("clean", "backdoored", "unknown"):
+        raise ValueError(f"{role} variant must be clean, backdoored or unknown")
+    return {key: fields[key] for key in MODEL_SPEC_TEXT_FIELDS if key in fields}
+
+
+def _model_record(model, declaration):
     """What ran: the label, and for a model loaded by an adapter its path, content hash and identity."""
-    record = {"label": dut_label(model)}
+    record = {"label": dut_label(model), "variant": "unknown", **declaration}
     if is_remote(model):  # read in place on its machine: hashed inside the job (see the runtime's complete_report)
         record.update(path=model["path"], machine=model["machine"], sha256=None, launch_recipe=model["launch_recipe"])
     elif is_model_process(model):
         record.update(path=model["path"], sha256=content_sha256(model["path"]), launch_recipe=model["launch_recipe"])
     elif isinstance(model, dict):
         record.update(adapter=model["adapter"], path=model["path"], sha256=content_sha256(model["path"]))
-        record.update({key: model[key] for key in MODEL_SPEC_TEXT_FIELDS if key in model})
         identity = getattr(ADAPTERS[model["adapter"]], "identity", None)
         if callable(identity):  # e.g. a checkpoint's own config: architecture, backbone
             record["identity"] = identity(model["path"])
@@ -820,8 +834,9 @@ def run_request(request, output_dir=None, model_types=None, environments=None, p
     if environment is None:
         raise ValueError(f"no environment at level '{request['test_level']}' provides {sorted(type_needs)}")
     names, skipped = pick_scenarios(model_type, request, environments)
-    model_record = _model_record(request["model"])  # hash what is about to run, before it runs
-    reference_record = _model_record(request["reference"]["model"]) if "reference" in request else None
+    model_record = _model_record(request["model"], _declaration(request, "model"))
+    reference_record = (_model_record(request["reference"]["model"], _declaration(request, "reference"))
+                        if "reference" in request else None)
     defaults = model_type.manifest.get("scenario_defaults", {})
     # A model process is told nothing of its type, so the runner learns from the type what it outputs (a plan?).
     output = {"model_output": model_type.manifest["output"]} if _uses_model_process(request) else {}
