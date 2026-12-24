@@ -46,7 +46,9 @@ from . import secrets as secret_store
 from .commands import CommandApprovals, command_tool
 from .machines import MACHINE_TOOLS, OutsideFolders, blank_secrets, machine_tools, run_machine_tool
 from .remote_runs import is_remote
-from .request import (ENVIRONMENT_CAPABILITIES, limit_warnings, load_model_types, pick_scenarios, reference_limits,
+from .environments import ENVIRONMENTS, load_environments
+from .plugin_folders import broken_among
+from .request import (limit_warnings, load_model_types, named_environment, pick_scenarios, reference_limits,
                       run_request, validate_request)
 from .run_interview import (FIELDS as INTERVIEW_FIELDS, WHERE as INTERVIEW_WHERE, ModelRecords, build_form,
                             candidates, check_answers, check_proposal, model_hash, scenario_history)
@@ -71,7 +73,8 @@ TOOLS = [
     {
         "name": "list_model_types",
         "description": "List the model types the testbed can test: description, inputs, test levels, model "
-                       "loaders, example models, vulnerability names, environments and runtimes.",
+                       "loaders, example models, vulnerability names, environments and runtimes, and any plugin that "
+                       "was skipped because it is broken.",
         "input_schema": {"type": "object", "properties": {}, "additionalProperties": False},
     },
     {
@@ -317,13 +320,18 @@ class ApprovalGate:
     """Holds the agent's proposals. Only `approve` (the user) makes `run` possible."""
 
     def __init__(self, model_types=None, environments=None, requester=None, clock=None):
-        self.model_types = model_types if model_types is not None else load_model_types()
-        self.environments = environments
+        self.model_types = model_types if model_types is not None else load_model_types(skip_broken=True)
+        self.environments = environments if environments is not None else load_environments()
+        self.skipped_plugins = [*broken_among(self.model_types), *broken_among(self.environments)]
         self.requester = requester
         self.clock = clock or (lambda: datetime.now(timezone.utc).isoformat(timespec="seconds"))
         self.proposals = {}
         self._approved = set()
         self.machines = None  # the registered remote machines ({name: RemoteMachine}); None: the registry file's
+
+    def usable_environments(self):
+        """The environment adapters a proposal may name: not those added as folders (see `propose`)."""
+        return {name: entry for name, entry in self.environments.items() if "folder" not in entry}
 
     def propose(self, request, skip_reasons=None):
         """Check a request and keep it as a proposal. Raises ValueError naming the problem.
@@ -338,7 +346,11 @@ class ApprovalGate:
                              "value in a request: name the secret in env_vars and it reaches the model process "
                              "through its environment")
         request = copy.deepcopy(request)
-        model_type = validate_request(request, self.model_types)  # the same check as a hand-written request
+        model_type = validate_request(request, self.model_types, self.environments)  # as for a hand-written request
+        simulator = named_environment(request)
+        if "folder" in self.environments.get(simulator, {}):
+            raise ValueError(f"the chat can't run on '{simulator}' yet: the proposal doesn't show an added "
+                             "simulator's launch recipe, so the user could not approve exactly what runs")
         picked, skipped = pick_scenarios(model_type, request, self.environments)
         for entry in skipped["by_choice"]:
             if entry["vulnerability"] in (skip_reasons or {}) and entry["reason"] == "not selected in the request":
@@ -471,8 +483,10 @@ class ApprovalGate:
                            model_types=self.model_types, environments=self.environments, **extra)
 
 
-def list_model_types(model_types, environments=None):
-    environments = environments if environments is not None else ENVIRONMENT_CAPABILITIES
+def list_model_types(model_types, environments=None, skipped=()):
+    """What the testbed can test and run on; `skipped` are the broken plugins, listed with what is wrong with each."""
+    environments = environments if environments is not None else ENVIRONMENTS
+    broken = [{"name": plugin.name, "problem": plugin.problem} for plugin in skipped]
     return {
         "model_types": [
             {
@@ -485,6 +499,7 @@ def list_model_types(model_types, environments=None):
                 "example_models": model_type.manifest.get("models", []),
                 "secret_names": model_type.manifest.get("env_vars", []),
                 "vulnerabilities": sorted(model_type.vulnerabilities),
+                **({"left_out": model_type.left_out} if model_type.left_out else {}),
             }
             for model_type in model_types.values()
         ],
@@ -493,6 +508,7 @@ def list_model_types(model_types, environments=None):
                          for name, env in environments.items()},
         "runtimes": sorted(RUNTIMES),
         "default_runtime": DEFAULT_RUNTIME,
+        **({"skipped_plugins": broken} if broken else {}),
     }
 
 
@@ -549,7 +565,8 @@ class ChatSession:
         """Run one tool call. Returns (result text, is_error, the proposal or command proposal made, or None)."""
         try:
             if name == "list_model_types":
-                return json.dumps(list_model_types(self.gate.model_types, self.gate.environments)), False, None
+                return json.dumps(list_model_types(self.gate.model_types, self.gate.usable_environments(),
+                                                   self.gate.skipped_plugins)), False, None
             if name == "list_vulnerabilities":
                 model_type = self.gate.model_types.get(tool_input.get("model_type"))
                 if model_type is None:

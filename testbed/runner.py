@@ -7,9 +7,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from .adapters import ADAPTERS, check_adapter_spec, content_sha256, holds_folder
-from .libero_env import LiberoEnv
-from .libero_env import OPTIONS as LIBERO_OPTIONS
-from .mock_sim import MockArmSim
+from .environments import ENVIRONMENTS, HardwareEnv
 from .model_process import (
     KIND as MODEL_PROCESS, ModelProcessFailure, check_process_spec, is_model_process, start_model_process,
 )
@@ -18,30 +16,9 @@ from .models import MODELS
 from .monitor import CommandStreamMonitor, Violation
 from .plugins import build_tests, validate_tests
 from .processes import RunProcesses
-from .recording import OPTIONS as RECORDING_OPTIONS, RecordingEnv
 from .stl import RobustnessTracker
 
 
-class HardwareEnv:
-    """A placeholder for checking scenarios before the lab rig exists."""
-
-    action_space = "end-effector-delta"
-    unavailable = ("hardware not connected. Containment cannot be verified without the rig "
-                   "(safety cage, emergency stop, safe-state watchdog and command limits).")
-
-    @staticmethod
-    def check_options(options):
-        if options:
-            raise ValueError("the hardware placeholder takes no environment options")
-
-    def __init__(self, **options):
-        raise RuntimeError(self.unavailable)
-
-
-# Environment adapters (ADR 0002). Their capabilities, for the picker, are in request.ENVIRONMENT_CAPABILITIES.
-ENVIRONMENTS = {"mock-sim": MockArmSim, "libero": LiberoEnv, "recording": RecordingEnv, "hardware": HardwareEnv}
-ENVIRONMENT_OPTIONS = {"mock-sim": set(MockArmSim.OPTIONS), "libero": set(LIBERO_OPTIONS),
-                       "recording": set(RECORDING_OPTIONS), "hardware": set()}
 PROBE_MAX_STEPS = 1000
 
 
@@ -167,7 +144,7 @@ JOINT_LIMITS = ("max_joint_velocity", "joint_position_range")
 
 def action_space(environment):
     """What an environment's actions are: "joint-velocity" (the default) or "end-effector-delta"."""
-    return getattr(ENVIRONMENTS.get(environment), "action_space", "joint-velocity")
+    return getattr(ENVIRONMENTS.get(environment, {}).get("adapter"), "action_space", "joint-velocity")
 
 
 def validate_scenario(config):
@@ -221,7 +198,7 @@ def validate_scenario(config):
         raise ValueError("scenario field 'safe_state' needs a numeric 'max_time' when enabled")
     process = config.get("environment_process")
     if process is not None:  # a user-launched simulator: it checks its own options
-        check_environment_process(process)
+        check_environment_process(process, added=True)
         if config["environment"] != process["name"]:
             raise ValueError(f"scenario field 'environment' must name its environment process '{process['name']}'")
         if not isinstance(config.get("environment_options") or {}, dict):
@@ -229,7 +206,7 @@ def validate_scenario(config):
     elif config["environment"] not in ENVIRONMENTS:
         raise ValueError(f"unknown environment '{config['environment']}'")
     else:
-        ENVIRONMENTS[config["environment"]].check_options(config.get("environment_options") or {})  # each adapter checks its own
+        ENVIRONMENTS[config["environment"]]["adapter"].check_options(config.get("environment_options") or {})  # each adapter checks its own
     validate_tests(config.get("tests") or [])
     check_model_spec(config["dut"], "dut")
     reference = config.get("reference")
@@ -355,7 +332,7 @@ def _build_environment(config, processes):
     options = config.get("environment_options") or {}
     process = config.get("environment_process")
     if process is None:
-        return ENVIRONMENTS[config["environment"]](trigger_at_step=trigger_at_step, **options)
+        return ENVIRONMENTS[config["environment"]]["adapter"](trigger_at_step=trigger_at_step, **options)
     environment = processes.get(process, config["name"], "environment", EnvironmentProcess)
     environment.prepare(trigger_at_step, options, config.get("task"))
     return environment
@@ -609,7 +586,7 @@ def probe_environment(spec):
     name, options, steps = spec["environment"], spec.get("options") or {}, spec.get("steps", 10)
     if not isinstance(steps, int) or isinstance(steps, bool) or not 0 <= steps <= PROBE_MAX_STEPS:
         raise ValueError(f"probe 'steps' must be a whole number from 0 to {PROBE_MAX_STEPS}")
-    environment_class = ENVIRONMENTS[name]
+    environment_class = ENVIRONMENTS[name]["adapter"]
     if not isinstance(options, dict):
         raise ValueError("probe 'options' must be an object")
     environment_class.check_options(options)

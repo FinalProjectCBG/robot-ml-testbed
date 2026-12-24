@@ -19,6 +19,7 @@ import threading
 from pathlib import Path
 from types import SimpleNamespace
 
+from .environments import ENVIRONMENTS
 from .model_process import StartupFailure, uses_model_process
 from .processes import RunProcesses
 from .models import MODELS
@@ -79,6 +80,7 @@ class LocalRuntime(Runtime):
     """Runs in this Python process."""
 
     name = "local"
+    environment = None  # what the run's environment process declared in its first hello, if there was one
 
     def run(self, configs, secrets=None, run_folder=None, trace_for=None, finished=None, cancel=None):
         """`run_folder`: where model and environment processes keep their standard error (default: a folder deleted after).
@@ -139,6 +141,7 @@ class LocalRuntime(Runtime):
         finally:
             finished_all.set()
             processes.finish()
+            self.environment = processes.environment
             sys.stdout, sys.stderr = saved_streams
             for name, value in saved_env.items():
                 if value is None:
@@ -181,15 +184,12 @@ def parse_probe(stdout, what):
     return data["probe"]
 
 
-# Environments whose dependencies need their own runtime image: docker/<name>/Dockerfile.
-ENVIRONMENT_RUNTIMES = {"libero": {"dockerfile": "Dockerfile", "gpus": True}}
-
-
 def environment_runtime(name):
     """What a runtime needs to probe an environment on its own: its image settings, as a model type carries them."""
-    settings = ENVIRONMENT_RUNTIMES.get(name)
+    settings = ENVIRONMENTS.get(name, {}).get("docker")
     folder = REPO / "docker" / name if settings else DEFAULT_DOCKERFILE.parent
-    return SimpleNamespace(name=name, folder=folder, manifest={"runtime": {"docker": settings or {}}}, vulnerabilities={})
+    return SimpleNamespace(name=name, folder=folder, manifest={"runtime": {"docker": settings or {}}}, vulnerabilities={},
+                           sha256=None)
 
 
 def parse_results(stdout, count, what):
@@ -261,8 +261,12 @@ class DockerRuntime(Runtime):
         return described
 
     def _built_tag(self):
-        digest = hashlib.sha256(self.dockerfile.read_bytes()).hexdigest()[:12]
-        return f"robot-testbed-{self.model_type.name if self.dockerfile != DEFAULT_DOCKERFILE else 'base'}:{digest}"
+        """The image's name and a tag that changes with what it is built from: for an added model type anything in its
+        folder, since its Dockerfile may copy that in. Those of the built-in model types and simulators copy nothing."""
+        if self.dockerfile == DEFAULT_DOCKERFILE:
+            return f"robot-testbed-base:{hashlib.sha256(self.dockerfile.read_bytes()).hexdigest()[:12]}"
+        digest = self.model_type.sha256 or hashlib.sha256(self.dockerfile.read_bytes()).hexdigest()
+        return f"robot-testbed-{self.model_type.name}:{digest[:12]}"
 
     def _docker(self, *args, **kwargs):
         try:

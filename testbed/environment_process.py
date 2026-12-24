@@ -1,7 +1,8 @@
 """A user-launched simulator as an environment process (ADR 0006).
 
-An environment adapter is either built in (testbed/runner.py ENVIRONMENTS, such as
-`mock-sim`) or an environment process, which a test request describes as
+An environment adapter is built in (such as `mock-sim`), added as a folder with a manifest
+(testbed/environments.py) or described by the test request. The last two are environment
+processes. A request describes one as
 
     "environment_process": {
         "name": "my-sim",                                    # how the report names the adapter
@@ -11,7 +12,11 @@ An environment adapter is either built in (testbed/runner.py ENVIRONMENTS, such 
 
 It runs where the model runs: on the user's computer, or in the job on the model's remote
 machine (testbed/remote_job.py), which hears its hello there. `machine`, if given, must be
-the model's own. The testbed starts it from its launch recipe and always sits between it and the model, so
+the model's own. A simulator added as a folder gives the launch recipe and time limits in its
+manifest, and its recipe finds the folder in the variable ROBOT_TESTBED_PLUGIN_FOLDER. If its
+`hello` declares less than its manifest says, or another kind of action, the run stops there.
+
+The testbed starts it from its launch recipe and always sits between it and the model, so
 observation, instruction and execution attacks and faults still apply. One JSON object per
 line goes each way over its standard input and output (testbed/processes.py):
 
@@ -24,7 +29,7 @@ line goes each way over its standard input and output (testbed/processes.py):
 
 where a state is {"observation": {..., "joint_velocities": [...]}, "joint_positions": [...],
 "task_success": true or false, "instruction": "..."}. `hello` declares the capabilities the
-picker checks against the model type's needs. `options` are the scenario's environment
+picker checks against the model type's needs (for an added simulator it uses the manifest's). `options` are the scenario's environment
 options, `trigger_at_step` when a backdoor trigger appears in the scene, `task` the
 scenario's task (goal, tolerance) if it states one. What it prints to standard error is kept.
 
@@ -47,7 +52,8 @@ Each object must have at least one field. Text must be nonblank and printable, a
 128 characters. The details object may use up to 512 UTF-8 bytes as compact JSON.
 
 The report quotes the declaration from the same start that supplied the scenario picker
-with capabilities, including on a remote machine. The testbed blanks secrets and adds
+with capabilities, including on a remote machine. For a simulator added as a folder, whose
+manifest says what it provides, that is the first start of the run. The testbed blanks secrets and adds
 `"source": "declared by the simulator"`. Invalid or oversized details, including any that
 cannot be blanked within the format, leave a note in the report and the run continues.
 Omit `simulator_details` to leave the report unchanged.
@@ -78,11 +84,16 @@ from pathlib import Path
 
 from .mock_sim import JOINT_STOP_SPEED
 from .model_wrapper import decode_value
+from .plugin_folders import files_sha256, folder_files
 from .processes import JsonLinesProcess, ProcessFailure, StartupFailure, check_recipe, check_time_limits
 from .secrets import Redactor
 
 KIND = "environment-process"
 RECORD_FIELDS = ("name", "launch_recipe", "time_limits", "machine")  # machine: optional
+# What the testbed itself fills in for a simulator added as a folder: where it is, and what to expect of it (the
+# hash of the folder, and the capabilities and action space its manifest states).
+ADDED_FIELDS = ("folder", "expects")
+FOLDER_VARIABLE = "ROBOT_TESTBED_PLUGIN_FOLDER"  # where a simulator added as a folder finds its own files
 TIME_LIMITS = ("start_up", "step", "scenario")
 LEVEL = "simulation"  # an environment process is a simulator
 END_EFFECTOR = "end-effector-delta"
@@ -139,12 +150,14 @@ def _check_velocity_array(tag):
         raise ValueError("expected an integer or floating point dtype for joint velocities")
 
 
-def check_environment_process(spec):
-    """Raise ValueError if a request's environment process is incomplete."""
+def check_environment_process(spec, added=False):
+    """Raise ValueError if an environment process is incomplete.
+
+    `added`: it is a simulator added as a folder, with the ADDED_FIELDS. A request's own may not give those."""
     if not isinstance(spec, dict):
         raise ValueError("request field 'environment_process' must be an object with "
                          f"{', '.join(RECORD_FIELDS)}")
-    unknown = set(spec) - set(RECORD_FIELDS)
+    unknown = set(spec) - set(RECORD_FIELDS) - set(ADDED_FIELDS if added else ())
     if unknown:
         raise ValueError(f"request field 'environment_process' has unknown fields: {', '.join(sorted(unknown))}")
     if not (isinstance(spec.get("name"), str) and spec["name"].strip()):
@@ -241,10 +254,20 @@ def environment_declaration(spec, secrets=None):
         except StartupFailure as failure:
             raise StartupFailure(redact(str(failure))) from None
         environment.close()
-    declaration = {"capabilities": environment.capabilities}
-    if "simulator_details" in environment.hello:
-        declaration["simulator_details"] = simulator_details(environment.hello["simulator_details"], redact)
-    return declaration
+    return environment.declaration()
+
+
+def _check_folder(spec):
+    """Raise StartupFailure if the folder of an added simulator is not what the testbed loaded: before every start, since
+    it may have changed on a remote machine, or during the run. This finds accidents: whoever can write to a run folder
+    on a remote machine can change what is expected there too."""
+    try:
+        same = files_sha256(folder_files(Path(spec["folder"]))) == spec["expects"]["sha256"]
+    except (OSError, ValueError):
+        same = False
+    if not same:
+        raise StartupFailure(f"the folder of '{spec['name']}' is not what the testbed loaded, so the program was not "
+                             f"started: {spec['folder']} was changed")
 
 
 class EnvironmentProcess(JsonLinesProcess):
@@ -266,6 +289,9 @@ class EnvironmentProcess(JsonLinesProcess):
 
     def __init__(self, spec, stderr_path, redact=None, env=None):
         self.limits = spec["time_limits"]
+        if "folder" in spec:
+            _check_folder(spec)
+            env = dict(os.environ if env is None else env, **{FOLDER_VARIABLE: spec["folder"]})
         super().__init__(spec["launch_recipe"], self.limits["start_up"], stderr_path, redact, env)
         hello = self.hello
         capabilities, time_step = hello.get("capabilities"), hello.get("time_step")
@@ -282,6 +308,7 @@ class EnvironmentProcess(JsonLinesProcess):
             raise StartupFailure(f"{self.what}'s answer to 'hello' must declare its 'capabilities' (a list of names), "
                                  f"'time_step' (seconds) and 'joint_count', or for end-effector actions "
                                  f"'action_space': '{END_EFFECTOR}' and 'action_size': {hello!r}")
+        self._compare_with_manifest(spec, capabilities)
         self.capabilities, self.time_step = capabilities, time_step
         if self.action_space == END_EFFECTOR:
             self.action_size, self.joint_positions = size, None
@@ -289,6 +316,25 @@ class EnvironmentProcess(JsonLinesProcess):
             self.joint_count = size
         self._idle = [float(v) for v in idle]
         self._settings = {}
+
+    def _compare_with_manifest(self, spec, capabilities):
+        """Raise StartupFailure if the program does not do what the manifest of its folder says (if it has one)."""
+        if "expects" not in spec:
+            return
+        lacking = sorted(set(spec["expects"]["capabilities"]) - set(capabilities))
+        differences = [f"it does not provide {', '.join(map(repr, lacking))}"] if lacking else []
+        if self.action_space != spec["expects"]["action_space"]:
+            differences.append(f"it takes {self.action_space} actions, not {spec['expects']['action_space']}")
+        if differences:
+            self._kill()
+            raise StartupFailure(f"'{spec['name']}' is not what its manifest says: {' and '.join(differences)}")
+
+    def declaration(self):
+        """What it said of itself in its hello: its capabilities and any simulator details, secret values blanked."""
+        said = {"capabilities": self.capabilities}
+        if "simulator_details" in self.hello:
+            said["simulator_details"] = simulator_details(self.hello["simulator_details"], self._redact)
+        return said
 
     def prepare(self, trigger_at_step=None, options=None, task=None):
         """The scenario's settings, sent with the next reset."""

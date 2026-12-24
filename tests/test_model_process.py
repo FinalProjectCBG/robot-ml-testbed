@@ -90,6 +90,14 @@ def test_the_launch_recipe_runs_its_setup_lines_before_the_start_command_and_is_
     assert report["model"]["launch_recipe"] == model["launch_recipe"]
 
 
+@pytest.mark.parametrize("setup", ["", None])
+def test_an_empty_setup_means_no_setup_lines(tmp_path, setup):
+    model = process_model(model_program(tmp_path, READY))
+    model["launch_recipe"]["setup"] = setup
+
+    assert run_request(request(model))["baseline"]["outcome"] == "pass"
+
+
 @pytest.mark.parametrize(
     "change, message",
     [

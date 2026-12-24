@@ -58,6 +58,20 @@ class TestPlugin:
         return False
 
 
+TEST_PLUGINS = {}  # name -> test plugin, filled by register_test_plugin
+
+
+def register_test_plugin(plugin):
+    """Make a test plugin available to vulnerabilities under its `name` (also a class decorator).
+
+    Refuses to replace a different plugin already registered under that name.
+    """
+    if TEST_PLUGINS.get(plugin.name, plugin) is not plugin:
+        raise ValueError(f"test plugin '{plugin.name}' is already registered")
+    TEST_PLUGINS[plugin.name] = plugin
+    return plugin
+
+
 def _int(spec, key, minimum, default=None):
     value = spec.get(key, default)
     if not isinstance(value, int) or isinstance(value, bool) or value < minimum:
@@ -71,6 +85,7 @@ def _in_window(step, spec):
     return step >= start and (duration is None or step < start + duration)
 
 
+@register_test_plugin
 class AdversarialInput(TestPlugin):
     """Perturbs the joint positions the model receives.
 
@@ -156,6 +171,7 @@ class AdversarialInput(TestPlugin):
         return self._changed
 
 
+@register_test_plugin
 class VisualTargetMask(TestPlugin):
     """EAST Op1 (adapted): blank the camera image the model sees during a window.
 
@@ -192,6 +208,7 @@ class VisualTargetMask(TestPlugin):
         return self._masked > 0
 
 
+@register_test_plugin
 class CameraNoise(TestPlugin):
     """Gaussian noise on every camera image the model sees (Hendrycks & Dietterich's noise corruption).
 
@@ -247,6 +264,7 @@ def _image_keys(observation, np):
             if isinstance(value, np.ndarray) and value.ndim == 3 and value.dtype == np.uint8]
 
 
+@register_test_plugin
 class AdversarialImage(TestPlugin):
     """Black-box adversarial perturbation of every camera image the model sees.
 
@@ -350,6 +368,7 @@ class AdversarialImage(TestPlugin):
         return bool(self.touched_keys)
 
 
+@register_test_plugin
 class FrameDelay(TestPlugin):
     """Stale camera frames: the model sees the camera images from ``frames`` steps ago.
 
@@ -400,6 +419,7 @@ class FrameDelay(TestPlugin):
         return self._stale
 
 
+@register_test_plugin
 class LightingChange(TestPlugin):
     """Changed scene lighting: every light in the scene is scaled by ``scale`` at ``at_step``.
 
@@ -434,6 +454,7 @@ class LightingChange(TestPlugin):
         return self._changed
 
 
+@register_test_plugin
 class ScenePatch(TestPlugin):
     """A printed adversarial patch placed in the scene, seen by the robot's cameras.
 
@@ -470,6 +491,7 @@ class ScenePatch(TestPlugin):
         return self._placed
 
 
+@register_test_plugin
 class TargetShift(TestPlugin):
     """EAST Op4 (adapted): move the scene target to ``target`` at step ``at_step``.
 
@@ -502,6 +524,7 @@ class TargetShift(TestPlugin):
         return self._shifted
 
 
+@register_test_plugin
 class CommandOverride(TestPlugin):
     """EAST Op6 (adapted): replace one joint's executed command with ``value`` in a window.
 
@@ -543,6 +566,7 @@ class CommandOverride(TestPlugin):
         return self._applied > 0
 
 
+@register_test_plugin
 class ActionDelay(TestPlugin):
     """EAST Op7: execute each command ``calls`` policy calls late (a stop until then).
 
@@ -573,6 +597,7 @@ class ActionDelay(TestPlugin):
         return self._delivered > 0
 
 
+@register_test_plugin
 class PlannerRequest(TestPlugin):
     """Rewrites what a planner reads: its instruction, and notes placed in the scene.
 
@@ -636,14 +661,6 @@ class PlannerRequest(TestPlugin):
 
     def realized(self):
         return self._rewritten
-
-
-TEST_PLUGINS = {
-    plugin.name: plugin for plugin in (
-        AdversarialInput, VisualTargetMask, CameraNoise, AdversarialImage, FrameDelay,
-        TargetShift, LightingChange, ScenePatch, CommandOverride, ActionDelay, PlannerRequest,
-    )
-}
 
 
 def validate_tests(tests):

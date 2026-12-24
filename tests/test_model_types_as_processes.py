@@ -18,6 +18,7 @@ import pytest
 
 from testbed import run_request
 from testbed import runner
+from testbed.environments import ENVIRONMENTS
 from test_libero_environment import fake_libero  # noqa: F401  (the fake LIBERO package fixture)
 from test_llm_planner import LIMITS as PLANNER_LIMITS
 from test_remote_runs import _approx, on_machine, private_secrets, registry, remote, without_dut  # noqa: F401
@@ -175,7 +176,7 @@ def stub_scene(tmp_path, monkeypatch=None):
         spec = importlib.util.spec_from_file_location("stub_scene", path)
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
-        monkeypatch.setitem(runner.ENVIRONMENTS, "stub-scene", module.StubScene)
+        monkeypatch.setitem(ENVIRONMENTS, "stub-scene", dict(SCENE_CAPABILITIES["stub-scene"], adapter=module.StubScene))
     return path
 
 
