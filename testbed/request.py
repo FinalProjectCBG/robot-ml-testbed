@@ -9,17 +9,19 @@ scenario runner underneath.
 import copy
 import dataclasses
 import hashlib
+import importlib.machinery
 import importlib.util
 import json
 import re
 import math
+import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from .adapters import ADAPTERS, MODEL_SPEC_TEXT_FIELDS, content_sha256, register_adapter
 from .anomaly import TelemetryAnomalyDetector, validate_settings
-from .plugin_folders import (MANIFEST, REPO, added_sha256, broken_among, load_plugins, loaded_sha256, plugin_folders,
-                             read_manifest, why_broken)
+from .plugin_folders import (MANIFEST, REPO, added_sha256, broken_among, files_sha256, folder_files, load_plugins,
+                             loaded_sha256, plugin_folders, read_manifest, why_broken)
 from .plugins import TEST_PLUGINS
 from .processes import check_recipe, check_time_limits
 from .resilience import resilience_index, validate_weights
@@ -94,6 +96,10 @@ class ModelType:
     manifest: dict
     vulnerabilities: dict  # name -> vulnerability record, in manifest order
     left_out: dict = field(default_factory=dict)  # name -> why it can't run (its test plugin isn't there)
+    code: tuple = None  # (the path of its module, the hash of its code), if it brings code
+    models: tuple = ()  # the names of the models that its code brings
+    adapters: tuple = ()  # the names of the model adapters that its code brings
+    sha256: str = None  # of its folder, if it is an added one
 
 
 def _check_vulnerability(record, model_type, where):
@@ -182,8 +188,11 @@ def _check_vulnerability(record, model_type, where):
     return None
 
 
-_PLUGIN_MODULES = {}  # sha256 of a plugin module's source -> its loaded module
-_PLUGIN_NAMES = {}  # plugin module path -> (source sha256, model names it registered)
+_PLUGIN_MODULES = {}  # sha256 of a plugin module's source -> [(the hash of its code, the module, {file: hash} of the
+#                       other files in its folder that it imported)]
+_PLUGIN_NAMES = {}  # plugin module path -> (the hash of its code, model names it registered)
+_CODE_FOLDERS = {}  # a plugin folder that code was imported from -> its `_code_files` when it was last loaded
+CODE_SUFFIXES = tuple(importlib.machinery.all_suffixes())  # what Python can import: .py, .pyc and compiled extensions
 
 
 def plugin_model_names():
@@ -192,10 +201,11 @@ def plugin_model_names():
 
 
 def _load_plugin_code(folder, loading, where):
-    """Import the plugin's own code (`loading.module`): (its path, its sha256, its MODELS, its ADAPTERS), or None.
+    """Import the plugin's own code (`loading.module`): (its path, the hash of its code, its MODELS, its ADAPTERS), or
+    None.
 
-    A module with the same source is imported once, so loading the plugins again, or a copy of
-    the same folder, gives the same classes and is harmless.
+    The same code is imported once: the same module, with the same files of its folder that it imported. So loading the
+    plugins again, or a copy of a folder, gives the same classes and is harmless.
     """
     module_name = loading.get("module") if isinstance(loading, dict) else None
     if module_name is None:
@@ -209,16 +219,34 @@ def _load_plugin_code(folder, loading, where):
         source = path.read_bytes()
     except OSError as error:
         raise ValueError(f"{where}: cannot read plugin code '{module_name}': {error}") from error
-    key = hashlib.sha256(source).hexdigest()
-    module = _PLUGIN_MODULES.get(key)
-    if module is None:
+    code_files, inside = _code_files(folder), folder.resolve()
+    edited = _CODE_FOLDERS.get(inside, code_files) != code_files  # it may import a file only when a model runs
+    _CODE_FOLDERS[inside] = code_files
+    loaded = _PLUGIN_MODULES.setdefault(hashlib.sha256(source).hexdigest(), [])
+    same = [] if edited else [
+        (key, module) for key, module, imported in loaded
+        if all(code_files.get(name) == sha256 for name, sha256 in imported.items())]
+    if same:
+        key, module = same[0]
+    else:
+        key = files_sha256({**code_files, "": module_name})
         spec = importlib.util.spec_from_file_location(f"model_type_plugin_{key[:16]}", path)
         module = importlib.util.module_from_spec(spec)
+        own = {part.partition(".")[0] for name in code_files for part in name.split("/")}
+        for name in _modules_from_plugins(own):  # those of another plugin, or of this one before it was edited
+            del sys.modules[name]
+        importlib.invalidate_caches()
         try:
             spec.loader.exec_module(module)
         except (Exception, SystemExit) as error:
             raise ValueError(f"{where}: plugin code '{module_name}' failed to load: {error!r}") from error
-        _PLUGIN_MODULES[key] = module
+        imported = _modules_from_plugins(own)
+        for name, file in imported.items():
+            if inside not in file.parents:
+                raise ValueError(f"{where}: plugin code '{module_name}' would run another plugin's code: its '{name}' "
+                                 f"came from {file}. Put the plugin's own folder first in sys.path")
+        names = [file.relative_to(inside).as_posix() for file in imported.values()]
+        loaded.append((key, module, {name: code_files.get(name) for name in names}))
     models = getattr(module, "MODELS", {})
     if not isinstance(models, dict):
         raise ValueError(f"{where}: plugin code '{module_name}' must define MODELS as a dict of name to class")
@@ -226,6 +254,23 @@ def _load_plugin_code(folder, loading, where):
     if not isinstance(adapters, dict):
         raise ValueError(f"{where}: plugin code '{module_name}' must define ADAPTERS as a dict of name to class")
     return path, key, models, adapters
+
+
+def _code_files(folder):
+    """{path in the folder: SHA-256} of the files that Python could import; `__pycache__` only repeats them."""
+    return {name: sha256 for name, sha256 in folder_files(folder).items()
+            if name.endswith(CODE_SUFFIXES) and "__pycache__" not in name.split("/")}
+
+
+def _modules_from_plugins(names):
+    """{module name: its file} for the imported modules that came from a plugin's folder and have one of these names."""
+    found = {}
+    for name, module in list(sys.modules.items()):
+        if name.partition(".")[0] in names:
+            file = getattr(module, "__file__", None) or next(iter(getattr(module, "__path__", ())), None)
+            if file is not None and not _CODE_FOLDERS.keys().isdisjoint(Path(file).resolve().parents):
+                found[name] = Path(file).resolve()
+    return found
 
 
 def _register_plugin_code(path, key, models, adapters):
@@ -345,7 +390,9 @@ def load_model_type(folder):
         except ValueError as error:
             raise ValueError(f"{where}: {error}") from error
     runnable = {key: record for key, record in vulnerabilities.items() if key not in left_out}
-    return ModelType(name=name, folder=folder, manifest=manifest, vulnerabilities=runnable, left_out=left_out)
+    path, key, models, adapters = code or (None, None, (), ())
+    return ModelType(name=name, folder=folder, manifest=manifest, vulnerabilities=runnable, left_out=left_out,
+                     code=code and (path, key), models=tuple(models), adapters=tuple(adapters))
 
 
 def load_model_types(root=None, skip_broken=False):
@@ -360,6 +407,8 @@ def load_model_types(root=None, skip_broken=False):
     folders = plugin_folders(root if root is not None else MODEL_TYPES_DIR)
     built_in = load_plugins([folder for folder in folders if folder.name in BUILT_IN_MODEL_TYPES], load)
     model_types = load_plugins([folder for folder in folders if folder.name not in BUILT_IN_MODEL_TYPES], load, built_in)
+    for name in model_types.added:
+        model_types[name].sha256 = loaded_sha256(model_types, name)
     if not skip_broken:
         for plugin in model_types.broken:
             raise ValueError(plugin.problem) from plugin.error
@@ -872,6 +921,26 @@ def limit_fields(model_type):
     return LIMIT_FIELDS_BY_OUTPUT.get(model_type.manifest["output"], LIMIT_FIELDS)
 
 
+def _model_types_used(request, model_type, model_types):
+    """The names of the model types whose code a run uses: the request's own, and any other that brings its model, its
+    reference model or an adapter that loads one of them."""
+    names = [model_type.name]
+    for model in (request["model"], (request.get("reference") or {}).get("model")):
+        for one in (model_type, *model_types.values()):
+            if model in one.models if isinstance(model, str) else (model or {}).get("adapter") in one.adapters:
+                names.append(one.name)
+                break  # a copy of the same code brings the same models: the first one stands for them
+    return list(dict.fromkeys(names))
+
+
+def _check_code_in_use(model_type):
+    """Raise ValueError if the models this type's code registered were replaced: a later load found other code there."""
+    path, key = model_type.code or (None, None)
+    if path is not None and _PLUGIN_NAMES[path][0] != key:
+        raise ValueError(f"its folder {model_type.folder} was loaded again with other code. Restart the testbed to "
+                         "load it again")
+
+
 def _added_plugins(*used):
     """The added ones among the plugins a run uses, each given as (kind, its name, all plugins of that kind).
 
@@ -880,6 +949,8 @@ def _added_plugins(*used):
     for kind, name, plugins in used:
         try:
             sha256 = added_sha256(plugins, name)
+            if sha256 is not None and kind == "model type":
+                _check_code_in_use(plugins[name])
         except ValueError as error:
             raise ValueError(f"the {kind} '{name}' can't be used: {error}") from error
         if sha256 is not None:
@@ -985,7 +1056,7 @@ def run_request(request, output_dir=None, model_types=None, environments=None, p
         if output_dir.exists() and any(output_dir.iterdir()):
             raise ValueError(f"output folder '{output_dir}' is not empty; choose a new one")
     process, named, replaced = request.get("environment_process"), named_environment(request), []
-    startup_failure, listed = None, environments
+    startup_failure, known_environments = None, environments
     # On a remote machine the simulator starts only inside the job, which hears its hello there: until then
     # the picker assumes it provides everything, and picks again with what it declared (after the run).
     hello_in_job = process is not None and is_remote(request["model"])
@@ -1081,6 +1152,8 @@ def run_request(request, output_dir=None, model_types=None, environments=None, p
         | set(runtime_class.secret_names(runtime_settings))
         | {env_name for _, config, _ in configs for env_name in model_type.vulnerabilities[config["name"]]["env_vars"]}
     )
+    used = [("model type", name, model_types) for name in _model_types_used(request, model_type, model_types)]
+    used.append(("simulator", named, known_environments))
     hardware = request["test_level"] == "hardware"
     # A disconnected request needs no credentials to run, but its report still echoes the request.
     secret_values = secret_store.resolve(secret_names, required=not hardware)
@@ -1088,8 +1161,9 @@ def run_request(request, output_dir=None, model_types=None, environments=None, p
     if hardware:
         startup_failure = ScenarioError(HardwareEnv.unavailable)
     else:
+        _added_plugins(*used)  # an image may be built from a plugin's folder
         runtime.prepare(batch)  # e.g. Docker running and the image there, before anything runs
-    plugins = _added_plugins(("model type", model_type.name, model_types), ("simulator", named, listed))
+    plugins = _added_plugins(*used)
     local_cancel = {"cancel": cancel} if cancel is not None and runtime_name == "local" else {}
     progress("started", {"runtime": runtime.name, "environment": environment,
                          "scenarios": ["baseline"] + [config["name"] for _, config, _ in configs]})

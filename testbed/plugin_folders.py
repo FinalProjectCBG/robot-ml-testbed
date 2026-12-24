@@ -5,7 +5,7 @@ A broken plugin is skipped: the others work, and whoever needs it is told what i
 broken only where a run takes place (`request.why_model_missing`).
 
 The report of a run lists the added plugins it used, each with the hash of its folder. The whole folder counts,
-compiled files too, since Python would run those. So the testbed never writes any into a plugin's folder.
+compiled files too, since Python would run those. So neither the testbed nor the programs it starts write any there.
 """
 import hashlib
 import json
@@ -34,7 +34,7 @@ class Plugins(dict):
     def __init__(self, plugins=(), broken=()):
         super().__init__(plugins)
         self.broken = list(broken)
-        self.added = {}  # name -> (its folder, its `folder_files`); a built-in plugin has none
+        self.added = {}  # name -> (its folder, its `folder_files`); a plugin given as `built_in` has none
 
 
 def broken_among(plugins):
@@ -73,9 +73,11 @@ def load_plugins(folders, load, built_in=()):
     ones that share a name neither is loaded, since the testbed can't know which one is meant. Names that differ only
     in capital letters or in spaces around them are the same name.
 
-    From here on Python writes no compiled files in this process: a plugin may import its own files at any time.
+    From here on Python writes no compiled files in this process, nor in the programs it starts: a plugin may import
+    its own files at any time.
     """
     sys.dont_write_bytecode = True
+    os.environ["PYTHONDONTWRITEBYTECODE"] = "1"
     plugins = Plugins(built_in, broken_among(built_in))
     taken = {_same(name) for name in [*plugins, *(plugin.name for plugin in plugins.broken)]}
     names = {folder: _name(folder, None) for folder in folders}

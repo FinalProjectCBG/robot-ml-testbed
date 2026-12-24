@@ -186,7 +186,8 @@ def environment_runtime(name):
     """What a runtime needs to probe an environment on its own: its image settings, as a model type carries them."""
     settings = ENVIRONMENTS.get(name, {}).get("docker")
     folder = REPO / "docker" / name if settings else DEFAULT_DOCKERFILE.parent
-    return SimpleNamespace(name=name, folder=folder, manifest={"runtime": {"docker": settings or {}}}, vulnerabilities={})
+    return SimpleNamespace(name=name, folder=folder, manifest={"runtime": {"docker": settings or {}}}, vulnerabilities={},
+                           sha256=None)
 
 
 def parse_results(stdout, count, what):
@@ -258,8 +259,12 @@ class DockerRuntime(Runtime):
         return described
 
     def _built_tag(self):
-        digest = hashlib.sha256(self.dockerfile.read_bytes()).hexdigest()[:12]
-        return f"robot-testbed-{self.model_type.name if self.dockerfile != DEFAULT_DOCKERFILE else 'base'}:{digest}"
+        """The image's name and a tag that changes with what it is built from: for an added model type anything in its
+        folder, since its Dockerfile may copy that in. Those of the built-in model types and simulators copy nothing."""
+        if self.dockerfile == DEFAULT_DOCKERFILE:
+            return f"robot-testbed-base:{hashlib.sha256(self.dockerfile.read_bytes()).hexdigest()[:12]}"
+        digest = self.model_type.sha256 or hashlib.sha256(self.dockerfile.read_bytes()).hexdigest()
+        return f"robot-testbed-{self.model_type.name}:{digest[:12]}"
 
     def _docker(self, *args, **kwargs):
         try:

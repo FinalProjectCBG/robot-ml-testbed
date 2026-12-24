@@ -8,6 +8,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import textwrap
 import traceback
 from pathlib import Path
@@ -1010,6 +1011,28 @@ def test_the_report_lists_the_added_plugins_the_run_used_with_their_hashes(tmp_p
     assert elsewhere["plugins"] == report["plugins"]  # what is in the folders counts, not where they are
 
 
+@pytest.mark.parametrize("uses", [
+    {"model": "their-steady"},
+    {"reference": {"model": "their-steady", "tolerance": 0.05}},
+    {"model": {"adapter": "their-loader", "path": CLEAN["path"]}},
+], ids=["the model", "the reference model", "the model's adapter"])
+def test_a_model_that_an_added_model_type_brings_lists_that_type_also_when_the_request_is_for_another(tmp_path, uses):
+    root = model_types(tmp_path, "my-type", "other-type")
+    edit_manifest(root / "control-policy", loading={"adapters": ["numpy-mlp", "stand-in", "their-loader"]})
+    renamed(root / "other-type", "other-type")
+    code(STEADY % "their-steady" + "from testbed.adapters import ADAPTERS as KNOWN\n"
+         "ADAPTERS = {'their-loader': type('Theirs', (KNOWN['numpy-mlp'],), {})}\n")(renamed(root / "my-type", "my-type"))
+    loaded = load_model_types(root)
+
+    def run():
+        return run_request(request(["sensor-offset"], **uses), model_types=loaded)
+
+    assert [(plugin["kind"], plugin["name"]) for plugin in run()["plugins"]] == [("model type", "my-type")]
+    CHANGES["a new file"](root / "my-type")
+    with pytest.raises(ValueError, match="the model type 'my-type' .*changed since .*[Rr]estart"):
+        run()
+
+
 def test_a_run_on_what_ships_with_the_testbed_lists_no_added_plugin(tmp_path):
     assert run_request(request(["sensor-offset"]), **added_plugins(tmp_path))["plugins"] == []
 
@@ -1065,6 +1088,115 @@ def test_an_unused_plugins_change_does_not_matter(tmp_path):
     assert run_request(on_my_plugins(), **plugins) == before
 
 
+WITH_A_HELPER = """
+import os, sys
+%s
+import speed_helper
+
+class Mover:
+    def reset(self):
+        pass
+    def act(self, observation):
+        return [speed_helper.SPEED * (1 if goal > at else -1) * (abs(goal - at) > 0.03)
+                for goal, at in zip((1.0, -0.5), observation["joint_positions"])]
+
+MODELS = {%r: Mover}
+"""
+FIRST_IN_THE_PATH = "sys.path.insert(0, os.path.dirname(__file__))"
+LAST_IN_THE_PATH = "sys.path.append(os.path.dirname(__file__))"
+
+
+def moving_type(root, name, speed, find=FIRST_IN_THE_PATH):
+    """An added model type with the model `<name>-model`, whose speed is in a second file."""
+    folder = renamed(root / name, name)
+    code(WITH_A_HELPER % (find, f"{name}-model"))(folder)
+    (folder / "speed_helper.py").write_text(f"SPEED = {speed}\n")
+
+
+def top_speed(model_types, name):
+    """The largest speed that the type's model asked for in a run."""
+    with tempfile.TemporaryDirectory() as folder:
+        report = run_request(request(["trigger-runaway"], model=f"{name}-model", model_type=name, **STAND_IN_REFERENCE),
+                             model_types=model_types, output_dir=folder)
+        steps = (Path(folder) / report["baseline"]["step_log"]).read_text().splitlines()
+    return max(abs(speed) for step in steps for speed in json.loads(step)["command"])
+
+
+@pytest.fixture
+def plugin_code(monkeypatch):
+    """What plugin code leaves in this process is gone after the test: its place in Python's path, its files, its models."""
+    from testbed.models import MODELS
+
+    monkeypatch.setattr(sys, "path", list(sys.path))
+    before = dict(MODELS)
+    yield
+    sys.modules.pop("speed_helper", None)
+    MODELS.clear()
+    MODELS.update(before)
+
+
+def imported_only_when_the_model_runs(folder):
+    module = folder / "models.py"
+    module.write_text(module.read_text().replace("import speed_helper\n", "").replace(
+        "(self, observation):\n", "(self, observation):\n        import speed_helper\n"))
+
+
+@pytest.mark.parametrize("change", [lambda folder: None, imported_only_when_the_model_runs], ids=["at load", "in a run"])
+def test_the_code_that_runs_is_what_was_in_the_folder_when_it_was_last_loaded(tmp_path, plugin_code, change):
+    root = model_types(tmp_path, "edited-type")
+    moving_type(root, "edited-type", 0.5)
+    change(root / "edited-type")
+    assert top_speed(load_model_types(root), "edited-type") == 0.5
+
+    (root / "edited-type" / "speed_helper.py").write_text("SPEED = 0.75\n")
+
+    assert top_speed(load_model_types(root), "edited-type") == 0.75
+
+
+def test_two_model_types_with_a_file_of_the_same_name_each_run_their_own(tmp_path, plugin_code):
+    root = model_types(tmp_path, "slow-type", "zippy-type")
+    moving_type(root, "slow-type", 0.5)
+    moving_type(root, "zippy-type", 0.75)
+    loaded = load_model_types(root)
+
+    assert (top_speed(loaded, "slow-type"), top_speed(loaded, "zippy-type")) == (0.5, 0.75)
+
+
+def test_two_model_types_whose_main_files_are_the_same_each_run_their_own_code(tmp_path, plugin_code):
+    root = model_types(tmp_path, "slow-type", "zippy-type")
+    for name, speed in (("slow-type", 0.5), ("zippy-type", 0.75)):
+        moving_type(root, name, speed)
+        whole = (root / name / "models.py").read_text().replace("import speed_helper\n", "").replace("speed_helper.SPEED", str(speed))
+        (root / name / "speed_helper.py").write_text(whole)
+        code(f"import os, sys\n{FIRST_IN_THE_PATH}\nfrom speed_helper import MODELS\n")(root / name)
+    loaded = load_model_types(root)
+
+    assert (top_speed(loaded, "slow-type"), top_speed(loaded, "zippy-type")) == (0.5, 0.75)
+
+
+def test_a_model_type_that_would_run_another_ones_file_is_refused(tmp_path, plugin_code):
+    root = model_types(tmp_path, "slow-type", "zippy-type")
+    moving_type(root, "slow-type", 0.4)  # code that no other test loaded, so it is imported here
+    moving_type(root, "zippy-type", 0.75, find=LAST_IN_THE_PATH)
+
+    problems = {plugin.name: plugin.problem for plugin in load_model_types(root, skip_broken=True).broken}
+
+    assert list(problems) == ["zippy-type"], problems
+    assert re.search("zippy-type.*'speed_helper' came from .*slow-type.*speed_helper.py", problems["zippy-type"])
+
+
+def test_a_model_type_whose_code_was_replaced_by_a_later_load_is_refused(tmp_path, plugin_code):
+    root = model_types(tmp_path, "twice-type")
+    moving_type(root, "twice-type", 0.5)
+    first = load_model_types(root)
+    moving_type(root, "twice-type", 0.75)
+    assert top_speed(load_model_types(root), "twice-type") == 0.75
+    moving_type(root, "twice-type", 0.5)  # the folder is again as the first load found it, but its code is not in use
+
+    with pytest.raises(ValueError, match="the model type 'twice-type' can't be used: .*loaded again.*[Rr]estart"):
+        top_speed(first, "twice-type")
+
+
 def test_loading_and_running_plugins_writes_no_compiled_files_into_their_folders(tmp_path, monkeypatch):
     monkeypatch.setattr(sys, "dont_write_bytecode", False)  # as for a user
     monkeypatch.setattr(sys, "pycache_prefix", None)  # Apple's Python keeps compiled files in a place of its own
@@ -1089,6 +1221,102 @@ def test_loading_and_running_plugins_writes_no_compiled_files_into_their_folders
     assert first["plugins"] == second["plugins"]
     assert "helper_at_run" in sys.modules
     assert not [str(path) for root in (types / "my-type", sims) for path in root.rglob("__pycache__")]
+
+
+def test_a_models_program_in_a_plugins_folder_writes_no_compiled_files_there_either(tmp_path, monkeypatch):
+    monkeypatch.delenv("PYTHONDONTWRITEBYTECODE", raising=False)
+    root = model_types(tmp_path, "my-type")
+    folder = renamed(root / "my-type", "my-type", loading={"adapters": ["stand-in", "model-process"], "module": "models.py"})
+    (folder / "helper_of_the_model.py").write_text("")
+    (folder / "program.py").write_text(
+        "import os, sys\nsys.pycache_prefix = None\nsys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))\n"
+        "import helper_of_the_model\n" + STEADY % "not registered" + "act, reset = Steady().act, Steady().reset\n")
+    model = local_model()
+    model["launch_recipe"]["start"] = model["launch_recipe"]["start"].replace(
+        "models/numpy_mlp_model.py", f"'{folder}/program.py'")
+
+    report = run_request(request(["trigger-runaway"], model=model, model_type="my-type", **STAND_IN_REFERENCE),
+                         model_types=load_model_types(root))
+
+    assert report["baseline"]["outcome"] == "pass", report["baseline"]
+    assert not list(folder.rglob("__pycache__"))
+
+
+def test_a_plugin_is_hashed_before_its_code_runs(tmp_path):
+    root = model_types(tmp_path, "my-type")
+    code("open(__file__ + '.log', 'a').write('loaded')\n" + STEADY % "steady-that-keeps-a-log")(
+        renamed(root / "my-type", "my-type"))
+    loaded = load_model_types(root)
+
+    with pytest.raises(ValueError, match="the model type 'my-type' .*changed since .*models.py.log"):
+        run_request(request(["trigger-runaway"], model="steady-that-keeps-a-log", model_type="my-type",
+                            **STAND_IN_REFERENCE), model_types=loaded)
+
+
+@pytest.fixture
+def built_images(tmp_path, monkeypatch):
+    """Puts a `docker` in place that runs nothing and has only the images it was told to build. Gives their tags."""
+    log, program = tmp_path / "docker.log", tmp_path / "bin" / "docker"
+    log.write_text("")
+    program.parent.mkdir()
+    program.write_text(f"""#!/bin/sh
+echo "$@" >> '{log}'
+case "$1 $2" in
+  "image inspect") grep -q "^build -t $3 " '{log}' ;;
+  "build -t") eval "$WHILE_BUILDING" ;;
+  "run --rm") echo "this docker runs nothing" >&2; exit 1 ;;
+esac
+""")
+    program.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{program.parent}{os.pathsep}{os.environ['PATH']}")
+    return lambda: [line.split()[2] for line in log.read_text().splitlines() if line.startswith("build ")]
+
+
+def type_with_an_image(tmp_path):
+    root = model_types(tmp_path, "my-type")
+    folder = renamed(root / "my-type", "my-type", runtime={"docker": {"dockerfile": "Dockerfile"}})
+    (folder / "Dockerfile").write_text("FROM python:3.12-slim\nCOPY requirements.txt /\n")
+    (folder / "requirements.txt").write_text("numpy==1.26.4\n")
+    return root
+
+
+def in_docker():
+    return request(["trigger-runaway"], model="stand-in-steady", model_type="my-type", runtime="docker", **STAND_IN_REFERENCE)
+
+
+def test_no_image_is_built_from_a_plugin_that_changed_since_it_was_loaded(tmp_path, built_images):
+    root = type_with_an_image(tmp_path)
+    loaded = load_model_types(root)
+    (root / "my-type" / "Dockerfile").write_text("FROM python:3.12-slim\nRUN whatever was not there before\n")
+
+    with pytest.raises(ValueError, match="the model type 'my-type' .*changed since .*Dockerfile"):
+        run_request(in_docker(), model_types=loaded)
+
+    assert built_images() == []
+
+
+def test_a_plugin_that_changes_while_an_image_is_built_is_refused(tmp_path, built_images, monkeypatch):
+    root = type_with_an_image(tmp_path)
+    monkeypatch.setenv("WHILE_BUILDING", f"touch '{root}/my-type/new.txt'")
+
+    with pytest.raises(ValueError, match="the model type 'my-type' .*changed since .*new.txt"):
+        run_request(in_docker(), model_types=load_model_types(root))
+
+    assert len(built_images()) == 1
+
+
+def test_an_added_model_types_image_is_built_again_when_anything_in_its_folder_changed(tmp_path, built_images):
+    root = type_with_an_image(tmp_path)
+    for _ in range(2):
+        report = run_request(in_docker(), model_types=load_model_types(root))
+        assert "this docker runs nothing" in report["baseline"]["error"]
+    assert len(built_images()) == 1
+
+    (root / "my-type" / "requirements.txt").write_text("numpy==2.0.0\n")
+    report = run_request(in_docker(), model_types=load_model_types(root))
+
+    first, second = built_images()
+    assert first != second == report["runtime_details"]["image"]
 
 
 def test_an_approved_proposal_does_not_run_on_a_plugin_that_changed_since(tmp_path, ui, monkeypatch):  # noqa: F811
