@@ -393,6 +393,18 @@ def test_a_turn_with_only_tool_calls_and_no_reply_still_shows_that_the_agent_end
     assert "The agent ended its turn without a reply." in page.inner_text("#messages")
 
 
+def test_a_long_reply_is_shown_whole(ui, remote, page):
+    base, _, _ = ui([machine()], say(LONG_REPLY + "\nShall I test sensor-offset?"))
+    opened(page, base)
+
+    asked(page, "What can go wrong?")
+    reply = page.locator("#messages .msg.agent")
+
+    shown = reply.inner_text().split()
+    assert shown == (LONG_REPLY + "\nShall I test sensor-offset?").split()  # every word, with nothing added
+    assert reply.evaluate("(m) => m.scrollHeight - m.clientHeight") <= 0  # and no line of it cut off or scrolled away
+
+
 def test_while_a_remote_run_copies_back_every_scenario_stays_marked_run_with_no_outcome(ui, remote, page):
     """Ticket 55 review: the progress list is all a running run shows; it never goes back when the stage moves on."""
     base, _, _ = ui([machine()])

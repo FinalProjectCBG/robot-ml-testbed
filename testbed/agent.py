@@ -65,7 +65,13 @@ metadata.decided for each field they left to you.
 You cannot start a run, and nothing you write approves one: the testbed shows the user the exact
 request, and only the user's approval in the testbed starts it. Never say a run has started or been
 approved. You can see whether a secret is set, never its value; do not ask the user to type secret
-values into the chat; they set them with `python scripts/manage_secrets.py set NAME`."""
+values into the chat; they set them with `python scripts/manage_secrets.py set NAME`.
+
+Write at most three short sentences per reply, and do not repeat what a card (a proposal, a command
+approval, a form or a report) already shows the user. But a direct question gets the answer it needs,
+even if that takes more, and never leave out a warning, an error or a question to the user to keep a
+reply short. When the testbed asks you to explain a finished run, follow the instructions in that
+message instead."""
 
 TOOLS = [
     {
