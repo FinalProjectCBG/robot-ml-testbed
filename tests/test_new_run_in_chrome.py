@@ -5,6 +5,7 @@ The page is driven with the scripted LLM and the fake remote machine of the othe
 import threading
 from pathlib import Path
 
+import testbed.agent as agent
 from testbed.chat_ui import ChatApp
 from testbed.run_interview import ModelRecords
 from test_chat_agent import ScriptedLLM, call, say
@@ -19,12 +20,12 @@ from test_remote_runs import private_secrets, registry, remote, remote_model  # 
 from test_remote_runs import request as remote_request
 from test_run_interview import ANSWERS, interview
 
-# Keeps in `window.wentOn` whether the explanation was in sight each time the New run button went on.
-WATCH_BUTTON = """() => {
+# Keeps in `window.wentOn` whether the text given was in sight, in the part of the page given, each time the New run button went on.
+WATCH_BUTTON = """([part, shown]) => {
   const button = document.querySelector("#new-run");
   window.wentOn = [];
   new MutationObserver(() => {
-    if (!button.disabled) window.wentOn.push(document.querySelector("#messages").innerText.includes("Explained."));
+    if (!button.disabled) window.wentOn.push(document.querySelector(part).innerText.includes(shown));
   }).observe(button, { attributes: true, attributeFilter: ["disabled"] });
 }"""
 
@@ -56,7 +57,7 @@ def test_the_button_is_off_from_the_approval_until_the_explanation_is_shown_not_
         goes(page, "on")
         approved_in_page(page, base)
         assert button(page).is_disabled()  # at once: the run has only just been approved
-        page.evaluate(WATCH_BUTTON)
+        page.evaluate(WATCH_BUTTON, ["#messages", "Explained."])
         until(lambda: second_scenario_runs(tmp_path))
 
         release.write_text("")
@@ -64,6 +65,47 @@ def test_the_button_is_off_from_the_approval_until_the_explanation_is_shown_not_
         until(lambda: run_of(base)["state"] == "done")
         assert button(page).is_disabled()  # the server has the explanation; the page is still replaying the run
         page.wait_for_selector("text=Explained.", timeout=60000)
+        goes(page, "on")
+        assert page.evaluate("() => window.wentOn") == [True]
+
+
+def test_after_a_failed_run_the_button_goes_on_once_its_failure_is_shown(page, tmp_path, monkeypatch):
+    go_on = threading.Event()
+
+    def broken(*args, **kwargs):
+        assert go_on.wait(30), "the test never let the run fail"
+        raise RuntimeError("the runtime stopped answering")
+
+    monkeypatch.setattr(agent, "run_request", broken)
+    app = ChatApp(ScriptedLLM(call("propose_request", request=local_request()), say("Approve to run.")),
+                  out_dir=tmp_path / "runs")
+    with served(app) as base:
+        approved_in_page(page, base)
+        page.evaluate(WATCH_BUTTON, ["#panel", "The run failed: the runtime stopped answering"])
+        assert button(page).is_disabled()
+
+        go_on.set()
+
+        page.get_by_text("The run failed: the runtime stopped answering").wait_for(timeout=15000)
+        goes(page, "on")
+        assert page.evaluate("() => window.wentOn") == [True]
+
+
+def test_after_a_failed_explanation_the_button_goes_on_once_the_page_says_that_it_failed(page, tmp_path):
+    def unreachable(messages):
+        raise RuntimeError("the LLM is unreachable")
+
+    app, release = local_app(tmp_path)
+    app.session.llm.script[-1:] = [unreachable]
+    with served(app) as base:
+        approved_in_page(page, base)
+        page.evaluate(WATCH_BUTTON, ["#messages", "The agent could not explain the report"])
+        until(lambda: second_scenario_runs(tmp_path))
+        assert button(page).is_disabled()
+
+        release.write_text("")
+
+        page.get_by_text("The agent could not explain the report").wait_for(timeout=60000)
         goes(page, "on")
         assert page.evaluate("() => window.wentOn") == [True]
 
