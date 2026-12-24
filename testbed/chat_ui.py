@@ -182,9 +182,11 @@ class ChatApp:
 
     def _command(self, command):
         """What a command approval card shows: the machine, the exact command, the exact line that runs there (the
-        command inside its remote time limit), the agent's reason and, once it has run, its result."""
+        command inside its remote time limit), that limit in seconds, the agent's reason and, once it has run,
+        its result."""
         return blank_secrets({"id": command.id, "machine": command.machine, "command": command.command,
-                              "line": command.line, "reason": command.reason, "digest": command.digest,
+                              "line": command.line, "time_limit": command.time_limit,
+                              "reason": command.reason, "digest": command.digest,
                               "code": command.digest[:CODE_LENGTH],
                               "outside": command.outside, "warning": command.warning,
                               "state": command.state, "result": command.result, "fetch": command.fetch})

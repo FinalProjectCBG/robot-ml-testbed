@@ -87,13 +87,117 @@ def test_a_waiting_fetch_card_shows_no_stray_null_line(ui, remote, page):
     opened(page, base)
     fetch = {"id": "C1", "machine": "lab-gpu", "fetch": True, "state": "waiting", "code": "123456", "digest": "d",
              "command": "cat -- /scratch/me/runs/R1/recording.bin",
-             "line": "if command -v timeout >/dev/null 2>&1; then exec timeout -s KILL 122 sh -c 'cat -- x'; fi",
+             "line": "if command -v timeout >/dev/null 2>&1; then exec timeout -s KILL 3602 sh -c 'cat -- x'; fi",
+             "time_limit": 3600,
              "reason": "to copy recording.bin (256000 bytes) here", "warning": None}
 
     page.evaluate("(c) => showCommands([c])", fetch)
 
     assert "Command approval C1 · Fetch" in page.locator(".cmd").inner_text()
     assert page.evaluate(STRAY, "#messages") == []
+
+
+# --- ticket 57: a command approval card folds the full line that runs behind "Show exactly what runs" ---
+
+def full_line(card, line):
+    """The full line on the card, wherever the card has put it."""
+    return card.get_by_text(line, exact=True)
+
+
+def test_a_waiting_command_card_shows_what_the_user_decides_on_and_folds_the_full_line(ui, remote, page):
+    base, _, _ = ui([machine()], call("propose_command", machine="lab-gpu", command="ls /data/shared",
+                                      reason="to see the shared models"), say("Shall I list them?"))
+    _, turn = http("POST", base + "/api/message", {"text": "Which models are shared?"})
+    [sent] = turn["commands"]
+    opened(page, base)
+    card = page.locator(".cmd")
+
+    for shown in ("lab-gpu", "ls /data/shared", "Why: to see the shared models",
+                  "⚠ Touches /data/shared, outside your folders on lab-gpu (none set)",
+                  "Time limit: 2 min, if the machine can enforce it"):
+        assert card.get_by_text(shown, exact=True).is_visible(), shown
+    assert card.get_by_role("button", name="Run once").is_visible()
+    assert card.get_by_role("button", name="Reject").is_visible()
+    assert not full_line(card, sent["line"]).is_visible()
+
+    card.get_by_text("Show exactly what runs", exact=True).click(timeout=5000)
+
+    assert full_line(card, sent["line"]).is_visible()
+
+
+def test_after_the_command_has_run_the_same_control_still_shows_the_full_line(ui, remote, page):
+    remote.tool("module", 'echo "cuda/12.1"\n')
+    base, _, _ = ui([machine()], call("propose_command", machine="lab-gpu", command="module avail cuda",
+                                      reason="to see which CUDA versions there are"), say("Run it?"), say("Done."))
+    _, turn = http("POST", base + "/api/message", {"text": "Which CUDA versions are there?"})
+    [sent] = turn["commands"]
+    opened(page, base)
+    page.get_by_role("button", name="Run once").click()
+    card = page.locator(".cmd.done")
+    card.wait_for()
+
+    assert not full_line(card, sent["line"]).is_visible()
+
+    card.get_by_text("Show exactly what runs", exact=True).click(timeout=5000)
+
+    assert full_line(card, sent["line"]).is_visible()
+    assert full_line(card, sent["line"]).text_content() == sent["line"]  # as it ran, line breaks included
+
+
+def test_a_fetch_card_folds_its_full_line_before_and_after_it_runs_and_shows_its_own_limit(slurm_machine, page,
+                                                                                          tmp_path):
+    program = model_program(tmp_path, """\
+        with open("log.txt", "w") as handle:
+            handle.write("0123456789")
+
+        def act(observation):
+            return [0.0, 0.0]
+    """)
+    model = remote_model(tmp_path / "out", path=program, setup=[], start=wrapped(program))
+    proposal = remote_request(model, scenarios=["sensor-offset"], metadata={"reasons": {"sensor-offset": "a check"}})
+    app = ChatApp(ScriptedLLM(call("propose_request", request=proposal), say("Approve to run."), say("Explained.")),
+                  out_dir=tmp_path / "runs", machines=registry(tmp_path, scheduler="none"))
+    with served(app) as base:
+        _, turn = http("POST", base + "/api/message", {"text": "Run it on my cluster."})
+        http("POST", base + "/api/approve", {"proposal": turn["proposal"]["id"], "digest": turn["proposal"]["digest"]})
+        until(lambda: run_of(base)["state"] in ("done", "error"))
+        log = next(f for f in run_of(base)["report"]["remote_files"] if f["path"].endswith("/log.txt"))
+        sent = http("POST", base + "/api/runs/R1/fetch", {"path": log["path"]})[1]["command"]
+        opened(page, base)
+        card = page.locator(".cmd")
+
+        for shown in ("lab-gpu", sent["command"], "Why: " + sent["reason"],
+                      "Time limit: 1 hour, if the machine can enforce it"):
+            assert card.get_by_text(shown, exact=True).is_visible(), shown
+        assert card.get_by_role("button", name="Reject").is_visible()
+        assert not full_line(card, sent["line"]).is_visible()
+        card.get_by_text("Show exactly what runs", exact=True).click(timeout=5000)
+        assert full_line(card, sent["line"]).is_visible()
+
+        card.get_by_role("button", name="Run once").click()
+        card = page.locator(".cmd.done")
+        card.wait_for()
+
+        assert "Fetched once" in card.inner_text()
+        assert not full_line(card, sent["line"]).is_visible()
+        card.get_by_text("Show exactly what runs", exact=True).click(timeout=5000)
+        assert full_line(card, sent["line"]).is_visible()
+
+
+def test_the_folded_full_line_opens_with_the_keyboard(ui, remote, page):
+    base, _, _ = ui([machine()], call("propose_command", machine="lab-gpu", command="module avail cuda",
+                                      reason="to see which CUDA versions there are"), say("Run it?"))
+    _, turn = http("POST", base + "/api/message", {"text": "Which CUDA versions are there?"})
+    [sent] = turn["commands"]
+    opened(page, base)
+    card = page.locator(".cmd")
+
+    card.get_by_role("button", name="Run once").focus()
+    page.keyboard.press("Shift+Tab")  # the control just before Run once
+    page.keyboard.press("Enter")
+
+    assert full_line(card, sent["line"]).is_visible()
+    assert remote.calls() == []  # opening it runs nothing
 
 
 def test_the_run_interview_card_shows_no_stray_null_line(remote, page, tmp_path):
@@ -193,8 +297,11 @@ def test_after_a_turn_with_tools_the_chat_shows_the_reply_and_the_command_card_b
     for raw in ('"notice"', "untrusted", '"data"', '"command_approval"', '"gpus"'):  # the tool results the agent read
         assert raw not in chat and raw not in page.inner_html("#messages")
     assert "The folder holds one model. Shall I list it with sizes?" in chat
-    card = page.locator(".cmd").inner_text()
-    assert f"ls -la {folder}" in card and "Runs there exactly as (inside its time limit):" in card
+    card = page.locator(".cmd")
+    assert card.get_by_text(f"ls -la {folder}", exact=True).is_visible()
+    assert not full_line(card, turn["commands"][0]["line"]).is_visible()  # folded (ticket 57), and still on the card
+    card.get_by_text("Show exactly what runs", exact=True).click()
+    assert full_line(card, turn["commands"][0]["line"]).is_visible()
 
 
 @pytest.mark.parametrize("mode, plain", [

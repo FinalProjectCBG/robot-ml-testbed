@@ -220,6 +220,9 @@ function commandCard(c) {
   return node;
 }
 
+// The full line that runs there (the command inside its remote time limit), folded: before the command runs and after.
+const exactLine = (c) => el("details", {}, el("summary", { text: "Show exactly what runs" }), el("pre", { text: c.line }));
+
 function drawCommand(node, c) {
   const head = el("div", { class: "head" }, el("span", { class: "tag", text: c.machine }), `Command approval ${c.id}` + (c.fetch ? " · Fetch" : ""));
   if (c.state === "ran" && c.result && c.fetch) {  // a Fetch: the file is saved in the run's folder, never shown
@@ -228,7 +231,8 @@ function drawCommand(node, c) {
     node.className = "cmd done";
     fill(node, head, el("code", { text: c.command }),
       r.saved_to ? el("div", { class: "small" }, "Fetched once · ", run ? el("a", { href: `/runs/${run}/${r.saved_to}`, target: "_blank", text: r.saved_to }) : r.saved_to, ` (${r.size} bytes)`)
-        : el("div", { class: "small", text: `Not fetched: ${r.note || "exit " + r.exit_status}` }));
+        : el("div", { class: "small", text: `Not fetched: ${r.note || "exit " + r.exit_status}` }),
+      exactLine(c));
     return;
   }
   if (c.state === "ran" && c.result) {  // collapsed: the command and the start of its output
@@ -239,7 +243,8 @@ function drawCommand(node, c) {
     fill(node, head, el("code", { text: c.command }),
       el("pre", { text: (r.output_start || "(no output)") + (more ? "\n…" : "") }),
       el("div", { class: "small", text: `Ran once · ${status}` + (r.note ? ` · ${r.note}` : "") }),
-      more ? el("details", {}, el("summary", { text: "All output kept" }), el("pre", { text: r.output })) : null);
+      more ? el("details", {}, el("summary", { text: "All output kept" }), el("pre", { text: r.output })) : null,
+      exactLine(c));
     return;
   }
   if (c.state !== "waiting") {
@@ -254,10 +259,10 @@ function drawCommand(node, c) {
   reject.addEventListener("click", () => rejectCommand(node, c, run, reject));
   node.className = "cmd";
   fill(node, head, el("code", { text: c.command }),
-    c.line ? el("div", { class: "small", text: "Runs there exactly as (inside its time limit):" }) : null,
-    c.line ? el("pre", { text: c.line }) : null,
     el("div", { class: "why", text: "Why: " + c.reason }),
     c.warning ? el("p", { class: "warning", text: c.warning }) : null,
+    el("div", { class: "small", text: `Time limit: ${c.time_limit === 3600 ? "1 hour" : c.time_limit / 60 + " min"}, if the machine can enforce it` }),
+    exactLine(c),
     el("div", { class: "buttons" }, run, reject, el("span", { class: "code", text: "code " + c.code })));
 }
 

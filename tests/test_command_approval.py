@@ -84,10 +84,12 @@ def test_the_card_shows_the_exact_line_that_runs_there_inside_its_time_limit_and
     bare = http("POST", base + "/api/commands/run", {"command": card["id"], "digest": sha256("lab-gpu\nmodule avail cuda")})
 
     assert card["command"] == "module avail cuda"
+    assert card["time_limit"] == 120  # in seconds, so the page need not read it out of the line
     limit = 122  # a command's time limit of two minutes, and the 2 s the remote time limit waits past the one here
     assert f"exec timeout -s KILL {limit} sh -c 'module avail cuda';" in card["line"]
     assert f" {limit} sh -c 'module avail cuda'; else " in card["line"]  # with the machine's Python where no `timeout`
     assert bare[0] == 400 and "does not match" in bare[1]["error"] and remote.calls() == []
+    assert card["digest"] == sha256("lab-gpu\n" + card["line"])  # the approval covers the whole line
     status, _ = run_once(base, card)
     assert status == 200 and ran(remote) == [card["line"]]
 
