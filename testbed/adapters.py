@@ -118,17 +118,22 @@ def model_files(folder):
 
 def content_sha256(path):
     """SHA-256 of a model file, or of a model folder: each model file's relative path and bytes, sorted by path."""
-    path = Path(path)
+    path, digest = Path(path), hashlib.sha256()
     if not path.is_dir():
-        return hashlib.sha256(path.read_bytes()).hexdigest()
-    digest = hashlib.sha256()
+        _hash_file(path, digest)
+        return digest.hexdigest()
     for item in model_files(path):
         digest.update(item.relative_to(path).as_posix().encode() + b"\0")
-        with open(item, "rb") as handle:
-            for chunk in iter(lambda: handle.read(1 << 20), b""):
-                digest.update(chunk)
+        _hash_file(item, digest)
         digest.update(b"\0")
     return digest.hexdigest()
+
+
+def _hash_file(path, digest):
+    """Add a file's bytes to `digest`, a part at a time: a model can be larger than the memory."""
+    with open(path, "rb") as handle:
+        for chunk in iter(lambda: handle.read(1 << 20), b""):
+            digest.update(chunk)
 
 
 def check_adapter_spec(spec):

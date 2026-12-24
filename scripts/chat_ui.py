@@ -56,6 +56,8 @@ def main(argv=None):
         return 1
     app = ChatApp(llm, out_dir=args.out, requester=args.requester, secret_names=[secret_name] if secret_name else [],
                   machines=machines, model_records=args.model_records)
+    for plugin in app.session.gate.skipped_plugins:
+        print(f"Skipped a broken plugin: {plugin.problem}")
     server = make_server(app, port=args.port)
     url = f"http://127.0.0.1:{server.server_address[1]}"
     print(f"Chat UI at {url}  (Ctrl-C to stop)")

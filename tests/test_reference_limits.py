@@ -9,7 +9,8 @@ import pytest
 
 from testbed.agent import ApprovalGate, list_model_types
 from testbed.chat_ui import ChatApp
-from testbed.request import ENVIRONMENT_CAPABILITIES, limit_warnings, load_model_types, run_request
+from testbed.environments import ENVIRONMENTS
+from testbed.request import limit_warnings, load_model_types, run_request
 from test_chat_agent import ScriptedLLM, call, request, say  # noqa: F401
 
 REFERENCE = {"max_joint_velocity": 1.0, "joint_position_range": [-2.6, 2.6]}
@@ -24,7 +25,7 @@ def test_the_agent_sees_the_mock_arms_own_limits():
     listing = list_model_types(load_model_types())
 
     assert listing["environments"]["mock-sim"]["reference_limits"] == REFERENCE
-    assert ENVIRONMENT_CAPABILITIES["mock-sim"]["reference_limits"] == REFERENCE
+    assert ENVIRONMENTS["mock-sim"]["reference_limits"] == REFERENCE
 
 
 @pytest.mark.parametrize("limits, flagged", [

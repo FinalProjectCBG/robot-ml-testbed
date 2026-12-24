@@ -4,7 +4,7 @@
 | --- | --- |
 | [Plugin-based testbed](spec.md) | **Current.** Start here for test requests, model types, scenario selection, judging and reports. |
 | [Remote machines](spec-remote-machines.md) | **Extension.** Covers machine surveys, command approval, model and environment processes, scheduling and live views. |
-| [#1 · Drop-in plugins and the chat's model](spec-1-drop-in-plugins.md) | **Draft extension.** Covers test plugins, simulators and LLM backends as folders, naming a simulator in a request, and choosing the chat's LLM on the page. |
+| [#1 · Drop-in plugins and the chat's model](spec-1-drop-in-plugins.md) | **Approved extension.** Covers test plugins, simulators and LLM backends as folders, naming a simulator in a request, and choosing the chat's LLM on the page. |
 | [#27 · Pull request documentation](spec-27-pr-documentation.md) | **Extension.** Covers the pull request template, the `pr-docs` check and the repo settings for merging. |
 | [#32 · Simpler chat UI](spec-32-simplify-chat-ui.md) | **Draft extension.** Covers command approval cards, reply length, page layout, and the proposal, report and explanation. |
 | [#33 · Machine management](spec-33-manage-remote-machines.md) | **Draft extension.** Covers adding, testing, editing and removing remote machines on the page, host keys, and what a changed host cancels. |
@@ -29,7 +29,7 @@ Nine of the twelve open tasks need grilling. Discuss [#34](https://github.com/sh
 
 | GitHub task | Local briefs and tickets | Needs grilling? | Decision or dependency |
 | --- | --- | --- | --- |
-| [#1 · Drop-in plugins, simulators and chat backends](https://github.com/shay7210/robot-ml-testbed/issues/1) | [49](../.scratch/robot-ml-testbed/issues/49-drop-in-test-plugins-and-simulators.md) · [49 brief](../.scratch/robot-ml-testbed/issues/49-github-fr.md) | Yes | Which plugins can run directly, and which require isolation? Who chooses the chat backend, and what happens when its connection test fails? Coordinate ownership with #2. |
+| [#1 · Drop-in plugins, simulators and chat backends](https://github.com/shay7210/robot-ml-testbed/issues/1) | [49](../.scratch/robot-ml-testbed/issues/49-drop-in-test-plugins-and-simulators.md) · [49 brief](../.scratch/robot-ml-testbed/issues/49-github-fr.md) · [73](../.scratch/robot-ml-testbed/issues/73-built-ins-register-through-one-function.md)–[81](../.scratch/robot-ml-testbed/issues/81-a-test-plugin-from-a-folder.md) | No | Settled in [spec #1](spec-1-drop-in-plugins.md). The chat's LLM backends and the Agent model page wait for #32 and #34, and get tickets from 83. The "Add plugin" page waits for #2. |
 | [#2 · Teams and saved sessions](https://github.com/shay7210/robot-ml-testbed/issues/2) | [50](../.scratch/robot-ml-testbed/issues/50-multi-team-support.md) | Yes | Will teams share one installation? Decide who can see sessions, manage credentials and approve runs before choosing storage. |
 | [#32 · Simpler chat](https://github.com/shay7210/robot-ml-testbed/issues/32) | [54](../.scratch/robot-ml-testbed/issues/54-simplify-chat-ui.md) | Yes | Issue #58 already hides tool output. Should the exact command stay visible before approval? Decide where proposals and results appear once #34 settles the flow. |
 | [#33 · Machine management](https://github.com/shay7210/robot-ml-testbed/issues/33) | [53](../.scratch/robot-ml-testbed/issues/53-add-machine-in-the-app.md) | Yes | Who can accept a new SSH host key? Can a user save a machine after a failed connection test? Align machine ownership with #2. |

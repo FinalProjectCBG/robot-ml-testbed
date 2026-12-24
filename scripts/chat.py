@@ -35,6 +35,8 @@ def main(argv=None, llm=None, read=input, write=print):
             return 1
     session = ChatSession(llm, requester=args.requester)
     pending = None
+    for plugin in session.gate.skipped_plugins:
+        write(f"Skipped a broken plugin: {plugin.problem}")
     write("Describe what you want to test. Type 'quit' to leave.")
     while True:
         try:

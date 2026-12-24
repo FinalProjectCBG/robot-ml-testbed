@@ -219,6 +219,7 @@ def test_a_description_written_on_github_with_windows_line_ends_passes(pull_requ
 @pytest.mark.parametrize("path", [
     "testbed/deep/new.py", "model_types/vla/manifest.json", "scripts/chat.py", ".github/workflows/tests.yml",
     "docker/fake-server/entrypoint.sh", "simulators/mock_sim_process.py", "tests/test_new.py",
+    "examples/simulators/grid-world/grid_world.py",
 ])
 def test_an_unnamed_code_file_or_new_test_file_fails_and_is_listed(pull_request, path):
     files = {**CHANGE, path: "x = 1\n"}
@@ -266,8 +267,8 @@ def test_a_deleted_file_is_named_and_a_renamed_one_goes_by_its_new_path(pull_req
 
 
 def test_code_moved_out_of_a_code_folder_is_named(pull_request):
-    files = {**CHANGE, "testbed/request.py": None, "examples/request.py": BASE_FILES["testbed/request.py"]}
-    assert_fails(pull_request.check(files=files), "examples/request.py")
+    files = {**CHANGE, "testbed/request.py": None, "attic/request.py": BASE_FILES["testbed/request.py"]}
+    assert_fails(pull_request.check(files=files), "attic/request.py")
 
 
 def test_only_the_pull_requests_own_changes_count_when_main_has_moved_on(pull_request):

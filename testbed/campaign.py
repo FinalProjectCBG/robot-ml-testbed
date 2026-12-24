@@ -18,6 +18,7 @@ import json
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from .environments import load_environments
 from .render import render_campaign, render_report
 from .request import safe_name, load_model_types, pick_scenarios, run_request, validate_request
 from .runner import dut_label
@@ -91,19 +92,22 @@ def expand_campaign(campaign):
     return requests
 
 
-def run_campaign(campaign, output_dir, model_types=None):
-    """Run every request of a campaign in order, then render the comparison from their reports."""
+def run_campaign(campaign, output_dir, model_types=None, environments=None):
+    """Run every request of a campaign in order, then render the comparison from their reports.
+
+    `environments` are the environment adapters they may use (default: the built-in ones and those added as folders)."""
     if isinstance(campaign, (str, Path)):
         campaign = load_campaign(campaign)
     output_dir = Path(output_dir)
     if output_dir.exists() and any(output_dir.iterdir()):
         raise ValueError(f"output folder '{output_dir}' is not empty; choose a new one")
     requests = expand_campaign(campaign)
-    model_types = model_types if model_types is not None else load_model_types()
+    model_types = model_types if model_types is not None else load_model_types(skip_broken=True)
+    environments = environments if environments is not None else load_environments()
     for number, request in enumerate(requests, 1):  # fail before running anything
         try:
-            model_type = validate_request(request, model_types)
-            pick_scenarios(model_type, request)
+            model_type = validate_request(request, model_types, environments)
+            pick_scenarios(model_type, request, environments)
         except ValueError as error:
             raise ValueError(f"campaign request {number}: {error}") from error
 
@@ -112,7 +116,7 @@ def run_campaign(campaign, output_dir, model_types=None):
     for number, request in enumerate(requests, 1):
         folder = f"{number:02d}-{safe_name(dut_label(request['model']).split('/')[-1])}"
         try:
-            report = run_request(request, output_dir / folder, model_types=model_types)
+            report = run_request(request, output_dir / folder, model_types=model_types, environments=environments)
         except Exception as error:  # record it and keep going with the other requests
             result.reports.append((folder, None, repr(error)))
             continue

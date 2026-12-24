@@ -1,0 +1,14 @@
+{
+  "name": "grid-world",
+  "description": "Two joints that move in fixed steps on a grid. An example of a simulator added as a folder.",
+  "test_level": "simulation",
+  "capabilities": ["joint-state", "joint-command", "instruction"],
+  "action_space": "joint-velocity",
+  "reference_limits": {"max_joint_velocity": 1.0, "joint_position_range": [-2.6, 2.6]},
+  "options": ["target"],
+  "launch_recipe": {
+    "setup": [],
+    "start": "python3 \"$ROBOT_TESTBED_PLUGIN_FOLDER/grid_world.py\""
+  },
+  "time_limits": {"start_up": 20, "step": 5, "scenario": 120}
+}
