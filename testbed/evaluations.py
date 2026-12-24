@@ -93,10 +93,12 @@ def effective_settings(request, model_type):
         supplied = metadata.get(key, {})
         if not isinstance(supplied, dict) or set(supplied) - set(defaults):
             raise ValueError(f"metadata.{key} must map selected names to numbers (available: {sorted(defaults)})")
-        for name, value in supplied.items():
+        defaults.update(supplied)
+        for name, value in defaults.items():
+            if value is None and name not in supplied and "default" not in measurements.get(name, {}):
+                continue  # an unspecified criterion is disclosed as unavailable
             if type(value) not in (int, float) or not 0 <= value < float("inf"):
                 raise ValueError(f"metadata.{key}.{name} must be a finite non-negative number")
-        defaults.update(supplied)
     return {
         "model_type": model_type.name,
         "trials": trials,

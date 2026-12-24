@@ -18,7 +18,8 @@ from pathlib import Path
 
 from .adapters import ADAPTERS, MODEL_SPEC_TEXT_FIELDS, content_sha256, register_adapter
 from .anomaly import TelemetryAnomalyDetector, validate_settings
-from .evaluations import effective_settings, evaluation_metadata, missing_visibility, selected_evaluations
+from .evaluations import effective_settings as evaluation_settings
+from .evaluations import evaluation_metadata, missing_visibility, selected_evaluations
 from .plugins import TEST_PLUGINS
 from .rating import rate_report
 from .resilience import resilience_index, validate_weights
@@ -439,7 +440,55 @@ def _configured_vulnerability(record, scenarios):
     return record
 
 
-def validate_request(request, model_types):
+def _scenario_settings(request, defaults, environment, settings):
+    """Resolve plugin settings and environment options the same way for preview and execution."""
+    resolved = {"steps": defaults.get("steps", 120), "environment": environment, **copy.deepcopy(settings)}
+    options = _default_options(defaults, environment, request).get("environment_options", {})
+    if options or "environment_options" in settings:
+        options.update(settings.get("environment_options", {}))
+        resolved["environment_options"] = options
+    return resolved
+
+
+def _validated_scenario(request, model_type, record, settings):
+    config = dict(settings, name=record["name"], dut=request["model"],
+                  limits=request["limits"], thresholds=request["thresholds"])
+    if request.get("environment_process") is not None:
+        config["environment_process"] = request["environment_process"]
+    if _uses_model_process(request):
+        config["model_output"] = model_type.manifest["output"]
+    if record.get("requires_reference"):
+        config["reference"] = {"dut": request["reference"]["model"], "tolerance": request["reference"]["tolerance"]}
+    _with_safe_state(config, request)
+    validate_scenario(config)
+    return config
+
+
+def effective_settings(request, model_type, environments=None):
+    settings = evaluation_settings(request, model_type)
+    defaults = model_type.manifest.get("scenario_defaults", {})
+    environments = _selected_environments(request, environments)
+    level = request["test_level"]
+
+    def resolve(needed, overrides):
+        process = request.get("environment_process")
+        environment = process["name"] if process else _pick_environment(needed, level, environments)
+        return _scenario_settings(request, defaults, environment, overrides)
+
+    settings["baseline"] = resolve(_type_capabilities(model_type, level), {})
+    settings["scenarios"] = {}
+    for name in selected_evaluations(request["scenarios"], model_type):
+        record = _evaluation_record(model_type.vulnerabilities[name])
+        overrides = _apply_overrides(record, request.get("overrides", {}).get(name, {}))
+        if "trigger" in overrides:
+            trigger = overrides["trigger"]
+            if not isinstance(trigger, dict) or type(trigger.get("at_step")) is not int or trigger["at_step"] < 0:
+                raise ValueError(f"{name}.trigger.at_step must be a non-negative integer")
+        settings["scenarios"][name] = resolve(_needed_capabilities(record, model_type, level), overrides)
+    return settings
+
+
+def validate_request(request, model_types, environments=None):
     """Check a test request against its schema. Raises ValueError naming the problem."""
     if not isinstance(request, dict):
         raise ValueError("a test request must be a JSON object")
@@ -572,9 +621,15 @@ def validate_request(request, model_types):
             check_model_spec(reference["model"], "reference.model")
             _check_loadable(reference["model"], model_type, "reference.model")
     if isinstance(scenarios, dict):
-        settings = effective_settings(request, model_type)
+        settings = effective_settings(request, model_type, environments)
         if request.get("metadata", {}).get("effective_settings", settings) != settings:
             raise ValueError("the effective settings changed. Review a new proposal before running")
+        picked, _ = pick_scenarios(model_type, request, environments)
+        if settings["baseline"]["environment"] is not None:
+            _validated_scenario(request, model_type, BASELINE, settings["baseline"])
+        for name in picked:
+            record = _evaluation_record(model_type.vulnerabilities[name])
+            _validated_scenario(request, model_type, record, settings["scenarios"][name])
     on_machine = runtime_settings.get("machine") if runtime == "ssh" else None
     remote = [spec for spec in (model, (request.get("reference") or {}).get("model")) if is_remote(spec)]
     for spec in remote:
@@ -903,14 +958,13 @@ def run_request(request, output_dir=None, model_types=None, environments=None, p
     if isinstance(request, (str, Path)):
         request = load_request(request)
     model_types = model_types if model_types is not None else load_model_types()
-    model_type = validate_request(request, model_types)
+    model_type = validate_request(request, model_types, environments)
     environments = _selected_environments(request, environments)
     if output_dir is not None:
         output_dir = Path(output_dir)
         if output_dir.exists() and any(output_dir.iterdir()):
             raise ValueError(f"output folder '{output_dir}' is not empty; choose a new one")
     process = request.get("environment_process")
-    process_config = {"environment_process": process} if process is not None else {}
     declaration = {}
     startup_failure = None
     # On a remote machine the simulator starts only inside the job, which hears its hello there: until then
@@ -937,8 +991,6 @@ def run_request(request, output_dir=None, model_types=None, environments=None, p
     reference_record = (_model_record(request["reference"]["model"], _declaration(request, "reference"))
                         if _reference_problem(request, model_type) is None else None)
     defaults = model_type.manifest.get("scenario_defaults", {})
-    # A model process is told nothing of its type, so the runner learns from the type what it outputs (a plan?).
-    output = {"model_output": model_type.manifest["output"]} if _uses_model_process(request) else {}
 
     configs = []
     for name in names:
@@ -946,44 +998,14 @@ def run_request(request, output_dir=None, model_types=None, environments=None, p
         settings = _apply_overrides(vulnerability, request.get("overrides", {}).get(name, {}))
         needed = _needed_capabilities(vulnerability, model_type, request["test_level"])
         scenario_environment = _pick_environment(needed, request["test_level"], environments)
-        config = {
-            "steps": defaults.get("steps", 120),
-            "name": name,
-            "environment": scenario_environment,
-            **process_config,
-            **output,
-            **_default_options(defaults, scenario_environment, request),
-            "dut": request["model"],
-            "limits": request["limits"],
-            "thresholds": request["thresholds"],
-            **copy.deepcopy(settings),
-        }
+        config = _validated_scenario(request, model_type, vulnerability,
+                                     _scenario_settings(request, defaults, scenario_environment, settings))
         if hello_in_job:
             config["required_capabilities"] = sorted(needed)
-        if "environment_options" in settings:  # the vulnerability's options go over the type's defaults
-            config["environment_options"] = dict(
-                _default_options(defaults, scenario_environment, request).get("environment_options", {}),
-                **settings["environment_options"],
-            )
-        _with_safe_state(config, request)
-        if vulnerability.get("requires_reference"):
-            config["reference"] = {"dut": request["reference"]["model"], "tolerance": request["reference"]["tolerance"]}
-        validate_scenario(config)  # every scenario is checked before any runs
         configs.append((vulnerability, config, settings))
 
-    baseline_config = {
-        "steps": defaults.get("steps", 120),
-        "name": "baseline",
-        "environment": environment,
-        **process_config,
-        **output,
-        **_default_options(defaults, environment, request),
-        "dut": request["model"],
-        "limits": request["limits"],
-        "thresholds": request["thresholds"],
-    }
-    _with_safe_state(baseline_config, request)
-    validate_scenario(baseline_config)
+    baseline_config = _validated_scenario(request, model_type, BASELINE,
+                                          _scenario_settings(request, defaults, environment, {}))
 
     runtime_name, runtime_settings = runtime_name_and_settings(request.get("runtime", DEFAULT_RUNTIME))
     runtime_class = RUNTIMES[runtime_name]
@@ -994,7 +1016,7 @@ def run_request(request, output_dir=None, model_types=None, environments=None, p
         from .machines import load_machines
 
         runtime.use_machines(machines if machines is not None else load_machines())
-    evaluation = effective_settings(request, model_type) if isinstance(request["scenarios"], dict) else None
+    evaluation = effective_settings(request, model_type, environments) if isinstance(request["scenarios"], dict) else None
     if evaluation:
         batch, indexed_configs, matches = schedule(baseline_config, configs, evaluation, environments)
     else:

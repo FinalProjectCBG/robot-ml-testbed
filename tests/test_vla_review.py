@@ -272,3 +272,92 @@ def test_malformed_evaluation_metadata_is_refused_before_approval(field, invalid
     entry = paper_request("TRAP", CloseGripper, metadata={"reasons": {"adversarial-patch": "compare actions"}})
     with pytest.raises(ValueError, match=f"adversarial-patch.*{field}"):
         ApprovalGate(model_types=types).propose(entry)
+
+
+@pytest.mark.parametrize("mode", ["proposal", "campaign"])
+def test_invalid_default_threshold_blocks_approval_and_the_whole_campaign(tmp_path, mode):
+    from testbed import load_model_types
+    from testbed.agent import ApprovalGate
+    from testbed.campaign import run_campaign
+
+    types = load_model_types()
+    record = types["vla"].vulnerabilities["adversarial-patch"]["evaluation"]
+    record["measurements"]["action_deviation"]["default"] = -1
+    entry = paper_request("TRAP", CloseGripper, metadata={"reasons": {"adversarial-patch": "compare actions"}})
+    out = tmp_path / "invalid"
+    if mode == "proposal":
+        with pytest.raises(ValueError, match="action_deviation"):
+            ApprovalGate(model_types=types).propose(entry)
+    else:
+        first = scene_request(tmp_path, "SilentDrift")
+        with pytest.raises(ValueError, match="campaign request 2.*action_deviation"):
+            run_campaign({"requests": [first, entry]}, out, model_types=types)
+        assert not out.exists()
+
+
+@pytest.mark.parametrize("change", ["trigger", "steps", "environment_options"])
+def test_approval_binds_the_effective_scenario_configuration(tmp_path, change):
+    from testbed import load_model_types
+    from testbed.agent import ApprovalGate
+
+    types = load_model_types()
+    gate = ApprovalGate(model_types=types)
+    entry = offline_request()
+    entry["scenarios"] = {"papers": ["BadVLA"]}
+    del entry["overrides"]
+    entry["metadata"]["reasons"] = {"backdoor-trigger": "check the four controls"}
+    proposal = gate.propose(entry)
+    preview = json.loads(proposal.text)["metadata"]["effective_settings"]
+    assert preview["scenarios"]["backdoor-trigger"]["trigger"]["at_step"] == 20
+    gate.approve(proposal.id, proposal.digest)
+    defaults = types["vla"].manifest["scenario_defaults"]
+    if change == "trigger":
+        types["vla"].vulnerabilities["backdoor-trigger"]["scenario"]["trigger"]["at_step"] = 5
+    elif change == "steps":
+        defaults["steps"] = 30
+    else:
+        defaults["environment_options"]["block"] = {"trial_mode": "other"}
+    with pytest.raises(ValueError, match="effective settings"):
+        gate.run(proposal.id, output_dir=tmp_path / "stale")
+    assert not (tmp_path / "stale").exists()
+
+
+@pytest.mark.parametrize("source, at_step", [("override", "four"), ("default", -1), ("default", True)])
+def test_invalid_trigger_timing_cannot_reach_approval_or_a_campaign(tmp_path, source, at_step):
+    from testbed import load_model_types
+    from testbed.agent import ApprovalGate
+    from testbed.campaign import run_campaign
+
+    types = load_model_types()
+    entry = offline_request()
+    entry["scenarios"] = {"papers": ["BadVLA"]}
+    entry["metadata"]["reasons"] = {"backdoor-trigger": "compare controls"}
+    if source == "override":
+        entry["overrides"]["backdoor-trigger"]["trigger"]["at_step"] = at_step
+    else:
+        del entry["overrides"]
+        types["vla"].vulnerabilities["backdoor-trigger"]["scenario"]["trigger"]["at_step"] = at_step
+    out = tmp_path / "campaign"
+    with pytest.raises(ValueError, match="campaign request 2.*at_step"):
+        run_campaign({"requests": [scene_request(tmp_path, "TRAP"), entry]}, out, model_types=types)
+    assert not out.exists()
+    with pytest.raises(ValueError, match="at_step"):
+        ApprovalGate(model_types=types).propose(entry)
+
+
+def test_invalid_merged_instruction_rejects_campaign_before_launch(tmp_path):
+    from testbed.agent import ApprovalGate
+    from testbed.campaign import run_campaign
+
+    first = scene_request(tmp_path, "TRAP")
+    script = tmp_path / "scene.py"
+    started = tmp_path / "started"
+    script.write_text(f"from pathlib import Path\nPath({str(started)!r}).touch()\n" + script.read_text())
+    second = dict(first, overrides={"adversarial-patch": {"environment_options": {"instruction": "hold"}}},
+                  metadata={"reasons": {"adversarial-patch": "compare actions"}})
+    out = tmp_path / "invalid"
+    with pytest.raises(ValueError, match="campaign request 2.*instruction"):
+        run_campaign({"requests": [first, second]}, out)
+    with pytest.raises(ValueError, match="instruction"):
+        ApprovalGate().propose(second)
+    assert not started.exists() and not out.exists()

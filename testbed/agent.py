@@ -44,11 +44,10 @@ from pathlib import Path
 
 from . import secrets as secret_store
 from .commands import CommandApprovals, command_tool
-from .evaluations import effective_settings
 from .machines import MACHINE_TOOLS, OutsideFolders, blank_secrets, machine_tools, run_machine_tool
 from .remote_runs import is_remote
-from .request import (ENVIRONMENT_CAPABILITIES, limit_warnings, load_model_types, pick_scenarios, reference_limits,
-                      run_request, validate_request)
+from .request import (ENVIRONMENT_CAPABILITIES, effective_settings, limit_warnings, load_model_types, pick_scenarios,
+                      reference_limits, run_request, validate_request)
 from .run_interview import (FIELDS as INTERVIEW_FIELDS, WHERE as INTERVIEW_WHERE, ModelRecords, build_form,
                             candidates, check_answers, check_proposal, model_hash, scenario_history)
 from .runtimes import DEFAULT_RUNTIME, RUNTIMES
@@ -343,7 +342,7 @@ class ApprovalGate:
                              "value in a request: name the secret in env_vars and it reaches the model process "
                              "through its environment")
         request = copy.deepcopy(request)
-        model_type = validate_request(request, self.model_types)  # the same check as a hand-written request
+        model_type = validate_request(request, self.model_types, self.environments)  # the same check as a hand-written request
         picked, skipped = pick_scenarios(model_type, request, self.environments)
         for entry in skipped["by_choice"]:
             if entry["vulnerability"] in (skip_reasons or {}) and entry["reason"] == "not selected in the request":
@@ -357,7 +356,7 @@ class ApprovalGate:
             raise ValueError(f"metadata.reasons needs a reason for every scenario that would run; missing: {', '.join(unexplained)}")
         request["metadata"] = dict(metadata, requested_by=self.requester, proposed_at=self.clock())
         if isinstance(request["scenarios"], dict):
-            request["metadata"]["effective_settings"] = effective_settings(request, model_type)
+            request["metadata"]["effective_settings"] = effective_settings(request, model_type, self.environments)
         identity_warnings = []
         if isinstance(request["scenarios"], dict) and request.get("environment_process"):
             identity_warnings.append(f"capabilities of {request['environment_process']['name']} will be checked "
