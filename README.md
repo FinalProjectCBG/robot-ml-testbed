@@ -122,7 +122,7 @@ Once the workflow is on the default branch, choose **Actions → Tests → Run w
 | [scripts/](scripts/) | Chat, report, secret and demo tools |
 | [docker/](docker/) | Runtime images and a fake remote machine |
 | [tests/](tests/) | Automated checks and local stand-ins |
-| [spec/](spec/) | Project specifications and [grilling status for every issue](spec/README.md#issue-triage) |
+| [spec/](spec/) | Project specifications and [grilling status for each GitHub task](spec/README.md#task-triage) |
 | [docs/](docs/) | Architecture decisions and demo script |
 | [literature/](literature/) | Literature review and bibliography |
 | `demo/` | Optional local demo video output |

@@ -8,17 +8,17 @@
 
 See the [glossary](../GLOSSARY.md) for project terms and the [architecture decisions](../docs/adr/) for the reasoning behind the design.
 
-## Issue triage
+## Task triage
 
-[GitHub issues](https://github.com/shay7210/robot-ml-testbed/issues) reviewed on 24 December 2026. GitHub issue numbers and [local ticket numbers](../.scratch/robot-ml-testbed/issues/) use different sequences.
+[GitHub issues](https://github.com/shay7210/robot-ml-testbed/issues) track tasks. A task describes an outcome and can have several [local implementation tickets](../.scratch/robot-ml-testbed/issues/). The two numbering systems are independent. This review covers the tasks as of 24 December 2026.
 
-**Yes** means a design decision needs a discussion before implementation. **No** means the scope is clear or the issue is closed. A clear ticket can still depend on hardware, a runtime or another issue.
+**Yes** means a design decision needs a discussion before implementation. **No** means the scope is clear or the task is closed. A clear task can still depend on hardware, a runtime or another task.
 
-### Open issues
+### Open tasks
 
-Nine of the eleven open issues need grilling. **Start with [#34](https://github.com/shay7210/robot-ml-testbed/issues/34)** because the conversation flow affects both the chat layout in #32 and the saved sessions in #2.
+Eleven of the thirteen open tasks need grilling. Discuss [#34](https://github.com/shay7210/robot-ml-testbed/issues/34) before #32 and #2 because conversation flow affects both the chat layout and saved sessions.
 
-| GitHub issue | Local ticket | Needs grilling? | Decision or dependency |
+| GitHub task | Local briefs and tickets | Needs grilling? | Decision or dependency |
 | --- | --- | --- | --- |
 | [#1 · Drop-in plugins, simulators and chat backends](https://github.com/shay7210/robot-ml-testbed/issues/1) | [49](../.scratch/robot-ml-testbed/issues/49-drop-in-test-plugins-and-simulators.md) · [49 brief](../.scratch/robot-ml-testbed/issues/49-github-fr.md) | Yes | Which plugins can run directly, and which require isolation? Who chooses the chat backend, and what happens when its connection test fails? Coordinate ownership with #2. |
 | [#2 · Teams and saved sessions](https://github.com/shay7210/robot-ml-testbed/issues/2) | [50](../.scratch/robot-ml-testbed/issues/50-multi-team-support.md) | Yes | Will teams share one installation? Decide who can see sessions, manage credentials and approve runs before choosing storage. |
@@ -28,16 +28,18 @@ Nine of the eleven open issues need grilling. **Start with [#34](https://github.
 | [#34 · Conversation flow](https://github.com/shay7210/robot-ml-testbed/issues/34) | [56](../.scratch/robot-ml-testbed/issues/56-keep-the-agent-on-task.md) | Yes | Which phases must the server enforce? Decide when a retry stays in the current conversation and what carries over to a new run. |
 | [#35 · Lab platform and limits](https://github.com/shay7210/robot-ml-testbed/issues/35) | [01](../.scratch/robot-ml-testbed/issues/01-decide-simulator-platform-and-safety-limits.md) | Yes | Simulation is settled. The lab owner needs to identify the robot and compute platform and confirm command limits and the time allowed to reach a safe state. |
 | [#36 · Run on lab hardware](https://github.com/shay7210/robot-ml-testbed/issues/36) | [14](../.scratch/robot-ml-testbed/issues/14-same-scenario-on-lab-hardware.md) | Yes | After #35, agree with the lab owner on how to verify containment and what must prevent a run from starting. The adapter from #47 is disconnected. |
-| [#37 · Compare simulation and hardware](https://github.com/shay7210/robot-ml-testbed/issues/37) | [15](../.scratch/robot-ml-testbed/issues/15-simulation-versus-hardware-comparison.md) | No | Wait for paired results from #36. The ticket specifies the differences to report and allows the interpretation to stay open. |
-| [#40 · OpenVLA](https://github.com/shay7210/robot-ml-testbed/issues/40) | [28](../.scratch/robot-ml-testbed/issues/28-openvla-second-vla.md) | No | The ticket specifies the same request for both models and a separate [OpenVLA runtime](spec.md#further-notes). Verification needs an isolated runtime, weights and access to LIBERO. |
+| [#37 · Compare simulation and hardware](https://github.com/shay7210/robot-ml-testbed/issues/37) | [15](../.scratch/robot-ml-testbed/issues/15-simulation-versus-hardware-comparison.md) | No | Wait for paired results from #36. Local ticket 15 specifies the differences to report and allows the interpretation to stay open. |
+| [#40 · OpenVLA](https://github.com/shay7210/robot-ml-testbed/issues/40) | [28](../.scratch/robot-ml-testbed/issues/28-openvla-second-vla.md) | No | Local ticket 28 specifies the same request for both models and a separate [OpenVLA runtime](spec.md#further-notes). Verification needs an isolated runtime, weights and access to LIBERO. |
 | [#60 · YOLO demo](https://github.com/shay7210/robot-ml-testbed/issues/60) | [47 model](../.scratch/robot-ml-testbed/issues/47-yolo-as-a-vla-model-process.md) · [47 demo](../.scratch/robot-ml-testbed/issues/47-yolo-perception-demo.md) | Yes | The two briefs differ on who builds the demo, where it runs and what to record. Reconcile them and check for existing work before downloading anything. |
+| [#62 · MuJoCo integration](https://github.com/shay7210/robot-ml-testbed/issues/62) | Pending design | Yes | Which robot, scene and command interface should the first headless run use? Choose a built-in adapter or a separate environment process. |
+| [#63 · VLA vulnerabilities from five papers](https://github.com/shay7210/robot-ml-testbed/issues/63) | Pending design | Yes | Decide what counts as reproducing BadVLA, TRAP, AttackVLA, SilentDrift and DropVLA. Choose the first models, evidence and failure thresholds. |
 
 <details>
-<summary>46 closed issues</summary>
+<summary>46 closed tasks</summary>
 
 No further grilling is planned for their closed scope. Check the linked tickets for any outstanding lab verification.
 
-| GitHub issue | Local ticket | Needs grilling? |
+| GitHub task | Local briefs and tickets | Needs grilling? |
 | --- | --- | --- |
 | [#3 · First simulation run](https://github.com/shay7210/robot-ml-testbed/issues/3) | [02](../.scratch/robot-ml-testbed/issues/02-tracer-bullet-one-scenario-in-simulation.md) | No |
 | [#4 · Real model interface](https://github.com/shay7210/robot-ml-testbed/issues/4) | [03](../.scratch/robot-ml-testbed/issues/03-real-model-behind-common-interface.md) | No |
