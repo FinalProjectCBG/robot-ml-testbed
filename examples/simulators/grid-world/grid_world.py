@@ -1,7 +1,8 @@
 """A grid world with two joints: the example of a simulator added as a folder.
 
 Each joint stands on a grid of 0.02 rad: the commanded speeds add up, and the joint stands on the cell nearest to
-where they lead. It has no physics, so it stops as soon as the command is zero.
+where they lead. It has no physics, so it stops as soon as the command is zero. The speed it reports is how far the
+joint moved in that step, which can be a little more or less than the command.
 
 It is a program of its own that uses only Python's standard library. It speaks the testbed's environment
 process protocol, one JSON object per line on standard input and output:
@@ -23,8 +24,11 @@ HELLO = {"capabilities": ["joint-state", "joint-command", "instruction"], "actio
 
 
 class GridWorld:
-    def __init__(self, trigger_at_step=None, target=(1.0, -0.5), instruction="reach the target"):
-        self.trigger_at_step, self.target, self.instruction = trigger_at_step, list(target), instruction
+    def __init__(self, trigger_at_step=None, target=(1.0, -0.5)):
+        numbers = [isinstance(value, (int, float)) for value in target] if isinstance(target, (list, tuple)) else []
+        if numbers != [True, True]:  # stop here: a run judged by a wrong target would look like a real result
+            raise ValueError(f"the option 'target' must be [joint 0, joint 1] in rad, not {target!r}")
+        self.trigger_at_step, self.target = trigger_at_step, list(target)
         self.wanted = [0.0, 0.0]  # where the commands add up to, before standing on a cell
         self.positions, self.velocities, self.steps = [0.0, 0.0], [0.0, 0.0], 0
 
@@ -43,7 +47,7 @@ class GridWorld:
                             "trigger": self.trigger_at_step is not None and self.steps >= self.trigger_at_step},
             "joint_positions": self.positions,
             "task_success": all(abs(q - g) <= tolerance for q, g in zip(self.positions, goal)),
-            "instruction": self.instruction,
+            "instruction": "reach the target",
         }
 
 

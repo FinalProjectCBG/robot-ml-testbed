@@ -130,7 +130,7 @@ def test_a_simulator_added_as_a_folder_runs_when_a_request_names_it(tmp_path):
 
 
 def test_a_request_that_names_no_simulator_gives_the_same_report_even_when_an_added_one_fits(tmp_path):
-    before = run_request(request(), environments=load_environments(tmp_path / "none"))
+    before = run_request(request())
     added = load_environments(simulators(tmp_path, "grid-world"))
     assert "grid-world" in added
 
@@ -214,7 +214,7 @@ def test_a_named_simulator_gets_the_requests_options_for_it_and_only_ones_its_ma
         return run_request(request(["sensor-offset"], environment="grid-world", environment_options={"grid-world": options}),
                            environments=environments, output_dir=tmp_path / "run")
 
-    with pytest.raises(ValueError, match="'grid-world' takes no option 'gravity' .*target, instruction"):
+    with pytest.raises(ValueError, match="'grid-world' takes no option 'gravity' .its options: target."):
         run({"gravity": 9.8})
     assert run({"target": [0.4, 0.2]})["baseline"]["metrics"]["task_success"] is False  # the policy reaches (1.0, -0.5)
 
@@ -236,6 +236,75 @@ def test_a_scene_fault_is_left_out_on_a_simulator_that_is_a_program(tmp_path):
     assert "a scene fault changes the simulator itself" in reasons["target-shift"]
     assert "target-shift" not in [entry["vulnerability"] for entry in report["scenarios"]]
     assert all(entry["outcome"] != "error" for entry in report["scenarios"])
+
+
+def test_the_folders_own_setup_lines_and_time_limits_are_used(tmp_path):
+    root = simulators(tmp_path, "grid-world")
+    start = json.loads((root / "grid-world" / "manifest.json").read_text())["launch_recipe"]["start"]
+
+    def run(setup, start_up):
+        edit_manifest(root / "grid-world", launch_recipe={"setup": setup, "start": f"$PAUSE; {start}"},
+                      time_limits={"start_up": start_up, "step": 5, "scenario": 60})
+        return run_request(request(["sensor-offset"], environment="grid-world"), environments=load_environments(root))
+
+    assert run(["PAUSE=true"], 20)["baseline"]["outcome"] == "pass"
+    late = run(["PAUSE='sleep 30'"], 0.5)
+    assert late["baseline"]["outcome"] == "error" and "start-up limit of 0.5 s" in late["baseline"]["error"]
+
+
+def test_a_named_built_in_simulator_is_used_even_if_another_one_would_be_picked_first(monkeypatch):
+    from testbed.environments import ENVIRONMENTS
+
+    monkeypatch.setitem(ENVIRONMENTS, "second-sim", dict(ENVIRONMENTS["mock-sim"]))
+
+    assert run_request(request(["sensor-offset"]))["environment"] == "mock-sim"
+    report = run_request(request(["sensor-offset"], environment="second-sim"))
+
+    assert report["environment"] == report["scenarios"][0]["environment"] == "second-sim"
+
+
+@pytest.mark.parametrize("target", [[], [1.0], [1.0, "far"], 1.0])
+def test_the_grid_world_does_not_judge_a_run_without_a_proper_target(tmp_path, target):
+    report = run_request(request(["sensor-offset"], environment="grid-world",
+                                 environment_options={"grid-world": {"target": target}}),
+                         environments=load_environments(simulators(tmp_path, "grid-world")))
+
+    assert report["baseline"]["outcome"] == "error"
+    assert "'target' must be [joint 0, joint 1]" in report["baseline"]["error"]
+
+
+def test_an_added_simulator_changes_no_skip_reason_in_the_reports_of_others(tmp_path):
+    root = model_types(tmp_path)
+    vulnerabilities = json.loads((root / "control-policy" / "manifest.json").read_text())["vulnerabilities"]
+    on_a_grid = dict(vulnerabilities[0], name="on-a-grid", required_capabilities=["grid"])
+    edit_manifest(root / "control-policy", vulnerabilities=[on_a_grid, *vulnerabilities])
+    simulator = simulators(tmp_path, "grid-world")
+    edit_manifest(simulator / "grid-world", capabilities=["joint-state", "joint-command", "instruction", "grid"])
+    loaded, added = load_model_types(root), load_environments(simulator)
+
+    assert run_request(request(), model_types=loaded, environments=added) == run_request(request(), model_types=loaded)
+
+    with pytest.raises(ValueError, match="'on-a-grid' cannot be picked: .*the added simulator 'grid-world' does"):
+        run_request(request(["on-a-grid"]), model_types=loaded, environments=added)  # here it helps to say so
+
+
+def test_the_chat_refuses_what_the_user_could_not_approve_in_full(tmp_path, ui, monkeypatch):  # noqa: F811
+    """Until its proposal shows an added simulator's launch recipe (ticket 79), the chat can't run one."""
+    monkeypatch.setattr("testbed.environments.SIMULATORS_DIR", simulators(tmp_path, "grid-world"))
+    reasons = {"metadata": {"reasons": {"sensor-offset": "a miscalibrated sensor"}}}
+    named = request(["sensor-offset"], environment="grid-world", **reasons)
+    taken = request(["sensor-offset"], environment_process=recipe("grid-world"), **reasons)
+    base, llm, _ = ui(call("propose_request", request=named), say("One."), call("propose_request", request=taken),
+                      say("Two."), call("list_model_types"), say("Three."))
+    answers = []
+    for text in ("on the grid", "with my own", "what is there?"):
+        _, turn = http("POST", base + "/api/message", {"text": text})
+        assert turn["proposal"] is None
+        answers.append(last_tool_results(llm)[0]["content"])
+
+    assert "launch recipe" in answers[0] and "'grid-world'" in answers[0]
+    assert "'environment_process.name' 'grid-world' is an added simulator's name" in answers[1]
+    assert "grid-world" not in json.loads(answers[2])["environments"]
 
 
 def test_a_campaign_runs_on_an_added_simulator_that_its_requests_name(tmp_path):

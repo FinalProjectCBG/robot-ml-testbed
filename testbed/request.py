@@ -646,16 +646,17 @@ def _added_process(name, entry):
             "folder": str(entry["folder"])}
 
 
-def _no_environment(needed, request, environments):
-    """Why `_pick_environment` found none, and which simulator added as a folder to name, if one fits."""
-    level = request["test_level"]
-    reason = f"no environment at level '{level}' provides {sorted(needed)}"
-    if request.get("environment") is None:
-        fitting = [name for name in environments if _pick_environment(needed, level, environments, name)]
-        if fitting:
-            reason += (f", but the added simulator {' or '.join(repr(name) for name in fitting)} does. To run on it, name "
-                       f"it in the request: \"environment\": \"{fitting[0]}\"")
-    return reason
+def _no_environment(needed, test_level):
+    """Why `_pick_environment` found none."""
+    return f"no environment at level '{test_level}' provides {sorted(needed)}"
+
+
+def _name_one(fitting):
+    """What to add to an error if these simulators, added as folders, could run what no built-in one can."""
+    if not fitting:
+        return ""
+    return (f", but the added simulator {' or '.join(map(repr, fitting))} does. To run on it, name it in the request: "
+            f"\"environment\": \"{fitting[0]}\" (on the local runtime)")
 
 
 def _type_capabilities(model_type, test_level):
@@ -701,7 +702,7 @@ def _drop(vulnerability, model_type, request, environments):
                                   "inside an environment process (it sits only between the simulator and the model)")
     needed = _needed_capabilities(vulnerability, model_type, level)
     if _pick_environment(needed, level, environments, request.get("environment")) is None:
-        return "no_environment", _no_environment(needed, request, environments)
+        return "no_environment", _no_environment(needed, level)
     return None
 
 
@@ -725,7 +726,10 @@ def pick_scenarios(model_type, request, environments=None):
         elif named == "all":
             skipped[dropped[0]].append({"vulnerability": name, "reason": dropped[1]})
         else:
-            raise ValueError(f"vulnerability '{name}' cannot be picked: {dropped[1]}")
+            fitting = [] if "environment" in request or dropped[0] == "by_choice" else [
+                other for other, entry in environments.items() if "folder" in entry
+                and _drop(vulnerability, model_type, dict(request, environment=other), environments) is None]
+            raise ValueError(f"vulnerability '{name}' cannot be picked: {dropped[1]}{_name_one(fitting)}")
     for name, reason in model_type.left_out.items():
         if named == "all":
             skipped["no_environment"].append({"vulnerability": name, "reason": reason})
@@ -885,7 +889,9 @@ def run_request(request, output_dir=None, model_types=None, environments=None, p
     type_needs = _type_capabilities(model_type, request["test_level"])
     environment = _pick_environment(type_needs, request["test_level"], environments, named)
     if environment is None:
-        raise ValueError(_no_environment(type_needs, request, environments))
+        fitting = [name for name in environments
+                   if _pick_environment(type_needs, request["test_level"], environments, name) is not None]
+        raise ValueError(_no_environment(type_needs, request["test_level"]) + _name_one(fitting))
     names, skipped = pick_scenarios(model_type, request, environments)
     model_record = _model_record(request["model"])  # hash what is about to run, before it runs
     reference_record = _model_record(request["reference"]["model"]) if "reference" in request else None
@@ -985,7 +991,7 @@ def run_request(request, output_dir=None, model_types=None, environments=None, p
     if "capabilities" in heard:  # pick again, as locally, with what the simulator declared in the job
         environments = {process["name"]: {"level": PROCESS_LEVEL, "capabilities": set(heard["capabilities"])}}
         if _pick_environment(type_needs, request["test_level"], environments) is None:
-            raise ValueError(_no_environment(type_needs, request, environments))
+            raise ValueError(_no_environment(type_needs, request["test_level"]))
         names, skipped = pick_scenarios(model_type, request, environments)
         kept = [index for index, (_, config, _) in enumerate(configs, 1) if config["name"] in names]
         configs, results = [configs[index - 1] for index in kept], [results[0]] + [results[index] for index in kept]

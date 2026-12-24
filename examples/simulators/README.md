@@ -51,4 +51,5 @@ Run these commands in the repo's main folder.
 - **Its own files:** the recipe finds them through the variable `ROBOT_TESTBED_PLUGIN_FOLDER`, which the testbed sets. The current folder is not the plugin's.
 - **Its own packages:** the program can use any Python environment, or none. Keep that environment outside the plugin's folder and start the program with its full path, such as `"$HOME/envs/my-sim/bin/python" "$ROBOT_TESTBED_PLUGIN_FOLDER/my_sim.py"`. The whole folder counts as the plugin's code, so it should hold only that.
 - **The messages:** the program answers `hello`, `reset`, `step` and `close`, one JSON object per line. [environment_process.py](../../testbed/environment_process.py) describes each of them, including camera images and end-effector actions. Standard output carries only these messages. Print anything else to standard error, which is kept with the run.
-- **Where it runs:** next to the model, on the local runtime. It doesn't run in Docker.
+- **Where it runs:** next to the model, on the local runtime. It doesn't run in Docker, which is the default, so the request must say `"runtime": "local"`.
+- **In the chat:** added simulators can't be used there yet, because the proposal doesn't show their launch recipe.

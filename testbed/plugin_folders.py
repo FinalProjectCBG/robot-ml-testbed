@@ -36,8 +36,7 @@ def why_broken(plugins, name):
 
 def plugin_folders(root):
     """The plugin folders under `root`, in order of name; a folder without a manifest is not one."""
-    root = Path(root)
-    return [folder for folder in sorted(root.iterdir()) if (folder / MANIFEST).is_file()] if root.is_dir() else []
+    return [folder for folder in sorted(Path(root).iterdir()) if (folder / MANIFEST).is_file()]
 
 
 def load_plugins(folders, load, built_in=()):
