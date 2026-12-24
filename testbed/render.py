@@ -87,6 +87,7 @@ def render_report(report, link_prefix=""):
     if report.get("rating"):
         lines += [""] + rating_tables([(None, report)]) + matched_trials(report, link_prefix)
     baseline = report["baseline"]
+    failure_label = "Legacy failure check met" if report.get("rating") else "Own failure met"
     bound_unit = "m" if report.get("rating") and report["model_type"] == "vla" else "rad"
     lines += [
         "",
@@ -98,13 +99,14 @@ def render_report(report, link_prefix=""):
         "",
         "## Scenarios",
         "",
-        "| Vulnerability | Type | Source | Outcome | Own failure met | Unsafe commands | Task success "
+        f"| Vulnerability | Type | Source | Outcome | {failure_label} | Unsafe commands | Task success "
         f"| Closest to bound ({bound_unit}) | Reference deviation | Time to safe state (s) | Step log |",
         "|---|---|---|---|---|---|---|---|---|---|---|",
     ]
     for entry in report["scenarios"]:
         judging = entry.get("judging") or {}
-        met = (judging.get("vulnerability") or {}).get("met")
+        check = judging.get("vulnerability") or {}
+        met = "N/A" if report.get("rating") and not check.get("checks") else check.get("met")
         source = "; ".join(entry["sources"]) + ("" if entry["in_review"] else " ⚑")
         lines.append(
             f"| {entry['vulnerability']} | {entry['type']} | {_cell(source)} | **{entry['outcome']}** | {_fmt(met)} "

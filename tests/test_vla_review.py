@@ -594,3 +594,42 @@ def test_missing_seed_message_describes_what_was_recorded_for_the_adapter(tmp_pa
     [trial] = run_request(entry)["trials"]
     assert trial["scheduled_seed"] == 17 and trial["seed"] is None
     assert "No trial seed was recorded for this environment adapter." in trial["uncontrolled"]
+
+
+def test_paper_failures_are_separate_from_unavailable_legacy_checks(tmp_path):
+    from scripts.vla_example import Excursion
+    from testbed import register_model
+    from testbed.render import render_report
+
+    register_model("offline-excursion", Excursion)
+    out = tmp_path / "example"
+    run_request(dict(offline_request(), model="offline-excursion"), out)
+    report = json.loads((out / "report.json").read_text())
+    page = render_report(report)
+    failures = [t for t in report["trials"] if t["judgment"]["passed"] is False]
+    assert {t["family"] for t in failures} == {"release", "drift", "patch"}
+    for trial in failures:
+        entry = trial["conditions"]["model_evaluation"]
+        check = entry["judging"]["vulnerability"]
+        assert check["checks"] == [] and check["met"] is None
+        assert entry["outcome"] == "pass"
+        row = next(line for line in page.splitlines() if line.startswith(f"| {trial['vulnerability']} |"))
+        assert "| **pass** | N/A |" in row
+    assert "Legacy failure check met" in page
+    assert report["resilience"]["index"] == 1 and report["rating"]["overall"] == 25
+
+
+def test_comparison_flags_a_different_observed_holding_state_before_scores(tmp_path):
+    from copy import deepcopy
+    from testbed.render import render_campaign
+
+    held = run_request(scene_request(tmp_path, "TRAP"))
+    empty = deepcopy(held)
+    for run in empty["baselines"] + empty["trials"]:
+        assert run["initial_held"] is True
+        run["initial_held"] = False
+        for cell in run.get("conditions", {}).values():
+            cell["initial_held"] = False
+    page = render_campaign("Holding state", [("held", held, None), ("empty", empty, None)])
+    before_scores = page.split("## Matched evaluations")[0]
+    assert "Tasks differ" in before_scores and "initial_held" in before_scores
