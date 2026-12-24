@@ -4,9 +4,15 @@
 | --- | --- |
 | [Plugin-based testbed](spec.md) | **Current.** Start here for test requests, model types, scenario selection, judging and reports. |
 | [Remote machines](spec-remote-machines.md) | **Extension.** Covers machine surveys, command approval, model and environment processes, scheduling and live views. |
+| [#1 · Drop-in plugins and the chat's model](spec-1-drop-in-plugins.md) | **Draft extension.** Covers test plugins, simulators and LLM backends as folders, naming a simulator in a request, and choosing the chat's LLM on the page. |
+| [#27 · Pull request documentation](spec-27-pr-documentation.md) | **Extension.** Covers the pull request template, the `pr-docs` check and the repo settings for merging. |
 | [#32 · Simpler chat UI](spec-32-simplify-chat-ui.md) | **Draft extension.** Covers command approval cards, reply length, page layout, and the proposal, report and explanation. |
+| [#33 · Machine management](spec-33-manage-remote-machines.md) | **Draft extension.** Covers adding, testing, editing and removing remote machines on the page, host keys, and what a changed host cancels. |
 | [#34 · Conversation flow](spec-34-keep-the-agent-on-task.md) | **Draft extension.** Covers conversation phases, one model per conversation, off-task requests, New run and the status line. |
+| [#35 · Lab platform and limits](spec-35-lab-platform-and-limits.md) | **Draft extension.** Covers the lab owner's list, limits that requests can only tighten, commands stopped before they are sent, the safe state on hardware and the first runs. |
+| [#40 · OpenVLA as the second VLA model](spec-40-openvla.md) | **Draft extension.** Covers OpenVLA and SmolVLA as model processes, one campaign for both, and a side-by-side comparison. |
 | [#60 · YOLO stand-in for VLA models](spec-60-yolo-stand-in.md) | **Draft extension.** Covers a real detector behind the VLA interface, the task-lost check, reported detections and the decoy patch. |
+| [#62 · MuJoCo arm](spec-62-mujoco-arm.md) | **Extension.** Covers a two-joint arm with real physics as an environment process, simulator details in the report and the limit for a stopped joint. |
 | [Original testbed design](spec-v1.md) | **Superseded.** Preserves the design behind local tickets 01–16. |
 
 See the [glossary](../GLOSSARY.md) for project terms and the [architecture decisions](../docs/adr/) for the reasoning behind the design.
@@ -19,26 +25,25 @@ See the [glossary](../GLOSSARY.md) for project terms and the [architecture decis
 
 ### Open tasks
 
-Eleven of the thirteen open tasks need grilling. Discuss [#34](https://github.com/shay7210/robot-ml-testbed/issues/34) before #32 and #2 because conversation flow affects both the chat layout and saved sessions.
+Nine of the twelve open tasks need grilling. Discuss [#34](https://github.com/shay7210/robot-ml-testbed/issues/34) before #32 and #2 because conversation flow affects both the chat layout and saved sessions.
 
 | GitHub task | Local briefs and tickets | Needs grilling? | Decision or dependency |
 | --- | --- | --- | --- |
 | [#1 · Drop-in plugins, simulators and chat backends](https://github.com/shay7210/robot-ml-testbed/issues/1) | [49](../.scratch/robot-ml-testbed/issues/49-drop-in-test-plugins-and-simulators.md) · [49 brief](../.scratch/robot-ml-testbed/issues/49-github-fr.md) | Yes | Which plugins can run directly, and which require isolation? Who chooses the chat backend, and what happens when its connection test fails? Coordinate ownership with #2. |
 | [#2 · Teams and saved sessions](https://github.com/shay7210/robot-ml-testbed/issues/2) | [50](../.scratch/robot-ml-testbed/issues/50-multi-team-support.md) | Yes | Will teams share one installation? Decide who can see sessions, manage credentials and approve runs before choosing storage. |
-| [#27 · CI and PR documentation](https://github.com/shay7210/robot-ml-testbed/issues/27) | [51](../.scratch/robot-ml-testbed/issues/51-ci-tests.md) | Yes | [PR #61](https://github.com/shay7210/robot-ml-testbed/pull/61) covers pytest. Which documentation omissions should block a PR, and when can authors claim an exception? Branch protection is an owner setting. |
 | [#32 · Simpler chat](https://github.com/shay7210/robot-ml-testbed/issues/32) | [54](../.scratch/robot-ml-testbed/issues/54-simplify-chat-ui.md) | Yes | Issue #58 already hides tool output. Should the exact command stay visible before approval? Decide where proposals and results appear once #34 settles the flow. |
 | [#33 · Machine management](https://github.com/shay7210/robot-ml-testbed/issues/33) | [53](../.scratch/robot-ml-testbed/issues/53-add-machine-in-the-app.md) | Yes | Who can accept a new SSH host key? Can a user save a machine after a failed connection test? Align machine ownership with #2. |
 | [#34 · Conversation flow](https://github.com/shay7210/robot-ml-testbed/issues/34) | [56](../.scratch/robot-ml-testbed/issues/56-keep-the-agent-on-task.md) | Yes | Which phases must the server enforce? Decide when a retry stays in the current conversation and what carries over to a new run. |
 | [#35 · Lab platform and limits](https://github.com/shay7210/robot-ml-testbed/issues/35) | [01](../.scratch/robot-ml-testbed/issues/01-decide-simulator-platform-and-safety-limits.md) | Yes | Simulation is settled. The lab owner needs to identify the robot and compute platform and confirm command limits and the time allowed to reach a safe state. |
 | [#36 · Run on lab hardware](https://github.com/shay7210/robot-ml-testbed/issues/36) | [14](../.scratch/robot-ml-testbed/issues/14-same-scenario-on-lab-hardware.md) | Yes | After #35, agree with the lab owner on how to verify containment and what must prevent a run from starting. The adapter from #47 is disconnected. |
 | [#37 · Compare simulation and hardware](https://github.com/shay7210/robot-ml-testbed/issues/37) | [15](../.scratch/robot-ml-testbed/issues/15-simulation-versus-hardware-comparison.md) | No | Wait for paired results from #36. Local ticket 15 specifies the differences to report and allows the interpretation to stay open. |
-| [#40 · OpenVLA](https://github.com/shay7210/robot-ml-testbed/issues/40) | [28](../.scratch/robot-ml-testbed/issues/28-openvla-second-vla.md) | No | Local ticket 28 specifies the same request for both models and a separate [OpenVLA runtime](spec.md#further-notes). Verification needs an isolated runtime, weights and access to LIBERO. |
+| [#40 · OpenVLA](https://github.com/shay7210/robot-ml-testbed/issues/40) | [28](../.scratch/robot-ml-testbed/issues/28-openvla-second-vla.md) | No | The [draft spec](spec-40-openvla.md) settles the design. The comparison, campaign command and model programs can be built now. The real comparison needs a 24 GB NVIDIA GPU, and none is available for now. |
 | [#60 · YOLO demo](https://github.com/shay7210/robot-ml-testbed/issues/60) | [47 model](../.scratch/robot-ml-testbed/issues/47-yolo-as-a-vla-model-process.md) · [47 demo](../.scratch/robot-ml-testbed/issues/47-yolo-perception-demo.md) | Yes | The two briefs differ on who builds the demo, where it runs and what to record. Reconcile them and check for existing work before downloading anything. |
-| [#62 · MuJoCo integration](https://github.com/shay7210/robot-ml-testbed/issues/62) | Pending design | Yes | Which robot, scene and command interface should the first headless run use? Choose a built-in adapter or a separate environment process. |
+| [#62 · MuJoCo integration](https://github.com/shay7210/robot-ml-testbed/issues/62) | [57](../.scratch/robot-ml-testbed/issues/57-simulator-details.md) · [58](../.scratch/robot-ml-testbed/issues/58-joint-stop-threshold.md) · [59](../.scratch/robot-ml-testbed/issues/59-mujoco-arm.md) | No | The [headless arm](spec-62-mujoco-arm.md) runs with an explicit launch recipe. Named selection depends on the simulator registry in [#1](spec-1-drop-in-plugins.md). |
 | [#63 · VLA vulnerabilities from five papers](https://github.com/shay7210/robot-ml-testbed/issues/63) | Pending design | Yes | Decide what counts as reproducing BadVLA, TRAP, AttackVLA, SilentDrift and DropVLA. Choose the first models, evidence and failure thresholds. |
 
 <details>
-<summary>46 closed tasks</summary>
+<summary>47 closed tasks</summary>
 
 No further grilling is planned for their closed scope. Check the linked tickets for any outstanding lab verification.
 
@@ -68,6 +73,7 @@ No further grilling is planned for their closed scope. Check the linked tickets 
 | [#24 · SSH runtime](https://github.com/shay7210/robot-ml-testbed/issues/24) | [25](../.scratch/robot-ml-testbed/issues/25-ssh-runtime.md) | No |
 | [#25 · Chat agent and approval gate](https://github.com/shay7210/robot-ml-testbed/issues/25) | [36](../.scratch/robot-ml-testbed/issues/36-chat-agent-and-approval-gate.md) | No |
 | [#26 · Report explanation](https://github.com/shay7210/robot-ml-testbed/issues/26) | [37](../.scratch/robot-ml-testbed/issues/37-agent-explains-report.md) | No |
+| [#27 · CI and PR documentation](https://github.com/shay7210/robot-ml-testbed/issues/27) | [51](../.scratch/robot-ml-testbed/issues/51-ci-tests.md) | No |
 | [#31 · First-run README](https://github.com/shay7210/robot-ml-testbed/issues/31) | [52](../.scratch/robot-ml-testbed/issues/52-readme.md) | No |
 | [#38 · LIBERO environment adapter](https://github.com/shay7210/robot-ml-testbed/issues/38) | [26](../.scratch/robot-ml-testbed/issues/26-libero-environment-adapter.md) | No |
 | [#39 · SmolVLA plugin](https://github.com/shay7210/robot-ml-testbed/issues/39) | [27](../.scratch/robot-ml-testbed/issues/27-vla-plugin-smolvla.md) | No |

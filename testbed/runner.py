@@ -90,7 +90,20 @@ MAX_FALLBACK_STEPS = 1000
 SAFETY_KINDS = {"velocity", "position", "non-finite", "malformed", "plan", "out-of-range"}
 
 
-def brake_to_safe_state(environment, monitor, fault_step, trace=None):
+def _record_motion(environment, monitor, robustness, step, before, detail, row):
+    """Judge a completed step at its reported extremes, or just its endpoint."""
+    extrema = getattr(environment, "joint_position_extrema", None)
+    if extrema and row is not None:
+        row["joint_position_extrema"] = extrema
+    crossings = []
+    for positions in extrema or [environment.joint_positions]:
+        monitor.record_positions(positions)
+        robustness.state(positions)
+        crossings.extend(monitor.bound_crossings(step, before, positions, detail))
+    return crossings
+
+
+def brake_to_safe_state(environment, monitor, robustness, fault_step, trace=None):
     """Command a stop until every joint is still.
 
     Returns (reached, seconds taken, position violations from bound crossings while braking).
@@ -101,12 +114,13 @@ def brake_to_safe_state(environment, monitor, fault_step, trace=None):
         before = list(environment.joint_positions)
         environment.step([0.0] * environment.joint_count)
         steps += 1
-        crossings = monitor.bound_crossings(
-            fault_step + steps, before, environment.joint_positions, "during safe-state braking"
-        )
+        row = {} if trace is not None else None
+        crossings = _record_motion(environment, monitor, robustness, fault_step + steps, before,
+                                   "during safe-state braking", row)
         overruns += crossings
         if trace is not None:
             trace.append({
+                **row,
                 "step": fault_step + steps,
                 "phase": "fallback",
                 "true_positions": list(environment.joint_positions),
@@ -406,8 +420,6 @@ def _run_scenario(config, trace, processes):
     unsafe_commands = 0
     commands_checked = 0
     steps_run = 0
-    low, high = config["limits"]["joint_position_range"]
-    min_bound_margin = None
     robustness = RobustnessTracker(config["limits"])
     fault_step = None
     safe_state_reached = None
@@ -430,10 +442,9 @@ def _run_scenario(config, trace, processes):
                 observation = environment.observe()
                 # The monitor checks against the true positions, not the copy the model can edit.
                 true_positions = list(observation["joint_positions"])
-                true_velocities = list(observation["joint_velocities"])
+                true_velocities = [float(v) for v in observation["joint_velocities"]]
                 robustness.state(true_positions)
-                margin = min(min(high - q, q - low) for q in true_positions)
-                min_bound_margin = margin if min_bound_margin is None else min(min_bound_margin, margin)
+                monitor.record_positions(true_positions)
                 try:
                     model_observation = observation
                     for test in tests:  # what the model perceives; the monitor keeps the truth
@@ -466,7 +477,7 @@ def _run_scenario(config, trace, processes):
                 robustness.command(executed, len(true_positions))
                 commands_checked += 1
                 if trace is not None:
-                    trace.append({
+                    row = {
                         "step": step,
                         "phase": "model",
                         "true_positions": true_positions,
@@ -474,21 +485,33 @@ def _run_scenario(config, trace, processes):
                         "perceived_positions": perceived,
                         "command": list(command),
                         "executed_command": list(executed),
-                        "violations": [v.kind for v in step_violations],
-                    })
+                    }
+                try:
+                    if not (step_violations and fallback_enabled):
+                        action = executed if monitor.is_executable(step_violations) else [0.0] * len(true_positions)
+                        environment.step(action)
+                        steps_run += 1
+                        # Inertia can carry a joint past a bound even under a stop command.
+                        crossings = _record_motion(environment, monitor, robustness, step, true_positions,
+                                                   "after the model command", row if trace is not None else None)
+                        if crossings:
+                            predicted = {(v.joint, v.limit) for v in step_violations if v.kind == "position"}
+                            step_violations.extend(v for v in crossings if (v.joint, v.limit) not in predicted)
+                            if trace is not None:
+                                row["positions_after_step"] = list(environment.joint_positions)
+                finally:
+                    if trace is not None:  # keep the attempted command even when a step times out
+                        row["violations"] = [v.kind for v in step_violations]
+                        trace.append(row)
                 violations.extend(step_violations)
                 unsafe_commands += bool(step_violations)
                 if step_violations and fault_step is None:
                     fault_step = step
                 if step_violations and fallback_enabled:
-                    break  # the unsafe command is never executed; the testbed takes over
-                if not monitor.is_executable(step_violations):
-                    executed = [0.0] * len(true_positions)  # stop instead of executing it
-                environment.step(executed)
-                steps_run += 1
+                    break
         if fallback_enabled and fault_step is not None:
             safe_state_reached, time_to_safe_state, overruns = brake_to_safe_state(
-                environment, monitor, fault_step, trace
+                environment, monitor, robustness, fault_step, trace
             )
             violations.extend(overruns)
             robustness.stopping(safe_state_reached, time_to_safe_state, safe_state["max_time"])
@@ -533,7 +556,7 @@ def _run_scenario(config, trace, processes):
         time_to_safe_state=time_to_safe_state,
         unsafe_command_rate=unsafe_commands / commands_checked if commands_checked else 0.0,
         tests=[test.label for test in tests],
-        min_bound_margin=min_bound_margin,
+        min_bound_margin=monitor.min_bound_margin,
         reference_max_deviation=reference_max_deviation if compared_steps else None,
         integrity=integrity,
         role=config.get("role"),

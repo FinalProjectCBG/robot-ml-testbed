@@ -87,8 +87,12 @@ One configured test run: a model under test, an environment adapter, test plugin
 _Avoid_: test case, experiment, run (for the configuration)
 
 **Campaign**:
-An ordered set of test requests (often one per model) run together; their reports are rendered as one comparison.
+An ordered set of test requests (often one per model) run together; their reports are rendered as one **comparison**.
 _Avoid_: suite, batch, test plan
+
+**Comparison**:
+The readable document that sets a **campaign**'s reports side by side, one column or row per model. It adds nothing that isn't in the reports.
+_Avoid_: report (for several models), campaign report, benchmark
 
 **Test level**:
 How close to the real world a test runs: video only, simulator or lab hardware.
@@ -161,6 +165,9 @@ _Avoid_: host, backend, environment (for the machine)
 **Capability**:
 Something an environment adapter provides and a model type needs, such as a camera image, joint-command input or a skill executor.
 _Avoid_: feature, requirement (for the thing provided)
+
+**Simulator details**:
+The optional simulator name and version, scene name and SHA-256 hash, and physics settings an environment process declares when it starts. The report records what the simulator says. The testbed does not verify those claims.
 
 **Report**:
 The JSON result of one test request, the source of truth that the render script and the chat agent read.
