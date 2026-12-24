@@ -119,15 +119,32 @@ def _check_name(folder, names, taken):
 
 
 def check_links(folder):
-    """Raise ValueError if the plugin's folder, or a link in it, leads outside: only what is in the folder is the plugin."""
+    """Raise ValueError if the plugin's folder, or a link in it, leads outside: only what is in the folder is the plugin.
+
+    Nor may a link go out and come back in: it would depend on what is outside, and lead elsewhere in a copy."""
     inside = folder.resolve()
     if inside.parent != folder.parent.resolve():
         raise ValueError(f"{folder}: this link leads outside the plugin folders")
     for parent, folders, files in os.walk(folder):
         for name in folders + files:
             path = Path(parent) / name
-            if path.is_symlink() and inside not in path.resolve().parents:
+            if not path.is_symlink():
+                continue
+            if inside not in path.resolve().parents:
                 raise ValueError(f"{path}: this link leads outside the plugin's folder")
+            if _goes_out(path, folder):
+                raise ValueError(f"{path}: this link names a path outside the plugin's folder; make it a relative one "
+                                 "that stays inside")
+
+
+def _goes_out(link, folder):
+    """Whether the path that the link names leaves the folder at any step."""
+    at = link.parent
+    for part in Path(os.readlink(link)).parts:  # the first part of an absolute path is the root itself
+        at = at.parent if part == ".." else at / part
+        if at != folder and folder not in at.parents:
+            return True
+    return False
 
 
 def folder_files(folder):
@@ -155,10 +172,16 @@ def files_sha256(files):
     return hashlib.sha256(json.dumps(files, sort_keys=True).encode()).hexdigest()
 
 
+def loaded_sha256(plugins, name):
+    """The hash that the folder of the added plugin `name` had when it was loaded; None for a built-in one."""
+    added = getattr(plugins, "added", {})  # a plain dict of plugins has none
+    return files_sha256(added[name][1]) if name in added else None
+
+
 def added_sha256(plugins, name):
-    """The hash of the added plugin `name`; None for a built-in one. Raises ValueError if its folder changed since it
-    was loaded: what would run is not what was loaded and checked."""
-    if name not in getattr(plugins, "added", {}):  # a plain dict of plugins has none
+    """As `loaded_sha256`, but raises ValueError if the folder changed since the plugin was loaded: what would run is
+    not what was loaded and checked."""
+    if loaded_sha256(plugins, name) is None:
         return None
     folder, files = plugins.added[name]
     try:

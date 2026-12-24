@@ -21,6 +21,9 @@ open: the job's state, its stage, and the new lines of each step log, which are 
 the end. At the end the results and step logs are copied back (the page draws them only then),
 and the other files are listed with their remote path and size. Secrets
 reach the job only through its environment, on stdin of the submit call.
+
+If the request names a simulator added as a folder, that folder is sent whole into the run folder, as
+`simulator/`, and no other added simulator is. The job runs it only if it is still what was sent.
 """
 import dataclasses
 import hashlib
@@ -44,6 +47,7 @@ from .secrets import Redactor
 
 REMOTE_ROOT = '"$HOME/.cache/robot-testbed"'
 POLL_INTERVAL = 5  # seconds between polls of the run folder
+SIMULATOR_FOLDER = "simulator"  # in the run folder: the added simulator that the request names
 LOCATION_FIELDS = ("machine", "output_folder")
 RESOURCES = {"gpus": "--gres=gpu:{}", "memory": "--mem={}", "cpus": "--cpus-per-task={}",
              "partition": "--partition={}", "account": "--account={}", "qos": "--qos={}"}
@@ -202,8 +206,9 @@ class MachineJob:
 
     # --- the run -------------------------------------------------------------------
 
-    def _upload(self, configs, secret_names, model, folder, environment_needs=None):
-        """Send the testbed's code (once per version) and write the run folder: the job's input and script."""
+    def _upload(self, configs, secret_names, model, folder, environment_needs=None, simulator=None):
+        """Send the testbed's code (once per version) and write the run folder: the job's input and script, and the
+        folder of an added `simulator`."""
         code_files = self.runtime._code_files()
         code_id = self.runtime._code_id(code_files)
         self.code = f"\"$HOME/.cache/robot-testbed/code/{code_id}\""
@@ -242,9 +247,12 @@ class MachineJob:
                 info = tarfile.TarInfo(name)
                 info.size, info.mode, info.mtime = len(data), 0o644, int(time.time())
                 tar.addfile(info, io.BytesIO(data))
+            if simulator is not None:
+                tar.add(simulator, arcname=SIMULATOR_FOLDER)
         output = shlex.quote(posixpath.dirname(self.run_folder))
         self._call(f"set -e; mkdir -p {output}; mkdir {shlex.quote(self.run_folder)}; "
-                   f"tar -xzf - -C {shlex.quote(self.run_folder)}", "run folder", input=buffer.getvalue())
+                   f"tar -xzf - -C {shlex.quote(self.run_folder)}", "run folder", input=buffer.getvalue(),
+                   timeout=self.timeout)
 
     def run(self, configs, secrets, run_folder=None, progress=None, cancel=None, environment_needs=None):
         """Run the batch on the machine. Returns (record or exception, step log) per configuration."""
@@ -256,6 +264,11 @@ class MachineJob:
                             **({"reference": dict(config["reference"], dut=job_dut(config["reference"]["dut"]))}
                                if config.get("reference") else {}))
                        for config in configs]
+        simulator = (configs[0].get("environment_process") or {}).get("folder")  # an added one; the same for them all
+        if simulator is not None:
+            there = posixpath.join(self.run_folder, SIMULATOR_FOLDER)
+            job_configs = [dict(config, environment_process=dict(config["environment_process"], folder=there))
+                           for config in job_configs]
         names = [config["name"] for config in configs]
         # The step logs as they grow, copied back a poll at a time: in the local output folder's live/ (or a
         # temporary folder). The report's step logs are made from them at the end.
@@ -267,7 +280,7 @@ class MachineJob:
         stage = lambda which, **data: progress("stage", self.redact(dict(data, stage=which, machine=self.machine.name)))
         with tempfile.TemporaryDirectory(prefix="robot-testbed-ssh-") as folder:
             stage("uploading", run_folder=self.run_folder)
-            self._upload(job_configs, secrets, model, folder, environment_needs)
+            self._upload(job_configs, secrets, model, folder, environment_needs, simulator)
             order = {"env": dict(secrets), "sbatch": None}
             if self.scheduler == "slurm":
                 order["sbatch"] = sbatch_options(model["launch_recipe"], model["time_limits"]["job_wall_time"],

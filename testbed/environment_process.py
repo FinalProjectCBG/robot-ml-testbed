@@ -60,8 +60,8 @@ from .secrets import Redactor
 
 KIND = "environment-process"
 RECORD_FIELDS = ("name", "launch_recipe", "time_limits", "machine")  # machine: optional
-# What the testbed itself fills in for a simulator added as a folder: where it is, and the capabilities and
-# action space its manifest states.
+# What the testbed itself fills in for a simulator added as a folder: where it is, and what to expect of it (the
+# hash of the folder, and the capabilities and action space its manifest states).
 ADDED_FIELDS = ("folder", "expects")
 FOLDER_VARIABLE = "ROBOT_TESTBED_PLUGIN_FOLDER"  # where a simulator added as a folder finds its own files
 TIME_LIMITS = ("start_up", "step", "scenario")

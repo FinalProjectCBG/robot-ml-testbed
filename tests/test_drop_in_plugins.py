@@ -19,6 +19,8 @@ from testbed.environments import load_environments
 from testbed.render import render_report
 from test_chat_agent import call, last_tool_results, say
 from test_chat_ui import http, private_secrets, ui, wait_for_run  # noqa: F401
+from test_remote_runs import (_approx, every_file_under, local_model, on_machine, registry, remote as lab,  # noqa: F401
+                              remote_model, run_folder, without_dut)
 from test_ssh_runtime import remote, ssh  # noqa: F401
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -179,8 +181,8 @@ def test_a_named_simulator_that_cannot_run_the_request_is_refused_with_the_reaso
 def test_a_simulator_that_is_a_program_is_refused_on_a_runtime_that_cannot_start_it(tmp_path, runtime):
     environments = load_environments(simulators(tmp_path, "grid-world"))
 
-    with pytest.raises(ValueError, match="'grid-world' is a program of its own.*runs on the local runtime, not the "
-                                         "(docker|ssh) runtime"):
+    with pytest.raises(ValueError, match="'grid-world' is a program of its own.*runs on the local runtime, or on a "
+                                         "registered remote machine if the model is there; not on the (docker|ssh) runtime"):
         run_request(request(["sensor-offset"], environment="grid-world", runtime=runtime), environments=environments)
 
 
@@ -409,6 +411,14 @@ def with_a_link_outside(folder):
     (folder / "helper.py").symlink_to(outside)
 
 
+def with_an_absolute_link(folder):
+    (folder / "helper.py").symlink_to((folder / "grid_world.py").resolve())  # a copy would still lead here
+
+
+def with_a_link_that_goes_out_and_back(folder):
+    (folder / "helper.py").symlink_to(f"../{folder.name}/grid_world.py")
+
+
 def with_a_folder_as_manifest(folder):
     (folder / "manifest.json").unlink()
     (folder / "manifest.json").mkdir()
@@ -435,6 +445,8 @@ BROKEN_SIMULATORS = [
     (with_a_manifest_that_is_nested_too_deep, "manifest.json: cannot read manifest"),
     (without_time_limits, "manifest.json: manifest is missing time_limits"),
     (with_a_link_outside, "helper.py: .*leads outside the plugin's folder"),
+    (with_an_absolute_link, "helper.py: this link names a path outside the plugin's folder"),
+    (with_a_link_that_goes_out_and_back, "helper.py: this link names a path outside the plugin's folder"),
 ]
 
 
@@ -1106,3 +1118,119 @@ def test_the_readable_report_lists_the_added_plugins(tmp_path):
     first, second = (plugin["sha256"][:16] for plugin in report["plugins"])
     assert line == (f"- Added plugins: model type `my-type` (sha256 `{first}…`), simulator `grid-world` (sha256 `{second}…`)")
     assert "Added plugins" not in render_report(run_request(request(["sensor-offset"]), **plugins))
+
+
+# --- a remote run sends the simulator it names (ticket 78) -----------------------------------------
+
+def on_the_lab(tmp_path, scenarios="all", **extra):
+    """A request whose model, and so its simulator, runs on the registered remote machine."""
+    return request(scenarios, model=remote_model(tmp_path / "out", job_wall_time=600), runtime=on_machine(),
+                   **dict({"environment": "grid-world"}, **extra))
+
+
+def sent_job(tmp_path):
+    return json.loads((run_folder(tmp_path / "out") / "job.json").read_text())
+
+
+@pytest.mark.parametrize("scheduler", ["none", "slurm"])
+def test_a_remote_run_on_an_added_simulator_gives_the_same_report_as_here(tmp_path, lab, scheduler):  # noqa: F811
+    lab.with_slurm()
+    environments = load_environments(simulators(tmp_path, "grid-world"))
+    here = run_request(request("all", model=local_model(), environment="grid-world"), environments=environments,
+                       output_dir=tmp_path / "here")
+
+    there = run_request(on_the_lab(tmp_path), environments=environments, output_dir=tmp_path / "there",
+                        machines=registry(tmp_path, scheduler=scheduler))
+
+    assert there["environment"] == "grid-world" and there["runtime_details"]["scheduler"] == scheduler
+    assert there["baseline"]["outcome"] == "pass", there["baseline"]
+    for key in ("plugins", "summary", "resilience", "skipped", "notes"):
+        assert there[key] == _approx(here[key]), key
+    assert without_dut([there["baseline"], *there["scenarios"]]) == _approx(
+        without_dut([here["baseline"], *here["scenarios"]]))
+    assert [config["name"] for config in sent_job(tmp_path)["configs"]] == [
+        "baseline", *(entry["vulnerability"] for entry in here["scenarios"])]  # picked before it was sent
+
+
+def test_a_remote_run_sends_the_whole_folder_of_the_simulator_it_names_and_no_other_added_plugin(tmp_path, lab):  # noqa: F811
+    types, sims = model_types(tmp_path, "my-type"), simulators(tmp_path, "grid-world")
+    renamed(types / "my-type", "my-type")
+    edit_manifest(shutil.copytree(sims / "grid-world", sims / "other-sim"), name="other-sim")
+    edit_manifest(shutil.copytree(sims / "grid-world", sims / "broken-sim"), name="broken-sim")
+    without_time_limits(sims / "broken-sim")
+    for other in (types / "my-type", sims / "other-sim", sims / "broken-sim"):
+        (other / "notes.txt").write_text("not for this run")
+    mine = sims / "grid-world"
+    compile_a_file(mine)
+    (mine / "empty.txt").write_text("")
+    (mine / "link.py").symlink_to("grid_world.py")
+    plugins = {"model_types": load_model_types(types), "environments": load_environments(sims)}
+
+    report = run_request(on_the_lab(tmp_path, ["sensor-offset"]), machines=registry(tmp_path, scheduler="none"), **plugins)
+
+    assert report["baseline"]["outcome"] == "pass", report["baseline"]
+    copy = run_folder(tmp_path / "out") / "simulator"
+    assert sorted(path.relative_to(copy) for path in copy.rglob("*")) == sorted(
+        path.relative_to(mine) for path in mine.rglob("*"))
+    assert all((copy / path.relative_to(mine)).read_bytes() == path.read_bytes() for path in mine.rglob("*") if path.is_file())
+    assert os.readlink(copy / "link.py") == "grid_world.py"
+    sent = every_file_under(lab.home, tmp_path / "out")
+    assert sent and not [str(path) for path in sent if path.read_bytes() == b"not for this run"]
+    assert report["remote_files"] and not [kept for kept in report["remote_files"] if "/simulator/" in kept["path"]]
+
+
+def edit_the_program(folder, marker):
+    program = folder / "grid_world.py"
+    program.write_text(f"open({str(marker)!r}, 'w').write('ran')\n" + program.read_text())
+
+
+def add_what_has_no_hash(folder, marker):
+    edit_the_program(folder, marker)
+    os.mkfifo(folder / "a-pipe")
+
+
+@pytest.mark.parametrize("change", [edit_the_program, add_what_has_no_hash])
+def test_a_simulator_that_was_changed_on_the_machine_is_not_run(tmp_path, lab, change):  # noqa: F811
+    lab.with_slurm(queue=60)  # held in Slurm until the copy is changed
+    marker = tmp_path / "changed-program-ran"
+
+    def progress(kind, data):
+        if data.get("stage") == "queued" and not (tmp_path / "planted").exists():
+            change(run_folder(tmp_path / "out") / "simulator", marker)
+            (tmp_path / "planted").write_text("")
+            lab.release_queue()
+
+    report = run_request(on_the_lab(tmp_path, ["sensor-offset"]), machines=registry(tmp_path), progress=progress,
+                         environments=load_environments(simulators(tmp_path, "grid-world")))
+
+    assert (tmp_path / "planted").exists() and not marker.exists()
+    for entry in (report["baseline"], *report["scenarios"]):
+        assert entry["outcome"] == "error"
+        assert "the folder of 'grid-world' on the remote machine is not what was sent, so it is not run" in entry["error"]
+
+
+def test_the_job_on_a_remote_machine_holds_the_simulator_to_its_manifest_too(tmp_path, lab):  # noqa: F811
+    root = simulators(tmp_path, "grid-world")
+    edit_manifest(root / "grid-world", capabilities=["joint-state", "joint-command", "instruction", "gripper"])
+    environments = load_environments(root)
+    here = run_request(request(["sensor-offset"], model=local_model(), environment="grid-world"), environments=environments)
+
+    there = run_request(on_the_lab(tmp_path, ["sensor-offset"]), environments=environments,
+                        machines=registry(tmp_path, scheduler="none"))
+
+    errors = [entry["error"] for entry in (there["baseline"], *there["scenarios"])]
+    assert errors == [entry["error"] for entry in (here["baseline"], *here["scenarios"])]
+    assert "'grid-world' is not what its manifest says: it does not provide 'gripper'" in errors[0]
+
+
+def test_a_request_can_replace_the_recipe_on_a_remote_machine_too(tmp_path, lab):  # noqa: F811
+    root = simulators(tmp_path, "grid-world")
+    mine = {"name": "grid-world", "launch_recipe": {
+        "setup": [f"echo \"$HOME\" > '{tmp_path}/started-in'"], "start": start_of(root)}}
+
+    report = run_request(on_the_lab(tmp_path, ["sensor-offset"], environment=mine), environments=load_environments(root),
+                         machines=registry(tmp_path, scheduler="none"))
+
+    assert report["baseline"]["outcome"] == "pass", report["baseline"]
+    assert (tmp_path / "started-in").read_text().strip() == str(lab.home)
+    assert "the request replaced the launch recipe of 'grid-world' with its own" in report["notes"]

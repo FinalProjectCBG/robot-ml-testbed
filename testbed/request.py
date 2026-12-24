@@ -18,8 +18,8 @@ from pathlib import Path
 
 from .adapters import ADAPTERS, MODEL_SPEC_TEXT_FIELDS, content_sha256, register_adapter
 from .anomaly import TelemetryAnomalyDetector, validate_settings
-from .plugin_folders import (MANIFEST, REPO, added_sha256, broken_among, load_plugins, plugin_folders, read_manifest,
-                             why_broken)
+from .plugin_folders import (MANIFEST, REPO, added_sha256, broken_among, load_plugins, loaded_sha256, plugin_folders,
+                             read_manifest, why_broken)
 from .plugins import TEST_PLUGINS
 from .processes import check_recipe, check_time_limits
 from .resilience import resilience_index, validate_weights
@@ -472,9 +472,10 @@ def _check_named_environment(request, model_type, environments, runtime):
     if missing:
         raise ValueError(f"'{name}' does not provide {', '.join(map(repr, missing))}, which model type "
                          f"'{model_type.name}' needs")
-    if is_program(entry) and runtime != "local":
+    if is_program(entry) and runtime != "local" and not (runtime == "ssh" and is_remote(request["model"])):
         raise ValueError(f"'{name}' is a program of its own that the testbed starts next to the model, so it runs on "
-                         f"the local runtime, not the {runtime} runtime")
+                         "the local runtime, or on a registered remote machine if the model is there; not on the "
+                         f"{runtime} runtime")
     _check_replacements(_environment_field(request), entry)
 
 
@@ -721,7 +722,8 @@ def _added_process(request, environments):
         return None
     return {"name": field["name"], "launch_recipe": field.get("launch_recipe", entry["launch_recipe"]),
             "time_limits": dict(entry["time_limits"], **field.get("time_limits", {})), "folder": str(entry["folder"]),
-            "expects": {"capabilities": sorted(entry["capabilities"]), "action_space": entry["action_space"]}}
+            "expects": {"sha256": loaded_sha256(environments, field["name"]), "action_space": entry["action_space"],
+                        "capabilities": sorted(entry["capabilities"])}}
 
 
 def _replacements(process, entry):
@@ -749,7 +751,7 @@ def _name_one(fitting):
     if not fitting:
         return ""
     return (f", but the added simulator {' or '.join(map(repr, fitting))} does. To run on it, name it in the request: "
-            f"\"environment\": \"{fitting[0]}\" (on the local runtime)")
+            f"\"environment\": \"{fitting[0]}\" (on the local runtime or a registered remote machine)")
 
 
 def _type_capabilities(model_type, test_level):
