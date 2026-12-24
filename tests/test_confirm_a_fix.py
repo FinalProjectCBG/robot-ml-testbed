@@ -234,7 +234,8 @@ def test_a_model_file_that_changed_while_its_proposal_waited_does_not_run_as_the
 def test_after_new_run_no_model_is_a_fix_of_one_from_the_conversation_before(ui):
     base, _ = ui({}, *proposing(policy_at(TESTED), policy_at(RETRAINED)))
     wait_for_run(base, approve(base, message(base, "Test my policy.")["proposal"]))
-    assert http("POST", base + "/api/new-run", {"confirm": True})[0] == 200
+    asked = http("POST", base + "/api/new-run", {})[1]["asked"]
+    assert http("POST", base + "/api/new-run", {"confirm": True, "asked": asked})[0] == 200
 
     proposal = message(base, "Test this other model.")["proposal"]
 
@@ -304,7 +305,8 @@ def test_new_run_while_an_approval_reads_the_model_file_ends_the_conversation_an
     base, proposal, model = waiting_proposal(ui, tmp_path)
 
     with approving(base, proposal, model) as answers:
-        assert http("POST", base + "/api/new-run", {"confirm": True}, timeout=5)[0] == 200
+        asked = http("POST", base + "/api/new-run", {}, timeout=5)[1]["asked"]
+        assert http("POST", base + "/api/new-run", {"confirm": True, "asked": asked}, timeout=5)[0] == 200
 
     assert answers == [(410, {"error": "this page is on a conversation that has ended. Reload the page to go on in the "
                                        "new one."})]

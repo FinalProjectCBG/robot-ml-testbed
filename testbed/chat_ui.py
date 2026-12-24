@@ -19,7 +19,7 @@ the answers: they are saved to the model record and the agent writes the proposa
 a run and is not an approval: the proposal it leads to still needs Approve.
 
 New run ends the conversation and starts a new one. The page asks first, with what the server says would be lost, and
-the server refuses it while a run goes or is explained, an approved command runs, or the agent answers.
+the confirmation counts only while that is still what would be lost. The server refuses it while a run goes or is explained, an approved command runs, or the agent answers.
 
 A page names the conversation it shows in every request that acts on it, and one that has ended (New run, or the testbed
 was restarted) is refused: nothing is done, and the page tells the user to reload. A script may leave the name out and
@@ -32,6 +32,7 @@ are missing, never a value.
 
     python scripts/chat_ui.py          # then open http://127.0.0.1:8765
 """
+import hashlib
 import json
 import posixpath
 import re
@@ -168,11 +169,12 @@ def _shown_report(report, folder):
 
 
 class NeedsConfirmation(Exception):
-    """An action the user must confirm first (Cancel run, New run). `question`: what the page's question must show."""
+    """An action the user must confirm first (Cancel run, New run). `question`: what the page's question must show, and
+    `asked`: what stands for it, which the confirmation sends back."""
 
-    def __init__(self, message, question=None):
+    def __init__(self, message, question=None, asked=None):
         super().__init__(message)
-        self.question = question
+        self.question, self.asked = question, asked
 
 
 class OtherConversation(Exception):
@@ -416,9 +418,10 @@ class ChatApp:
             run["cancel"].set()
         return {"cancelling": run_id}
 
-    def new_run(self, confirm=False, conversation_id=None):
+    def new_run(self, confirm=False, conversation_id=None, asked=None):
         """The user's New run: ends this conversation and starts a new one, only once confirmed (an empty one needs
-        no confirmation). The registered machines, their allowed folders, the model records and the saved reports
+        no confirmation). `asked` says which question the user confirmed: if something arrived since, it is asked again.
+        The registered machines, their allowed folders, the model records and the saved reports
         stay."""
         with self._state:
             self._check_conversation(conversation_id)
@@ -432,9 +435,11 @@ class ChatApp:
                 raise ValueError("New run waits for the agent, which is answering")
             question = self._new_run_question()
             said = self.session.messages or self.session.commands.proposals  # a failed turn can leave only a command
-            if said and confirm is not True:
+            names = json.dumps([question, self.form and self.form["id"]], sort_keys=True)
+            now = hashlib.sha256(names.encode()).hexdigest()  # stands for what this question names, and a waiting form
+            if said and not (confirm is True and asked == now):
                 raise NeedsConfirmation("start a new conversation? This one is cleared and cannot be reopened; send "
-                                        "confirm: true to start it", question)
+                                        "confirm: true to start it, with the asked value of this answer", question, now)
             self.session = self._conversation(after=self.session)
             self.latest = self.form = None
         return {"conversation": self.session.context()}
@@ -759,9 +764,11 @@ class _Handler(BaseHTTPRequestHandler):
                     return self._error(HTTPStatus.CONFLICT, str(question))
             if path == "/api/new-run":
                 try:
-                    return self._send(HTTPStatus.OK, self.app.new_run(body.get("confirm"), conversation_id))
-                except NeedsConfirmation as asked:
-                    return self._send(HTTPStatus.CONFLICT, {"error": str(asked), "question": asked.question})
+                    return self._send(HTTPStatus.OK, self.app.new_run(body.get("confirm"), conversation_id,
+                                                                      body.get("asked")))
+                except NeedsConfirmation as needed:
+                    return self._send(HTTPStatus.CONFLICT, {"error": str(needed), "question": needed.question,
+                                                            "asked": needed.asked})
             if path == "/api/approve":
                 return self._send(HTTPStatus.OK, {"run": self.app.approve(body.get("proposal"), body.get("digest"),
                                                                           body.get("confirm_fix"), conversation_id)})
