@@ -171,6 +171,8 @@ class ChatApp:
                 "decided": (request.get("metadata") or {}).get("decided") or {},  # the agent's run interview values
                 # a recipe changed since the last run (e.g. the agent's suggested fix): its old and new lines
                 "recipe_change": (request.get("metadata") or {}).get("recipe_change") or {},
+                # a changed model: the run it is a fix of, with the old and new path and hash; needs confirm_fix
+                "fix_of": (request.get("metadata") or {}).get("fix_of"),
                 "summary": {key: request.get(key) for key in ("model_type", "test_level", "runtime", "model")}}
 
     def _command(self, command):
@@ -258,15 +260,17 @@ class ChatApp:
         return {"reply": turn.text, "tools": tools, "proposal": self._proposal(turn.proposal),
                 "commands": [self._command(c) for c in turn.commands], "form": turn.form}
 
-    def approve(self, proposal_id, digest):
-        """The user's click on Approve. Starts the run in the background and returns its id."""
+    def approve(self, proposal_id, digest, confirm_fix=False):
+        """The user's click on Approve; `confirm_fix`: they also confirmed that a changed model is a fix of the one
+        tested before. Starts the run in the background and returns its id."""
         with self._state:  # one check-and-approve at a time: a double click cannot start two runs
             if self.latest is None:
                 raise ValueError("there is no proposal to approve")
             if proposal_id != self.latest.id:
                 raise ValueError("a newer proposal replaced this one; approve the request shown now")
             run_id = self.session.approve(proposal_id, digest,
-                                          lambda run_id: self.out_dir / f"{run_id}-{digest[:CODE_LENGTH]}")
+                                          lambda run_id: self.out_dir / f"{run_id}-{digest[:CODE_LENGTH]}",
+                                          confirm_fix)
             self.latest = None  # one approval, one run
         threading.Thread(target=self._run, args=(run_id,), daemon=True).start()
         return run_id
@@ -313,7 +317,7 @@ class ChatApp:
             run = self.runs.get(run_id)
             if run is None:
                 raise KeyError(run_id)
-            shown = {key: value for key, value in run.items() if key not in ("folder", "request", "about", "cancel")}
+            shown = {key: value for key, value in run.items() if key not in ("folder", "request", "about", "version", "cancel")}
             return dict(shown, events=list(run["events"]), id=run_id,  # and only the form and commands still waiting:
                         form=run["form"] if run["form"] is self.form else None,
                         commands=[self._command(c) for c in run["commands"] if c.state == "waiting"])
@@ -644,7 +648,8 @@ class _Handler(BaseHTTPRequestHandler):
                 except NeedsConfirmation as question:
                     return self._error(HTTPStatus.CONFLICT, str(question))
             if path == "/api/approve":
-                return self._send(HTTPStatus.OK, {"run": self.app.approve(body.get("proposal"), body.get("digest"))})
+                return self._send(HTTPStatus.OK, {"run": self.app.approve(body.get("proposal"), body.get("digest"),
+                                                                          body.get("confirm_fix"))})
             if path.startswith("/api/machines/") and path.endswith("/check"):
                 try:
                     return self._send(HTTPStatus.OK, self.app.check_machine(unquote(path[len("/api/machines/"):-len("/check")])))

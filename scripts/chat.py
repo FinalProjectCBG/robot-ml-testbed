@@ -8,6 +8,8 @@ your own with `python scripts/manage_secrets.py set ANTHROPIC_API_KEY` (or the n
 config gives). The agent can only propose. When it does, the
 exact request is printed with an approval code; type `approve <code>` to run it. The code
 is the start of the digest of the text shown, so an approval always means that text.
+If the model is a changed version of the one tested before, it also asks whether that is
+a fix; only `yes` runs it.
 Type `quit` to leave.
 """
 import argparse
@@ -16,7 +18,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from testbed.agent import ChatSession, NotApproved, load_llm  # noqa: E402
+from testbed.agent import ChatSession, NotApproved, fix_question, load_llm  # noqa: E402
 
 CODE_LENGTH = 8
 
@@ -48,9 +50,19 @@ def main(argv=None, llm=None, read=input, write=print):
             if pending is None or not code or not pending.digest.startswith(code) or len(code) < CODE_LENGTH:
                 write("Nothing approved: type 'approve' followed by the code shown under the request.")
                 continue
+            fix_of = pending.request["metadata"].get("fix_of")  # a changed model: only the user knows if it is a fix
+            if fix_of is not None:
+                write(fix_question(pending.id, fix_of))
+                try:
+                    confirmed = read("yes or no> ").strip().lower() in ("yes", "y")
+                except EOFError:
+                    return 0
+                if not confirmed:
+                    write("Nothing approved. Another model needs its own conversation: quit and start the chat again.")
+                    continue
             folder = Path(args.out) / f"{pending.id}-{pending.digest[:CODE_LENGTH]}"  # unique across sessions
-            run_id = session.approve(pending.id, pending.digest, lambda _: folder)
             try:
+                run_id = session.approve(pending.id, pending.digest, lambda _: folder, confirm_fix=fix_of is not None)
                 report = session.run(run_id)
             except NotApproved as error:
                 write(f"Not run: {error}")
