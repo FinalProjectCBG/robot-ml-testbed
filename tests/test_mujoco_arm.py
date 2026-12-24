@@ -287,14 +287,17 @@ def test_a_scenario_can_change_the_task_goal_and_tolerance_without_affecting_the
     assert [s["metrics"]["task_success"] for s in report["scenarios"]] == [True, False, True]
 
 
-@pytest.mark.parametrize("shoulder, success", [(0.945, False), (0.955, True)])
-def test_default_target_is_one_radian_at_the_shoulder(tmp_path, shoulder, success):
+@pytest.mark.parametrize("shoulder, elbow, success", [
+    (0.945, -0.5, False), (0.955, -0.5, True),
+    (1, -0.555, False), (1, -0.545, True), (1, -0.455, True), (1, -0.445, False),
+])
+def test_default_target_is_one_radian_at_the_shoulder_and_minus_half_at_the_elbow(tmp_path, shoulder, elbow, success):
     from test_model_process import model_program, process_model
     from testbed import load_request
 
     policy = model_program(tmp_path, f"""
         def act(observation):
-            goal = [{shoulder}, -0.5]
+            goal = [{shoulder}, {elbow}]
             return [max(-0.8, min(0.8, 4 * (g - q))) for g, q in zip(goal, observation["joint_positions"])]
     """)
     request = load_request(EXAMPLE)
@@ -302,7 +305,7 @@ def test_default_target_is_one_radian_at_the_shoulder(tmp_path, shoulder, succes
     out = tmp_path / "run"
     baseline = run_request(request, output_dir=out)["baseline"]
 
-    assert step_log(out, baseline)[-1]["true_positions"] == pytest.approx([shoulder, -0.5], abs=0.001)
+    assert step_log(out, baseline)[-1]["true_positions"] == pytest.approx([shoulder, elbow], abs=0.001)
     assert baseline["metrics"]["task_success"] is success
 
 
