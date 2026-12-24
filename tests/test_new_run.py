@@ -14,9 +14,11 @@ from testbed.chat_ui import ChatApp, make_server
 from test_chat_agent import ScriptedLLM, call, request, say
 from test_chat_ui import http, wait_for_run
 from test_conversation_context import approve, conversation, message, propose_command
+from test_one_model_one_machine import STILL, on_lab_gpu, refusal, run_from_an_interview, vla
 from test_remote_runs import private_secrets, registry, remote, remote_model  # noqa: F401  (two fixtures)
 from test_remote_runs import request as remote_request
 from test_run_interview import ANSWERS, interview, ui  # noqa: F401  (ui: a fixture: (base URL, the app))
+from test_suggested_fixes import process_request, program
 
 NOTHING_WAITS = {"proposal": None, "command": None}
 
@@ -347,3 +349,33 @@ def test_a_proposal_after_new_run_still_records_who_asked_for_it(tmp_path):
         server.server_close()
 
     assert json.loads(proposal["text"])["metadata"]["requested_by"] == "dekel"
+
+
+def test_after_new_run_another_machine_and_another_model_type_are_accepted_and_can_be_approved(
+        ui, remote, tmp_path, monkeypatch):
+    first, other = process_request(program(tmp_path, STILL, "model.py")), vla(tmp_path)
+    base, app = ui(registry(tmp_path, scheduler="none"), interview(), say("Fill in the form."),
+                   call("propose_request", request=first), say("Approve it to run."),
+                   call("propose_request", request=other), say("It was refused."),
+                   call("propose_request", request=on_lab_gpu(tmp_path)), say("Approve it to run."),
+                   call("propose_request", request=other), say("Approve it to run."))
+    ran = []
+
+    def run_request(run, *args, **kwargs):
+        ran.append(run["model_type"])
+        raise RuntimeError("the test needs no report")
+
+    monkeypatch.setattr(agent, "run_request", run_request)
+    run_from_an_interview(base, first)
+    assert "start it with New run" in refusal(message(base, "Now test my VLA."))
+
+    assert new_run(base, confirm=True)[0] == 200
+    on_another_machine = message(base, "Test the one on lab-gpu.")
+    of_another_type = message(base, "No, test my VLA.")
+
+    for turn in (on_another_machine, of_another_type):
+        assert turn["proposal"], turn["tools"]
+    wait_for_run(base, approve(base, of_another_type["proposal"]))
+    assert ran == ["control-policy", "vla"]
+    [run] = conversation(base)["runs"]
+    assert (run["id"], run["machine"], run["model"]["type"]) == ("R2", "this computer", "vla")
