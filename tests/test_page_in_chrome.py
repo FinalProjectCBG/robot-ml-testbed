@@ -45,7 +45,9 @@ STRAY = """(selector) => {
 def chrome():
     with sync_api.sync_playwright() as p:
         try:
-            browser = p.chromium.launch(channel="chrome", headless=True)  # the Google Chrome already installed
+            # The Google Chrome already installed. About 20 s after it starts, it starts Google's updater, which keeps
+            # Chrome's output open for minutes; Playwright's close() waits for that output to end. So: no updater.
+            browser = p.chromium.launch(channel="chrome", headless=True, args=["--disable-updater-scheduler"])
         except Exception as error:  # noqa: BLE001  (no Chrome here)
             pytest.skip(f"Google Chrome is not available: {error}")
         yield browser

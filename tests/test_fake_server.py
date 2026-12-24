@@ -629,7 +629,8 @@ def test_the_recorded_remote_flow_goes_through_every_step_of_the_demo_on_the_pag
 
     with sync_api.sync_playwright() as playwright:
         try:
-            browser = playwright.chromium.launch(channel="chrome", headless=True)
+            browser = playwright.chromium.launch(channel="chrome", headless=True,
+                                                 args=["--disable-updater-scheduler"])  # see test_page_in_chrome.chrome
         except Exception as error:  # noqa: BLE001  (no Google Chrome here)
             pytest.skip(f"Google Chrome is not available: {error}")
         try:
@@ -671,7 +672,8 @@ def test_the_recorded_arm_flow_opens_the_exact_request_on_the_proposal_before_it
     try:
         with sync_api.sync_playwright() as playwright:
             try:
-                browser = playwright.chromium.launch(channel="chrome", headless=True)
+                browser = playwright.chromium.launch(channel="chrome", headless=True,
+                                                     args=["--disable-updater-scheduler"])  # see test_page_in_chrome.chrome
             except Exception as error:  # noqa: BLE001  (no Google Chrome here)
                 pytest.skip(f"Google Chrome is not available: {error}")
             try:
