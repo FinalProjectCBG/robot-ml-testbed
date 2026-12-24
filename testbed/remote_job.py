@@ -18,7 +18,7 @@ model and environment processes there, and writes, in the run folder:
     job.json, job.sh           its input, without secrets, and the script that starts it
     status.json, stages.jsonl  the stage it is at ("starting", "scenario" n of N, "done"), and every one so far
     model.json                 the model's fingerprint and hash
-    environment.json           the capabilities the environment process declared in its hello, heard here first
+    environment.json           the capabilities and optional simulator details from the first hello
     runs/NN-name/trace.jsonl   each scenario's step log, written as it runs
     runs/NN-name/result.json   each scenario's result, once it has one
     model-process/ ...         what the model and environment processes wrote to standard error
@@ -114,19 +114,19 @@ def _hear_environment(folder, configs, needs, secrets):
     """Start the environment process once, here, to hear the capabilities it declares in its hello (kept in
     environment.json for the testbed's picker). Returns whether the scenarios may run: False if it provides less
     than the model type needs, or if it never became ready (then every scenario's result is why, as locally)."""
-    from .environment_process import declared_capabilities
+    from .environment_process import environment_declaration
     from .processes import StartupFailure
 
     try:
-        capabilities = declared_capabilities(configs[0]["environment_process"], secrets)
+        declaration = environment_declaration(configs[0]["environment_process"], secrets)
     except StartupFailure as failure:  # its text is already blanked of secret values
         for index, config in enumerate(configs):
             log = folder / step_log_folder(index, config["name"])
             log.mkdir(parents=True, exist_ok=True)
             _write_json(log / "result.json", {"error": str(failure)})
         return False
-    _write_json(folder / "environment.json", {"capabilities": capabilities})
-    return set(needs) <= set(capabilities)
+    _write_json(folder / "environment.json", declaration)
+    return set(needs) <= set(declaration["capabilities"])
 
 
 def run(folder):

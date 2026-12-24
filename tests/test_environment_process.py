@@ -5,6 +5,7 @@ real simulator; tiny environment programs written into tmp_path stand in for one
 are ready, slow to start, hang or crash.
 """
 import json
+import re
 import shlex
 import sys
 import textwrap
@@ -88,6 +89,11 @@ def test_the_mock_sim_copy_as_an_environment_process_gives_the_same_report_as_th
     assert [entry["environment"] for entry in by_process["scenarios"]] == ["my-sim"] * 7
     assert {entry["type"] for entry in built_in["scenarios"]} == {"observation", "model", "execution"}
     assert any(entry["outcome"] == "fail" for entry in built_in["scenarios"])  # attacks and faults bite
+    details = by_process.pop("simulator_details")
+    assert re.fullmatch("[0-9a-f]{64}", details.pop("scene_sha256"))
+    assert details == {"source": "declared by the simulator", "name": "mock-sim", "version": "1",
+                       "scene": "two-joint arm", "physics": {"time_step": 0.05}}
+    assert "simulator_details" not in built_in
     assert without_where_it_ran(by_process) == without_where_it_ran(built_in)
     for entry in [built_in["baseline"], *built_in["scenarios"]]:
         assert (tmp_path / "process" / entry["step_log"]).read_text() == (tmp_path / "built-in" / entry["step_log"]).read_text()
@@ -105,7 +111,7 @@ def test_a_scene_fault_is_left_out_on_an_environment_process_because_the_testbed
 
 
 def environment_program(tmp_path, capabilities=("joint-state", "joint-command"), on_start="", on_step="",
-                        instruction="reach the target", name="sim.py"):
+                        instruction="reach the target", name="sim.py", on_hello=""):
     """A tiny two-joint simulator speaking the protocol by hand. `on_start` runs before it is
     ready; `on_step` runs at each step with `steps` (steps taken so far, this process) in scope."""
     path = tmp_path / name
@@ -126,6 +132,7 @@ def environment_program(tmp_path, capabilities=("joint-state", "joint-command"),
                 break
             if kind == "hello":
                 answer = {{"kind": "hello", "capabilities": {list(capabilities)!r}, "time_step": 0.05, "joint_count": 2}}
+                {on_hello}
             elif kind == "reset":
                 positions, velocities = [0.0, 0.0], [0.0, 0.0]
                 answer = state(kind)
