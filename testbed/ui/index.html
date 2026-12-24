@@ -1039,7 +1039,8 @@ async function follow(runId, p) {
   }
   const { run } = view;
   if (run.state === "done") {
-    say("agent", run.explanation);
+    if ((run.explanation || "").trim()) say("agent", run.explanation);
+    else say("note", "The agent ended its turn without an explanation.");
     showLeftOut(run.left_out);
   }
   view.over = true;
