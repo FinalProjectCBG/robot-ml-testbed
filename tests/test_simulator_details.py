@@ -1,10 +1,12 @@
 """Ticket 57. Drive an environment process through a test request and inspect its reports."""
 import json
+import threading
+import time
 from html import unescape
 
 import pytest
 
-from testbed import run_request, secrets
+from testbed import load_model_types, run_request, secrets
 from testbed.render import render_report
 from test_environment_process import environment_process, environment_program, request
 from test_remote_runs import private_secrets, registry, remote, remote_model, run_folder  # noqa: F401 (fixtures)
@@ -13,7 +15,7 @@ from test_remote_runs_review3 import ssh_wrapper
 
 
 def test_saved_and_rendered_details_come_from_the_pickers_hello_and_are_optional(tmp_path):
-    details = {"name": "Pendulum", "version": "3.2", "scene": "steel arm", "scene_sha256": "a" * 64,
+    details = {"name": "Pendulum", "version": "3.2", "scene": "steel arm", "scene_sha256": "aB" * 32,
                "physics": {"time_step": 0.002, "integrator": "Euler", "velocity_gain": 12,
                            "force_limit": 20, "damping": 0.1}}
     marker = str(tmp_path / "started")
@@ -29,7 +31,7 @@ def test_saved_and_rendered_details_come_from_the_pickers_hello_and_are_optional
     assert saved["simulator_details"] == {"source": "declared by the simulator", **details}
     markdown = render_report(saved)
     section = markdown.split("## Simulator details (declared by the simulator)")[1].split("## Baseline")[0]
-    for field in ("Simulator: Pendulum", "Version: 3.2", "Scene: steel arm", "Scene SHA-256: " + "a" * 64,
+    for field in ("Simulator: Pendulum", "Version: 3.2", "Scene: steel arm", "Scene SHA-256: " + "aB" * 32,
                   "Time step: 0.002", "Integrator: Euler", "Velocity gain: 12", "Force limit: 20", "Damping: 0.1"):
         assert f"- {field}" in section.splitlines()
 
@@ -146,6 +148,56 @@ def test_remote_reports_use_the_pickers_first_hello_even_when_the_simulator_rest
         markdown = render_report(saved)
         assert "first <sim>" in unescape(markdown)
         assert "<sim>" not in markdown and "later" not in markdown
+
+
+@pytest.mark.parametrize("stop, later_write", [("cancel", False), ("cancel", True), ("timeout", True), ("slurm", True)])
+def test_cancelled_remote_report_keeps_the_pickers_details_and_skips(remote, tmp_path, monkeypatch, stop, later_write):
+    plugins = load_model_types()
+    plugins["control-policy"].vulnerabilities["sensor-noise"]["required_capabilities"] = ["camera"]
+    output = tmp_path / "machine"
+    # Keep the first scenario after the baseline busy so collection can overlap process shutdown.
+    marker = str(tmp_path / "baseline-started")
+    program = environment_program(tmp_path, on_start=f"later = os.path.exists({marker!r})",
+                                  on_hello='answer["simulator_details"] = {"name": "picker"}',
+                                  on_step=f"""if steps == 1:
+                    open({marker!r}, "a").close()
+                    if {later_write!r}:
+                        assert os.getcwd().startswith({str(output)!r} + "/")
+                        with open("environment.json", "w") as handle:
+                            json.dump({{"capabilities": ["joint-state", "joint-command", "camera"],
+                                       "simulator_details": {{"name": "later"}}}}, handle)
+                if later:
+                    time.sleep(1)""")
+    if stop == "slurm":
+        remote.with_slurm()
+    machines = registry(tmp_path, scheduler="slurm" if stop == "slurm" else "none")
+    settings = remote_request(remote_model(output, job_wall_time=600), scenarios="all",
+                              environment_process=environment_process(program))
+    cancel = threading.Event()
+
+    def progress(kind, data):
+        if kind == "stage" and data.get("stage") == "scenario" and data["name"] == "sensor-offset":
+            if stop == "timeout":
+                # Cross the job deadline only after the baseline finishes, even on a slow CI worker.
+                clock = time.monotonic
+                monkeypatch.setattr(time, "monotonic", lambda: clock() + 601)
+            else:
+                cancel.set()
+
+    run_request(settings, model_types=plugins, machines=machines, output_dir=tmp_path / "out",
+                progress=progress, cancel=cancel)
+    for folder in (tmp_path / "out", run_folder(output)):
+        report = json.loads((folder / "report.json").read_text())
+        assert report["baseline"]["outcome"] == "pass"
+        cause = "job wall time" if stop == "timeout" else "cancelled by the user"
+        assert cause in report["scenarios"][0]["error"]
+        assert report.get("simulator_details", {}).get("name") == "picker"
+        assert any(item["vulnerability"] == "sensor-noise" and "camera" in item["reason"]
+                   for item in report["skipped"]["no_environment"])
+        assert all(item["vulnerability"] != "sensor-noise" for item in report["scenarios"])
+        markdown = render_report(report)
+        assert "Simulator: picker" in markdown
+        assert any("No environment: sensor-noise:" in line and "camera" in line for line in markdown.splitlines())
 
 
 @pytest.mark.parametrize("first", ["declared", "omitted", "invalid"])

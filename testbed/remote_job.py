@@ -32,6 +32,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 MAX_POLL_BYTES = 1 << 20  # of each step log, per poll
@@ -177,11 +178,14 @@ def run(folder):
                 result = {"record": redact(dataclasses.asdict(outcome))}
             _write_json(folder / step_log_folder(indices[index], config["name"]) / "result.json", result)
 
-        if configs:
-            LocalRuntime(None).run(configs, secrets, run_folder=folder, trace_for=trace_for, finished=finished)
-        if "environment_needs" in job:
-            # The processes share this folder. Publish the picker's answer only once they have exited.
-            _write_json(folder / "environment.json", declaration)
+        try:
+            if configs:
+                LocalRuntime(None).run(configs, secrets, run_folder=folder, trace_for=trace_for, finished=finished)
+        finally:
+            # SIGTERM also unwinds LocalRuntime. Publish after its children stop writing in the run folder,
+            # before either terminal stage lets a cancelled job's partial report be collected.
+            if "environment_needs" in job:
+                _write_json(folder / "environment.json", declaration)
     except BaseException as error:
         _stage(folder, {"stage": FAILED, "error": redact(repr(error))})
         raise
@@ -337,15 +341,29 @@ def _tail(path, size=2000):
 
 
 def cancel(folder):
-    job = (Path(folder) / "job-id").read_text().strip()
+    folder = Path(folder)
+    job = (folder / "job-id").read_text().strip()
     if job.startswith("pid:"):
         try:
             os.killpg(int(job[4:]), signal.SIGTERM)
         except (ProcessLookupError, PermissionError):
-            pass
-        return {"cancelled": job}
-    done = subprocess.run(["scancel", job], capture_output=True, text=True)
-    return {"cancelled": job, "error": done.stderr.strip()} if done.returncode else {"cancelled": job}
+            return {"cancelled": job}
+    else:
+        done = subprocess.run(["scancel", job], capture_output=True, text=True)
+        if done.returncode:
+            return {"cancelled": job, "error": done.stderr.strip()}
+
+    # Both cancellation commands can return before the job finishes closing its processes.
+    # A queued job has no declaration. Bound the wait in case the scheduler killed the job outright.
+    order = _read_json(folder / "job.json")
+    if isinstance(order, dict) and "environment_needs" in order:
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            status = _read_json(folder / "status.json")
+            if not isinstance(status, dict) or status.get("stage") != "scenario":
+                break
+            time.sleep(0.05)
+    return {"cancelled": job}
 
 
 def main(argv=None):
