@@ -49,6 +49,7 @@ import tempfile
 import time
 from pathlib import Path
 
+from .mock_sim import JOINT_STOP_SPEED
 from .model_wrapper import decode_value
 from .processes import JsonLinesProcess, ProcessFailure, StartupFailure, check_recipe, check_time_limits
 from .secrets import Redactor
@@ -164,6 +165,8 @@ class EnvironmentProcess(JsonLinesProcess):
             else:
                 observation["joint_positions"] = [float(q) for q in answer["joint_positions"]]
                 self.joint_velocities = [float(v) for v in observation["joint_velocities"]]
+                if len(self.joint_velocities) != self.joint_count:
+                    raise ValueError(f"expected {self.joint_count} joint velocities")
             observation["instruction"] = answer["instruction"]
             self._task_success = bool(answer["task_success"])
         except (KeyError, TypeError, ValueError) as error:
@@ -206,5 +209,5 @@ class EnvironmentProcess(JsonLinesProcess):
         """As the environment process last reported it (it judges the scenario's task, sent with reset)."""
         return self._task_success
 
-    def is_stopped(self, tolerance=1e-9):
+    def is_stopped(self, tolerance=JOINT_STOP_SPEED):
         return all(abs(velocity) <= tolerance for velocity in self.joint_velocities)

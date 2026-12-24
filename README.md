@@ -44,6 +44,10 @@ python scripts/render_report.py runs/chat/*/report.json
 
 Look for a **pass** on the baseline run and a **fail** on `sensor-offset`. Shifting the joint readings exposes a weakness in the control policy. The report links to the step log for each scenario. The resilience index summarizes performance from 0 (worst) to 1 (best).
 
+With the safe-state fallback enabled, the testbed records a stop once every joint's speed is at most 0.001 rad/s. This applies to the mock arm and all environment processes that take joint commands. End-effector runs use a separate check.
+
+Earlier reports used 0.000000001 rad/s. In `sensor-offset` with the bundled control policy, the mock arm still stops in 0.05 s by default or 0.20 s with a maximum joint acceleration of 5 rad/s². If simulated motors settle gradually, the new threshold can shorten reported stop times. Rerun older requests before comparing them.
+
 ## How it works
 
 1. The chat agent turns your description into a [test request](docs/adr/0004-chat-agent-writes-the-test-request-and-code-holds-the-approval-gate.md) and explains each scenario.
