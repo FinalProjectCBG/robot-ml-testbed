@@ -630,9 +630,12 @@ def validate_request(request, model_types, environments=None, *, require_baselin
         if type(tolerance) not in (int, float) or not 0 <= tolerance < math.inf:
             raise ValueError("request field 'reference.tolerance' must be a non-negative number")
         _declaration(request, "reference")
-        if not isinstance(scenarios, dict):  # paper selections check compatibility per dependent case
-            check_model_spec(reference["model"], "reference.model")
-            _check_loadable(reference["model"], model_type, "reference.model")
+        if isinstance(scenarios, list):
+            for name in scenarios:
+                if model_type.vulnerabilities[name].get("requires_reference"):
+                    problem = _reference_problem(request, model_type)
+                    if problem:
+                        raise ValueError(f"vulnerability '{name}' cannot be picked: {problem}")
     if require_baseline:
         level = request["test_level"]
         if process:
@@ -769,16 +772,24 @@ def _reference_problem(request, model_type):
     """A bad reference disables only the comparisons that need it in a broad paper selection."""
     if "reference" not in request:
         return "needs a reference (known-clean) model, and the request gives none"
-    if isinstance(request["scenarios"], dict):
-        # The reference field already designates a known-clean comparison unless contradicted.
-        if _declaration(request, "reference").get("variant", "clean") != "clean":
-            return "the declared reference variant is not known-clean"
-        model = request["reference"]["model"]
-        try:
-            check_model_spec(model, "reference.model")
-            _check_loadable(model, model_type, "reference.model")
-        except ValueError as error:
-            return f"incompatible reference: {error}"
+    if "model" not in request["reference"]:
+        return None  # Capability-only picker queries use an empty reference slot.
+    if _declaration(request, "reference").get("variant", "clean") != "clean":
+        return "the declared reference variant is not known-clean"
+    model = request["reference"]["model"]
+    if (isinstance(model, str) and model == request.get("model")
+            and _declaration(request, "model").get("variant") == "backdoored"):
+        return "the backdoored stand-in cannot serve as its own known-clean reference"
+    try:
+        check_model_spec(model, "reference.model")
+        _check_loadable(model, model_type, "reference.model")
+        # Inspect local adapter metadata only. Preview never builds a model or starts a process.
+        if isinstance(model, dict) and not is_model_process(model) and not is_remote(model):
+            identity = getattr(ADAPTERS[model["adapter"]], "identity", None)
+            if callable(identity):
+                identity(model["path"])
+    except (ValueError, OSError) as error:
+        return f"incompatible reference: {error}"
     return None
 
 

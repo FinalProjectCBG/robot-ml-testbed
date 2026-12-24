@@ -55,7 +55,14 @@ class SmolVLA:
         folder = Path(path)
         try:
             config = json.loads((folder / "config.json").read_text())
-        except (OSError, json.JSONDecodeError) as error:
+            if not isinstance(config, dict):
+                raise ValueError("expected a JSON object")
+            for field in ("input_features", "output_features"):
+                features = config.get(field)
+                if features is not None and (not isinstance(features, dict)
+                                             or not all(isinstance(v, dict) for v in features.values())):
+                    raise ValueError(f"{field} must map names to feature descriptions")
+        except (OSError, ValueError) as error:
             raise ValueError(f"SmolVLA checkpoint '{path}' has no readable config.json: {error}") from error
         return {
             "type": config.get("type"),

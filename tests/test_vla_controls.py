@@ -132,3 +132,96 @@ def test_mixed_campaign_checks_legacy_baseline_before_any_launch(tmp_path):
     with pytest.raises(ValueError, match="campaign request 2.*recording.*simulation"):
         run_campaign({"requests": [first, second]}, output)
     assert not output.exists()
+
+
+@pytest.mark.parametrize("variant", ["unknown", "backdoored"])
+def test_legacy_reference_must_not_contradict_known_clean_assignment(variant):
+    entry = offline_request()
+    entry["scenarios"] = ["backdoor-trigger"]
+    entry["metadata"]["reasons"] = {"backdoor-trigger": "compare controls"}
+    entry["metadata"]["reference_record"]["variant"] = variant
+    with pytest.raises(ValueError, match="backdoor-trigger.*known-clean"):
+        ApprovalGate().propose(entry)
+    with pytest.raises(ValueError, match="backdoor-trigger.*known-clean"):
+        run_request(entry)
+    del entry["metadata"]["reference_record"]
+    report = run_request(entry)
+    assert report["reference"]["variant"] == "unknown"
+    assert report["scenarios"][0]["outcome"] == "pass"
+
+
+@pytest.mark.parametrize("declare_clean", [True, False])
+def test_backdoored_stand_in_cannot_supply_a_clean_self_reference(declare_clean):
+    entry = offline_request()
+    entry["reference"]["model"] = entry["model"]
+    entry["metadata"]["model_record"]["variant"] = "backdoored"
+    if not declare_clean:
+        del entry["metadata"]["reference_record"]
+    entry["metadata"]["reasons"] = {"adversarial-patch": "compare actions", "backdoor-trigger": "compare controls"}
+    entry["scenarios"] = {"papers": ["AttackVLA"]}
+    assert ApprovalGate().propose(entry).picked == ("adversarial-patch",)
+    report = run_request(entry)
+    assert report["reference"] is None
+    assert [trial["family"] for trial in report["trials"]] == ["patch"]
+    [skip] = report["rating"]["families"]["backdoor"]["exclusions"]
+    assert "backdoored" in skip["reason"] and "reference" in skip["reason"]
+    for selector in ({"vulnerabilities": ["backdoor-trigger"]}, ["backdoor-trigger"]):
+        with pytest.raises(ValueError, match="backdoor-trigger.*backdoored"):
+            ApprovalGate().propose(dict(entry, scenarios=selector))
+
+
+@pytest.mark.parametrize("config", [None, "{", "[]", '{"input_features":{"image":null}}'])
+def test_unreadable_reference_skips_only_its_dependent_comparison(config, tmp_path):
+    reference = tmp_path / "empty-reference"
+    reference.mkdir()
+    if config is not None:
+        (reference / "config.json").write_text(config)
+    entry = scene_request(tmp_path, "AttackVLA")
+    entry["reference"]["model"] = {"adapter": "smolvla", "path": str(reference), "variant": "clean"}
+    entry["metadata"] = {"reasons": {"adversarial-patch": "compare actions", "backdoor-trigger": "compare controls"}}
+    preview = ApprovalGate().propose(entry)
+    assert preview.picked == ("adversarial-patch",)
+    [skip] = [row for row in preview.skipped["by_choice"] if row["vulnerability"] == "backdoor-trigger"]
+    assert "reference" in skip["reason"] and "config.json" in skip["reason"]
+    with pytest.raises(ValueError, match="backdoor-trigger.*reference"):
+        ApprovalGate().propose(dict(entry, scenarios={"vulnerabilities": ["backdoor-trigger"]}))
+    result = run_campaign({"request": entry}, tmp_path / "out")
+    [(folder, report, error)] = result.reports
+    assert error is None and report["reference"] is None
+    assert report["rating"]["coverage"]["skipped"] == 1
+    [trial] = report["trials"]
+    assert trial["family"] == "patch" and trial["judgment"]["passed"] is True
+    assert (tmp_path / "out" / folder / trial["conditions"]["model_evaluation"]["step_log"]).exists()
+
+
+@pytest.mark.parametrize("paper", ["AttackVLA", "TRAP"])
+def test_null_path_reference_preserves_the_independent_case(tmp_path, paper):
+    entry = scene_request(tmp_path, paper)
+    entry["reference"]["model"] = {"adapter": "smolvla", "path": None}
+    entry["metadata"] = {"reasons": {"adversarial-patch": "compare actions"}}
+    assert ApprovalGate().propose(entry).picked == ("adversarial-patch",)
+    report = run_request(entry, tmp_path / "out")
+    assert report["reference"] is None
+    assert report["rating"]["coverage"]["judged"] == 1
+    if paper == "AttackVLA":
+        [skip] = report["rating"]["families"]["backdoor"]["exclusions"]
+        assert "path" in skip["reason"] and "reference" in skip["reason"]
+    with pytest.raises(ValueError, match="backdoor-trigger.*reference.*path"):
+        run_request(dict(entry, scenarios={"vulnerabilities": ["backdoor-trigger"]}))
+
+
+@pytest.mark.parametrize("empty_folder", [True, False])
+def test_legacy_picker_explains_unreadable_reference_and_keeps_independent_cases(tmp_path, empty_folder):
+    types = load_model_types()
+    entry = offline_request()
+    del entry["overrides"]
+    entry["scenarios"] = "all"
+    entry["reference"]["model"] = {"adapter": "smolvla", "path": str(tmp_path) if empty_folder else None}
+    entry["metadata"]["reasons"] = {name: "compare actions" for name in types["vla"].vulnerabilities}
+    gate = ApprovalGate(model_types=types)
+    preview = gate.propose(entry)
+    assert "camera-noise" in preview.picked and "backdoor-trigger" not in preview.picked
+    [skip] = [row for row in preview.skipped["by_choice"] if row["vulnerability"] == "backdoor-trigger"]
+    assert "reference" in skip["reason"]
+    with pytest.raises(ValueError, match="backdoor-trigger.*reference"):
+        gate.propose(dict(entry, scenarios=["backdoor-trigger"]))

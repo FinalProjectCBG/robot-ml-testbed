@@ -138,6 +138,8 @@ def check_adapter_spec(spec):
             raise ValueError(f"scenario field 'dut' is missing '{key}'")
     if spec["adapter"] not in ADAPTERS:
         raise ValueError(f"unknown model adapter '{spec['adapter']}'")
+    if not isinstance(spec["path"], (str, Path)) or not str(spec["path"]).strip():
+        raise ValueError("model adapter needs a non-empty path")
     if holds_folder(ADAPTERS[spec["adapter"]]):
         if not Path(spec["path"]).is_dir():
             raise ValueError(f"model adapter '{spec['adapter']}' loads a checkpoint folder; not a folder: '{spec['path']}'")
