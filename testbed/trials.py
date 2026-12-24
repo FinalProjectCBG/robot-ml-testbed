@@ -21,19 +21,24 @@ def schedule(baseline, configs, settings, environments):
         if seed is not None:
             seed += number - 1
 
-        def add(config):
+        def scheduled(config):
             run = dict(config, matched_trial=number, scheduled_seed=seed)
             if seed is not None and "seed" in environments[run["environment"]]["capabilities"]:
                 run["environment_options"] = dict(run.get("environment_options", {}), seed=seed)
+            return run
+
+        def add(run):
             batch.append(run)
             return len(batch) - 1
 
+        normal_run = scheduled(baseline)
         if not configs:
-            add(baseline)
+            add(normal_run)
             continue
         normals = []
         for record, config, overrides in configs:
-            control = dict(baseline, environment=config["environment"],
+            config = scheduled(config)
+            control = dict(normal_run, environment=config["environment"],
                            environment_options=config.get("environment_options", {}))
             normal = next((i for spec, i in normals if control == spec), None)
             if normal is None:

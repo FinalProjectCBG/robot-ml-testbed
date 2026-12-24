@@ -20,6 +20,7 @@ from .adapters import ADAPTERS, MODEL_SPEC_TEXT_FIELDS, content_sha256, register
 from .anomaly import TelemetryAnomalyDetector, validate_settings
 from .evaluations import effective_settings, missing_visibility, selected_evaluations
 from .plugins import TEST_PLUGINS
+from .rating import rate_report
 from .resilience import resilience_index, validate_weights
 from .trials import baseline_record, schedule, trial_record
 from .models import MODELS
@@ -1094,6 +1095,7 @@ def run_request(request, output_dir=None, model_types=None, environments=None, p
     }
     if evaluation:
         report.update(effective_settings=evaluation, trials=trials, baselines=baselines)
+        report["rating"] = rate_report(report)
     if "simulator_details" in declaration:
         # A process on the remote machine can rewrite the job's files before collection.
         details = simulator_details(declaration["simulator_details"], redact)
