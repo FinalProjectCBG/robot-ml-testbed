@@ -1,80 +1,61 @@
-# 51: CI: run the test suite on every push and pull request
+# 51: CI: run the tests and check that every pull request is documented
 
 **GitHub:** https://github.com/shay7210/robot-ml-testbed/issues/27
 
-**What to build:** There's no CI yet. There is no `.github/workflows`, and the suite (about 670 tests) only runs on the developer's Mac. Add GitHub Actions so every push and pull request runs the tests, and a broken change is visible before it gets merged.
+**Spec:** [Every pull request documents itself](../../../spec/spec-27-pr-documentation.md). D1–D10 and A1–A4 below refer to it.
 
-**Status:** open
+**What to build:** The test workflow exists. This ticket adds the `pr-docs` check, the pull request template, the repo rules and settings that go with them, and one run of the manual Docker job.
 
-**Blocked by:** nothing. Better after the current remote-machines review loop, so that CI starts from a green suite.
+**Status:** done with PR #64. shshalom approved the spec on 2026-12-24.
 
-- [ ] A workflow `.github/workflows/tests.yml` that runs on push and on pull requests to `main` and the feature branches. It installs `requirements.txt` and `requirements-dev.txt` with pip caching, then runs `pytest -q`.
-- [ ] Python versions: the version used locally (3.9), plus one current version (3.12).
-- [ ] Fast by default. Tests that need Docker, a real SSH host, LIBERO, GPUs, model downloads or API keys are skipped in CI, using the existing `skipif` and `importorskip` guards, or a marker such as `@pytest.mark.slow` or `lab`. They get a separate manual (`workflow_dispatch`) or nightly job.
-- [ ] No secrets in CI. Nothing in the workflow reads real API keys. The stand-in and fake servers cover the agent and remote paths. Any key added later goes into GitHub encrypted secrets, never the repo.
-- [ ] Optional second job: a Docker build check of the model-type Dockerfiles, without running the models.
-- [ ] Optional: a lint step (ruff), and a mutation-testing spot check on a schedule, not on every push.
-- [ ] A status badge in the README, and branch protection on `main` that requires the tests job to pass. The repo owner turns on branch protection.
-- [ ] Done means: a pull request shows a green tests check, and a deliberately broken test makes it red.
+**Blocked by:** nothing.
 
-## Pull request documentation check (requested by the user)
-A second CI job, `pr-docs`, runs on every pull request and fails it when the documentation is missing.
+## Tests in CI (built)
 
-1. **PR description:** the body is filled in, not empty or left as the template. It has a summary, says what changed and why, and says how it was tested. A `.github/pull_request_template.md` provides those sections.
-2. **A linked ticket:** the PR names a GitHub issue (`Closes #N` / `Refs #N`) or a local ticket (`.scratch/robot-ml-testbed/issues/NN-*.md`).
-3. **Docs change with the code.** A rules file, for example `.github/doc-rules.yml`, maps code paths to the docs they need:
-   - changes in `testbed/` need a matching update to the README, an ADR, `GLOSSARY.md` or the linked ticket;
-   - a new or changed `model_types/*/manifest.json` needs its vulnerability records and the type's docs updated;
-   - a new runtime, environment or test plugin needs the matching "how to add" doc (see #1);
-   - a new architecture decision, such as a new process protocol or a new security boundary, needs a new ADR in `docs/adr/`.
-4. **Ticket kept up to date:** if the linked local ticket's checklist items are covered by the PR, they are ticked, and its status line is updated.
-5. **An escape hatch:** a `no-docs-needed` label for typo fixes, dependency bumps and the like. It needs a reason in the PR body, and the job reports that it was used.
+- [x] `.github/workflows/tests.yml` installs `requirements.txt` and `requirements-dev.txt` with pip caching and runs the suite on pushes and pull requests.
+- [x] It runs on Python 3.9 and 3.12.
+- [x] Tests that need Docker, a real SSH host, LIBERO, GPUs, model downloads or API keys are skipped. The Docker tests have a separate manual job.
+- [x] The workflow uses no secrets.
+- [x] The README has a status badge.
+- [x] A pull request shows a green tests check, and a deliberately broken test makes it red (run 50335821029).
 
-The checks are a small script, `scripts/check_pr_docs.py`, that reads the PR from the GitHub API and the diff from git. It has unit tests of its own, run in the normal tests job, covering each rule passing and failing. Done means a PR with no description, no ticket link, or a `testbed/` change with no doc change shows a red `pr-docs` check with a message saying what to add.
+## The `pr-docs` check
 
-### Each pull request documents itself (clarified by the user)
-**To be clear about the check above:** it's about **the specific pull request**. Each PR must document itself, not just touch some docs.
+Tested by running the script as CI does: an event file and a temporary git repo with real commits, checking the exit code and the messages. Each rule has a case that passes and a case that fails.
 
-- **Its own entry.** Every PR adds a document for that PR: `docs/changes/PR-<number>-<short-name>.md`, or an entry in `CHANGELOG.md` that names `#<number>`. The `pr-docs` job looks for an entry that matches this PR's own number. An entry for another PR, or no entry at all, fails.
-- **What the entry has to say:**
-  - what this PR changes, and why;
-  - the files and areas it touches;
-  - how it was tested, naming the tests added or changed in this PR;
-  - any new decision, with a link to its ADR;
-  - the ticket or issue it closes.
-- **It must match the diff.** Every top-level area the PR changes (for example `testbed/commands.py` or `model_types/vla/`) is named in the entry. Every test file the PR adds is listed. A changed file that isn't mentioned fails the check, with a list of what's missing.
-- **The PR body links to the entry,** so reviewers can find it.
-- **`no-docs-needed`** is still allowed for trivial PRs, but the PR still needs a one-line entry giving the reason.
+- [x] A complete description passes. An empty one, or the template left unfilled, fails.
+- [x] "Summary" needs a fenced block. "Evidence" needs a filled "Before" and "After". "Merge Danger" needs a door, one-way or two-way, and a one-word blast radius. A one-way door also needs a description.
+- [x] If the pull request changes a test, "Evidence" names at least one changed test file or test function. (A3)
+- [x] The description names every changed file in a code folder and every new test file. The message lists the missing ones. Docs, tickets and edited tests aren't required. (D3, A1)
+- [x] `New terms:` is "none", or every term it names is added to `GLOSSARY.md` in the same pull request. (D2)
+- [x] `New decision:` is "none", or links an ADR that the pull request adds or changes. With a one-way door, "none" needs a reason. (D2)
+- [x] `Docs:` names docs that are in the diff, or says "none" with a reason. (D7, A4)
+- [x] `Ticket:` has `Refs #N` or `Closes #N`, or `No ticket:` with a reason. (D8)
+- [x] If local tickets link to that issue, the `Ticket:` line names one of them, and the pull request ticks at least one of its boxes. (D8)
+- [x] `Closes #N`, or any other word GitHub closes an issue for, fails while any local ticket of that issue has an open box. The title and commit messages count too. (D8, A2)
+- [x] With the `no-docs-needed` label, only `No docs needed:` with a reason is required, and the output says the label was used and why. The label is refused when a file in a code folder changes. (D4)
+- [x] All problems are listed at once, and each says what to add.
+- [x] PR #61's real description and file list fails, and the message names `testbed/secrets.py`.
 
-The script's own tests cover these cases:
-- an entry for the right PR number passes;
-- a missing entry fails;
-- an entry for the wrong PR number fails;
-- an entry that leaves out a changed area fails;
-- an entry that leaves out a new test file fails.
+## Workflows, template and rules
 
-### Documentation contents, based on Matt Pocock's skills
-**What a pull request's documentation must contain, based on Matt Pocock's skills** (`pr`, `domain-modeling`, `to-tickets`). This replaces the free-form entry described above.
+- [x] `pr-docs` has its own workflow with read-only access and no secrets. It runs on every pull request, drafts included, and again when the description or a label changes. (D9)
+- [x] Tests run on pull requests and on pushes to `main`, and no longer on pushes to other branches. (D9)
+- [x] `.github/pull_request_template.md` has the template from the spec.
+- [x] `CLAUDE.md` says that every change reaches `main` through a pull request, and that nobody merges one that is red. (D1)
+- [x] The README describes the check and when CI runs.
 
-**1. The pull request body follows the `pr` skill's template.** CI checks that each section is there and filled in:
-- `## Summary`: at least one visual of the change. Any of these counts: pseudocode, a call tree, a file tree, a component tree, a Mermaid diagram, or a `diff` sketch. A fenced block is required, not prose alone. Brief, with no preamble.
-- `## Evidence`: a **Before** and an **After**. Each is a test run, console output or screenshot, and at least one names a test this pull request adds or changes.
-- `## Merge Danger`: `**Door:** one-way` or `two-way`, and `**Blast Radius:** <one word>`. A one-way door also needs a description of what can't be undone.
-- Wording comes from `GLOSSARY.md`, per the skill. This one can't be fully checked by CI; see the open questions below.
+## On GitHub
 
-**2. Domain docs (`domain-modeling`):**
-- If the pull request introduces or renames a domain term, `GLOSSARY.md` must change in the same pull request. The glossary holds no implementation details.
-- If it records a decision that is **hard to reverse, surprising without context, and the result of a real trade-off**, all three, a new `docs/adr/NNNN-*.md` is added. A one-way door in Merge Danger requires either an ADR or a stated reason why none is needed.
+shshalom approved these steps on 2026-12-24.
 
-**3. Ticket link (`to-tickets` / `implement`):** the body names the issue or local ticket it implements, and the ticket's checklist items covered here are ticked.
+- [x] `main` is the default branch. (D1)
+- [x] PR #61 is closed. (D1)
+- [x] Merge and squash commits carry the pull request's title and description, and rebase merging is off. (D6)
+- [x] The `no-docs-needed` label exists. (D4)
+- [x] The manual Docker job has passed once. (D10)
+- [x] A real pull request goes red without its records and green after its description is edited, with no new commit.
 
-**4. The per-PR record:** the entry from the earlier comment becomes a copy of this body, saved as `docs/changes/PR-<number>.md`, so the repo keeps it. It must still name the changed areas and the new test files.
+## Dropped
 
-**Open questions, to settle when this ticket is grilled:**
-- How CI tells whether a pull request "introduces a domain term" or "makes a hard-to-reverse decision". Options:
-  - keyword and path rules, for example a new manifest field or a new process protocol;
-  - an author checkbox (`- [ ] new term`, `- [ ] new decision`);
-  - an LLM reviewer step, which would need an API key in CI secrets.
-- Whether the glossary wording rule is enforced, or only advised.
-- Whether the per-PR record is a separate file or just the PR body. The body alone is lost if GitHub is left behind.
-- How strict to be with the `no-docs-needed` label.
+Branch protection (GitHub refuses it for a private repo on the current plan), lint, a build check of the model-type images, scheduled mutation tests, the rules file, and the `docs/changes/` record files. The spec gives the reasons.
