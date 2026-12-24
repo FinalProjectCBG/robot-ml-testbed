@@ -122,9 +122,10 @@ def paths_outside(command, folders):
 class CommandApprovals:
     """The agent's proposed commands. Only the user's approval (`take`) lets one run."""
 
-    def __init__(self, machines):
+    def __init__(self, machines, earlier=0):
         self.machines = machines
         self.proposals = {}
+        self.earlier = earlier  # how many commands earlier conversations had: numbers go on, so none is used twice
 
     def propose(self, machine, command, reason, fetch=None):
         """Keep a proposed command for the user to see. Raises ValueError naming the problem.
@@ -145,7 +146,7 @@ class CommandApprovals:
                 older.state = "replaced"
         time_limit = FETCH_TIMEOUT if fetch is not None else TIMEOUT
         line = self.machines[machine].limited(command, time_limit)
-        proposal = CommandProposal(id=f"C{len(self.proposals) + 1}", machine=machine, command=command, reason=reason,
+        proposal = CommandProposal(id=f"C{self.earlier + len(self.proposals) + 1}", machine=machine, command=command, reason=reason,
                                    line=line, time_limit=time_limit, digest=command_digest(machine, line),
                                    folders=tuple(self.machines[machine].allowed_folders()), fetch=fetch)
         self.proposals[proposal.id] = proposal
