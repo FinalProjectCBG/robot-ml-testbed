@@ -136,6 +136,7 @@ def test_after_the_command_has_run_the_same_control_still_shows_the_full_line(ui
     card = page.locator(".cmd.done")
     card.wait_for()
 
+    assert card.get_by_text("Time limit: 2 min, if the machine can enforce it", exact=True).is_visible()
     assert not full_line(card, sent["line"]).is_visible()
 
     card.get_by_text("Show exactly what runs", exact=True).click(timeout=5000)
@@ -179,9 +180,67 @@ def test_a_fetch_card_folds_its_full_line_before_and_after_it_runs_and_shows_its
         card.wait_for()
 
         assert "Fetched once" in card.inner_text()
+        assert card.get_by_text("Time limit: 1 hour, if the machine can enforce it", exact=True).is_visible()
         assert not full_line(card, sent["line"]).is_visible()
         card.get_by_text("Show exactly what runs", exact=True).click(timeout=5000)
         assert full_line(card, sent["line"]).is_visible()
+
+
+def test_a_running_command_card_shows_the_time_limit_and_folds_the_full_line(ui, remote, page, tmp_path):
+    release = tmp_path / "release"
+    remote.tool("module", f'while [ ! -e "{release}" ]; do sleep 0.05; done\n')
+    base, _, _ = ui([machine()], call("propose_command", machine="lab-gpu", command="module avail cuda",
+                                      reason="to see which CUDA versions there are"), say("Run it?"), say("Done."))
+    _, turn = http("POST", base + "/api/message", {"text": "Which CUDA versions are there?"})
+    [sent] = turn["commands"]
+    try:
+        opened(page, base)
+        page.get_by_role("button", name="Run once").click()
+        until(remote.calls)  # it has reached the machine, and waits there
+        page.reload()
+        card = page.locator(".cmd")
+        card.get_by_text("Running…", exact=True).wait_for()
+
+        assert card.get_by_text("Time limit: 2 min, if the machine can enforce it", exact=True).is_visible()
+        assert not full_line(card, sent["line"]).is_visible()
+        card.get_by_text("Show exactly what runs", exact=True).click(timeout=5000)
+        assert full_line(card, sent["line"]).is_visible()
+    finally:
+        release.write_text("")
+        until(lambda: http("GET", base + "/api/state")[1]["commands"][0]["state"] == "ran")
+
+
+def test_a_failed_command_card_shows_the_time_limit_and_folds_the_full_line(ui, remote, page, tmp_path, monkeypatch):
+    base, _, _ = ui([machine()], call("propose_command", machine="lab-gpu", command="nvidia-smi",
+                                      reason="to see the GPUs"), say("Run it?"), say("It could not run."))
+    _, turn = http("POST", base + "/api/message", {"text": "Check the GPUs."})
+    [sent] = turn["commands"]
+    opened(page, base)
+    monkeypatch.setenv("PATH", str(tmp_path / "empty"))  # no ssh here
+    page.get_by_role("button", name="Run once").click()
+    card = page.locator(".cmd")
+    card.get_by_text("It could not be run:").wait_for()
+
+    assert card.get_by_text("Time limit: 2 min, if the machine can enforce it", exact=True).is_visible()
+    assert not full_line(card, sent["line"]).is_visible()
+    card.get_by_text("Show exactly what runs", exact=True).click(timeout=5000)
+    assert full_line(card, sent["line"]).is_visible()
+
+
+def test_a_replaced_or_rejected_command_never_ran_so_its_card_does_not_offer_what_runs(ui, remote, page):
+    base, _, _ = ui([machine()], call("propose_command", machine="lab-gpu", command="echo first", reason="to try"),
+                    say("Run it?"),
+                    call("propose_command", machine="lab-gpu", command="echo second", reason="to try"), say("Or this?"))
+    http("POST", base + "/api/message", {"text": "Say something."})
+    http("POST", base + "/api/message", {"text": "Something else."})
+    opened(page, base)
+    page.get_by_role("button", name="Reject").click()
+    page.get_by_text("Rejected: it did not run.", exact=True).wait_for()
+
+    assert page.get_by_text("Replaced by a newer command: it did not run.", exact=True).is_visible()
+    assert page.locator(".cmd").count() == 2
+    assert page.get_by_text("Show exactly what runs").count() == 0
+    assert remote.calls() == []
 
 
 def test_the_folded_full_line_opens_with_the_keyboard(ui, remote, page):

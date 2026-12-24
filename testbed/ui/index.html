@@ -222,6 +222,7 @@ function commandCard(c) {
 
 // The full line that runs there (the command inside its remote time limit), folded: before the command runs and after.
 const exactLine = (c) => el("details", {}, el("summary", { text: "Show exactly what runs" }), el("pre", { text: c.line }));
+const timeLimit = (c) => el("div", { class: "small", text: `Time limit: ${c.time_limit === 3600 ? "1 hour" : c.time_limit / 60 + " min"}, if the machine can enforce it` });
 
 function drawCommand(node, c) {
   const head = el("div", { class: "head" }, el("span", { class: "tag", text: c.machine }), `Command approval ${c.id}` + (c.fetch ? " · Fetch" : ""));
@@ -232,7 +233,7 @@ function drawCommand(node, c) {
     fill(node, head, el("code", { text: c.command }),
       r.saved_to ? el("div", { class: "small" }, "Fetched once · ", run ? el("a", { href: `/runs/${run}/${r.saved_to}`, target: "_blank", text: r.saved_to }) : r.saved_to, ` (${r.size} bytes)`)
         : el("div", { class: "small", text: `Not fetched: ${r.note || "exit " + r.exit_status}` }),
-      exactLine(c));
+      timeLimit(c), exactLine(c));
     return;
   }
   if (c.state === "ran" && c.result) {  // collapsed: the command and the start of its output
@@ -244,13 +245,14 @@ function drawCommand(node, c) {
       el("pre", { text: (r.output_start || "(no output)") + (more ? "\n…" : "") }),
       el("div", { class: "small", text: `Ran once · ${status}` + (r.note ? ` · ${r.note}` : "") }),
       more ? el("details", {}, el("summary", { text: "All output kept" }), el("pre", { text: r.output })) : null,
-      exactLine(c));
+      timeLimit(c), exactLine(c));
     return;
   }
   if (c.state !== "waiting") {
     node.className = "cmd rejected";
     fill(node, head, el("code", { text: c.command }),
-      el("div", { class: "small", text: c.state === "rejected" ? "Rejected: it did not run." : c.state === "replaced" ? "Replaced by a newer command: it did not run." : c.state === "failed" ? "It could not be run: " + ((c.result || {}).note || "") : "Running…" }));
+      el("div", { class: "small", text: c.state === "rejected" ? "Rejected: it did not run." : c.state === "replaced" ? "Replaced by a newer command: it did not run." : c.state === "failed" ? "It could not be run: " + ((c.result || {}).note || "") : "Running…" }),
+      ...(c.state === "running" || c.state === "failed" ? [timeLimit(c), exactLine(c)] : []));
     return;
   }
   const run = el("button", { type: "button", class: "run", text: "Run once" });
@@ -261,7 +263,7 @@ function drawCommand(node, c) {
   fill(node, head, el("code", { text: c.command }),
     el("div", { class: "why", text: "Why: " + c.reason }),
     c.warning ? el("p", { class: "warning", text: c.warning }) : null,
-    el("div", { class: "small", text: `Time limit: ${c.time_limit === 3600 ? "1 hour" : c.time_limit / 60 + " min"}, if the machine can enforce it` }),
+    timeLimit(c),
     exactLine(c),
     el("div", { class: "buttons" }, run, reject, el("span", { class: "code", text: "code " + c.code })));
 }
