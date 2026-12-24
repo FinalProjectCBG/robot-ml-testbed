@@ -6,17 +6,17 @@
 
 **Blocked by:** 76 and 77.
 
-**Status:** ready-for-agent
+**Status:** built and reviewed, not merged yet
 
 ## Acceptance criteria
 
 **Request** means the seam "test request in, report out". **API** means the chat UI's HTTP API. Every test that adds a plugin uses a temporary folder.
 
-- [ ] The same request gives the same report on the fake remote machine as on this computer, apart from where it ran. (Request)
-- [ ] Only the named simulator's folder was sent. Other added plugins, broken ones included, were not. (Request)
-- [ ] The folder arrives whole, with the hash the report gives. A copy that was changed there isn't run. (Request)
-- [ ] The folder's launch recipe works there unchanged, with a scheduler and without one. (Request)
-- [ ] The check against the manifest happens in the job, and a difference stops the run with the same message. (Request)
-- [ ] Scenarios are picked from the manifest before the job is sent, so the proposal and the report agree. (Request)
+- [x] The same request gives the same report on the fake remote machine as on this computer, apart from where it ran. (Request)
+- [x] Only the named simulator's folder was sent. Other added plugins, broken ones included, were not. (Request)
+- [x] The folder arrives whole, with the hash the report gives. A copy that was changed there isn't run. (Request)
+- [x] The folder's launch recipe works there unchanged, with a scheduler and without one. (Request)
+- [x] The check against the manifest happens in the job, and a difference stops the run with the same message. (Request)
+- [x] Scenarios are picked from the manifest before the job is sent, so the proposal and the report agree. (Request)
 
 GitHub issue: https://github.com/shay7210/robot-ml-testbed/issues/1

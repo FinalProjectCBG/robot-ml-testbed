@@ -196,7 +196,8 @@ class Remote:
 
     def release_queue(self):
         """Let a job held PENDING by with_slurm(queue=...) start now."""
-        (self.slurm / "queue").write_text("0")
+        (self.slurm / "queue.new").write_text("0")  # in one move: a job that reads a half-written file would never start
+        (self.slurm / "queue.new").replace(self.slurm / "queue")
 
     def calls(self):
         return [json.loads(line) for line in self.log.read_text().splitlines()] if self.log.exists() else []

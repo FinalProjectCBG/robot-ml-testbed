@@ -111,29 +111,6 @@ def model_hash(path):
     return dict(found, cached=False)
 
 
-def _run_nothing(folder, configs, reason):
-    """Write `reason` as the error of every scenario."""
-    for index, config in enumerate(configs):
-        log = folder / step_log_folder(index, config["name"])
-        log.mkdir(parents=True, exist_ok=True)
-        _write_json(log / "result.json", {"error": reason})
-
-
-def _changed_simulator(process):
-    """Why the added simulator that the scenarios run on must not be started: its folder here is not what was sent.
-    None if it is, or if they run on no added simulator."""
-    from .plugin_folders import files_sha256, folder_files
-
-    if "folder" not in (process or {}):
-        return None
-    try:
-        same = files_sha256(folder_files(process["folder"])) == process["expects"]["sha256"]
-    except (OSError, ValueError):
-        same = False
-    return None if same else (f"the folder of '{process['name']}' on the remote machine is not what was sent, so it is "
-                              "not run")
-
-
 def _hear_environment(folder, configs, needs, secrets):
     """Start the environment process once, here, to hear the capabilities it declares in its hello (kept in
     environment.json for the testbed's picker). Returns whether the scenarios may run: False if it provides less
@@ -144,7 +121,10 @@ def _hear_environment(folder, configs, needs, secrets):
     try:
         capabilities = declared_capabilities(configs[0]["environment_process"], secrets)
     except StartupFailure as failure:  # its text is already blanked of secret values
-        _run_nothing(folder, configs, str(failure))
+        for index, config in enumerate(configs):
+            log = folder / step_log_folder(index, config["name"])
+            log.mkdir(parents=True, exist_ok=True)
+            _write_json(log / "result.json", {"error": str(failure)})
         return False
     _write_json(folder / "environment.json", {"capabilities": capabilities})
     return set(needs) <= set(capabilities)
@@ -170,11 +150,6 @@ def run(folder):
             _write_json(folder / "model.json", model_hash(job["model_path"]))
         model_types = load_model_types(skip_broken=True)
         configs = job["configs"]
-        changed = _changed_simulator(configs[0].get("environment_process"))
-        if changed is not None:
-            _run_nothing(folder, configs, changed)
-            _stage(folder, {"stage": DONE})
-            return
         if "environment_needs" in job and not _hear_environment(folder, configs, job["environment_needs"], secrets):
             _stage(folder, {"stage": DONE})  # the simulator did not start, or lacks what is needed: nothing runs
             return
@@ -322,16 +297,15 @@ def _whole_characters(chunk):
 KEPT = {"job.json", "status.json", "stages.jsonl", "model.json", "environment.json"}  # read by the testbed; the rest is listed with its size
 
 
-def collect(folder, count, names):
-    """Each scenario's result (None if it has none), the model's hash, and the files that stay on the machine."""
-    from .remote_runs import SIMULATOR_FOLDER
-
+def collect(folder, count, names, sent):
+    """Each scenario's result (None if it has none), the model's hash, and the files that stay on the machine, but for
+    those that were `sent` (their paths in the folder)."""
     folder = Path(folder)
     results = [_read_json(folder / step_log_folder(index, names[index]) / "result.json") for index in range(count)]
     files = []
     for path in sorted(p for p in folder.rglob("*") if p.is_file()):
         relative = path.relative_to(folder).as_posix()
-        if relative in KEPT or relative.startswith(f"{SIMULATOR_FOLDER}/") or relative.endswith(("/trace.jsonl", "/result.json")) or relative.endswith(".tmp"):
+        if relative in KEPT or relative in sent or relative.endswith(("/trace.jsonl", "/result.json", ".tmp")):
             continue
         files.append({"path": str(path), "size": path.stat().st_size})
     return {"results": results, "model": _read_json(folder / "model.json"),
@@ -372,7 +346,7 @@ def main(argv=None):
     elif command == "poll":
         answer = poll(folder, order.get("offsets") or {}, int(order.get("stages_from") or 0))
     elif command == "collect":
-        answer = collect(folder, order["count"], order["names"])
+        answer = collect(folder, order["count"], order["names"], set(order["sent"]))
     elif command == "cancel":
         answer = cancel(folder)
     elif command == "report":

@@ -19,11 +19,12 @@ testbed then polls the run folder over short SSH calls every few seconds, never 
 open: the job's state, its stage, and the new lines of each step log, which are mirrored to
 `live/` in the local output folder as the job writes them, so that little is left to copy at
 the end. At the end the results and step logs are copied back (the page draws them only then),
-and the other files are listed with their remote path and size. Secrets
+and the other files that the run wrote are listed with their remote path and size. Secrets
 reach the job only through its environment, on stdin of the submit call.
 
 If the request names a simulator added as a folder, that folder is sent whole into the run folder, as
-`simulator/`, and no other added simulator is. The job runs it only if it is still what was sent.
+`simulator/`, and no other added simulator is. Each time it is started there, its folder must still be what the
+testbed loaded here.
 """
 import dataclasses
 import hashlib
@@ -176,6 +177,8 @@ class MachineJob:
         self.run_folder = None
         self.job = None
         self.files = []
+        self.sent = []  # the files of an added simulator, by their path in the run folder
+        self.notes = []  # for the report
         self.model = None
         self.environment = None  # what the environment process declared in its hello in the job, if there is one
         self.live_root = None
@@ -248,11 +251,15 @@ class MachineJob:
                 info.size, info.mode, info.mtime = len(data), 0o644, int(time.time())
                 tar.addfile(info, io.BytesIO(data))
             if simulator is not None:
-                tar.add(simulator, arcname=SIMULATOR_FOLDER)
+                try:
+                    tar.add(simulator, arcname=SIMULATOR_FOLDER)
+                except OSError as error:  # it was there when the run began
+                    raise RuntimeFailure(f"the simulator's folder could not be sent: {error}") from error
+                self.sent = [name for name in tar.getnames() if name.startswith(f"{SIMULATOR_FOLDER}/")]
         output = shlex.quote(posixpath.dirname(self.run_folder))
         self._call(f"set -e; mkdir -p {output}; mkdir {shlex.quote(self.run_folder)}; "
                    f"tar -xzf - -C {shlex.quote(self.run_folder)}", "run folder", input=buffer.getvalue(),
-                   timeout=self.timeout)
+                   timeout=CALL_TIMEOUT if simulator is None else self.timeout)
 
     def run(self, configs, secrets, run_folder=None, progress=None, cancel=None, environment_needs=None):
         """Run the batch on the machine. Returns (record or exception, step log) per configuration."""
@@ -281,8 +288,12 @@ class MachineJob:
         with tempfile.TemporaryDirectory(prefix="robot-testbed-ssh-") as folder:
             stage("uploading", run_folder=self.run_folder)
             self._upload(job_configs, secrets, model, folder, environment_needs, simulator)
+            if cancel.is_set():
+                self.over = True
+                raise RuntimeFailure("the run was cancelled by the user before its job was started")
             order = {"env": dict(secrets), "sbatch": None}
             if self.scheduler == "slurm":
+                self._note_resources(model, configs[0].get("environment_process") or {})
                 order["sbatch"] = sbatch_options(model["launch_recipe"], model["time_limits"]["job_wall_time"],
                                                  self.run_folder, self.run_id)
             try:
@@ -308,7 +319,8 @@ class MachineJob:
         if not self.over:  # following ended while the job may still run (e.g. lost contact): never leave it running
             self._cancel_quietly()
         stage("copying back")
-        collected = self._job_call("collect", "copy back", {"count": len(configs), "names": names})
+        collected = self._job_call("collect", "copy back", {"count": len(configs), "names": names,
+                                                              "sent": self.sent})
         self.files, self.model, self.environment = collected["files"], collected.get("model"), collected.get("environment")
         results = []
         for index, (config, result) in enumerate(zip(configs, collected["results"])):
@@ -318,6 +330,17 @@ class MachineJob:
             else:
                 results.append((self._result(result, index, config["name"]), trace))
         return results
+
+    def _note_resources(self, model, process):
+        """The job is one for the model and its simulator, and only the model's recipe says what to ask Slurm for."""
+        asked = model["launch_recipe"].get("resources") or {}
+        wanted = (process.get("launch_recipe") or {}).get("resources") or {}
+        left = [f"{key}: {value}" for key, value in sorted(wanted.items()) if asked.get(key) != value]
+        if left:
+            self.notes.append(
+                f"Slurm was not asked for what the launch recipe of '{process['name']}' names under 'resources' "
+                f"({', '.join(left)}): the job gets the resources in the model's launch recipe, so state there what "
+                "both need")
 
     def _result(self, result, index, name):
         """A scenario's result.json as read back: its record, or ScenarioError. The file is in the run folder, which
@@ -499,6 +522,7 @@ class MachineJob:
 
     def complete_report(self, report):
         """Add what only the job knows: the model's hash taken there, and the files left in the run folder."""
+        report["notes"].extend(self.notes)
         model = report.get("model") or {}
         if self.model:
             model["sha256"] = self.model["sha256"]

@@ -55,6 +55,7 @@ import time
 from pathlib import Path
 
 from .model_wrapper import decode_value
+from .plugin_folders import files_sha256, folder_files
 from .processes import JsonLinesProcess, ProcessFailure, StartupFailure, check_recipe, check_time_limits
 from .secrets import Redactor
 
@@ -121,6 +122,19 @@ def declared_capabilities(spec, secrets=None):
     return environment.capabilities
 
 
+def _check_folder(spec):
+    """Raise StartupFailure if the folder of an added simulator is not what the testbed loaded: before every start, since
+    it may have changed on a remote machine, or during the run. This finds accidents: whoever can write to a run folder
+    on a remote machine can change what is expected there too."""
+    try:
+        same = files_sha256(folder_files(Path(spec["folder"]))) == spec["expects"]["sha256"]
+    except (OSError, ValueError):
+        same = False
+    if not same:
+        raise StartupFailure(f"the folder of '{spec['name']}' is not what the testbed loaded, so the program was not "
+                             f"started: {spec['folder']} was changed")
+
+
 class EnvironmentProcess(JsonLinesProcess):
     """One running environment process, used like a built-in environment adapter."""
 
@@ -130,6 +144,7 @@ class EnvironmentProcess(JsonLinesProcess):
     def __init__(self, spec, stderr_path, redact=None, env=None):
         self.limits = spec["time_limits"]
         if "folder" in spec:
+            _check_folder(spec)
             env = dict(os.environ if env is None else env, **{FOLDER_VARIABLE: spec["folder"]})
         super().__init__(spec["launch_recipe"], self.limits["start_up"], stderr_path, redact, env)
         hello = self.hello

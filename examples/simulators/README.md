@@ -41,7 +41,7 @@ Run these commands in the repo's main folder.
 | `action_space` | `joint-velocity` (rad/s for each joint) or `end-effector-delta` |
 | `reference_limits` | Optional. The limits its robot is built for: `max_joint_velocity` (rad/s) and `joint_position_range` (`[low, high]`, rad). A request with looser limits gets a warning |
 | `options` | The names of the settings a request may give it in `environment_options` |
-| `launch_recipe` | `start`: the command that starts it. `setup`: shell lines to run before it |
+| `launch_recipe` | `start`: the command that starts it. `setup`: shell lines to run before it. `resources` isn't used: on a machine with Slurm, one job runs the model and the simulator, so state in the model's launch recipe what both need |
 | `time_limits` | In seconds: `start_up` until it is ready, `step` for one answer, `scenario` for a whole scenario |
 
 **If something is wrong with a folder,** the testbed skips it and the others still work. Both chats print the problem when they start, and a request that names the simulator is refused with the same message. Copy the folder into place: a link to another place is refused.
@@ -56,7 +56,7 @@ Run these commands in the repo's main folder.
 - **Its own packages:** the program can use any Python environment, or none. Keep that environment outside the plugin's folder and start the program with its full path, such as `"$HOME/envs/my-sim/bin/python" "$ROBOT_TESTBED_PLUGIN_FOLDER/my_sim.py"`. The whole folder counts as the plugin's code, so it should hold only that.
 - **The messages:** the program answers `hello`, `reset`, `step` and `close`, one JSON object per line. [environment_process.py](../../testbed/environment_process.py) describes each of them, including camera images and end-effector actions. Standard output carries only these messages. Print anything else to standard error, which is kept with the run.
 - **Where it runs:** next to the model, on the local runtime or on a registered remote machine. It doesn't run in Docker, which is the default, so the request must name the runtime, such as `"runtime": "local"`.
-- **On a remote machine:** the testbed sends the plugin's whole folder with each run, and the same launch recipe starts it there. The packages it needs must already be on that machine. If the folder was changed there before the job starts, it isn't run.
+- **On a remote machine:** the testbed sends the plugin's whole folder with each run, and the same launch recipe starts it there. The packages it needs must already be on that machine. If the folder was changed there, the program isn't started.
 - **In the chat:** added simulators can't be used there yet, because the proposal doesn't show their launch recipe.
 
 ## Change how it starts for one request

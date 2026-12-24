@@ -134,17 +134,17 @@ def check_links(folder):
                 continue
             if inside not in path.resolve().parents:
                 raise ValueError(f"{path}: this link leads outside the plugin's folder")
-            if _goes_out(path, folder):
+            if _goes_out(path, inside):
                 raise ValueError(f"{path}: this link names a path outside the plugin's folder; make it a relative one "
                                  "that stays inside")
 
 
-def _goes_out(link, folder):
-    """Whether the path that the link names leaves the folder at any step."""
-    at = link.parent
+def _goes_out(link, inside):
+    """Whether the path that the link names leaves the folder `inside` at any step, also through other links."""
+    at = link.parent.resolve()
     for part in Path(os.readlink(link)).parts:  # the first part of an absolute path is the root itself
-        at = at.parent if part == ".." else at / part
-        if at != folder and folder not in at.parents:
+        at = (at / part).resolve()
+        if at != inside and inside not in at.parents:
             return True
     return False
 

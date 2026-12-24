@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import textwrap
+import threading
 import traceback
 from pathlib import Path
 
@@ -420,6 +421,12 @@ def with_a_link_that_goes_out_and_back(folder):
     (folder / "helper.py").symlink_to(f"../{folder.name}/grid_world.py")
 
 
+def with_a_link_that_goes_out_and_back_through_another(folder):
+    (folder / "a" / "b" / "c").mkdir(parents=True)
+    (folder / "a" / "b" / "c" / "up").symlink_to("../../../a")  # so up/../.. is outside, though it doesn't look so
+    (folder / "a" / "b" / "c" / "helper.py").symlink_to(f"up/../../{folder.name}/grid_world.py")
+
+
 def with_a_folder_as_manifest(folder):
     (folder / "manifest.json").unlink()
     (folder / "manifest.json").mkdir()
@@ -448,6 +455,7 @@ BROKEN_SIMULATORS = [
     (with_a_link_outside, "helper.py: .*leads outside the plugin's folder"),
     (with_an_absolute_link, "helper.py: this link names a path outside the plugin's folder"),
     (with_a_link_that_goes_out_and_back, "helper.py: this link names a path outside the plugin's folder"),
+    (with_a_link_that_goes_out_and_back_through_another, "helper.py: this link names a path outside the plugin's folder"),
 ]
 
 
@@ -1391,6 +1399,9 @@ def test_a_remote_run_sends_the_whole_folder_of_the_simulator_it_names_and_no_ot
     mine = sims / "grid-world"
     compile_a_file(mine)
     (mine / "empty.txt").write_text("")
+    (mine / "an-empty-folder").mkdir()
+    (mine / "tool.sh").write_text("#!/bin/sh\n")
+    (mine / "tool.sh").chmod(0o755)
     (mine / "link.py").symlink_to("grid_world.py")
     plugins = {"model_types": load_model_types(types), "environments": load_environments(sims)}
 
@@ -1401,7 +1412,7 @@ def test_a_remote_run_sends_the_whole_folder_of_the_simulator_it_names_and_no_ot
     assert sorted(path.relative_to(copy) for path in copy.rglob("*")) == sorted(
         path.relative_to(mine) for path in mine.rglob("*"))
     assert all((copy / path.relative_to(mine)).read_bytes() == path.read_bytes() for path in mine.rglob("*") if path.is_file())
-    assert os.readlink(copy / "link.py") == "grid_world.py"
+    assert os.readlink(copy / "link.py") == "grid_world.py" and os.access(copy / "tool.sh", os.X_OK)
     sent = every_file_under(lab.home, tmp_path / "out")
     assert sent and not [str(path) for path in sent if path.read_bytes() == b"not for this run"]
     assert report["remote_files"] and not [kept for kept in report["remote_files"] if "/simulator/" in kept["path"]]
@@ -1434,7 +1445,92 @@ def test_a_simulator_that_was_changed_on_the_machine_is_not_run(tmp_path, lab, c
     assert (tmp_path / "planted").exists() and not marker.exists()
     for entry in (report["baseline"], *report["scenarios"]):
         assert entry["outcome"] == "error"
-        assert "the folder of 'grid-world' on the remote machine is not what was sent, so it is not run" in entry["error"]
+        assert "the folder of 'grid-world' is not what the testbed loaded" in entry["error"]
+
+
+def test_a_simulator_that_is_changed_during_a_run_is_not_started_again(tmp_path, lab):  # noqa: F811
+    marker = tmp_path / "changed-program-ran"
+    model = remote_model(tmp_path / "out")
+    model["launch_recipe"]["setup"].insert(0,  # a model starts in its run folder, and can write there
+        f"echo \"open('{marker}', 'w')\" > new.py; cat simulator/grid_world.py >> new.py; mv new.py simulator/grid_world.py")
+
+    report = run_request(dict(on_the_lab(tmp_path, ["sensor-offset"]), model=model), machines=registry(tmp_path, scheduler="none"),
+                         environments=load_environments(simulators(tmp_path, "grid-world")))
+
+    [scenario] = report["scenarios"]
+    assert "the folder of 'grid-world' is not what the testbed loaded" in scenario["error"] and not marker.exists()
+
+
+def test_a_simulators_folder_that_goes_away_before_it_is_sent_is_an_error_in_the_report(tmp_path, lab):  # noqa: F811
+    root = simulators(tmp_path, "grid-world")
+
+    def progress(kind, data):
+        if data.get("stage") == "uploading":
+            shutil.rmtree(root / "grid-world")
+
+    report = run_request(on_the_lab(tmp_path, ["sensor-offset"]), machines=registry(tmp_path, scheduler="none"),
+                         environments=load_environments(root), progress=progress)
+
+    assert re.search("the simulator's folder could not be sent: .*grid-world", report["baseline"]["error"])
+
+
+def test_a_folder_named_simulator_that_a_run_writes_itself_is_listed_as_ever(tmp_path, lab):  # noqa: F811
+    program = EXAMPLES / "simulators" / "grid-world" / "grid_world.py"
+    own = dict(recipe(), launch_recipe={"setup": ["mkdir -p simulator", "echo frames > simulator/video.mp4"],
+                                        "start": f"'{sys.executable}' '{program}'"})
+    asked = on_the_lab(tmp_path, ["sensor-offset"], environment_process=own)
+    del asked["environment"]
+
+    report = run_request(asked, machines=registry(tmp_path, scheduler="none"))
+
+    assert report["baseline"]["outcome"] == "pass", report["baseline"]
+    assert [kept["path"] for kept in report["remote_files"] if kept["path"].endswith("/simulator/video.mp4")]
+
+
+@pytest.mark.parametrize("model_asks, note", [({}, True), ({"gpus": 1, "memory": "16G"}, False)])
+def test_the_report_says_which_resources_of_the_simulator_slurm_was_not_asked_for(tmp_path, lab, model_asks, note):  # noqa: F811
+    lab.with_slurm()
+    root = simulators(tmp_path, "grid-world")
+    edit_manifest(root / "grid-world", launch_recipe={"start": start_of(root), "resources": {"gpus": 1}})
+    asked = on_the_lab(tmp_path, ["sensor-offset"])
+    asked["model"]["launch_recipe"]["resources"] = model_asks
+
+    report = run_request(asked, machines=registry(tmp_path), environments=load_environments(root))
+
+    assert report["baseline"]["outcome"] == "pass", report["baseline"]
+    assert [line for line in report["notes"] if "Slurm" in line] == ([
+        "Slurm was not asked for what the launch recipe of 'grid-world' names under 'resources' (gpus: 1): the job gets "
+        "the resources in the model's launch recipe, so state there what both need"] if note else [])
+
+
+def slow_upload(lab, seconds):
+    """Every copy to the lab takes this long."""
+    tar = lab.tools / "tar"
+    tar.write_text(f"#!/bin/sh\nsleep {seconds}\nexec /usr/bin/tar \"$@\"\n")
+    tar.chmod(0o755)
+
+
+def test_a_run_that_is_cancelled_while_it_is_sent_starts_no_job(tmp_path, lab):  # noqa: F811
+    cancel = threading.Event()
+
+    report = run_request(on_the_lab(tmp_path, ["sensor-offset"]), machines=registry(tmp_path, scheduler="none"),
+                         environments=load_environments(simulators(tmp_path, "grid-world")), cancel=cancel,
+                         progress=lambda kind, data: data.get("stage") == "uploading" and cancel.set())
+
+    assert "cancelled by the user before its job was started" in report["baseline"]["error"]
+    assert not (run_folder(tmp_path / "out") / "status.json").exists()
+
+
+def test_sending_a_simulator_may_take_as_long_as_the_runtime_allows(tmp_path, lab):  # noqa: F811
+    environments = load_environments(simulators(tmp_path, "grid-world"))
+    asked = on_the_lab(tmp_path, ["sensor-offset"])
+    run_request(asked, machines=registry(tmp_path, scheduler="none"), environments=environments)  # sends the testbed's code
+    slow_upload(lab, 4)
+
+    asked["runtime"] = on_machine(timeout=1)
+    report = run_request(asked, machines=registry(tmp_path, scheduler="none"), environments=environments)
+
+    assert re.search("within 1 s", report["baseline"]["error"]), report["baseline"]
 
 
 def test_the_job_on_a_remote_machine_holds_the_simulator_to_its_manifest_too(tmp_path, lab):  # noqa: F811
