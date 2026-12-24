@@ -6,7 +6,7 @@
 
 **Blocked by:** [pull request 64](https://github.com/shay7210/robot-ml-testbed/pull/64) being merged.
 
-**Status:** built and reviewed, not merged yet
+**Status:** built, reviewed and merged
 
 ## Acceptance criteria
 

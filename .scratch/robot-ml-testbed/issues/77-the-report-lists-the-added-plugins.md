@@ -6,7 +6,7 @@
 
 **Blocked by:** 74.
 
-**Status:** built and reviewed, not merged yet
+**Status:** built, reviewed and merged
 
 ## Acceptance criteria
 
