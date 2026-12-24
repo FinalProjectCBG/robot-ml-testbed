@@ -30,6 +30,24 @@ def test_proposal_numbers_go_on_after_new_run_also_after_several_in_a_row(ui):
     assert (after_one, after_four) == ("P3", "P4")
 
 
+def test_the_old_conversations_proposal_cannot_be_approved_with_its_own_id_and_digest(ui):
+    """Not even by a script, which names no conversation; nor while the new one has the same request waiting."""
+    turns = call("propose_request", request=request()), say("Approve it to run.")
+    base, _ = ui({}, *turns, *turns)
+    old = message(base, "Test my policy.")["proposal"]
+    assert new_run(base, confirm=True)[0] == 200
+    its_own = {"proposal": old["id"], "digest": old["digest"]}
+
+    alone = http("POST", base + "/api/approve", its_own)
+    new = message(base, "Test my policy.")["proposal"]
+    beside_a_new_one = http("POST", base + "/api/approve", its_own)
+
+    assert alone == (400, {"error": "there is no proposal to approve"})
+    assert beside_a_new_one == (400, {"error": "a newer proposal replaced this one; approve the request shown now"})
+    state = http("GET", base + "/api/state")[1]
+    assert state["runs"] == [] and state["proposal"]["id"] == new["id"] == "P2"
+
+
 def test_a_commands_approval_from_the_old_conversation_never_runs_an_identical_command_of_the_new_one(
         ui, remote, tmp_path):
     ran = tmp_path / "ran"

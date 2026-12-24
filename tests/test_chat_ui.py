@@ -249,6 +249,15 @@ def test_when_only_the_explanation_fails_the_run_is_done_with_its_report(tmp_pat
     assert "could not explain" in run["explanation"]
 
 
+def test_a_json_body_that_is_not_an_object_is_refused_with_a_plain_message(ui):
+    base, llm, _ = ui()
+
+    for path in ("/api/message", "/api/approve", "/api/new-run"):
+        for body in ([], ["text"], "text", 5, True):
+            assert http("POST", base + path, body) == (400, {"error": "the body must be a JSON object"}), (path, body)
+    assert not llm.calls
+
+
 def explanation_failed(messages):
     raise ConnectionError("network down")
 

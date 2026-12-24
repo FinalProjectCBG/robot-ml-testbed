@@ -734,6 +734,8 @@ class _Handler(BaseHTTPRequestHandler):
             body = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}")
         except ValueError:
             return self._error(HTTPStatus.BAD_REQUEST, "the body is not JSON")
+        if not isinstance(body, dict):
+            return self._error(HTTPStatus.BAD_REQUEST, "the body must be a JSON object")
         path = urlparse(self.path).path
         try:
             conversation_id = body.get("conversation_id")

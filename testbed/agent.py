@@ -1062,7 +1062,7 @@ class ChatSession:
                                              "order, each with its 'why' as the reason in metadata.reasons; the "
                                              "testbed lists the skipped ones in the proposal")
         return self.send(f"[From the testbed, not the user: the user pressed Use these on run interview {form['id']} "
-                         f"for model '{form['model']}', and the answers are saved to its model record.] Write the "
+                         f"for model {_as_data(form['model'])}, and the answers are saved to its model record.] Write the "
                          "proposal with propose_request now: put every value below in it exactly as given.\n"
                          + json.dumps(data))
 
