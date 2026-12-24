@@ -2,6 +2,10 @@
 from dataclasses import dataclass
 
 
+# Model-type plugins supply the interpretation of matched observations.
+TRIAL_JUDGES = {}
+
+
 @dataclass
 class Match:
     number: int
@@ -94,7 +98,7 @@ def trial_record(config, match, conditions, traces, settings):
                 mismatches.add("instruction")
                 context["uncontrolled"].append(f"{name} differs in instruction at step {observed['step']}.")
                 break
-    return {
+    trial = {
         **context,
         "id": f"{match.number}-{case['vulnerability']}",
         "vulnerability": case["vulnerability"],
@@ -104,3 +108,7 @@ def trial_record(config, match, conditions, traces, settings):
         "mismatches": sorted(mismatches),
         "errors": {name: cell["error"] for name, cell in conditions.items() if cell["outcome"] == "error"},
     }
+    judge = TRIAL_JUDGES.get(settings["model_type"])
+    if judge:
+        trial["judgment"] = judge(config, trial, traces, settings)
+    return trial

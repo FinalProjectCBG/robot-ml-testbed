@@ -14,6 +14,10 @@ import math
 from pathlib import Path
 
 from testbed.adapters import model_files
+from testbed.trials import TRIAL_JUDGES
+from model_types.vla.judgments import judge_trial
+
+TRIAL_JUDGES["vla"] = judge_trial
 
 # SmolVLA-LIBERO's inputs (its config.json input_features) and the LIBERO fields they come from.
 IMAGE_FIELDS = {

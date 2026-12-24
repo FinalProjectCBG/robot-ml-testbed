@@ -99,7 +99,10 @@ class ModelProcess(JsonLinesProcess):
 
     def act(self, observation):
         """The model's action for `observation`; its camera frames travel as PNG images (testbed/model_wrapper.py)."""
-        return self._within_limits({"kind": "observe", "observation": encode_value(observation)})["action"]
+        reply = self._within_limits({"kind": "observe", "observation": encode_value(observation)})
+        self.intermediate_outputs = reply.get("intermediate_outputs")
+        self.chunk = reply.get("chunk")
+        return reply["action"]
 
 
 class PlanningModelProcess(ModelProcess):

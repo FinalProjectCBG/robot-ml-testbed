@@ -128,7 +128,8 @@ class RecordingEnv:
         self.index = 0
 
     def observe(self):
-        observation = {key: array[self.index] for key, array in self.frames.items()}
+        # A recorded companion trajectory is comparison evidence, never a model input.
+        observation = {key: array[self.index] for key, array in self.frames.items() if key != "baseline_eef_pos"}
         observation["instruction"] = self.instruction
         return observation
 
@@ -147,6 +148,11 @@ class RecordingEnv:
 
     def objects(self):
         return dict(self.meta.get("objects") or {})
+
+    @property
+    def baseline_eef_pos(self):
+        positions = self.frames.get("baseline_eef_pos")
+        return positions[self.index].tolist() if positions is not None else None
 
     @property
     def end_effector_position(self):

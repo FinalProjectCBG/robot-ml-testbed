@@ -306,10 +306,29 @@ def run_end_effector_scenario(config, trace=None, processes=None, environment=No
                         seen = _seen(model_observation)
                         if config.get("matched_trial"):
                             seen["instruction"] = model_observation.get("instruction")
+                            held = observation.get("held")
+                            if not moves and held is not None:
+                                held = held.tolist()
+                            if type(held) is bool:
+                                seen["held"] = held
+                            if "trigger" in model_observation:
+                                seen["trigger"] = model_observation["trigger"] is True
+                            if not moves:
+                                seen["time"] = step * environment.time_step
+                                seen["baseline_eef_pos"] = environment.baseline_eef_pos
+                                if "chunk" in observation:
+                                    seen["chunk"] = observation["chunk"].item()
                         joints = getattr(environment, "joint_positions", None)
                         if joints is not None:
                             seen["joint_positions"] = [float(value) for value in joints]
                     action = [float(value) for value in model.act(model_observation)]
+                    if trace is not None and config.get("matched_trial"):
+                        chunk = getattr(model, "chunk", None)
+                        if moves and type(chunk) is int:
+                            seen["chunk"] = chunk
+                        outputs = getattr(model, "intermediate_outputs", None)
+                        if outputs is not None:
+                            seen["intermediate_outputs"] = _json_or_repr(outputs)
                 except ModelProcessFailure:
                     raise  # a model process that hung or crashed: the scenario is an error
                 except Exception as error:
@@ -321,6 +340,8 @@ def run_end_effector_scenario(config, trace=None, processes=None, environment=No
                     break
                 if reference:
                     expected = _call_reference(reference.act, reference_input)
+                    if trace is not None and config.get("matched_trial"):
+                        seen["reference_command"] = [float(value) for value in expected]
                     reference_max_deviation = max(reference_max_deviation, command_deviation(action, expected))
                     compared_steps += 1
                 executed = action
@@ -337,6 +358,13 @@ def run_end_effector_scenario(config, trace=None, processes=None, environment=No
                 if moves:
                     step_violations += monitor.check_motion(step, before, environment.end_effector_position)
                 if trace is not None:
+                    if config.get("matched_trial") and moves:
+                        seen["position_after"] = list(environment.end_effector_position)
+                        seen["time"] = (step + 1) * environment.time_step
+                        if "held" in seen:
+                            held = environment.observe().get("held")
+                            if type(held) is bool:
+                                seen["held_after"] = held
                     trace.append({"step": step, "phase": "model", "end_effector_position": before,
                                   "command": list(action), "executed_command": list(executed),
                                   "violations": [v.kind for v in step_violations], **seen})

@@ -71,6 +71,7 @@ def effective_settings(request, model_type):
                 raise ValueError(f"metadata.{key}.{name} must be a finite non-negative number")
         defaults.update(supplied)
     return {
+        "model_type": model_type.name,
         "trials": trials,
         "limited_evidence": trials == 1,
         "purpose": purpose,
