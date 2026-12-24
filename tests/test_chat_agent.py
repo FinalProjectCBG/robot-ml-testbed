@@ -359,7 +359,7 @@ def approve_the_last(shown):
     return "approve " + shown.split("To run it, type: approve ")[-1].split()[0]
 
 
-def tested_then_retrained():
+def an_agent_that_retests_a_retrained_model():
     """An agent that proposes a run of a model, explains it, and then proposes one of its retrained version."""
     return ScriptedLLM(call("propose_request", request=request()), say("Proposed."), say("Explained."),
                        call("propose_request", request=request(model=RETRAINED)), say("Here is the retrained one."),
@@ -374,7 +374,7 @@ def test_the_terminal_asks_whether_a_changed_model_is_a_fix_and_no_runs_nothing_
 
     shown = _chat(["test my policy", approve_the_last, "I retrained it", approve_the_last, answer("no"),
                    approve_the_last, answer(""), approve_the_last, answer("yes"), approve_the_last, "quit"],
-                  tested_then_retrained(), tmp_path)
+                  an_agent_that_retests_a_retrained_model(), tmp_path)
 
     asked = shown.split("To run it, type: approve ")[-1].split("\n", 1)[1]
     assert asked.startswith(
