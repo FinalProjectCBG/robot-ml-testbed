@@ -238,11 +238,17 @@ The user fills in any field or leaves it to the agent, which gives a short reaso
 - **Use these:** it saves the answers to the model record, after which the agent writes the proposal.
 - **Scenario choice:** it uses only earlier reports with the same model hash: failures first, then vulnerabilities never run, then narrow passes. Clear passes are listed as skipped with the reason.
 
-**Chat UI:**
-- **New card kinds:** a command approval card (small, tagged with the machine, Run once and Reject), quiet tool-call lines, and the run interview form card.
+**Chat UI** (as [spec 32](spec-32-simplify-chat-ui.md) simplified it): the page shows what the user needs in order to act or to know the outcome. The rest is folded, one click away, and opens with the keyboard too. A warning, an error or a changed recipe is never folded.
+- **Layout:** the chat fills the page until the first proposal. Then the right pane opens and stays open until the page is reloaded. It holds the proposal, then the run's progress, then the replay and the report. After a reload it opens again if a proposal is waiting. A one-line note in the chat says when a proposal is ready and when a run has ended.
+- **Header:** the title, a badge that names the agent (and marks a scripted one), the Machines button, and any secret that is missing. A secret that is set isn't shown.
+- **Chat:** while it is empty, it says what to type and that nothing runs until the user approves it. The agent is told to keep a reply to three short sentences and not to repeat a card; the page never cuts a reply. The agent's tool calls aren't shown (ticket 53).
+- **Command approval card:** small and in the chat, tagged with the machine. It shows the agent's exact command, its reason, any ⚠ line, the time limit, Run once and Reject. The full line that runs on the machine, with its time limit around the command, is behind "Show exactly what runs", before the command runs and after. A Fetch card has the same layout.
+- **Run interview form card:** in the chat.
 - **Machines panel:** opened from the header.
+- **Proposal card:** the model, test level, runtime, scenarios with their reasons, warnings, recipe changes, and Approve and run. The exact request and the "Not run" list, with its count, are folded.
 - **Progress card:** it gains stages, the Slurm job number and wait, and Cancel run with confirmation.
-- **Report view:** it lists remote files with Copy path and Fetch, and Fetch goes through a command approval.
+- **Report card:** the resilience index, any planner rates, the outcomes with their problems, warnings, notes, and a warning when the model isn't verified. The model hash, the files left on the remote machine and the "Not run" list, with its count, are folded. Each remote file has Copy path and Fetch, and Fetch goes through a command approval.
+- **Explanation:** in the chat, once the results are shown. The agent is asked for about five sentences: what failed, why it matters and what is uncertain. Under them, "Also in the report" lists every scenario and skipped vulnerability the agent didn't name, and every crash or start-up failure. Passes and skipped vulnerabilities in that list are folded; everything else in it is in sight.
 - **Live views:** the existing trace endpoint widens into one live-view endpoint whose shape is chosen by the model-type plugin's declared live view (arm, VLA frame and actions, plan list, or timeline). The page asks it only once the run has ended, once per scenario, for the replay (ticket 55).
 
 ## Testing Decisions
@@ -270,7 +276,7 @@ The fake remote machine extends today's fake `ssh` (first on PATH, running the c
 
 **Real cluster:** an optional test runs a small model on a real remote machine. It is skipped unless an environment variable names a registered remote machine, so the suite never needs a cluster or credentials.
 
-**The page's drawing:** the cards, the form and the live views are checked by hand in the browser preview, as in ticket 39. Since tickets 43 and 55, headless Chrome page tests (`tests/test_page_in_chrome.py`) also check what only the page's script decides: that a run in progress shows its progress only, and that its results and replay come once, after it.
+**The page's drawing:** the cards, the form and the live views are checked by hand in the browser preview, as in ticket 39. Since tickets 43 and 55, headless Chrome page tests (`tests/test_page_in_chrome.py`) also check what only the page's script decides: that a run in progress shows its progress only, and that its results and replay come once, after it. Since spec 32 they also check the page's layout, what is folded and what is in sight, and that every folded part opens with the keyboard.
 
 **Full development cycle for each ticket:** tests first, then the implementation, the full suite, a code review, fixes, an updated ticket file and a commit.
 
