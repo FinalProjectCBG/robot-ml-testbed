@@ -111,7 +111,7 @@ def rating_tables(reports):
                 identities.append(f"- {label} · {role} {_text(record['label'])} · {record['variant']} · {details}")
         ref = f"{_text(reference['label'])} ({reference['variant']})" if reference else "unavailable"
         index = report["resilience"]["index"]
-        index = "N/A" if index is None else f"{index:.3f}"
+        index = f"{index:.3f}" if type(index) in (int, float) else "N/A"
         lines.append(
             f"| {label} | {model['variant']} | {ref} | {_rate(rating['baseline'], 'valid')} | {index} "
             f"| {_number(rating['overall'])} | {_coverage(rating['coverage'])} |"

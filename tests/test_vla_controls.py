@@ -266,3 +266,21 @@ def test_different_starting_joints_block_attribution_and_warn_before_comparison(
     assert control["rating"]["overall"] == 100
     before_scores = result.report_path.read_text().split("## Matched evaluations")[0]
     assert "Tasks differ" in before_scores and "initial_joint_positions" in before_scores
+
+
+def test_serialized_index_overflow_does_not_hide_a_valid_rating(tmp_path):
+    from testbed.campaign import render_campaign_folder
+
+    entry = scene_request(tmp_path, "AttackVLA")
+    entry["analysis"] = {"resilience-weights": {"observation": 1e308, "model": 1e308}}
+    output = tmp_path / "out"
+    result = run_campaign({"request": entry}, output)
+    [(folder, _, error)] = result.reports
+    assert error is None
+    saved = json.loads((output / folder / "report.json").read_text())
+    assert saved["resilience"]["index"] == "nan"
+    assert saved["rating"]["overall"] == 100
+    comparison = render_campaign_folder(output)
+    assert comparison == result.report_path.read_text()
+    for page in (comparison, (output / folder / "report.md").read_text()):
+        assert "| N/A | 100 | 2 | 2 |" in page
