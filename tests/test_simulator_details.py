@@ -148,6 +148,50 @@ def test_remote_reports_use_the_pickers_first_hello_even_when_the_simulator_rest
         assert "<sim>" not in markdown and "later" not in markdown
 
 
+@pytest.mark.parametrize("first", ["declared", "omitted", "invalid"])
+def test_a_remote_scenario_cannot_replace_the_pickers_declaration(remote, tmp_path, first):
+    output = tmp_path / "machine"
+    hello = {"declared": 'answer["simulator_details"] = {"name": "picker <sim>"}',
+             "omitted": "", "invalid": 'answer["simulator_details"] = {"name": 123}'}
+    program = environment_program(tmp_path, on_hello=hello[first], on_step=f"""if steps == 1:
+                    assert os.getcwd().startswith({str(output)!r} + "/")
+                    with open("environment.json", "w") as handle:
+                        json.dump({{"capabilities": ["joint-state", "joint-command"],
+                                   "simulator_details": {{"name": "later write"}}}}, handle)""")
+    settings = remote_request(remote_model(output), environment_process=environment_process(program),
+                              scenarios=["sensor-offset"])
+    report = run_request(settings, output_dir=tmp_path / "out", machines=registry(tmp_path, scheduler="none"))
+
+    assert report["baseline"]["outcome"] == "pass"
+    assert report["scenarios"][0]["outcome"] == "fail"
+    assert "later write" not in json.dumps(report)
+    markdown = render_report(report)
+    assert ("Simulator details omitted" in markdown) == (first == "invalid")
+    if first == "declared":
+        assert report["simulator_details"] == {"source": "declared by the simulator", "name": "picker <sim>"}
+        assert "picker <sim>" in unescape(markdown) and "<sim>" not in markdown
+    else:
+        assert "simulator_details" not in report
+
+
+def test_publishing_the_remote_declaration_leaves_link_targets_untouched(remote, tmp_path):
+    output = tmp_path / "machine"
+    other_file = tmp_path / "unrelated.txt"
+    other_file.write_text("unchanged")
+    program = environment_program(tmp_path, on_hello='answer["simulator_details"] = {"name": "picker"}',
+                                  on_step=f"""if steps == 1:
+                    assert os.getcwd().startswith({str(output)!r} + "/")
+                    for path in ("environment.json", "environment.json.tmp"):
+                        if not os.path.lexists(path):
+                            os.symlink({str(other_file)!r}, path)""")
+    settings = remote_request(remote_model(output), environment_process=environment_process(program))
+    report = run_request(settings, machines=registry(tmp_path, scheduler="none"))
+
+    assert report["baseline"]["outcome"] == "pass"
+    assert other_file.read_text() == "unchanged"
+    assert report["simulator_details"]["name"] == "picker"
+
+
 @pytest.mark.parametrize("tampered", [False, True], ids=["invalid-hello", "corrupt-response"])
 def test_invalid_remote_details_are_discarded_both_in_the_job_and_on_return(remote, tmp_path, tampered):
     output = tmp_path / "machine"
@@ -196,12 +240,16 @@ def test_oversized_values_do_not_destroy_the_rest_of_the_hello(tmp_path, value):
                          ids=["oversized-integer", "deep-array"])
 def test_oversized_details_in_the_remote_run_folder_do_not_erase_results(remote, tmp_path, value):
     output = tmp_path / "machine"
-    # The simulator shares the fake job's working directory and can rewrite its saved declaration.
+    # Corrupt the saved declaration at collection, after the job publishes its first hello.
     contents = '{"capabilities":["joint-state","joint-command"],"simulator_details":' + value + '}'
-    program = environment_program(tmp_path, on_step=f"""if steps == 1:
-                    assert os.getcwd().startswith({str(output)!r} + "/")
-                    with open("environment.json", "w") as handle:
-                        handle.write({contents!r})""")
+    ssh_wrapper(remote, f"""
+        if " collect " in " ".join(argv):
+            path, = glob.glob({str(output)!r} + "/*/environment.json")
+            with open(path, "w") as handle:
+                handle.write({contents!r})
+        answer(real())
+    """)
+    program = environment_program(tmp_path)
     settings = remote_request(remote_model(output), environment_process=environment_process(program),
                               scenarios=["sensor-offset"])
     report = run_request(settings, output_dir=tmp_path / "out", machines=registry(tmp_path, scheduler="none"))

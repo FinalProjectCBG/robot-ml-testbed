@@ -31,6 +31,7 @@ import re
 import signal
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 MAX_POLL_BYTES = 1 << 20  # of each step log, per poll
@@ -40,9 +41,10 @@ ALIVE = {"PENDING", "RUNNING", "CONFIGURING", "COMPLETING", "REQUEUED", "RESIZIN
 
 def _write_json(path, data):
     path = Path(path)
-    temporary = path.with_name(path.name + ".tmp")
-    temporary.write_text(json.dumps(data))
-    os.replace(temporary, path)  # a reader sees the old or the new file, never half of one
+    # A child can leave links in its working folder. Create a fresh file and replace the name atomically.
+    with tempfile.NamedTemporaryFile("w", dir=path.parent, suffix=".tmp", delete=False) as temporary:
+        json.dump(data, temporary)
+    os.replace(temporary.name, path)
 
 
 def _read_json(path, default=None):
@@ -111,7 +113,7 @@ def model_hash(path):
 
 
 def _hear_environment(folder, configs, needs, secrets):
-    """Keep the first hello for the picker and return the indices of scenarios this simulator can run."""
+    """Return the picker's declaration and the indices of scenarios this simulator can run."""
     from .environment_process import environment_declaration
     from .processes import StartupFailure
 
@@ -122,13 +124,13 @@ def _hear_environment(folder, configs, needs, secrets):
             log = folder / step_log_folder(index, config["name"])
             log.mkdir(parents=True, exist_ok=True)
             _write_json(log / "result.json", {"error": str(failure)})
-        return []
-    _write_json(folder / "environment.json", declaration)
+        return None, []
     available = set(declaration["capabilities"])
     if not set(needs) <= available:
-        return []
-    return [index for index, config in enumerate(configs)
-            if set(config.get("required_capabilities", [])) <= available]
+        return declaration, []
+    indices = [index for index, config in enumerate(configs)
+               if set(config.get("required_capabilities", [])) <= available]
+    return declaration, indices
 
 
 def run(folder):
@@ -153,10 +155,7 @@ def run(folder):
         configs = job["configs"]
         indices = range(len(configs))
         if "environment_needs" in job:
-            indices = _hear_environment(folder, configs, job["environment_needs"], secrets)
-            if not indices:
-                _stage(folder, {"stage": DONE})  # the simulator did not start, or lacks what the model needs
-                return
+            declaration, indices = _hear_environment(folder, configs, job["environment_needs"], secrets)
             configs = [configs[i] for i in indices]
         traces = {}
 
@@ -178,7 +177,11 @@ def run(folder):
                 result = {"record": redact(dataclasses.asdict(outcome))}
             _write_json(folder / step_log_folder(indices[index], config["name"]) / "result.json", result)
 
-        LocalRuntime(None).run(configs, secrets, run_folder=folder, trace_for=trace_for, finished=finished)
+        if configs:
+            LocalRuntime(None).run(configs, secrets, run_folder=folder, trace_for=trace_for, finished=finished)
+        if "environment_needs" in job:
+            # The processes share this folder. Publish the picker's answer only once they have exited.
+            _write_json(folder / "environment.json", declaration)
     except BaseException as error:
         _stage(folder, {"stage": FAILED, "error": redact(repr(error))})
         raise
