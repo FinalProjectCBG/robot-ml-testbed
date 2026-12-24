@@ -1,5 +1,5 @@
 <!-- The pr-docs check reads this description. The code folders are testbed/, model_types/,
-     scripts/, .github/, docker/ and simulators/. For a change outside them, add the no-docs-needed label and
+     scripts/, .github/, docker/, simulators/ and examples/. For a change outside them, add the no-docs-needed label and
      replace everything with one line: No docs needed: <reason> -->
 
 ## Summary

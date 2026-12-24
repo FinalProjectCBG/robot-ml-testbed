@@ -63,7 +63,7 @@ The first three sections are the `pr` skill's template. "Records" is this repo's
 
 ### D3: The description names the code it changes
 
-- **Decided:** it names every changed file in a code folder, and every new test file. The code folders are `testbed/`, `model_types/`, `scripts/`, `.github/`, `docker/` and `simulators/`.
+- **Decided:** it names every changed file in a code folder, and every new test file. The code folders are `testbed/`, `model_types/`, `scripts/`, `.github/`, `docker/`, `simulators/` and `examples/`.
 - **Not needed:** docs, tickets and edited tests.
 - **Models:** users bring their own models, and git doesn't hold them. `model_types/` is the testbed's plugin code, not models. `models/` holds a few tiny examples and isn't a code folder.
 - **Rejected:** naming every changed file. PR #61 changed 29.
@@ -113,7 +113,7 @@ The first three sections are the `pr` skill's template. "Records" is this repo's
 
 These were not discussed in the grilling. shshalom approved them with the spec:
 
-- **A1:** `docker/` and `simulators/` count as code folders. The agreed list had only the first four, but both hold code, such as the fake Slurm.
+- **A1:** `docker/` and `simulators/` count as code folders. The agreed list had only the first four, but both hold code, such as the fake Slurm. [Spec 1](spec-1-drop-in-plugins.md) added `examples/`, whose plugins are code that people copy.
 - **A2:** if an issue has several local tickets, `Closes #N` needs all of them finished. Issue #60 has two.
 - **A3:** if the pull request changes a test, the "Evidence" section names at least one of the changed test files or test functions. This comes from the issue's third comment.
 - **A4:** a doc, for the `Docs:` line, is any Markdown file except the local tickets.

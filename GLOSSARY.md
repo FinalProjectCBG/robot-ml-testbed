@@ -107,7 +107,7 @@ A stored sequence of observations (frames, instructions, scene descriptions) rep
 _Avoid_: video file, dataset, log
 
 **Environment adapter**:
-One simulator or rig plugged into the testbed's common environment interface, either built in or an environment process; a scenario names the adapter it runs on.
+One simulator or rig plugged into the testbed's common environment interface, either built in, added as a folder, or an environment process that a test request describes. A test request may name one that is built in or added; a scenario names the adapter it runs on.
 _Avoid_: backend, simulator (for the adapter itself), environment (alone)
 
 **Reference model**:
@@ -203,7 +203,7 @@ The read-only check of what a remote machine offers: GPUs, scheduler, container 
 _Avoid_: environment check, probe (alone), remote environment
 
 **Launch recipe**:
-What the user writes to say how one model runs on a remote machine: setup lines, the start command and, for a scheduler, the resources. It is part of the model record and runs only as part of an approved proposal.
+How one model or simulator is started as its own program: setup lines, the start command and, for a scheduler, the resources. The user writes it, in the model record or the test request; a simulator added as a folder brings its own. In the chat it runs only as part of an approved proposal.
 _Avoid_: software setup, run config, environment (for the setup)
 
 **Model process**:
@@ -223,7 +223,7 @@ The folder on a remote machine, chosen by the user, where a run writes its files
 _Avoid_: results folder, work dir, scratch
 
 **Environment process**:
-A simulator or rig the user launches from its own launch recipe, which exchanges observations, actions, joint positions and task success with the testbed as JSON lines. The testbed always sits between it and the model process.
+A simulator or rig that runs as its own program, started from a launch recipe, which exchanges observations, actions, joint positions and task success with the testbed as JSON lines. The testbed always sits between it and the model process.
 _Avoid_: external simulator, sim server
 
 **Run interview**:

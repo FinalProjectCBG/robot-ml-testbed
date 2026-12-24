@@ -1,6 +1,7 @@
-"""The built-in environment adapters (ADR 0002): the simulators and the lab rig, one entry each, made by one function.
+"""The environment adapters (ADR 0002): the built-in simulators and the lab rig, and simulators added as folders.
 
-An entry in `ENVIRONMENTS` holds everything the testbed needs to know about an adapter:
+`ENVIRONMENTS` holds the built-in ones, one entry each, made by one function: everything the testbed needs to
+know about an adapter:
 
 - ``adapter``: its class, with the testbed's environment interface (see testbed/mock_sim.py);
 - ``level``: the test level it runs at;
@@ -12,14 +13,26 @@ An entry in `ENVIRONMENTS` holds everything the testbed needs to know about an a
 - ``docker``: the image settings its environment probe needs, if any; the image is built from docker/<name>/.
 
 The picker takes the first entry that fits, in the order they were registered.
+
+`load_environments` adds the simulators in the plugin folder `simulators/` (spec 1). Each is a program that the
+testbed starts as an environment process (ADR 0006), so its entry has no ``adapter`` but
+
+- ``folder``: its plugin folder;
+- ``launch_recipe`` and ``time_limits``: how it is started, and how long it may take.
+
+An added simulator is used only when a request names it.
 """
 import copy
 
 from .libero_env import OPTIONS as LIBERO_OPTIONS, LiberoEnv
 from .mock_sim import MockArmSim
+from .plugin_folders import REPO, plugin_folders, read_manifest
 from .recording import OPTIONS as RECORDING_OPTIONS, RecordingEnv
 
 ENVIRONMENTS = {}  # name -> entry, filled by register_environment
+SIMULATORS_DIR = REPO / "simulators"
+MANIFEST_FIELDS = ("name", "description", "test_level", "capabilities", "action_space", "options", "launch_recipe",
+                   "time_limits")
 
 
 def register_environment(name, adapter, level, capabilities, options=(), reference_limits=None, docker=None):
@@ -78,3 +91,23 @@ register_environment(
     "recording", RecordingEnv, level="video-only",
     capabilities={"joint-state", "camera", "instruction", "end-effector-command", "scene-description"},
     options=RECORDING_OPTIONS)
+
+
+def load_simulator(folder):
+    """(name, entry) of one simulator added as a folder."""
+    manifest, _ = read_manifest(folder, MANIFEST_FIELDS)
+    entry = {"level": manifest["test_level"], "capabilities": set(manifest["capabilities"]),
+             "options": tuple(manifest["options"]), "folder": folder,
+             "launch_recipe": manifest["launch_recipe"], "time_limits": manifest["time_limits"]}
+    if "reference_limits" in manifest:
+        entry["reference_limits"] = manifest["reference_limits"]
+    return manifest["name"], entry
+
+
+def load_environments(root=None):
+    """The built-in environment adapters, then the simulators added as folders under `root` (default: simulators/)."""
+    environments = dict(ENVIRONMENTS)
+    for folder in plugin_folders(root if root is not None else SIMULATORS_DIR):
+        name, entry = load_simulator(folder)
+        environments[name] = entry
+    return environments

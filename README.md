@@ -102,7 +102,7 @@ Choose **Actions → Tests → Run workflow** to include the Docker checks. The 
 
 ### Pull request descriptions
 
-Every change reaches `main` through a pull request, and the `pr-docs` check reads its description. Fill in [the template](.github/pull_request_template.md): what changed, evidence from before and after, whether it can be undone, and the ticket, terms, decision and docs that go with it. Name every new test file, and every changed file in the code folders, by its full path. The code folders are `testbed/`, `model_types/`, `scripts/`, `.github/`, `docker/` and `simulators/`.
+Every change reaches `main` through a pull request, and the `pr-docs` check reads its description. Fill in [the template](.github/pull_request_template.md): what changed, evidence from before and after, whether it can be undone, and the ticket, terms, decision and docs that go with it. Name every new test file, and every changed file in the code folders, by its full path. The code folders are `testbed/`, `model_types/`, `scripts/`, `.github/`, `docker/`, `simulators/` and `examples/`.
 
 A red check lists everything that is missing. Edit the description and it runs again; no new commit is needed. For a change outside the code folders, such as docs, tickets or tests, add the `no-docs-needed` label and write `No docs needed: <reason>` instead. [The spec](spec/spec-27-pr-documentation.md) has all the rules.
 
@@ -110,9 +110,11 @@ A red check lists everything that is missing. Edit the description and it runs a
 
 - **Model type** — Copy [the stand-in plugin](model_types/stand-in/) into a new folder under `model_types/`. Adapt its manifest, model code and vulnerabilities.
 - **Test plugin** — Implement the fault in [plugins.py](testbed/plugins.py) and register it there with `register_test_plugin`. Reference it in the model type's manifest.
-- **Simulator** — Register its class with `register_environment` in [environments.py](testbed/environments.py), with its test level, capabilities, options and limits. Or follow [the environment process example](simulators/mock_sim_process.py).
+- **Simulator** — Copy [the grid-world example](examples/simulators/grid-world/) into a new folder under `simulators/` and name it in the `environment` field of a test request. [The guide](examples/simulators/README.md) explains its manifest. The chat can't offer added simulators yet. To use a simulator without adding it, describe it in the request's `environment_process`, as [this example](simulators/mock_sim_process.py) does.
 
-[Drop-in test plugins and simulators](https://github.com/shay7210/robot-ml-testbed/issues/1) are planned.
+**Plugin code is trusted and not sandboxed.** It can change how a model is judged, and read the secrets that a run is given. Review a plugin as carefully as any other code before you copy it in. [The decision](docs/adr/0008-plugins-are-trusted-code-loaded-only-from-the-repos-folders.md) explains why.
+
+[Drop-in test plugins](https://github.com/shay7210/robot-ml-testbed/issues/1) are planned.
 
 ## Repository map
 
@@ -122,7 +124,8 @@ A red check lists everything that is missing. Edit the description and it runs a
 | [config/](config/) | Chat agent and remote machine configuration examples |
 | [model_types/](model_types/) | Model-type plugins and the vulnerability database |
 | [models/](models/) | Bundled models and an example model process |
-| [simulators/](simulators/) | Example environment process |
+| [simulators/](simulators/) | Simulators added as folders, and an example environment process |
+| [examples/](examples/) | Plugins to copy, with a guide for each kind; not loaded from here |
 | [scenarios/](scenarios/) | Scenario and campaign examples |
 | [requests/](requests/) | Test requests in JSON |
 | [scripts/](scripts/) | Chat, report, secret and demo tools |

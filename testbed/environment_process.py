@@ -55,6 +55,7 @@ from .secrets import Redactor
 
 KIND = "environment-process"
 RECORD_FIELDS = ("name", "launch_recipe", "time_limits", "machine")  # machine: optional
+FOLDER_VARIABLE = "ROBOT_TESTBED_PLUGIN_FOLDER"  # where a simulator added as a folder finds its own files
 TIME_LIMITS = ("start_up", "step", "scenario")
 LEVEL = "simulation"  # an environment process is a simulator
 END_EFFECTOR = "end-effector-delta"
@@ -75,12 +76,14 @@ def _numpy():
     return numpy
 
 
-def check_environment_process(spec):
-    """Raise ValueError if a request's environment process is incomplete."""
+def check_environment_process(spec, added=False):
+    """Raise ValueError if a request's environment process is incomplete.
+
+    `added`: it may also give its `folder`, which the testbed fills in for a simulator added as one."""
     if not isinstance(spec, dict):
         raise ValueError("request field 'environment_process' must be an object with "
                          f"{', '.join(RECORD_FIELDS)}")
-    unknown = set(spec) - set(RECORD_FIELDS)
+    unknown = set(spec) - set(RECORD_FIELDS) - ({"folder"} if added else set())
     if unknown:
         raise ValueError(f"request field 'environment_process' has unknown fields: {', '.join(sorted(unknown))}")
     if not (isinstance(spec.get("name"), str) and spec["name"].strip()):
@@ -118,6 +121,8 @@ class EnvironmentProcess(JsonLinesProcess):
 
     def __init__(self, spec, stderr_path, redact=None, env=None):
         self.limits = spec["time_limits"]
+        if "folder" in spec:
+            env = dict(os.environ if env is None else env, **{FOLDER_VARIABLE: spec["folder"]})
         super().__init__(spec["launch_recipe"], self.limits["start_up"], stderr_path, redact, env)
         hello = self.hello
         capabilities, time_step = hello.get("capabilities"), hello.get("time_step")
