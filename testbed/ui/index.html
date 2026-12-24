@@ -931,6 +931,8 @@ async function follow(runId, p) {
     render();
     if ((run.state === "done" || run.state === "error") && !live.busy()) {
       render();
+      showForm(run.form);  // shown with the explanation, e.g. to ask the launch recipe again
+      showCommands(run.commands);
       if (run.fix) {  // the agent's suggested fix: a new proposal (old and new recipe lines), run only if approved
         const show = el("button", { type: "button", text: `Show proposal ${run.fix.id}` });
         show.addEventListener("click", () => showProposal(run.fix));
