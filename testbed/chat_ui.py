@@ -46,7 +46,7 @@ from urllib.parse import parse_qs, unquote, urlparse
 
 from . import secrets as secret_store
 from . import commands as command_approval
-from .agent import RUN_WORDS, ChatSession, _as_data, _unprintable
+from .agent import RUN_WORDS, ChatSession, _as_data, _left_out, _unprintable
 from .machines import MACHINE_TOOLS, blank_secrets
 from .mock_sim import DEFAULT_TARGET
 from .render import render_report
@@ -146,6 +146,25 @@ def summarize(report):
         # the model is not the version approved, or not the one that ran before in this conversation with no confirmed fix
         "model_warning": ((report.get("model") or {}).get("changed_since") or {}).get("warning"),
     }
+
+
+def _shown_report(report, folder):
+    """What the page shows of a finished run's report, and report.md written in its folder. report.json is saved by
+    now, so if either fails, the run still has its report, and a note in it says what is missing."""
+    try:
+        shown = summarize(report)
+    except Exception as error:
+        bare = [{key: entry.get(key) for key in ("vulnerability", "outcome", "error", "step_log")}
+                for entry in report["scenarios"]]
+        shown = summarize(dict(report, scenarios=bare, baseline={"outcome": report["baseline"]["outcome"]}))
+        shown["notes"] = [*(shown["notes"] or []), f"not all of the report could be shown here ({error!r}); all of it "
+                                                   "is in report.json"]
+    try:
+        (folder / "report.md").write_text(render_report(report))
+    except Exception as error:
+        shown["notes"] = [*(shown["notes"] or []), f"report.md could not be written ({error!r}); the results are in "
+                                                   "report.json"]
+    return shown
 
 
 class NeedsConfirmation(Exception):
@@ -343,8 +362,7 @@ class ChatApp:
         run = self.runs[run_id]
 
         def finish(report):
-            (run["folder"] / "report.md").write_text(render_report(report))
-            run["report"] = summarize(report)
+            run["report"] = _shown_report(report, run["folder"])
 
         try:
             report = self.session.run(run_id, lambda kind, data: self._event(run, kind, data), finish)
@@ -361,7 +379,7 @@ class ChatApp:
             explanation, left_out, fix = turn.text, turn.left_out, turn.proposal
             form, commands = turn.form, turn.commands
         except Exception as error:  # the run is done and its report stands; only the explanation is missing
-            left_out, fix, form, commands = [], None, None, []
+            left_out, fix, form, commands = _left_out(report, ""), None, None, []
             explanation = (f"The agent could not explain the report ({error!r}). The results are in the report "
                            "on the right and in report.md.")
         with self._state:

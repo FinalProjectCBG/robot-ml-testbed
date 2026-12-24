@@ -13,6 +13,8 @@ import urllib.request
 
 import pytest
 
+import testbed
+import testbed.agent as agent
 from testbed import secrets
 from testbed.agent import TOOLS, report_digest
 from testbed.chat_ui import ChatApp, make_server
@@ -245,6 +247,67 @@ def test_when_only_the_explanation_fails_the_run_is_done_with_its_report(tmp_pat
     run = app.run_status(run_id)
     assert run["state"] == "done" and run["report"]["scenarios"]
     assert "could not explain" in run["explanation"]
+
+
+def explanation_failed(messages):
+    raise ConnectionError("network down")
+
+
+def test_after_a_failed_explanation_the_list_has_every_scenario_and_skipped_vulnerability(ui):
+    base, _, _ = ui(*PROPOSE, explanation_failed)
+    proposal = http("POST", base + "/api/message", {"text": "Test my policy."})[1]["proposal"]
+    http("POST", base + "/api/approve", {"proposal": proposal["id"], "digest": proposal["digest"]})
+
+    run = wait_for_run(base, "R1")
+
+    assert run["state"] == "done" and "could not explain" in run["explanation"]
+    skipped = [item["vulnerability"] for group in run["report"]["skipped"].values() for item in group]
+    listed = {item["vulnerability"]: item["outcome"] for item in run["left_out"]}
+    assert skipped and listed == dict({one["vulnerability"]: one["outcome"] for one in run["report"]["scenarios"]},
+                                      **dict.fromkeys(skipped, "not run"))
+
+
+def test_a_run_whose_summary_for_reading_cannot_be_written_still_shows_its_report(ui, monkeypatch):
+    """report.md is made from report.json, which is already saved: here a folder stands where report.md belongs."""
+    def run_request(*args, output_dir, **kwargs):
+        report = testbed.run_request(*args, output_dir=output_dir, **kwargs)
+        (output_dir / "report.md").mkdir()
+        return report
+
+    monkeypatch.setattr(agent, "run_request", run_request)
+    base, llm, _ = ui(*PROPOSE, say("Explained."))
+    proposal = http("POST", base + "/api/message", {"text": "Test my policy."})[1]["proposal"]
+    http("POST", base + "/api/approve", {"proposal": proposal["id"], "digest": proposal["digest"]})
+
+    run = wait_for_run(base, "R1")
+
+    assert (run["state"], run["error"], run["explanation"]) == ("done", None, "Explained.")
+    assert [one["vulnerability"] for one in run["report"]["scenarios"]] == ["sensor-noise", "sensor-offset"]
+    [note] = [note for note in run["report"]["notes"] if "report.md" in note]
+    assert "could not be written" in note and "report.json" in note
+    state = http("GET", base + "/api/state")[1]["conversation"]
+    assert state["phase"] == "debugging" and state["runs"][0]["state"] == "done"
+
+
+def test_a_report_that_cannot_be_summarized_still_shows_each_scenario_with_its_outcome(ui, monkeypatch):
+    def run_request(*args, **kwargs):
+        report = testbed.run_request(*args, **kwargs)
+        report["scenarios"][0]["violations"] = [{"step": 3}]  # not as the testbed writes them: it has no kind
+        return report
+
+    monkeypatch.setattr(agent, "run_request", run_request)
+    base, _, _ = ui(*PROPOSE, say("Explained."))
+    proposal = http("POST", base + "/api/message", {"text": "Test my policy."})[1]["proposal"]
+    http("POST", base + "/api/approve", {"proposal": proposal["id"], "digest": proposal["digest"]})
+
+    run = wait_for_run(base, "R1")
+
+    assert (run["state"], run["error"], run["explanation"]) == ("done", None, "Explained.")
+    saved = json.loads(http("GET", base + "/runs/R1/report.json")[1])
+    assert [(one["vulnerability"], one["outcome"]) for one in run["report"]["scenarios"]] == [
+        (one["vulnerability"], one["outcome"]) for one in saved["scenarios"]]
+    assert run["report"]["baseline"]["outcome"] == "pass"
+    assert any("not all of the report could be shown" in note for note in run["report"]["notes"])
 
 
 def test_cancel_run_on_a_local_run_asks_first_then_stops_its_model_processes(ui, tmp_path):
