@@ -58,6 +58,11 @@ def record(llm_config, out, prompt=PROMPT, requester=None, headless=True, timeou
     return _recorded(app, out, headless, lambda page: arm_steps(page, prompt, timeout_s * 1000))
 
 
+def exact_request(page):
+    """The control on the proposal that opens and closes the exact request that will run."""
+    return page.locator("#panel details summary", has_text="The exact request that will run")
+
+
 def arm_steps(page, prompt, timeout):
     page.wait_for_selector(".agent-badge")
     page.wait_for_timeout(1500)
@@ -67,9 +72,9 @@ def arm_steps(page, prompt, timeout):
     page.keyboard.press("Enter")
     page.wait_for_selector(".approve button", timeout=timeout)
     page.wait_for_timeout(2500)
-    page.click("details summary")  # show the exact request that will run
+    exact_request(page).click()
     page.wait_for_timeout(3000)
-    page.click("details summary")
+    exact_request(page).click()
     page.wait_for_timeout(800)
     agents_before = page.locator(".msg.agent").count()
     page.click(".approve button")
@@ -272,10 +277,9 @@ def remote_steps(page, demo, timeout, pace=1.0, bring_up=None, live=False):
     page.wait_for_selector(".approve button", timeout=timeout)
     show(page.locator("#messages .msg.agent").last)
     pause(2500)
-    details = page.locator("#panel details summary").first
-    details.click()  # the exact request that will run
+    exact_request(page).click()
     pause(4000)
-    details.click()
+    exact_request(page).click()
     seen["proposal"] = page.locator("#panel").inner_text()
     pause(800)
     agents_before = page.locator(".msg.agent").count()
@@ -304,6 +308,8 @@ def remote_steps(page, demo, timeout, pace=1.0, bring_up=None, live=False):
     page.locator("#messages").evaluate("(node) => node.scrollTo({top: node.scrollHeight, behavior: 'smooth'})")
     pause(6000)
     # 9. a Fetch of a file the run left on the machine: its own command approval, run once
+    show(page.locator("#panel details summary", has_text="Files left on")).click()  # folded in the report: open it
+    pause(1500)
     row = page.locator("#panel tr", has_text=demo.get("fetch") or "job.out").first
     show(row)
     pause(2500)
