@@ -239,6 +239,31 @@ Command C1 is still waiting: it will never run."""]
         until(lambda: page.wait_for_timeout(50) or len(texts) == 2)
 
 
+def test_a_proposal_that_arrives_while_the_question_is_open_is_asked_about_before_anything_is_cleared(page, tmp_path):
+    llm = ScriptedLLM(say("Hello."), call("propose_request", request=local_request()), say("Approve it."))
+    texts = []
+    with served(ChatApp(llm, out_dir=tmp_path / "runs")) as base:
+        opened(page, base)
+        asked(page, "Hello.")
+
+        def answer(dialog):
+            texts.append(dialog.message)
+            if len(texts) == 1:  # it arrives in another tab, on the same conversation
+                http("POST", base + "/api/message", {"text": "Test my policy."})
+                dialog.accept()
+            else:
+                dialog.dismiss()
+
+        page.on("dialog", answer)
+        button(page).click()
+        until(lambda: page.wait_for_timeout(50) or len(texts) == 2)
+        goes(page, "on")
+
+        assert "Proposal" not in texts[0] and "Proposal P1 is still waiting: it will never run." in texts[1]
+        assert http("GET", base + "/api/state")[1]["proposal"]["id"] == "P1"
+        assert "Hello." in page.inner_text("#messages")
+
+
 EMPTY_CHAT = ("Type below which model to test and what could go wrong. The agent proposes a test request. "
               "Nothing runs until you approve it.")
 

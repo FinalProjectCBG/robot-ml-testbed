@@ -32,7 +32,7 @@ starts nothing; the agent then proposes, and a proposal that does not carry ever
 for each field left to the agent, the reference limits for limits left to it, and, for scenarios left to it,
 exactly those its earlier reports (same model hash) call for, is refused.
 
-`ChatSession.context()` says where the user is in the conversation: its phase, machine, model and runs. The session
+`ChatSession.context()` says where the user is in the conversation: its phase, machine, model and runs. The testbed
 works it out from what has happened, never from what the agent says, and puts it before every message to the agent as
 one line marked as from the testbed. A phase describes and never blocks a tool.
 
@@ -329,10 +329,10 @@ def _names(text, name):
     return re.search(rf"(?<![\w-]){re.escape(str(name))}(?![\w-])", text) is not None
 
 
-def _left_out(report, text):
-    """From the report, each scenario and skipped vulnerability that the explanation `text` does not name, and every
-    start-up failure and crash (the baseline run's too), named or not. An error is quoted and labelled as untrusted,
-    in one text: nothing can show the quote without its label."""
+def not_named(report, text=""):
+    """From the report, each scenario and skipped vulnerability that the explanation `text` (none if it failed) does
+    not name, and every start-up failure and crash (the baseline run's too), named or not. An error is quoted and
+    labelled as untrusted, in one text: nothing can show the quote without its label."""
     items = []
     baseline = dict(report.get("baseline") or {}, vulnerability="baseline")
     for entry in ([baseline] if _process_failed(baseline) else []) + list(report.get("scenarios") or []):
@@ -366,6 +366,10 @@ class Proposal:
         return json.loads(self.text)
 
 
+# What only the testbed writes in a request's metadata: the text the user approves shows it as the testbed's own word.
+TESTBED_METADATA = ("scenario_history", "recipe_change", "model_identity", "joins_read_folders", "fix_of")
+
+
 class ApprovalGate:
     """Holds the agent's proposals. Only `approve` (the user) makes `run` possible."""
 
@@ -386,14 +390,18 @@ class ApprovalGate:
         gate.earlier = self.earlier + len(self.proposals)
         return gate
 
-    def propose(self, request, skip_reasons=None, tested=()):
+    def propose(self, request, skip_reasons=None, tested=(), last_run=None, history=None):
         """Check a request and keep it as a proposal. Raises ValueError naming the problem.
 
         `tested`: each run in this conversation with the model version it tested (`ChatSession._tested`).
         If the request's is none of them, its text says which run it is a fix of (`metadata.fix_of`).
 
         `skip_reasons` ({vulnerability: reason}) says why a vulnerability the request leaves out is left out (e.g.
-        a clear pass in the model's earlier reports), instead of "not selected in the request"."""
+        a clear pass in the model's earlier reports), instead of "not selected in the request".
+
+        `last_run`: the request of the conversation's last run: the text says which launch recipe lines changed since
+        (`metadata.recipe_change`). `history`: the scenario history the scenarios were picked from, for the text too.
+        Whatever the agent wrote as one of TESTBED_METADATA is removed."""
         if not isinstance(request, dict):
             raise ValueError("a test request must be a JSON object")
         named = secret_store.named_in(request)
@@ -415,7 +423,13 @@ class ApprovalGate:
         unexplained = [name for name in picked if name not in reasons]
         if unexplained:
             raise ValueError(f"metadata.reasons needs a reason for every scenario that would run; missing: {', '.join(unexplained)}")
-        request["metadata"] = dict(metadata, requested_by=self.requester, proposed_at=self.clock())
+        request["metadata"] = dict({key: value for key, value in metadata.items() if key not in TESTBED_METADATA},
+                                   requested_by=self.requester, proposed_at=self.clock())
+        if history is not None:
+            request["metadata"]["scenario_history"] = history
+        change = recipe_change(last_run, request) if last_run is not None else {}
+        if change:
+            request["metadata"]["recipe_change"] = change
         identity_warnings = []
         if is_remote(request["model"]):  # what identifies the remote model, in the text the approval covers
             self._check_job_wall_time(request["model"])
@@ -427,7 +441,6 @@ class ApprovalGate:
             if added:
                 identity_warnings.append(f"approving adds {', '.join(added)} on {request['model']['machine']} to the "
                                          "folders the agent's read-only tools may look in")
-        request["metadata"].pop("fix_of", None)  # only the testbed writes it
         fix_of = _fix_of(_version(request), tested) if tested else None  # nothing to compare, nothing to hash
         if fix_of is not None:
             request["metadata"]["fix_of"] = fix_of
@@ -528,18 +541,29 @@ class ApprovalGate:
                             "inode and status-change time)")
         return identity, warnings
 
-    def approve(self, proposal_id, digest, tested=(), confirm_fix=False):
-        """The user approves a proposal; `digest` must be that of the text they were shown. If that text says the model
-        is a changed one, `confirm_fix` must be True: the user's own word that it is a fix of the model tested before.
-        `tested`: as for `propose`, but now: the text must still be right. Returns the model version approved."""
+    def _shown(self, proposal_id, digest):
+        """The proposal with this id. Raises ValueError if there is none, or `digest` is not that of its text."""
         proposal = self.proposals.get(proposal_id)
         if proposal is None:
             raise ValueError(f"no proposal '{proposal_id}'")
         if digest != proposal.digest:
             raise ValueError("this approval does not match the request the user was shown")
+        return proposal
+
+    def version(self, proposal_id, digest):
+        """The version of the model that a proposal tests, as it is now. It hashes a model file on this computer, which
+        may take long: call it without holding a lock, and give the answer to `approve`."""
+        return _version(self._shown(proposal_id, digest).request)
+
+    def approve(self, proposal_id, digest, tested=(), confirm_fix=False, version=None):
+        """The user approves a proposal; `digest` must be that of the text they were shown. If that text says the model
+        is a changed one, `confirm_fix` must be True: the user's own word that it is a fix of the model tested before.
+        `tested`: as for `propose`, but now: the text must still be right. `version`: from `version`, if it was taken
+        already. Returns the model version approved."""
+        proposal = self._shown(proposal_id, digest)
         machine_and_type = _machine_and_type(proposal.request)
         self.check_conversation(*machine_and_type)  # again: it may have been proposed before the first approval
-        version, shown = _version(proposal.request), proposal.request["metadata"].get("fix_of")
+        version, shown = version or _version(proposal.request), proposal.request["metadata"].get("fix_of")
         fix_of = _fix_of(version, tested)
         if fix_of and shown and "path" in shown["old"] and shown["old"]["sha256"] is None:
             fix_of["old"]["sha256"] = None  # that run was still going: that its hash is known now changes nothing
@@ -689,7 +713,8 @@ def _requested(request, name):
 
 
 def _model_words(model, with_type=True):
-    """A model as the agent reads it in the conversation context."""
+    """A model in one line, its name and path quoted as data: in the conversation context, which the agent reads, and in
+    `fix_question`, which the user reads."""
     where = " at ".join(_as_data(text) for text in (model["name"], model["path"]) if text is not None)
     sha256 = f"hash {_as_data(model['sha256'])}" if model["sha256"] else "hash not known" if model["has_hash"] else "no hash"
     return where + (f" ({model['type']})" if with_type else "") + f", {sha256}"
@@ -775,7 +800,6 @@ class ChatSession:
         self.about = None  # the machine and model of the run interview or proposal last shown
         self.messages = []
         self.notes = []  # from the testbed, given to the agent with the next message (e.g. a rejected command)
-        self.last_run = None  # the request of the last run explained: a new proposal shows its recipe change
 
     def context(self):
         """Where the user is in the conversation: its phase, machine, model and runs, worked out here only, from
@@ -824,21 +848,18 @@ class ChatSession:
                     raise ValueError("'names' must be a list of secret names")
                 return json.dumps(secret_store.status(names)), False, None
             if name == "propose_request":
-                request, skip_reasons = tool_input.get("request"), None
+                request, skip_reasons, history = tool_input.get("request"), None, None
                 if self.interview is not None and isinstance(request, dict):
                     if "model_type" in request and isinstance(request.get("model"), (str, dict)):
                         # first: the interview's own error would not name New run
                         self.gate.check_conversation(*_machine_and_type(request))
                     check_proposal(request, self.interview)
                     history = self.interview.get("history")
-                    if history is not None and isinstance(request.get("metadata"), dict):  # in the approved text
-                        request = dict(request, metadata=dict(request["metadata"], scenario_history=history))
+                    if history is not None:
                         skip_reasons = {entry["vulnerability"]: entry["reason"] for entry in history["skipped"]}
-                change = recipe_change(self.last_run, request) if self.last_run and isinstance(request, dict) else {}
-                if change:  # the old and new lines of each recipe changed since the last run, in the approved text
-                    metadata = request.get("metadata") if isinstance(request.get("metadata"), dict) else {}
-                    request = dict(request, metadata=dict(metadata, recipe_change=change))
-                proposal = self.gate.propose(request, skip_reasons, self._tested())
+                with self.lock:
+                    last_run = next((run["request"] for run in reversed(list(self.runs.values()))), None)
+                proposal = self.gate.propose(request, skip_reasons, self._tested(), last_run, history)
                 if self.interview is not None:
                     self.record_of[proposal.id] = self.interview["form"]["model"]
                 result = {
@@ -937,12 +958,14 @@ class ChatSession:
             return [(run_id, dict(run["version"], **{"sha256": run["about"]["model"]["sha256"]}
                                   if run["about"]["model"]["sha256"] else {})) for run_id, run in self.runs.items()]
 
-    def approve(self, proposal_id, digest, folder, confirm_fix=False):
+    def approve(self, proposal_id, digest, folder, confirm_fix=False, version=None):
         """The user approves a proposal; `digest` must be that of the text they were shown, and `confirm_fix` True if it
-        is a fix of the model tested before. Returns the id of its run, which `run` starts and whose files go into
+        is a fix of the model tested before. `version`: the model version, if the caller holds the lock: taking it may
+        take long (`ApprovalGate.version`). Returns the id of its run, which `run` starts and whose files go into
         `folder(run id)`."""
+        version = version or self.gate.version(proposal_id, digest)
         with self.lock:
-            version = self.gate.approve(proposal_id, digest, self._tested(), confirm_fix)  # raises if it may not run
+            self.gate.approve(proposal_id, digest, self._tested(), confirm_fix, version)  # raises if it may not run
             proposal = self.gate.proposals[proposal_id]
             self.approved(proposal)  # a remote model's folders become looked into (the proposal said so)
             run_id = f"R{self.earlier_runs + len(self.runs) + 1}"
@@ -955,27 +978,40 @@ class ChatSession:
         return run_id
 
     def _warn_of_change(self, run_id, report):
-        """Say in the report, before it is written, if this run's model is not the version that ran before in this
-        conversation although nobody confirmed a fix: a remote model may be hashed only inside its job."""
+        """Say in the report, before it is written, if the model that ran is not the version the user approved, or not
+        the one that ran before in this conversation although nobody confirmed a fix: a remote model may be hashed
+        only inside its job, and any file can be replaced after the approval."""
         model = report["model"]
+        if not model.get("sha256"):  # nothing to compare
+            return
         with self.lock:
             confirmed = {one for one, run in self.runs.items() if "fix_of" in run["request"]["metadata"]}
-            if not model.get("sha256") or run_id in confirmed:  # nothing to compare, or simply the fix's hash
-                return
-            now = dict(self.runs[run_id]["version"], sha256=model["sha256"])
+            approved = self.runs[run_id]["version"]
             earlier = self._tested()[:list(self.runs).index(run_id)]
             hashed = [(one, version) for one, version in earlier if self.runs[one]["hashed"]]
             fixes = [(one, version) for one, version in earlier if one in confirmed]  # also one that was never hashed
-        if _fix_of(now, hashed + fixes) is None:
-            return
-        same_file = dict(now, sha256=None, seen=None)  # approved as a version that ran, so its file is one that ran
-        changed = _fix_of(now, [(one, version) for one, version in hashed if _same_version(same_file, version)])
+        now, changed = dict(approved, sha256=model["sha256"]), None
+        if run_id not in confirmed:
+            if (hashed or fixes) and _fix_of(now, hashed + fixes) is None:
+                return
+            same_file = dict(now, sha256=None, seen=None)  # approved as a version that ran, so its file is one that ran
+            changed = _fix_of(now, [(one, version) for one, version in earlier  # one that never ran counts as approved
+                                    if version.get("sha256") and _same_version(same_file, version)])
         if changed is not None:
             before, sha256 = changed["run"], changed["old"]["sha256"]
+            tested = before in dict(hashed)
             model["changed_since"] = {"run": before, "sha256": sha256, "warning": (
                 f"The model changed since {before}, and no fix was confirmed: {before} tested the version with hash "
                 f"{sha256}, and this run, {run_id}, the one with hash {now['sha256']}. Their results are for two "
-                "different versions of the model.")}
+                "different versions of the model." if tested else
+                f"The model changed since {before}, and no fix was confirmed: {before} was approved for the version "
+                f"with hash {sha256} and its report has no hash, and this run, {run_id}, tested the one with hash "
+                f"{now['sha256']}.")}
+        elif approved["sha256"] not in (None, now["sha256"]):
+            model["changed_since"] = {"approval_of": run_id, "sha256": approved["sha256"], "warning": (
+                f"The model changed after {run_id} was approved: the version approved has hash {approved['sha256']}, "
+                f"and this run tested the one with hash {now['sha256']}. Its results are not for the version that was "
+                "approved.")}
 
     def run(self, run_id, progress=None, finish=None):
         """Run an approved run to its end and return its report. `finish(report)` does what must be done before the run
@@ -1026,7 +1062,7 @@ class ChatSession:
                                              "order, each with its 'why' as the reason in metadata.reasons; the "
                                              "testbed lists the skipped ones in the proposal")
         return self.send(f"[From the testbed, not the user: the user pressed Use these on run interview {form['id']} "
-                         f"for model '{form['model']}', and the answers are saved to its model record.] Write the "
+                         f"for model {_as_data(form['model'])}, and the answers are saved to its model record.] Write the "
                          "proposal with propose_request now: put every value below in it exactly as given.\n"
                          + json.dumps(data))
 
@@ -1048,9 +1084,8 @@ class ChatSession:
     def explain(self, report):
         """Have the agent explain a finished report (a dict, report.json or its folder), in this conversation."""
         report = _load_report(report)
-        self.last_run = report.get("request") if isinstance(report.get("request"), dict) else None
         turn = self.send(EXPLAIN % {"fix": self._how_to_fix()} + EXPLAIN_MARKER + json.dumps(report_digest(report), indent=1))
-        turn.left_out = _left_out(report, turn.text)
+        turn.left_out = not_named(report, turn.text)
         return turn
 
     def _how_to_fix(self):
@@ -1075,10 +1110,12 @@ class ChatSession:
         """Give the agent the user's message, after the conversation context and the testbed's notes; return its
         reply and any proposal it made."""
         notes, self.notes = self.notes, []
+        before = len(self.messages)
         try:
             turn, calls = self._send("\n".join([_context_note(self.context())] + notes + [text]))
-        except Exception:
-            self.notes = notes + self.notes  # a failed turn keeps them for the next one
+        except Exception:  # a failed turn leaves no half of itself in the conversation, and keeps the notes for the next
+            del self.messages[before:]
+            self.notes = notes + self.notes
             raise
         self._happened(calls)
         return turn

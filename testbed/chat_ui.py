@@ -10,16 +10,17 @@ always means the request on screen. Nothing the agent says can start a run. For 
 the approval must also carry the user's confirmation that it is a fix of the one tested before.
 
 Command approvals (ADR 0005) work the same way for the agent's shell commands on a remote machine:
-Run once sends the command's id and the digest of the machine and text the card showed, only the
-newest command can run, and it runs once. They are separate from proposals: neither approval can
-stand in for the other.
+Run once sends the command's id and the digest of the machine and the full line that runs there, which
+the card holds folded; only the newest command can run, and it runs once. They are separate from
+proposals: neither approval can stand in for the other.
 
 The run interview form (testbed/run_interview.py) is answered with Use these, which sends the form's id and
 the answers: they are saved to the model record and the agent writes the proposal. Use these never starts
 a run and is not an approval: the proposal it leads to still needs Approve.
 
 New run ends the conversation and starts a new one. The page asks first, with what the server says would be lost, and
-the server refuses it while a run goes or is explained, an approved command runs, or the agent answers.
+the confirmation counts only while that is still what would be lost. The server refuses it while a run goes or is
+explained, an approved command runs, or the agent answers.
 
 A page names the conversation it shows in every request that acts on it, and one that has ended (New run, or the testbed
 was restarted) is refused: nothing is done, and the page tells the user to reload. A script may leave the name out and
@@ -32,6 +33,7 @@ are missing, never a value.
 
     python scripts/chat_ui.py          # then open http://127.0.0.1:8765
 """
+import hashlib
 import json
 import posixpath
 import re
@@ -46,7 +48,7 @@ from urllib.parse import parse_qs, unquote, urlparse
 
 from . import secrets as secret_store
 from . import commands as command_approval
-from .agent import RUN_WORDS, ChatSession, _as_data, _unprintable
+from .agent import RUN_WORDS, ChatSession, _as_data, _unprintable, not_named
 from .machines import MACHINE_TOOLS, blank_secrets
 from .mock_sim import DEFAULT_TARGET
 from .render import render_report
@@ -143,17 +145,37 @@ def summarize(report):
         # and the model's hash as the job took it.
         "remote_files": report.get("remote_files"),
         "sha256": (report.get("model") or {}).get("sha256"), "verified": (report.get("model") or {}).get("verified"),
-        # the model is not the version that ran before in this conversation, and no fix was confirmed
+        # the model is not the version approved, or not the one that ran before in this conversation with no confirmed fix
         "model_warning": ((report.get("model") or {}).get("changed_since") or {}).get("warning"),
     }
 
 
-class NeedsConfirmation(Exception):
-    """An action the user must confirm first (Cancel run, New run). `question`: what the page's question must show."""
+def _shown_report(report, folder):
+    """What the page shows of a finished run's report, and report.md written in its folder. report.json is saved by
+    now, so if either fails, the run still has its report, and a note in it says what is missing."""
+    try:
+        shown = summarize(report)
+    except Exception as error:
+        bare = [{key: entry.get(key) for key in ("vulnerability", "outcome", "error", "step_log")}
+                for entry in report["scenarios"]]
+        shown = summarize(dict(report, scenarios=bare, baseline={"outcome": report["baseline"]["outcome"]}))
+        shown["notes"] = [*(shown["notes"] or []), f"not all of the report could be shown here ({error!r}); all of it "
+                                                   "is in report.json"]
+    try:
+        (folder / "report.md").write_text(render_report(report))
+    except Exception as error:
+        shown["notes"] = [*(shown["notes"] or []), f"report.md could not be written ({error!r}); the results are in "
+                                                   "report.json"]
+    return shown
 
-    def __init__(self, message, question=None):
+
+class NeedsConfirmation(Exception):
+    """An action the user must confirm first (Cancel run, New run). `question`: what the page's question must show, and
+    `asked`: what stands for it, which the confirmation sends back."""
+
+    def __init__(self, message, question=None, asked=None):
         super().__init__(message)
-        self.question = question
+        self.question, self.asked = question, asked
 
 
 class OtherConversation(Exception):
@@ -182,7 +204,7 @@ class ChatApp:
 
     @property
     def runs(self):
-        """The conversation's runs, which the chat session keeps."""
+        """The conversation's runs, which `ChatSession` keeps."""
         return self.session.runs
 
     def _proposal(self, proposal):
@@ -292,11 +314,7 @@ class ChatApp:
     def _agent_turn(self, send):
         with self._turn:
             before = len(self.session.messages)
-            try:
-                turn = send()
-            except Exception:
-                del self.session.messages[before:]  # a failed turn leaves no half of itself in the conversation
-                raise
+            turn = send()  # a failed turn leaves nothing in the conversation
             new = self.session.messages[before:]
         blocks = [block for message in new if isinstance(message["content"], list) for block in message["content"]]
         results = {block.get("tool_use_id"): block for block in blocks if block.get("type") == "tool_result"}
@@ -309,18 +327,28 @@ class ChatApp:
         return {"reply": turn.text, "tools": tools, "proposal": self._proposal(turn.proposal),
                 "commands": [self._command(c) for c in turn.commands], "form": turn.form}
 
+    def _check_latest(self, proposal_id):
+        """Raise ValueError unless this is the proposal the user can approve now: the newest one, not approved yet."""
+        if self.latest is None:
+            raise ValueError("there is no proposal to approve")
+        if proposal_id != self.latest.id:
+            raise ValueError("a newer proposal replaced this one; approve the request shown now")
+
     def approve(self, proposal_id, digest, confirm_fix=False, conversation_id=None):
         """The user's click on Approve; `confirm_fix`: they also confirmed that a changed model is a fix of the one
         tested before. Starts the run in the background and returns its id."""
-        with self._state:  # one check-and-approve at a time: a double click cannot start two runs
+        with self._state:
             self._check_conversation(conversation_id)
-            if self.latest is None:
-                raise ValueError("there is no proposal to approve")
-            if proposal_id != self.latest.id:
-                raise ValueError("a newer proposal replaced this one; approve the request shown now")
-            run_id = self.session.approve(proposal_id, digest,
-                                          lambda run_id: self.out_dir / f"{run_id}-{digest[:CODE_LENGTH]}",
-                                          confirm_fix)
+            self._check_latest(proposal_id)
+            session = self.session
+        version = session.gate.version(proposal_id, digest)  # reads the model file: nothing else waits for it
+        with self._state:  # one check-and-approve at a time: a double click cannot start two runs
+            if self.session is not session:  # New run came meanwhile
+                raise OtherConversation()
+            self._check_latest(proposal_id)
+            run_id = session.approve(proposal_id, digest,
+                                     lambda run_id: self.out_dir / f"{run_id}-{digest[:CODE_LENGTH]}",
+                                     confirm_fix, version)
             self.latest = None  # one approval, one run
         threading.Thread(target=self._run, args=(run_id,), daemon=True).start()
         return run_id
@@ -333,8 +361,7 @@ class ChatApp:
         run = self.runs[run_id]
 
         def finish(report):
-            (run["folder"] / "report.md").write_text(render_report(report))
-            run["report"] = summarize(report)
+            run["report"] = _shown_report(report, run["folder"])
 
         try:
             report = self.session.run(run_id, lambda kind, data: self._event(run, kind, data), finish)
@@ -342,16 +369,11 @@ class ChatApp:
             return
         try:
             with self._turn:
-                before = len(self.session.messages)
-                try:
-                    turn = self.session.explain(report)
-                except Exception:
-                    del self.session.messages[before:]
-                    raise
+                turn = self.session.explain(report)
             explanation, left_out, fix = turn.text, turn.left_out, turn.proposal
             form, commands = turn.form, turn.commands
         except Exception as error:  # the run is done and its report stands; only the explanation is missing
-            left_out, fix, form, commands = [], None, None, []
+            left_out, fix, form, commands = not_named(report), None, None, []
             explanation = (f"The agent could not explain the report ({error!r}). The results are in the report "
                            "on the right and in report.md.")
         with self._state:
@@ -397,9 +419,10 @@ class ChatApp:
             run["cancel"].set()
         return {"cancelling": run_id}
 
-    def new_run(self, confirm=False, conversation_id=None):
+    def new_run(self, confirm=False, conversation_id=None, asked=None):
         """The user's New run: ends this conversation and starts a new one, only once confirmed (an empty one needs
-        no confirmation). The registered machines, their allowed folders, the model records and the saved reports
+        no confirmation). `asked` says which question the user confirmed: if something arrived since, it is asked again.
+        The registered machines, their allowed folders, the model records and the saved reports
         stay."""
         with self._state:
             self._check_conversation(conversation_id)
@@ -413,9 +436,11 @@ class ChatApp:
                 raise ValueError("New run waits for the agent, which is answering")
             question = self._new_run_question()
             said = self.session.messages or self.session.commands.proposals  # a failed turn can leave only a command
-            if said and confirm is not True:
+            names = json.dumps([question, self.form and self.form["id"]], sort_keys=True)
+            now = hashlib.sha256(names.encode()).hexdigest()  # stands for what this question names, and a waiting form
+            if said and not (confirm is True and asked == now):
                 raise NeedsConfirmation("start a new conversation? This one is cleared and cannot be reopened; send "
-                                        "confirm: true to start it", question)
+                                        "confirm: true to start it, with the asked value of this answer", question, now)
             self.session = self._conversation(after=self.session)
             self.latest = self.form = None
         return {"conversation": self.session.context()}
@@ -710,6 +735,8 @@ class _Handler(BaseHTTPRequestHandler):
             body = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}")
         except ValueError:
             return self._error(HTTPStatus.BAD_REQUEST, "the body is not JSON")
+        if not isinstance(body, dict):
+            return self._error(HTTPStatus.BAD_REQUEST, "the body must be a JSON object")
         path = urlparse(self.path).path
         try:
             conversation_id = body.get("conversation_id")
@@ -740,9 +767,11 @@ class _Handler(BaseHTTPRequestHandler):
                     return self._error(HTTPStatus.CONFLICT, str(question))
             if path == "/api/new-run":
                 try:
-                    return self._send(HTTPStatus.OK, self.app.new_run(body.get("confirm"), conversation_id))
-                except NeedsConfirmation as asked:
-                    return self._send(HTTPStatus.CONFLICT, {"error": str(asked), "question": asked.question})
+                    return self._send(HTTPStatus.OK, self.app.new_run(body.get("confirm"), conversation_id,
+                                                                      body.get("asked")))
+                except NeedsConfirmation as needed:
+                    return self._send(HTTPStatus.CONFLICT, {"error": str(needed), "question": needed.question,
+                                                            "asked": needed.asked})
             if path == "/api/approve":
                 return self._send(HTTPStatus.OK, {"run": self.app.approve(body.get("proposal"), body.get("digest"),
                                                                           body.get("confirm_fix"), conversation_id)})

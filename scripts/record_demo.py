@@ -338,7 +338,8 @@ def _recorded(app, out, headless, drive):
     url = f"http://127.0.0.1:{server.server_address[1]}/"
     try:
         with sync_playwright() as playwright:
-            browser = playwright.chromium.launch(channel="chrome", headless=headless)
+            browser = playwright.chromium.launch(channel="chrome", headless=headless,
+                                                 args=["--disable-updater-scheduler"])
             try:
                 context = browser.new_context(viewport=SIZE, record_video_dir=str(out / "raw"), record_video_size=SIZE)
                 page = context.new_page()

@@ -30,6 +30,7 @@ import time
 from pathlib import Path
 
 from . import secrets as secret_store
+from .remote_read import as_sha256
 from .ssh import HOST, ssh_command, write_key_file
 
 READER = Path(__file__).resolve().parent / "remote_read.py"  # runs on the remote machine
@@ -255,7 +256,8 @@ class RemoteMachine:
         hash if a job has cached one for exactly that; "changed" if a hash was cached for the path but the model
         changed since. Read-only: it stats the model and reads the testbed's hash cache. Only inside the allowed
         folders: raises OutsideFolders for a model outside them (never looked at), ValueError if it cannot look."""
-        return self.read("fingerprint", path)
+        found = self.read("fingerprint", path)
+        return dict(found, sha256=as_sha256(found.get("sha256")))
 
     def too_wide(self, paths):
         """Which of `paths` may never join the allowed folders ("refused": '/', the home folder or a folder holding

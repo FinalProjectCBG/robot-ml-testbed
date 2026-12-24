@@ -201,7 +201,7 @@ const pct = (v) => v === null || v === undefined ? "–" : Math.round(v * 100) +
 async function api(method, path, body) {
   const response = await fetch(path, { method, headers: { "Content-Type": "application/json" }, body: body ? JSON.stringify(body) : undefined });
   const data = await response.json();
-  if (!response.ok) throw Object.assign(new Error(data.error || response.statusText), { question: data.question, ended: response.status === 410, gone: [404, 410].includes(response.status) });
+  if (!response.ok) throw Object.assign(new Error(data.error || response.statusText), { question: data.question, asked: data.asked, ended: response.status === 410, gone: [404, 410].includes(response.status) });
   return data;
 }
 
@@ -262,9 +262,10 @@ function drawStatus(where) {
   }
   const run = where.runs[where.runs.length - 1];
   if (run) items.push(["Run: " + run.id]);
-  if (run && run.changed_since) {  // its model is not the version that ran before, and no fix was confirmed
-    const { run: before, sha256 } = run.changed_since;
-    items.push([el("span", { class: "changed", text: `⚠ The model changed since ${before} (hash ${sha256.slice(0, 8)})` })]);
+  if (run && run.changed_since) {  // its model is not the one approved, or that ran before with no fix confirmed
+    const { run: before, approval_of: approved, sha256 } = run.changed_since;
+    const since = approved ? `after ${approved} was approved` : `since ${before}`;
+    items.push([el("span", { class: "changed", text: `⚠ The model changed ${since} (hash ${sha256.slice(0, 8)})` })]);
   }
   fill($("status-line"), ...items.flatMap((item, i) => i ? [" · ", ...item] : item));
 }
@@ -325,12 +326,12 @@ function clearConversation() {
 
 // Returns whether a new conversation started: not if the user cancels, or the testbed refuses it now.
 async function newRun() {
-  const ask = (error) => { if (error.question) return error.question; throw error; };
+  const needsAnswer = (error) => { if (error.question) return error; throw error; };
   try {
-    const question = await act("/api/new-run", {}).then(() => null, ask);  // null: it was empty, and has started
-    if (question) {
-      if (!window.confirm(newRunQuestion(question))) return false;
-      await act("/api/new-run", { confirm: true });
+    let asks = await act("/api/new-run", {}).then(() => null, needsAnswer);  // null: it was empty, and has started
+    while (asks) {  // asked again if something arrived since the question was put together
+      if (!window.confirm(newRunQuestion(asks.question))) return false;
+      asks = await act("/api/new-run", { confirm: true, asked: asks.asked }).then(() => null, needsAnswer);
     }
   } catch (error) {
     say("note", "No new conversation: " + error.message);

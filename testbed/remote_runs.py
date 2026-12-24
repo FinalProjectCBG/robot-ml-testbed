@@ -38,6 +38,7 @@ import threading
 import time
 from pathlib import Path
 
+from .remote_read import as_sha256
 from .runner import ResultRecord
 from .runtimes import RuntimeFailure, ScenarioError, _record
 from .secrets import Redactor
@@ -86,6 +87,7 @@ sys.argv = ["remote_job"] + sys.argv[3:]
 runpy.run_module("testbed.remote_job", run_name="__main__", alter_sys=True)
 """
 STEP_LOG = re.compile(r"runs/[A-Za-z0-9_-][A-Za-z0-9._-]*/trace\.jsonl")
+MODIFIED = re.compile("[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z")  # as remote_read.fingerprint writes it
 ENDED = {"gone", "COMPLETED", "FAILED", "CANCELLED", "TIMEOUT", "NODE_FAIL", "OUT_OF_MEMORY", "PREEMPTED",
          "BOOT_FAIL", "DEADLINE", "REVOKED", "SPECIAL_EXIT"}
 
@@ -172,7 +174,8 @@ class MachineJob:
         self.run_folder = None
         self.job = None
         self.files = []
-        self.model = None
+        self.model = None  # {"sha256", "fingerprint", "changed"} as the job took them, once they are read back
+        self.hash_unreadable = False  # the job ran, but what the run folder holds as the model's hash is not one
         self.environment = None  # what the environment process declared in its hello in the job, if there is one
         self.live_root = None
         self.redact = Redactor({})
@@ -296,7 +299,10 @@ class MachineJob:
             self._cancel_quietly()
         stage("copying back")
         collected = self._job_call("collect", "copy back", {"count": len(configs), "names": names})
-        self.files, self.model, self.environment = collected["files"], collected.get("model"), collected.get("environment")
+        self.files, self.environment = collected["files"], collected.get("environment")
+        self.model = self._hashed(collected.get("model"))
+        self.hash_unreadable = self.model is None and (collected.get("model") is not None or any(
+            result is not None for result in collected["results"]))  # the job hashes the model before any scenario
         results = []
         for index, (config, result) in enumerate(zip(configs, collected["results"])):
             trace = self._trace(live_root, index, config["name"])
@@ -305,6 +311,19 @@ class MachineJob:
             else:
                 results.append((self._result(result, index, config["name"]), trace))
         return results
+
+    @staticmethod
+    def _hashed(found):
+        """The model's hash and fingerprint from model.json as read back, or None if it holds no hash. The file is in
+        the run folder, which the model can write: only what the job writes there is taken from it."""
+        sha256 = as_sha256(found.get("sha256")) if isinstance(found, dict) else None
+        if sha256 is None:
+            return None
+        modified = found.get("modified")
+        fingerprint = {key: found[key] for key in ("size", "mtime_ns") if type(found.get(key)) is int}
+        if isinstance(modified, str) and MODIFIED.fullmatch(modified):
+            fingerprint["modified"] = modified
+        return {"sha256": sha256, "fingerprint": fingerprint, "changed": found.get("changed") is True}
 
     def _result(self, result, index, name):
         """A scenario's result.json as read back: its record, or ScenarioError. The file is in the run folder, which
@@ -488,21 +507,25 @@ class MachineJob:
         """Add what only the job knows: the model's hash taken there, and the files left in the run folder."""
         model = report.get("model") or {}
         if self.model:
-            model["sha256"] = self.model["sha256"]
-            model["fingerprint"] = {key: self.model[key] for key in ("size", "mtime_ns", "modified")}
+            model["sha256"], model["fingerprint"] = self.model["sha256"], self.model["fingerprint"]
             expected = ((report.get("request") or {}).get("metadata") or {}).get("model_identity") or {}
             if expected.get("sha256"):  # the proposal showed a hash: the model is verified if it is still that
-                model["verified"] = expected["sha256"] == self.model["sha256"] and not self.model.get("changed")
+                model["verified"] = expected["sha256"] == self.model["sha256"] and not self.model["changed"]
                 if not model["verified"]:
                     report["notes"].append(
                         f"the model's hash ({self.model['sha256']}) is not the one the proposal showed "
                         f"({expected['sha256']}): this run is not verified as that model")
-            if self.model.get("changed"):  # a hash was cached for this path, but the file is not the one hashed then
+            if self.model["changed"]:  # a hash was cached for this path, but the file is not the one hashed then
                 model["verified"] = False
                 report["notes"].append(
-                    f"the model at {self.model['path']} on {self.machine.name} changed since its hash was cached (its "
+                    f"the model at {model['path']} on {self.machine.name} changed since its hash was cached (its "
                     "size, modification time, inode or status-change time differ): it was hashed again "
                     f"({self.model['sha256']}), and this run is not verified as the model of earlier runs")
+        elif self.hash_unreadable:
+            report["notes"].append(
+                f"the model's hash could not be read: the run folder on {self.machine.name} does not hold the one the "
+                "job wrote there (model.json; the model under test can write in that folder), so this run is not "
+                "verified as any version of the model")
         report["remote_files"] = [dict(entry, machine=self.machine.name) for entry in self.files]
 
     def keep_report(self, report):

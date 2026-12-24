@@ -35,6 +35,11 @@ def check_recipe(recipe):
         raise ValueError(f"'launch_recipe' must be an object with {', '.join(RECIPE_FIELDS)}")
     if not (isinstance(recipe.get("start"), str) and recipe["start"].strip()):
         raise ValueError("'launch_recipe.start' must be the command that starts it")
+    setup = recipe.get("setup", [])
+    if not (isinstance(setup, list) and all(isinstance(line, str) for line in setup)):
+        raise ValueError("'launch_recipe.setup' must be a list of shell lines (text)")
+    if not isinstance(recipe.get("resources") or {}, dict):
+        raise ValueError("'launch_recipe.resources' must be an object, e.g. {\"gpus\": 1}")
 
 
 def check_time_limits(limits, names, what):

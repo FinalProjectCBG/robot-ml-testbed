@@ -18,9 +18,35 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from testbed.agent import ChatSession, NotApproved, fix_question, load_llm  # noqa: E402
+from testbed.agent import ChatSession, NotApproved, fix_question, load_llm, not_named  # noqa: E402
 
 CODE_LENGTH = 8
+
+
+def show_proposal(proposal, write):
+    write("\nProposed test request (this exact text is what would run):\n" + proposal.text)
+    write(f"\nTo run it, type: approve {proposal.digest[:CODE_LENGTH]}")
+
+
+def explain(session, run_id, report, write):
+    """Print the agent's explanation of a finished run and what it leaves out. Returns the proposal the agent made
+    with it, if any. If the agent can't be asked, everything in the report is listed."""
+    try:
+        explained = session.explain(report)
+    except Exception as error:  # e.g. the LLM's API is unreachable: the report stands, and the chat goes on
+        write(f"The agent could not explain the report: {error}")
+        left_out, proposal = not_named(report), None
+    else:
+        write(explained.text)
+        left_out, proposal = explained.left_out, explained.proposal
+    session.explained(run_id)
+    if left_out:
+        write("\nAlso in the report:")
+    for item in left_out:
+        reason = f" ({item['reason']})" if item.get("reason") else ""
+        error = f"; {item['error']}" if item.get("error") else ""
+        write(f"- {item['vulnerability']}: {item['outcome']}{reason}{error}")
+    return proposal
 
 
 def main(argv=None, llm=None, read=input, write=print):
@@ -60,9 +86,10 @@ def main(argv=None, llm=None, read=input, write=print):
                 if not confirmed:
                     write("Nothing approved. Another model needs its own conversation: quit and start the chat again.")
                     continue
-            folder = Path(args.out) / f"{pending.id}-{pending.digest[:CODE_LENGTH]}"  # unique across sessions
+            approved, pending = pending, None
+            folder = Path(args.out) / f"{approved.id}-{approved.digest[:CODE_LENGTH]}"  # unique across sessions
             try:
-                run_id = session.approve(pending.id, pending.digest, lambda _: folder, confirm_fix=fix_of is not None)
+                run_id = session.approve(approved.id, approved.digest, lambda _: folder, confirm_fix=fix_of is not None)
                 report = session.run(run_id)
             except NotApproved as error:
                 write(f"Not run: {error}")
@@ -70,25 +97,24 @@ def main(argv=None, llm=None, read=input, write=print):
                 write(f"The run could not start: {error}")
             else:
                 write(f"Done. Report: {folder / 'report.json'} (render it with scripts/render_report.py {folder})")
-                explained = session.explain(report)
-                session.explained(run_id)
-                write(explained.text)
-                if explained.left_out:
-                    write("\nAlso in the report:")
-                for item in explained.left_out:
-                    reason = f" ({item['reason']})" if item.get("reason") else ""
-                    error = f"; {item['error']}" if item.get("error") else ""
-                    write(f"- {item['vulnerability']}: {item['outcome']}{reason}{error}")
-            pending = None
+                changed = (report.get("model") or {}).get("changed_since")
+                if changed:  # another version than the one approved, or than the run before with no confirmed fix
+                    write(f"Warning: {changed['warning']}")
+                pending = explain(session, run_id, report, write)  # it may propose a fix
+                if pending is not None:
+                    show_proposal(pending, write)
             continue
         if not line:
             continue
-        turn = session.send(line)
+        try:
+            turn = session.send(line)
+        except Exception as error:  # e.g. the LLM's API is unreachable: the chat goes on
+            write(f"The agent could not answer: {error}")
+            continue
         write(turn.text)
         if turn.proposal is not None:
             pending = turn.proposal
-            write("\nProposed test request (this exact text is what would run):\n" + pending.text)
-            write(f"\nTo run it, type: approve {pending.digest[:CODE_LENGTH]}")
+            show_proposal(pending, write)
 
 
 if __name__ == "__main__":

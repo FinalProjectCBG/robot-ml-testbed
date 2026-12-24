@@ -1,12 +1,14 @@
 """Ticket 70: New run starts a new conversation without restarting the testbed.
 
-At the chat UI's HTTP API and in headless Google Chrome, with the scripted LLM and the fake remote machine of the
-other tests.
+At the chat UI's HTTP API, with the scripted LLM and the fake remote machine of the other tests. The page's part is in
+tests/test_new_run_in_chrome.py.
 """
 import json
 import threading
 import time
 from pathlib import Path
+
+import pytest
 
 import testbed
 import testbed.agent as agent
@@ -52,6 +54,12 @@ def refused(base):
 
 
 def new_run(base, **body):
+    """Press New run. With `confirm`, as the page does it: ask first, then confirm what the question named."""
+    if body.get("confirm") is True and "asked" not in body:
+        asked = http("POST", base + "/api/new-run", {key: value for key, value in body.items() if key != "confirm"})
+        if asked[0] == 200:  # it was empty, so nothing had to be confirmed
+            return asked
+        body = dict(body, asked=asked[1].get("asked"))
     return http("POST", base + "/api/new-run", body)
 
 
@@ -331,6 +339,44 @@ def test_new_run_asks_when_a_failed_turn_has_left_only_a_command_that_waits(ui, 
     status, answer = new_run(base)
 
     assert status == 409 and answer["question"]["waiting"] == {"proposal": None, "command": "C1"}
+
+
+@pytest.mark.parametrize("arrives", [
+    [call("propose_request", request=request()), say("Approve it to run.")],
+    [propose_command("nvidia-smi"), say("Run it?")],
+    [interview(), say("Fill in the form.")]], ids=["a proposal", "a command", "a form"])
+def test_a_confirmation_of_a_question_from_before_something_arrived_clears_nothing_and_asks_again(
+        ui, remote, tmp_path, arrives):
+    base, _ = ui(registry(tmp_path), say("Hello."), *arrives)
+    message(base, "Hello.")
+    first = new_run(base)[1]
+    message(base, "Go on.")
+    before = http("GET", base + "/api/state")[1]
+
+    status, answer = new_run(base, confirm=True, asked=first["asked"])
+
+    assert status == 409 and http("GET", base + "/api/state")[1] == before
+    assert answer["question"]["waiting"] == {"proposal": before["proposal"] and before["proposal"]["id"],
+                                             "command": before["commands"][0]["id"] if before["commands"] else None}
+    assert answer["asked"] != first["asked"]
+    assert new_run(base, confirm=True, asked=answer["asked"])[0] == 200
+
+
+def test_only_an_exact_confirmation_that_says_what_was_asked_clears_the_conversation(ui):
+    base, _ = ui({}, say("Hello."))
+    message(base, "Hello.")
+    before = http("GET", base + "/api/state")[1]
+    question = new_run(base)
+    asked = question[1]["asked"]
+
+    for body in ({"confirm": 1, "asked": asked}, {"confirm": "true", "asked": asked}, {"confirm": [True], "asked": asked},
+                 {"confirm": False, "asked": asked}, {"asked": asked}, {"confirm": True, "asked": None},
+                 {"confirm": True, "asked": True}, {"confirm": True, "asked": "0" * 64}):
+        assert http("POST", base + "/api/new-run", body) == question, body
+    assert http("POST", base + "/api/new-run", {"confirm": True}) == question
+
+    assert http("GET", base + "/api/state")[1] == before
+    assert new_run(base, confirm=True, asked=asked)[0] == 200
 
 
 def test_a_proposal_after_new_run_still_records_who_asked_for_it(tmp_path):
