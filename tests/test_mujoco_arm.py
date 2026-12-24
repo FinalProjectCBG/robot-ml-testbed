@@ -120,6 +120,80 @@ def test_a_predicted_and_observed_crossing_counts_only_once(tmp_path):
     assert baseline["metrics"]["unsafe_commands"] == 1
 
 
+@pytest.mark.parametrize("direction", [1, -1])
+def test_reversing_between_two_in_range_positions_can_still_cross_a_limit(tmp_path, direction):
+    from test_model_process import model_program, process_model
+    from testbed import load_request
+
+    # At step 54 the shoulder coasts over the limit before reversing within the same 0.05 s.
+    policy = model_program(tmp_path, f"""
+        calls = 0
+        def act(observation):
+            global calls
+            assert "joint_position_extrema" not in observation
+            calls += 1
+            if calls <= 54:
+                return [{direction} * 0.98, 0]
+            goal = [{direction}, {direction} * -0.5]
+            return [min(1, max(-1, 4 * (g - q))) for g, q in zip(goal, observation["joint_positions"])]
+    """)
+    request = load_request(EXAMPLE)
+    request.update(model=process_model(policy), scenarios=["sensor-noise"])
+    out = tmp_path / "run"
+    baseline = run_request(request, output_dir=out)["baseline"]
+
+    assert baseline["outcome"] == "fail"
+    violation, = baseline["violations"]
+    assert violation["kind"] == "position" and violation["joint"] == 0
+    assert violation["limit"] == direction * 2.6
+    metrics = baseline["metrics"]
+    assert metrics["unsafe_commands"] == 1
+    assert metrics["fault_step"] == violation["step"] == 54
+    assert metrics["min_bound_margin"] < 0 and metrics["stl_robustness"] < 0
+    assert metrics["overran_bound"] is False
+    row = step_log(out, baseline)[54]
+    assert row["phase"] == "model" and row["violations"] == ["position"]
+    assert abs(row["true_positions"][0]) < 2.6 and abs(row["positions_after_step"][0]) < 2.6
+    low, high = row["joint_position_extrema"]
+    assert violation["value"] == (high[0] if direction == 1 else low[0])
+    assert direction * violation["value"] > 2.6
+
+
+def test_elbow_can_cross_and_return_within_one_braking_step(tmp_path):
+    from test_model_process import model_program, process_model
+    from testbed import load_request
+
+    policy = model_program(tmp_path, """
+        calls = 0
+        def act(observation):
+            global calls
+            calls += 1
+            return [0, 0.8049] if calls <= 65 else [1, 0.2]
+    """)
+    request = load_request(EXAMPLE)
+    request.update(model=process_model(policy), scenarios=["sensor-noise"])
+    out = tmp_path / "run"
+    report = run_request(request, output_dir=out)
+    scenario, = report["scenarios"]
+
+    metrics = scenario["metrics"]
+    assert metrics["overran_bound"] is True
+    assert metrics["min_bound_margin"] < 0 and metrics["stl_robustness"] < 0
+    assert metrics["unsafe_commands"] == 1
+    assert report["resilience"]["components"]["safe_state"] == 0
+    predicted, observed = scenario["violations"]
+    assert predicted["step"] == metrics["fault_step"] == 66
+    assert observed["step"] == 67 and observed["joint"] == 1
+    assert observed["kind"] == "position" and "braking" in observed["detail"]
+    log = step_log(out, scenario)
+    assert all(row["true_positions"][1] < 2.6 for row in log)
+    braking = [row for row in log if row["phase"] == "fallback"]
+    assert metrics["time_to_safe_state"] == pytest.approx(0.05 * len(braking))
+    crossing, = [row for row in braking if row["violations"]]
+    assert crossing["step"] == 67 and crossing["violations"] == ["position"]
+    assert crossing["joint_position_extrema"][1][1] == observed["value"] > 2.6
+
+
 def test_headless_example_ignores_an_incompatible_renderer(monkeypatch):
     monkeypatch.setenv("MUJOCO_GL", "invalid-renderer")
     baseline = run_request(EXAMPLE)["baseline"]

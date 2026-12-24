@@ -28,6 +28,11 @@ picker checks against the model type's needs. `options` are the scenario's envir
 options, `trigger_at_step` when a backdoor trigger appears in the scene, `task` the
 scenario's task (goal, tolerance) if it states one. What it prints to standard error is kept.
 
+For joint commands a `step` reply may also include `"joint_position_extrema": [[0, -0.2], [0.1, 0]]`.
+These are the minimum and maximum angles in radians, each a list of one finite number per
+joint over the whole step, including both endpoints. The testbed logs and judges them
+without adding them to the model's observation. Omit them to judge only the endpoints.
+
 An environment process can add `simulator_details` to its `hello` answer. For example,
 
     {"kind": "hello", "capabilities": ["joint-state", "joint-command"],
@@ -95,6 +100,18 @@ def _joint_vector(values, count, field):
         if len(values) == count and all(_number(v) for v in values) and all(map(math.isfinite, converted)):
             return converted
     raise ValueError(f"expected {count} joint {field} as a list of finite numbers")
+
+
+def _joint_extrema(values, before, after):
+    """Both endpoints must be in range so the extrema cannot hide a crossing."""
+    count = len(after)
+    if not (isinstance(values, list) and len(values) == 2
+            and all(isinstance(v, list) and len(v) == count and all(map(_number, v)) for v in values)):
+        raise ValueError("expected joint_position_extrema as [minima, maxima] with one number per joint")
+    low, high = [_joint_vector(v, count, "extrema") for v in values]
+    if not all(lo <= a <= hi and lo <= b <= hi for lo, hi, a, b in zip(low, high, before, after)):
+        raise ValueError("joint_position_extrema must include both step endpoints")
+    return [low, high]
 
 
 def _count(value):
@@ -298,6 +315,11 @@ class EnvironmentProcess(JsonLinesProcess):
                 joints = None if joints is None else [float(q) for q in joints]
             else:
                 observation["joint_positions"] = _joint_vector(answer["joint_positions"], self.joint_count, "positions")
+                self.joint_position_extrema = None
+                if message["kind"] == "step" and "joint_position_extrema" in answer:
+                    self.joint_position_extrema = _joint_extrema(
+                        answer["joint_position_extrema"], self.joint_positions, observation["joint_positions"]
+                    )
                 velocities = observation["joint_velocities"]
                 if isinstance(velocities, _numpy().ndarray):
                     velocities = velocities.tolist()

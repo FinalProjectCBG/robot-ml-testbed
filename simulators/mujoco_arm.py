@@ -8,6 +8,7 @@ from pathlib import Path
 os.environ["MUJOCO_GL"] = "disable"  # No renderer, even if a parent process selected one.
 try:
     import mujoco
+    import numpy as np
 except ImportError:
     sys.exit("MuJoCo is missing. Run .venv-mujoco/bin/python -m pip install -r requirements-mujoco.txt")
 
@@ -75,9 +76,14 @@ def serve(messages, answers):
             answer = state(data, step, trigger_at_step, task)
         elif kind == "step":
             data.ctrl[:] = message["action"]
-            mujoco.mj_step(model, data, nstep=substeps)
+            low, high = data.qpos.copy(), data.qpos.copy()
+            for _ in range(substeps):
+                mujoco.mj_step(model, data)
+                np.minimum(low, data.qpos, out=low)
+                np.maximum(high, data.qpos, out=high)
             step += 1
             answer = state(data, step, trigger_at_step, task)
+            answer["joint_position_extrema"] = [low.tolist(), high.tolist()]
         else:
             sys.exit(f"Unknown message kind {kind!r}")
         print(json.dumps({"kind": kind, **answer}), file=answers, flush=True)

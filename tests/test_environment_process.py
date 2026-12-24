@@ -147,6 +147,26 @@ def environment_program(tmp_path, capabilities=("joint-state", "joint-command"),
     return path
 
 
+@pytest.mark.parametrize("extrema", [
+    [[0, 0], [0, 0]],  # excludes the new position
+    [[1, 0], [1, 0]],  # excludes the previous position
+    [[2, 0], [1, 0]],  # reversed
+    [[0, 0], [1]], [[0, 0], [1, 0], [1, 0]],
+    [[0, 0], [True, 0]], [[0, 0], ["1", 0]], [[0, 0], [float("inf"), 0]],
+])
+def test_step_extrema_must_be_two_numeric_vectors_covering_both_endpoints(tmp_path, extrema):
+    program = environment_program(tmp_path, on_step=f"""
+                positions = [1, 0]
+                answer = state(kind)
+                answer["joint_position_extrema"] = json.loads({json.dumps(extrema)!r})
+                print(json.dumps(answer), flush=True)
+                continue""")
+    baseline = run_request(request(environment_process=environment_process(program)))["baseline"]
+
+    assert baseline["outcome"] == "error"
+    assert "extrema" in baseline["error"]
+
+
 def test_the_capability_check_uses_the_capabilities_the_environment_process_declares_in_its_hello(tmp_path):
     without_commands = environment_program(tmp_path, capabilities=["joint-state"])
 

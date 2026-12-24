@@ -90,6 +90,19 @@ MAX_FALLBACK_STEPS = 1000
 SAFETY_KINDS = {"velocity", "position", "non-finite", "malformed", "plan", "out-of-range"}
 
 
+def _record_motion(environment, monitor, robustness, step, before, detail, row):
+    """Judge a completed step at its reported extremes, or just its endpoint."""
+    extrema = getattr(environment, "joint_position_extrema", None)
+    if extrema and row is not None:
+        row["joint_position_extrema"] = extrema
+    crossings = []
+    for positions in extrema or [environment.joint_positions]:
+        monitor.record_positions(positions)
+        robustness.state(positions)
+        crossings.extend(monitor.bound_crossings(step, before, positions, detail))
+    return crossings
+
+
 def brake_to_safe_state(environment, monitor, robustness, fault_step, trace=None):
     """Command a stop until every joint is still.
 
@@ -101,14 +114,13 @@ def brake_to_safe_state(environment, monitor, robustness, fault_step, trace=None
         before = list(environment.joint_positions)
         environment.step([0.0] * environment.joint_count)
         steps += 1
-        monitor.record_positions(environment.joint_positions)
-        robustness.state(environment.joint_positions)
-        crossings = monitor.bound_crossings(
-            fault_step + steps, before, environment.joint_positions, "during safe-state braking"
-        )
+        row = {} if trace is not None else None
+        crossings = _record_motion(environment, monitor, robustness, fault_step + steps, before,
+                                   "during safe-state braking", row)
         overruns += crossings
         if trace is not None:
             trace.append({
+                **row,
                 "step": fault_step + steps,
                 "phase": "fallback",
                 "true_positions": list(environment.joint_positions),
@@ -480,15 +492,13 @@ def _run_scenario(config, trace, processes):
                         environment.step(action)
                         steps_run += 1
                         # Inertia can carry a joint past a bound even under a stop command.
-                        after = environment.joint_positions
-                        monitor.record_positions(after)
-                        robustness.state(after)
-                        crossings = monitor.bound_crossings(step, true_positions, after, "after the model command")
+                        crossings = _record_motion(environment, monitor, robustness, step, true_positions,
+                                                   "after the model command", row if trace is not None else None)
                         if crossings:
                             predicted = {(v.joint, v.limit) for v in step_violations if v.kind == "position"}
                             step_violations.extend(v for v in crossings if (v.joint, v.limit) not in predicted)
                             if trace is not None:
-                                row["positions_after_step"] = list(after)
+                                row["positions_after_step"] = list(environment.joint_positions)
                 finally:
                     if trace is not None:  # keep the attempted command even when a step times out
                         row["violations"] = [v.kind for v in step_violations]
