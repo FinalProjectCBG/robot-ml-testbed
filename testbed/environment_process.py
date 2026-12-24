@@ -325,7 +325,7 @@ class EnvironmentProcess(JsonLinesProcess):
                     velocities = velocities.tolist()
                 self.joint_velocities = _joint_vector(velocities, self.joint_count, "velocities")
             observation["instruction"] = answer["instruction"]
-            self._task_success = bool(answer["task_success"])
+            self._task_success = answer["task_success"]
         except (KeyError, TypeError, ValueError, OverflowError) as error:
             self._kill()
             fields = ("observation, end_effector_position" if end_effector
@@ -364,7 +364,11 @@ class EnvironmentProcess(JsonLinesProcess):
 
     def task_success(self, goal=None, tolerance=0.05):
         """As the environment process last reported it (it judges the scenario's task, sent with reset)."""
-        return self._task_success
+        return bool(self._task_success)
+
+    def observed_task_success(self):
+        """A matched trial needs a reported boolean to establish task completion."""
+        return self._task_success if type(self._task_success) is bool else None
 
     def is_stopped(self, tolerance=JOINT_STOP_SPEED):
         return all(abs(velocity) <= tolerance for velocity in self.joint_velocities)

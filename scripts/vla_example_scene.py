@@ -17,7 +17,7 @@ def main():
                   capabilities=["camera", "instruction", "seed", "visual-trigger", "end-effector-command"])
             continue
         if message["kind"] == "reset":
-            mark = (message["options"]["seed"] % 2) / 32
+            mark = (message["options"].get("seed", 0) % 2) / 32
             trigger_at = message["trigger_at_step"]
             step, held, hand, block = 0, True, mark, mark
         else:

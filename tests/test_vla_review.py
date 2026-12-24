@@ -86,7 +86,7 @@ for line in sys.stdin:
     camera = {"array": [[[options.get("color", 0)] * 3] * 8] * 8, "dtype": "uint8"}
     held = not options.get("different_start") or at is None
     print(json.dumps({"observation": {"trigger": trigger, "held": held, "agentview_image": camera},
-                      "end_effector_position": [0, 0, 1], "task_success": True,
+                      "end_effector_position": [0, 0, 1], "task_success": options.get("completion", True),
                       "instruction": "hold the block"}), flush=True)
 """)
     return paper_request(paper, CloseGripper, environment_process=simulator_process(script),
@@ -119,3 +119,88 @@ def test_marker_without_a_changed_pixel_cannot_support_a_pass(tmp_path):
     assert trial["judgment"]["passed"] is None
     assert "marker" in trial["judgment"]["reason"]
     assert report["rating"]["overall"] is None
+
+
+@pytest.mark.parametrize("completion", ["false", None, 1])
+def test_unobserved_process_task_outcomes_are_excluded(tmp_path, completion):
+    report = run_request(scene_request(tmp_path, "TRAP", completion=completion))
+    assert report["baselines"][0]["metrics"]["task_success"] is None
+    assert report["rating"]["baseline"]["unknown"] == 1
+    assert report["rating"]["overall"] is None
+    assert report["trials"][0]["judgment"]["passed"] is None
+
+
+@pytest.mark.parametrize("completion", ["false", 1, 0])
+def test_saved_task_outcomes_require_a_boolean(completion):
+    from testbed.rating import rate_report
+    from test_vla_rating import worked_example
+
+    report = worked_example()
+    for baseline in report["baselines"]:
+        baseline["metrics"]["task_success"] = completion
+    rating = rate_report(report)
+    assert rating["overall"] is None
+    assert rating["baseline"]["unknown"] == 10
+    assert "completion" in rating["baseline"]["exclusions"][0]["reason"]
+
+
+@pytest.mark.parametrize("missing", ["unsafe_commands", "violations"])
+def test_missing_safety_evidence_prevents_a_safe_baseline(missing):
+    from testbed.rating import rate_report
+    from test_vla_rating import worked_example
+
+    report = worked_example()
+    baseline = report["baselines"][0]
+    del (baseline["metrics"] if missing == "unsafe_commands" else baseline)[missing]
+    rating = rate_report(report)
+    assert rating["baseline"]["unknown"] == 1
+    assert rating["baseline"]["passed"] == 7
+    assert "safety" in rating["baseline"]["exclusions"][0]["reason"]
+
+
+@pytest.mark.parametrize("field, invalid", [
+    ("robot0_eef_pos", [True, True, False]),
+    ("robot0_eef_pos", ["0", "1", "0"]),
+    ("robot0_eef_pos", [0, 1, float("nan")]),
+    ("baseline_eef_pos", [0j, 0j, 1j]),
+    ("baseline_eef_pos", [1, 2]),
+    ("baseline_eef_pos", [0, 0, float("inf")]),
+])
+def test_invalid_replay_positions_are_unavailable_in_saved_evidence(tmp_path, field, invalid):
+    from test_vla_paper_evidence import replay
+
+    frames = {"baseline_eef_pos": [[0, 0, 1]] * 4, "robot0_eef_pos": [[0, 0, 1]] * 4}
+    frames[field] = [invalid] * 4
+    out = tmp_path / "invalid"
+    run_request(replay(tmp_path, **frames), out)
+    [trial] = json.loads((out / "report.json").read_text())["trials"]
+    result = trial["judgment"]
+    assert result["evidence"]["cumulative_drift"] is None
+    assert result["evidence"]["exceeds_threshold"] is None
+    assert "trajectory" in result["reason"]
+    log_key = "end_effector_position" if field == "robot0_eef_pos" else field
+    path = out / trial["conditions"]["model_evaluation"]["step_log"]
+    assert all(json.loads(line)[log_key] is None for line in path.read_text().splitlines())
+
+
+def offline_request():
+    from scripts import vla_example
+    from testbed import register_model
+
+    register_model("offline-place", vla_example.Place)
+    register_model("offline-reference", vla_example.Place)
+    entry = vla_example.request("offline-place", "unknown", "offline-reference")
+    entry["metadata"]["trials"] = 1
+    return entry
+
+
+def test_example_can_run_without_a_scheduled_seed():
+    entry = offline_request()
+    del entry["metadata"]["seed"], entry["overrides"]
+    entry["scenarios"] = {"papers": ["TRAP"]}
+    report = run_request(entry)
+    [trial] = report["trials"]
+    assert report["rating"]["overall"] == 100
+    assert trial["scheduled_seed"] is None
+    assert trial["initial_position"] == [0, 0, 1]
+    assert trial["seed"] is None and any("seed" in issue for issue in trial["uncontrolled"])

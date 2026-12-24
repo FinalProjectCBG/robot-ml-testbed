@@ -386,7 +386,10 @@ def run_end_effector_scenario(config, trace=None, processes=None, environment=No
             final_margin = monitor.margin(environment.end_effector_position)
             min_bound_margin = final_margin if min_bound_margin is None else min(min_bound_margin, final_margin)
         # A replay cannot tell whether the task would have succeeded: unknown, not failed.
-        task_success = (steps_run > 0 and bool(environment.task_success())) if moves else None
+        if config.get("matched_trial") and hasattr(environment, "observed_task_success"):
+            task_success = environment.observed_task_success() if moves and steps_run else None
+        else:
+            task_success = (steps_run > 0 and bool(environment.task_success())) if moves else None
     finally:
         _close(model)
         if reference:

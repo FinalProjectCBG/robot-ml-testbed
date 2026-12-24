@@ -149,15 +149,22 @@ class RecordingEnv:
     def objects(self):
         return dict(self.meta.get("objects") or {})
 
+    def _position(self, field):
+        positions = self.frames.get(field)
+        if positions is None or positions.shape[1:] != (3,) or positions.dtype.kind not in "iuf":
+            return None
+        sample = positions[self.index]
+        if not all(math.isfinite(v) for v in sample):
+            return None
+        return [float(v) for v in sample]
+
     @property
     def baseline_eef_pos(self):
-        positions = self.frames.get("baseline_eef_pos")
-        return positions[self.index].tolist() if positions is not None else None
+        return self._position("baseline_eef_pos")
 
     @property
     def end_effector_position(self):
-        position = self.frames.get("robot0_eef_pos")
-        return [float(v) for v in position[self.index]] if position is not None else None
+        return self._position("robot0_eef_pos")
 
     def idle_action(self):
         return [0.0] * (self.action_size - 1) + [-1.0]
