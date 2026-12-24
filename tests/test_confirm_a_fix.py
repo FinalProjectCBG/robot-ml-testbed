@@ -10,6 +10,8 @@ import json
 import os
 import shutil
 import threading
+import time
+from contextlib import contextmanager
 
 import testbed
 import testbed.agent as agent
@@ -239,6 +241,101 @@ def test_after_new_run_no_model_is_a_fix_of_one_from_the_conversation_before(ui)
     assert fix_in_text(proposal) is None
     assert sent_approval(base, proposal) == (200, {"run": "R2"})
     wait_for_run(base, "R2")
+
+
+# --- hashing a large model file takes time: nothing else waits for it -------------------------------------------------
+
+@contextmanager
+def approving(base, proposal, model, **confirmation):
+    """The user's approval of `proposal`, held while the testbed reads its `model` file: the file is a pipe until the
+    testbed has opened it. Yields the answers list, which has the approval's once the block has ended."""
+    kept, answers = shutil.copy(model, model.with_name("kept.npz")), []
+    model.unlink()
+    os.mkfifo(model)
+    click = threading.Thread(target=lambda: answers.append(sent_approval(base, proposal, **confirmation)))
+    click.start()
+    deadline, pipe = time.time() + 20, None
+    while pipe is None:
+        try:
+            pipe = os.open(model, os.O_WRONLY | os.O_NONBLOCK)
+        except OSError:  # the testbed has not opened it yet
+            assert time.time() < deadline, "the approval never read the model file"
+            time.sleep(0.01)
+    os.set_blocking(pipe, True)
+    os.replace(kept, model)  # the next one who opens it reads the file itself
+    try:
+        yield answers
+    finally:
+        with os.fdopen(pipe, "wb") as end:
+            end.write(model.read_bytes())
+        click.join(30)
+
+
+def waiting_proposal(ui, tmp_path):
+    model = tmp_path / "policy.npz"
+    shutil.copy(TESTED, model)
+    base, _ = ui({}, *proposing(policy_at(model)))
+    return base, message(base, "Test my policy.")["proposal"], model
+
+
+def test_the_page_gets_its_answers_while_an_approval_reads_a_large_model_file(ui, tmp_path):
+    base, proposal, model = waiting_proposal(ui, tmp_path)
+
+    with approving(base, proposal, model) as answers:
+        status, state = http("GET", base + "/api/state", timeout=5)
+        assert (status, state["proposal"]["id"], state["runs"]) == (200, "P1", [])
+
+    assert answers == [(200, {"run": "R1"})]
+    assert wait_for_run(base, "R1")["report"]["sha256"] == OLD_HASH
+
+
+def test_a_second_approval_while_the_first_reads_the_model_file_starts_no_second_run(ui, tmp_path):
+    base, proposal, model = waiting_proposal(ui, tmp_path)
+
+    with approving(base, proposal, model) as answers:
+        second = http("POST", base + "/api/approve", {"proposal": proposal["id"], "digest": proposal["digest"]}, timeout=5)
+
+    assert second == (200, {"run": "R1"})
+    assert answers == [(400, {"error": "there is no proposal to approve"})]
+    assert run_ids(base) == ["R1"]
+
+
+def test_new_run_while_an_approval_reads_the_model_file_ends_the_conversation_and_nothing_runs(ui, tmp_path):
+    base, proposal, model = waiting_proposal(ui, tmp_path)
+
+    with approving(base, proposal, model) as answers:
+        assert http("POST", base + "/api/new-run", {"confirm": True}, timeout=5)[0] == 200
+
+    assert answers == [(410, {"error": "this page is on a conversation that has ended. Reload the page to go on in the "
+                                       "new one."})]
+    assert run_ids(base) == []
+
+
+def test_a_newer_proposal_made_while_an_approval_reads_the_model_file_is_the_only_one_to_approve(ui, tmp_path):
+    model = tmp_path / "policy.npz"
+    shutil.copy(TESTED, model)
+    base, _ = ui({}, call("propose_request", request=policy_at(model)), say("Approve it to run."),
+                 call("propose_request", request=policy_at(model)), say("Approve this one."))
+    proposal = message(base, "Test my policy.")["proposal"]
+
+    with approving(base, proposal, model) as answers:
+        newer = message(base, "Change it.")["proposal"]
+
+    assert answers == [(400, {"error": "a newer proposal replaced this one; approve the request shown now"})]
+    assert run_ids(base) == [] and newer["id"] == "P2"
+
+
+def test_twelve_approvals_at_once_start_one_run(ui, tmp_path):
+    base, proposal, _ = waiting_proposal(ui, tmp_path)
+    answers = []
+    clicks = [threading.Thread(target=lambda: answers.append(sent_approval(base, proposal)[0])) for _ in range(12)]
+    for click in clicks:
+        click.start()
+    for click in clicks:
+        click.join(30)
+
+    assert sorted(answers) == [200] + [400] * 11
+    assert run_ids(base) == ["R1"]
 
 
 # --- a model on a remote machine, which only its job hashes ---------------------------------------------------------

@@ -528,18 +528,29 @@ class ApprovalGate:
                             "inode and status-change time)")
         return identity, warnings
 
-    def approve(self, proposal_id, digest, tested=(), confirm_fix=False):
-        """The user approves a proposal; `digest` must be that of the text they were shown. If that text says the model
-        is a changed one, `confirm_fix` must be True: the user's own word that it is a fix of the model tested before.
-        `tested`: as for `propose`, but now: the text must still be right. Returns the model version approved."""
+    def _shown(self, proposal_id, digest):
+        """The proposal with this id. Raises ValueError if there is none, or `digest` is not that of its text."""
         proposal = self.proposals.get(proposal_id)
         if proposal is None:
             raise ValueError(f"no proposal '{proposal_id}'")
         if digest != proposal.digest:
             raise ValueError("this approval does not match the request the user was shown")
+        return proposal
+
+    def version(self, proposal_id, digest):
+        """The version of the model that a proposal tests, as it is now. It hashes a model file on this computer, which
+        may take long: call it without holding a lock, and give the answer to `approve`."""
+        return _version(self._shown(proposal_id, digest).request)
+
+    def approve(self, proposal_id, digest, tested=(), confirm_fix=False, version=None):
+        """The user approves a proposal; `digest` must be that of the text they were shown. If that text says the model
+        is a changed one, `confirm_fix` must be True: the user's own word that it is a fix of the model tested before.
+        `tested`: as for `propose`, but now: the text must still be right. `version`: from `version`, if it was taken
+        already. Returns the model version approved."""
+        proposal = self._shown(proposal_id, digest)
         machine_and_type = _machine_and_type(proposal.request)
         self.check_conversation(*machine_and_type)  # again: it may have been proposed before the first approval
-        version, shown = _version(proposal.request), proposal.request["metadata"].get("fix_of")
+        version, shown = version or _version(proposal.request), proposal.request["metadata"].get("fix_of")
         fix_of = _fix_of(version, tested)
         if fix_of and shown and "path" in shown["old"] and shown["old"]["sha256"] is None:
             fix_of["old"]["sha256"] = None  # that run was still going: that its hash is known now changes nothing
@@ -937,12 +948,14 @@ class ChatSession:
             return [(run_id, dict(run["version"], **{"sha256": run["about"]["model"]["sha256"]}
                                   if run["about"]["model"]["sha256"] else {})) for run_id, run in self.runs.items()]
 
-    def approve(self, proposal_id, digest, folder, confirm_fix=False):
+    def approve(self, proposal_id, digest, folder, confirm_fix=False, version=None):
         """The user approves a proposal; `digest` must be that of the text they were shown, and `confirm_fix` True if it
-        is a fix of the model tested before. Returns the id of its run, which `run` starts and whose files go into
+        is a fix of the model tested before. `version`: the model version, if the caller holds the lock: taking it may
+        take long (`ApprovalGate.version`). Returns the id of its run, which `run` starts and whose files go into
         `folder(run id)`."""
+        version = version or self.gate.version(proposal_id, digest)
         with self.lock:
-            version = self.gate.approve(proposal_id, digest, self._tested(), confirm_fix)  # raises if it may not run
+            self.gate.approve(proposal_id, digest, self._tested(), confirm_fix, version)  # raises if it may not run
             proposal = self.gate.proposals[proposal_id]
             self.approved(proposal)  # a remote model's folders become looked into (the proposal said so)
             run_id = f"R{self.earlier_runs + len(self.runs) + 1}"

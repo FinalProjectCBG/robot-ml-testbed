@@ -309,18 +309,28 @@ class ChatApp:
         return {"reply": turn.text, "tools": tools, "proposal": self._proposal(turn.proposal),
                 "commands": [self._command(c) for c in turn.commands], "form": turn.form}
 
+    def _check_latest(self, proposal_id):
+        """Raise ValueError unless this is the proposal the user can approve now: the newest one, not approved yet."""
+        if self.latest is None:
+            raise ValueError("there is no proposal to approve")
+        if proposal_id != self.latest.id:
+            raise ValueError("a newer proposal replaced this one; approve the request shown now")
+
     def approve(self, proposal_id, digest, confirm_fix=False, conversation_id=None):
         """The user's click on Approve; `confirm_fix`: they also confirmed that a changed model is a fix of the one
         tested before. Starts the run in the background and returns its id."""
-        with self._state:  # one check-and-approve at a time: a double click cannot start two runs
+        with self._state:
             self._check_conversation(conversation_id)
-            if self.latest is None:
-                raise ValueError("there is no proposal to approve")
-            if proposal_id != self.latest.id:
-                raise ValueError("a newer proposal replaced this one; approve the request shown now")
-            run_id = self.session.approve(proposal_id, digest,
-                                          lambda run_id: self.out_dir / f"{run_id}-{digest[:CODE_LENGTH]}",
-                                          confirm_fix)
+            self._check_latest(proposal_id)
+            session = self.session
+        version = session.gate.version(proposal_id, digest)  # reads the model file: nothing else waits for it
+        with self._state:  # one check-and-approve at a time: a double click cannot start two runs
+            if self.session is not session:  # New run came meanwhile
+                raise OtherConversation()
+            self._check_latest(proposal_id)
+            run_id = session.approve(proposal_id, digest,
+                                     lambda run_id: self.out_dir / f"{run_id}-{digest[:CODE_LENGTH]}",
+                                     confirm_fix, version)
             self.latest = None  # one approval, one run
         threading.Thread(target=self._run, args=(run_id,), daemon=True).start()
         return run_id
