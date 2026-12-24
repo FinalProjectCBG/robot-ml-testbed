@@ -161,7 +161,7 @@ def test_requests_from_another_site_are_refused(ui):
     assert llm.calls == []
 
 
-def test_the_page_shows_which_secrets_are_set_never_their_values(ui, tmp_path):
+def test_the_state_says_which_secrets_are_missing_never_a_value(ui, tmp_path):
     secrets.set_secret("ANTHROPIC_API_KEY", "sk-ant-secret-value-1234")
     base, llm, app = ui(*PROPOSE, secret_names=("ANTHROPIC_API_KEY", "OTHER_KEY"))
 
