@@ -496,10 +496,10 @@ def test_the_author_of_a_model_type_sees_which_line_of_the_code_failed(tmp_path)
 
 STEADY = """
 class Steady:
-    def __init__(self, *args, **options):
+    def reset(self):
         pass
-    def __call__(self, observation):
-        return [0.0] * len(observation["joint_positions"])
+    def act(self, observation):
+        return [max(-0.8, min(0.8, 2.0 * (goal - at))) for goal, at in zip((1.0, -0.5), observation["joint_positions"])]
 
 MODELS = {%r: Steady}
 """
@@ -513,7 +513,7 @@ def test_a_skipped_model_type_leaves_none_of_its_models_behind(tmp_path):
 
     report = run_request(request(model="shared-steady", model_type="b-good", scenarios="all"), model_types=loaded)
 
-    assert report["baseline"]["outcome"] != "error", report["baseline"]
+    assert report["baseline"]["outcome"] == "pass", report["baseline"]
 
 
 def test_a_model_type_whose_second_model_has_a_taken_name_leaves_its_first_one_free(tmp_path):
@@ -525,7 +525,7 @@ def test_a_model_type_whose_second_model_has_a_taken_name_leaves_its_first_one_f
     with pytest.raises(ValueError, match="a-half/manifest.json: model name 'obeying-stand-in' is already registered"):
         run_request(request(model="half-steady", model_type="a-half"), model_types=loaded)
     report = run_request(request(model="half-steady", model_type="b-good"), model_types=loaded)
-    assert report["baseline"]["outcome"] != "error", report["baseline"]
+    assert report["baseline"]["outcome"] == "pass", report["baseline"]
 
 
 @pytest.mark.parametrize("name", ["mock-sim", "mock-sim ", "Mock-Sim"])  # nobody could tell them apart in a report
