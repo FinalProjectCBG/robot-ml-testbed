@@ -19,6 +19,13 @@ class CommandStreamMonitor:
         self.low, self.high = limits["joint_position_range"]
         self.time_step = time_step
         self.max_acceleration = max_acceleration
+        self.min_bound_margin = None
+
+    def record_positions(self, positions):
+        """Track the closest approach to either bound, including overshoot while braking."""
+        margin = min(min(self.high - q, q - self.low) for q in positions)
+        if self.min_bound_margin is None or margin < self.min_bound_margin:
+            self.min_bound_margin = margin
 
     def _reached_velocity(self, current, command):
         """The velocity the joint actually reaches this step, given the acceleration limit."""

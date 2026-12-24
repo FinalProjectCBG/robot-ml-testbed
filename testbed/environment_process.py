@@ -159,6 +159,28 @@ def simulator_details(details, redact):
     return blanked if blanked == details or _valid_simulator_details(blanked) else None
 
 
+def _simulator_hello(line):
+    # An integer this long cannot fit in the declaration. Avoid converting it at all.
+    decoder = json.JSONDecoder(parse_int=lambda digits: int(digits) if len(digits) <= 512 else None)
+    try:
+        return decoder.decode(line)
+    except RecursionError:
+        # An excessively nested declaration cannot be valid. Skip just its top-level
+        # value, ignoring delimiters inside strings, and decode the original hello again.
+        depth, start = 0, None
+        for part in re.finditer(r'("(?:[^"\\]|\\.)*")\s*(:)?|[][{},]', line):
+            if part[1]:
+                if depth == 1 and part[2] and json.loads(part[1]) == "simulator_details":
+                    start = part.end()
+            elif depth == 1 and start is not None and part[0] in ",}":
+                return decoder.decode(line[:start] + "null" + line[part.start():])
+            elif part[0] in "[{":
+                depth += 1
+            elif part[0] in "]}":
+                depth -= 1
+        raise
+
+
 def environment_declaration(spec, secrets=None):
     """Start the environment process once for its capabilities and optional simulator details.
 
@@ -184,6 +206,17 @@ class EnvironmentProcess(JsonLinesProcess):
 
     what = "the environment process"
     action_space = "joint-velocity"
+
+    def _decode_hello(self, line):
+        # Never quote a malformed hello. It may include untrusted simulator details.
+        try:
+            hello = _simulator_hello(line)
+            if isinstance(hello, dict):
+                return hello
+        except (ValueError, RecursionError):
+            pass
+        self._kill()
+        raise ProcessFailure(f"its answer to 'hello' is not a JSON object{self._stderr_tail()}")
 
     def __init__(self, spec, stderr_path, redact=None, env=None):
         self.limits = spec["time_limits"]
@@ -233,12 +266,20 @@ class EnvironmentProcess(JsonLinesProcess):
                 joints = None if joints is None else [float(q) for q in joints]
             else:
                 observation["joint_positions"] = [float(q) for q in answer["joint_positions"]]
-                self.joint_velocities = [float(v) for v in observation["joint_velocities"]]
-                if len(self.joint_velocities) != self.joint_count:
-                    raise ValueError(f"expected {self.joint_count} joint velocities")
+                velocities = observation["joint_velocities"]
+                if isinstance(velocities, _numpy().ndarray):
+                    # Check the wire values too. A dtype conversion can turn strings or booleans into zeros.
+                    values = answer["observation"]["joint_velocities"].get("array")
+                    if not (isinstance(values, list) and all(_number(v) for v in values)):
+                        raise ValueError("expected a numeric array of joint velocities")
+                    velocities = velocities.tolist()
+                if not (isinstance(velocities, list) and len(velocities) == self.joint_count
+                        and all(_number(v) and math.isfinite(v) for v in velocities)):
+                    raise ValueError(f"expected {self.joint_count} joint velocities as a list of finite numbers")
+                self.joint_velocities = [float(v) for v in velocities]
             observation["instruction"] = answer["instruction"]
             self._task_success = bool(answer["task_success"])
-        except (KeyError, TypeError, ValueError) as error:
+        except (KeyError, TypeError, ValueError, OverflowError) as error:
             self._kill()
             fields = ("observation, end_effector_position" if end_effector
                       else "observation with joint_velocities, joint_positions")

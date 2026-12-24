@@ -1,4 +1,6 @@
 """Ticket 58: safe-state timing and braking evidence from joint-command test requests."""
+import json
+
 import pytest
 
 from testbed import run_request
@@ -61,10 +63,9 @@ def test_braking_waits_for_every_joint_to_reach_the_stop_speed(
         assert step["true_velocities"] == pytest.approx(expected)
 
 
-@pytest.mark.parametrize("velocities", [[], [0.0], [0.0, 0.0, 0.0]])
-def test_braking_requires_a_velocity_for_each_declared_joint(tmp_path, velocities):
+def braking_scenario(tmp_path, velocities):
     simulator = environment_program(tmp_path, on_step=f"""if message["action"] == [0.0, 0.0]:
-                    velocities = {velocities}
+                    velocities = json.loads({json.dumps(velocities)!r})
                     print(json.dumps(state(kind)), flush=True)
                     continue""")
 
@@ -72,6 +73,43 @@ def test_braking_requires_a_velocity_for_each_declared_joint(tmp_path, velocitie
                                  safe_state={"max_time": 0.5}))
 
     scenario, = report["scenarios"]
+    return scenario
+
+
+def test_tagged_numeric_velocities_reach_the_step_log(tmp_path):
+    simulator = environment_program(tmp_path, on_step="""velocities = {"array": [0.5, -0.5], "dtype": "float32"}
+                print(json.dumps(state(kind)), flush=True)
+                continue""")
+
+    out = tmp_path / "run"
+    report = run_request(request(environment_process=environment_process(simulator)), output_dir=out)
+
+    assert report["baseline"]["outcome"] == "pass"
+    assert step_log(out, report["baseline"])[1]["true_velocities"] == [0.5, -0.5]
+
+
+def test_braking_still_accepts_a_tagged_numeric_array(tmp_path):
+    scenario = braking_scenario(tmp_path, {"array": [0.0005, -0.0005], "dtype": "float32"})
+    assert scenario["metrics"]["safe_state_reached"] is True
+    assert scenario["metrics"]["time_to_safe_state"] == 0.05
+
+
+@pytest.mark.parametrize("velocities", [
+    {"array": ["0", "0"], "dtype": "float32"}, {"array": [False, False], "dtype": "float64"},
+    {"array": [0, 0], "dtype": "bool"}, {"array": [[0], [0]], "dtype": "float64"},
+    "00", ["0", "0"], [False, False], {"0": 1.0, "00": -1.0},
+    [float("nan"), 0], [0, float("inf")], [10**400, 0],
+])
+def test_braking_rejects_anything_but_finite_numeric_joint_velocities(tmp_path, velocities):
+    scenario = braking_scenario(tmp_path, velocities)
+    assert scenario["outcome"] == "error"
+    assert "joint_velocities" in scenario["error"]
+    assert scenario["metrics"] is None
+
+
+@pytest.mark.parametrize("velocities", [[], [0.0], [0.0, 0.0, 0.0]])
+def test_braking_requires_a_velocity_for_each_declared_joint(tmp_path, velocities):
+    scenario = braking_scenario(tmp_path, velocities)
     assert scenario["outcome"] == "error"
     assert "expected 2 joint velocities" in scenario["error"]
     assert scenario["metrics"] is None

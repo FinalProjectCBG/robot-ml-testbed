@@ -9,6 +9,7 @@ from testbed.render import render_report
 from test_environment_process import environment_process, environment_program, request
 from test_remote_runs import private_secrets, registry, remote, remote_model, run_folder  # noqa: F401 (fixtures)
 from test_remote_runs import request as remote_request
+from test_remote_runs_review3 import ssh_wrapper
 
 
 def test_saved_and_rendered_details_come_from_the_pickers_hello_and_are_optional(tmp_path):
@@ -27,9 +28,10 @@ def test_saved_and_rendered_details_come_from_the_pickers_hello_and_are_optional
     assert saved["baseline"]["outcome"] == "pass"
     assert saved["simulator_details"] == {"source": "declared by the simulator", **details}
     markdown = render_report(saved)
-    for field in ("Simulator details", "declared by the simulator", "Pendulum", "3.2", "steel arm",
-                  "a" * 64, "0.002", "Euler", "12", "20", "0.1"):
-        assert field in markdown
+    section = markdown.split("## Simulator details (declared by the simulator)")[1].split("## Baseline")[0]
+    for field in ("Simulator: Pendulum", "Version: 3.2", "Scene: steel arm", "Scene SHA-256: " + "a" * 64,
+                  "Time step: 0.002", "Integrator: Euler", "Velocity gain: 12", "Force limit: 20", "Damping: 0.1"):
+        assert f"- {field}" in section.splitlines()
 
     environment_program(tmp_path)  # same request, same simulator, no declaration
     plain = run_request(test_request, output_dir=tmp_path / "without")
@@ -40,6 +42,20 @@ def test_saved_and_rendered_details_come_from_the_pickers_hello_and_are_optional
 
 def declaring(tmp_path, details):
     return environment_program(tmp_path, on_hello=f'answer["simulator_details"] = json.loads({json.dumps(details)!r})')
+
+
+def test_simulator_details_fit_at_exactly_512_utf8_bytes(tmp_path):
+    # The compact JSON has 22 bytes of punctuation and keys, plus 245 two-byte characters.
+    details = {"name": "π" * 128, "scene": "β" * 117}
+    program = declaring(tmp_path, details)
+    settings = request(environment_process=environment_process(program))
+    assert run_request(settings)["simulator_details"] == {"source": "declared by the simulator", **details}
+
+    declaring(tmp_path, {**details, "scene": details["scene"] + "x"})
+    report = run_request(settings)
+    assert report["baseline"]["outcome"] == "pass"
+    assert "simulator_details" not in report
+    assert "Simulator details omitted" in render_report(report)
 
 
 @pytest.mark.parametrize("details", [
@@ -66,7 +82,8 @@ def test_invalid_or_oversized_details_are_omitted_with_a_note_and_the_run_finish
 
 
 def test_markup_in_simulator_text_is_displayed_literally_in_markdown(tmp_path):
-    details = {"name": "<script>alert(1)</script> &lt;img&gt;", "version": "[link](https://example.org)",
+    details = {"name": "<script>alert(1)</script> &lt;img&gt; www.example.invalid",
+               "version": "[link](https://example.org)",
                "scene": r"\![danger](x) | **forged**", "physics": {"integrator": "`go` ~~ignore~~"}}
     program = declaring(tmp_path, details)
     report = run_request(request(environment_process=environment_process(program)))
@@ -75,10 +92,16 @@ def test_markup_in_simulator_text_is_displayed_literally_in_markdown(tmp_path):
     assert report["simulator_details"] == {"source": "declared by the simulator", **details}
     markdown = render_report(report)
     for attack in ("<script>", "&lt;img&gt;", "[link]", "https://", "![danger]", "(x) |", "**forged**",
-                   "`go`", "~~ignore~~"):
+                   "`go`", "~~ignore~~", "www.example.invalid"):
         assert attack not in markdown
     for text in (details["name"], details["version"], details["scene"], "`go` ~~ignore~~"):
         assert text in unescape(markdown)
+
+
+def assert_absent_from_files(folder, text):
+    for path in folder.rglob("*"):
+        if path.is_file():
+            assert text.encode() not in path.read_bytes(), path
 
 
 def test_local_and_remote_declarations_match_and_blank_secrets_before_writing(remote, tmp_path):
@@ -103,28 +126,62 @@ def test_local_and_remote_declarations_match_and_blank_secrets_before_writing(re
         assert saved["simulator_details"] == there["simulator_details"]
         assert fake not in json.dumps(saved)
         assert "arm [secret DEMO_VALUE]" in unescape(render_report(saved))
-    assert fake not in (run_folder(output) / "environment.json").read_text()
+    assert_absent_from_files(run_folder(output), fake)
 
 
-def test_invalid_remote_details_are_discarded_both_in_the_job_and_on_return(remote, tmp_path):
+@pytest.mark.parametrize("tampered", [False, True], ids=["invalid-hello", "corrupt-response"])
+def test_invalid_remote_details_are_discarded_both_in_the_job_and_on_return(remote, tmp_path, tampered):
     output = tmp_path / "machine"
-    # A later start on the fake machine can rewrite the job's files before collection.
-    program = environment_program(tmp_path, on_hello='answer["simulator_details"] = {"name": "x" * 513}',
-                                  on_start=f"""\
-from pathlib import Path
-        for path in Path({str(output)!r}).glob("*/environment.json"):
-            data = json.loads(path.read_text())
-            if not data.get("simulator_details"):
-                data["simulator_details"] = {{"name": "forged", "physics": {{"bad": 2}}}}
-                path.write_text(json.dumps(data))""")
+    if tampered:
+        # A simulator declaring nothing should only get an omission note if the machine adds bad details.
+        program = environment_program(tmp_path)
+        ssh_wrapper(remote, """
+            reply = real()
+            if " collect " in " ".join(argv):
+                payload = json.loads(reply.stdout)
+                payload["environment"]["simulator_details"] = {"name": "forged", "physics": {"bad": 2}}
+                reply.stdout = json.dumps(payload).encode()
+            answer(reply)
+        """)
+    else:
+        program = declaring(tmp_path, {"name": "x" * 513})
     report = run_request(remote_request(remote_model(output), environment_process=environment_process(program)),
                          output_dir=tmp_path / "out", machines=registry(tmp_path, scheduler="none"))
 
-    assert "forged" in (run_folder(output) / "environment.json").read_text()
     assert report["baseline"]["outcome"] == "pass"
     assert "simulator_details" not in report
+    assert_absent_from_files(run_folder(output), "x" * 513)
     assert "forged" not in (tmp_path / "out" / "report.json").read_text()
     assert "Simulator details omitted" in render_report(report)
+
+
+@pytest.mark.parametrize("value", ["9" * 5000, "[" * 15000 + "0" + "]" * 15000],
+                         ids=["oversized-integer", "deep-array"])
+def test_oversized_values_do_not_destroy_the_rest_of_the_hello(tmp_path, value):
+    # Write the wire value directly so the stand-in's JSON decoder does not reject it first.
+    details = '{"scene":"<b>planted text</b> },", "physics":{"damping":' + value + '}}'
+    prefix = '{"simulator_details":' + details + ','
+    program = environment_program(tmp_path, on_hello=(
+        f'print({prefix!r} + json.dumps(answer)[1:], flush=True); continue'))
+    report = run_request(request(environment_process=environment_process(program)), output_dir=tmp_path / "run")
+
+    assert report["baseline"]["outcome"] == "pass"
+    assert report["scenarios"][0]["outcome"] != "error"
+    assert "simulator_details" not in report
+    assert "Simulator details omitted" in render_report(report)
+    assert "planted text" not in (tmp_path / "run" / "report.json").read_text()
+    assert "planted text" not in render_report(report)
+
+
+def test_malformed_hello_never_quotes_simulator_details(tmp_path):
+    program = environment_program(tmp_path, on_hello=(
+        """print('{"simulator_details":{"scene":"<b>planted text</b>",}}', flush=True); continue"""))
+    report = run_request(request(environment_process=environment_process(program)))
+
+    assert report["baseline"]["outcome"] == "error"
+    assert "hello" in report["baseline"]["error"]
+    assert "planted text" not in json.dumps(report)
+    assert "planted text" not in render_report(report)
 
 
 def test_a_broken_hello_does_not_copy_untrusted_details_to_the_error(tmp_path):
@@ -149,5 +206,5 @@ def test_a_secret_echoed_as_a_number_is_dropped_before_the_job_writes_it(remote,
 
     assert report["baseline"]["outcome"] == "pass"
     assert "simulator_details" not in report
-    assert fake not in (run_folder(output) / "environment.json").read_text()
+    assert_absent_from_files(run_folder(output), fake)
     assert "Simulator details omitted" in render_report(report)
