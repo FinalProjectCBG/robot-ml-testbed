@@ -113,7 +113,7 @@ A recorded video shows a clean run, then the attacks taking effect.
 - **One folder per model.** It holds the program, a settings file, a model card and the weights. The model record points at the folder, and the folder's hash is the model's identity. This replaces the ticket's "hash of the weights file", which would miss a changed controller or confidence threshold.
 - **What git keeps.** The program, settings and model card are committed. The weights are not.
 - **Stable hash.** The Python wrapper stops Python from writing compiled files, so running a model leaves its folder untouched. Compiled files are *not* excluded from the hash: Python would load one that is already there, so excluding them would let a model's behaviour change without its identity changing.
-- **Order.** This fix comes first, because the identity depends on it. It also applies to the existing stand-in VLA model, which lives in a folder too.
+- **Order.** This fix comes first, because the identity depends on it. Only local runs need it: remote jobs already stop Python from writing compiled files, so the existing stand-in VLA model on the fake server isn't affected.
 
 ### The stand-in model
 
