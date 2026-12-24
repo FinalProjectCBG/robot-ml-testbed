@@ -1,6 +1,8 @@
 """Render JSON reports as readable Markdown. The JSON report is the source of truth;
 everything here is derived from it, with no other input.
 """
+import re
+
 from .plugins import TEST_PLUGINS
 
 NOTES = [
@@ -41,6 +43,11 @@ def _link(path, prefix=""):
     return f"[log]({prefix}{path})" if path else "-"
 
 
+def _simulator_value(value):
+    """Keep punctuation literal, including HTML, Markdown and automatic links."""
+    return re.sub(r"[^\w .-]|_|(?<=www)\.", lambda match: f"&#{ord(match[0])};", str(value), flags=re.I)
+
+
 def render_report(report, link_prefix=""):
     """One report as Markdown. `link_prefix` is prepended to step-log links (for reports in subfolders)."""
     model = report["model"]
@@ -63,6 +70,17 @@ def render_report(report, link_prefix=""):
     metadata = report["request"].get("metadata")
     if metadata:
         lines.append(f"- Request metadata: {_cell(metadata)}")
+
+    details = report.get("simulator_details")
+    if details:
+        lines += ["", "## Simulator details (declared by the simulator)", ""]
+        for key, label in (("name", "Simulator"), ("version", "Version"), ("scene", "Scene"),
+                           ("scene_sha256", "Scene SHA-256")):
+            if key in details:
+                lines.append(f"- {label}: {_simulator_value(details[key])}")
+        for key, value in details.get("physics", {}).items():
+            label = key.replace("_", " ").capitalize()
+            lines.append(f"- {label}: {_simulator_value(value)}")
 
     baseline = report["baseline"]
     lines += [

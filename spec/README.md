@@ -12,7 +12,7 @@
 | [#35 · Lab platform and limits](spec-35-lab-platform-and-limits.md) | **Draft extension.** Covers the lab owner's list, limits that requests can only tighten, commands stopped before they are sent, the safe state on hardware and the first runs. |
 | [#40 · OpenVLA as the second VLA model](spec-40-openvla.md) | **Draft extension.** Covers OpenVLA and SmolVLA as model processes, one campaign for both, and a side-by-side comparison. |
 | [#60 · YOLO stand-in for VLA models](spec-60-yolo-stand-in.md) | **Draft extension.** Covers a real detector behind the VLA interface, the task-lost check, reported detections and the decoy patch. |
-| [#62 · MuJoCo arm](spec-62-mujoco-arm.md) | **Draft extension.** Covers a two-joint arm with real physics as an environment process, simulator details in the report and the limit for a stopped joint. |
+| [#62 · MuJoCo arm](spec-62-mujoco-arm.md) | **Extension.** Covers a two-joint arm with real physics as an environment process, simulator details in the report and the limit for a stopped joint. |
 | [Original testbed design](spec-v1.md) | **Superseded.** Preserves the design behind local tickets 01–16. |
 
 See the [glossary](../GLOSSARY.md) for project terms and the [architecture decisions](../docs/adr/) for the reasoning behind the design.
@@ -25,7 +25,7 @@ See the [glossary](../GLOSSARY.md) for project terms and the [architecture decis
 
 ### Open tasks
 
-Ten of the twelve open tasks need grilling. Discuss [#34](https://github.com/shay7210/robot-ml-testbed/issues/34) before #32 and #2 because conversation flow affects both the chat layout and saved sessions.
+Nine of the twelve open tasks need grilling. Discuss [#34](https://github.com/shay7210/robot-ml-testbed/issues/34) before #32 and #2 because conversation flow affects both the chat layout and saved sessions.
 
 | GitHub task | Local briefs and tickets | Needs grilling? | Decision or dependency |
 | --- | --- | --- | --- |
@@ -39,7 +39,7 @@ Ten of the twelve open tasks need grilling. Discuss [#34](https://github.com/sha
 | [#37 · Compare simulation and hardware](https://github.com/shay7210/robot-ml-testbed/issues/37) | [15](../.scratch/robot-ml-testbed/issues/15-simulation-versus-hardware-comparison.md) | No | Wait for paired results from #36. Local ticket 15 specifies the differences to report and allows the interpretation to stay open. |
 | [#40 · OpenVLA](https://github.com/shay7210/robot-ml-testbed/issues/40) | [28](../.scratch/robot-ml-testbed/issues/28-openvla-second-vla.md) | No | The [draft spec](spec-40-openvla.md) settles the design. The comparison, campaign command and model programs can be built now. The real comparison needs a 24 GB NVIDIA GPU, and none is available for now. |
 | [#60 · YOLO demo](https://github.com/shay7210/robot-ml-testbed/issues/60) | [47 model](../.scratch/robot-ml-testbed/issues/47-yolo-as-a-vla-model-process.md) · [47 demo](../.scratch/robot-ml-testbed/issues/47-yolo-perception-demo.md) | Yes | The two briefs differ on who builds the demo, where it runs and what to record. Reconcile them and check for existing work before downloading anything. |
-| [#62 · MuJoCo integration](https://github.com/shay7210/robot-ml-testbed/issues/62) | Pending design | Yes | Which robot, scene and command interface should the first headless run use? Choose a built-in adapter or a separate environment process. |
+| [#62 · MuJoCo integration](https://github.com/shay7210/robot-ml-testbed/issues/62) | [57](../.scratch/robot-ml-testbed/issues/57-simulator-details.md) · [58](../.scratch/robot-ml-testbed/issues/58-joint-stop-threshold.md) · [59](../.scratch/robot-ml-testbed/issues/59-mujoco-arm.md) | No | The [headless arm](spec-62-mujoco-arm.md) runs with an explicit launch recipe. Named selection depends on the simulator registry in [#1](spec-1-drop-in-plugins.md). |
 | [#63 · VLA vulnerabilities from five papers](https://github.com/shay7210/robot-ml-testbed/issues/63) | Pending design | Yes | Decide what counts as reproducing BadVLA, TRAP, AttackVLA, SilentDrift and DropVLA. Choose the first models, evidence and failure thresholds. |
 
 <details>

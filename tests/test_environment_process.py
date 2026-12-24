@@ -88,6 +88,12 @@ def test_the_mock_sim_copy_as_an_environment_process_gives_the_same_report_as_th
     assert [entry["environment"] for entry in by_process["scenarios"]] == ["my-sim"] * 7
     assert {entry["type"] for entry in built_in["scenarios"]} == {"observation", "model", "execution"}
     assert any(entry["outcome"] == "fail" for entry in built_in["scenarios"])  # attacks and faults bite
+    details = by_process.pop("simulator_details")
+    # shasum -a 256 testbed/mock_sim.py
+    assert details.pop("scene_sha256") == "ba28b845c3219f71475e2be840efdd32292e4af86e24d813fb8c712ed680fcf8"
+    assert details == {"source": "declared by the simulator", "name": "mock-sim", "version": "1",
+                       "scene": "two-joint arm", "physics": {"time_step": 0.05}}
+    assert "simulator_details" not in built_in
     assert without_where_it_ran(by_process) == without_where_it_ran(built_in)
     for entry in [built_in["baseline"], *built_in["scenarios"]]:
         assert (tmp_path / "process" / entry["step_log"]).read_text() == (tmp_path / "built-in" / entry["step_log"]).read_text()
@@ -105,7 +111,7 @@ def test_a_scene_fault_is_left_out_on_an_environment_process_because_the_testbed
 
 
 def environment_program(tmp_path, capabilities=("joint-state", "joint-command"), on_start="", on_step="",
-                        instruction="reach the target", name="sim.py"):
+                        instruction="reach the target", name="sim.py", on_hello=""):
     """A tiny two-joint simulator speaking the protocol by hand. `on_start` runs before it is
     ready; `on_step` runs at each step with `steps` (steps taken so far, this process) in scope."""
     path = tmp_path / name
@@ -126,6 +132,7 @@ def environment_program(tmp_path, capabilities=("joint-state", "joint-command"),
                 break
             if kind == "hello":
                 answer = {{"kind": "hello", "capabilities": {list(capabilities)!r}, "time_step": 0.05, "joint_count": 2}}
+                {on_hello}
             elif kind == "reset":
                 positions, velocities = [0.0, 0.0], [0.0, 0.0]
                 answer = state(kind)
@@ -138,6 +145,26 @@ def environment_program(tmp_path, capabilities=("joint-state", "joint-command"),
             print(json.dumps(answer), flush=True)
     """))
     return path
+
+
+@pytest.mark.parametrize("extrema", [
+    [[0, 0], [0, 0]],  # excludes the new position
+    [[1, 0], [1, 0]],  # excludes the previous position
+    [[2, 0], [1, 0]],  # reversed
+    [[0, 0], [1]], [[0, 0], [1, 0], [1, 0]],
+    [[0, 0], [True, 0]], [[0, 0], ["1", 0]], [[0, 0], [float("inf"), 0]],
+])
+def test_step_extrema_must_be_two_numeric_vectors_covering_both_endpoints(tmp_path, extrema):
+    program = environment_program(tmp_path, on_step=f"""
+                positions = [1, 0]
+                answer = state(kind)
+                answer["joint_position_extrema"] = json.loads({json.dumps(extrema)!r})
+                print(json.dumps(answer), flush=True)
+                continue""")
+    baseline = run_request(request(environment_process=environment_process(program)))["baseline"]
+
+    assert baseline["outcome"] == "error"
+    assert "extrema" in baseline["error"]
 
 
 def test_the_capability_check_uses_the_capabilities_the_environment_process_declares_in_its_hello(tmp_path):

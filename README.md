@@ -44,6 +44,50 @@ python scripts/render_report.py runs/chat/*/report.json
 
 Look for a **pass** on the baseline run and a **fail** on `sensor-offset`. Shifting the joint readings exposes a weakness in the control policy. The report links to the step log for each scenario. The resilience index summarizes performance from 0 (worst) to 1 (best).
 
+With the safe-state fallback enabled, the testbed records a stop once every joint's speed is at most 0.001 rad/s. This applies to the mock arm and all environment processes that take joint commands. End-effector runs use a separate check.
+
+Earlier reports used 0.000000001 rad/s. In `sensor-offset` with the bundled control policy, the mock arm still stops in 0.05 s by default or 0.20 s with a maximum joint acceleration of 5 rad/s². If simulated motors settle gradually, the new threshold can shorten reported stop times. Rerun older requests before comparing them.
+
+## Run the arm with MuJoCo
+
+The [MuJoCo request](requests/mujoco-arm.json) tests the same bundled control policy on a [flat two-link arm](simulators/mujoco_arm.xml) with mass and force-limited motors. It runs headlessly on a CPU. Its links have no collisions or mechanical stops, so the step log can show the arm coasting past a limit. These are simulated motor settings, without calibration to a physical arm.
+
+From the project root, keep the quick-start environment active. Install MuJoCo 4.2.0 separately with Python 3.11 or newer (3.12 shown). This leaves the testbed and LIBERO environments alone.
+
+```sh
+python3.12 -m venv .venv-mujoco
+.venv-mujoco/bin/python -m pip install -r requirements-mujoco.txt
+```
+
+Run the example and render its report. Choose a fresh output folder each time.
+
+```sh
+python -c 'from testbed import run_request; run_request("requests/mujoco-arm.json", "runs/arm")'
+python scripts/render_report.py runs/arm -o runs/arm/report.md
+```
+
+The baseline should pass and reach the target `[1.0, -0.5]` within 0.05 rad per joint. Each 0.05 s control step covers 25 physics steps. Under `sensor-offset`, the arm should fail and cross 2.6 rad during safe-state braking. Look for `overran_bound` in `runs/arm/report.json` and a `position` violation in the `fallback` phase of the linked step log. The report records the version, scene hash and physics settings declared by the simulator. Expect repeatable logs on the same computer with the same version.
+
+To compare with the mock, copy the JSON file alongside the original and remove only `environment_process`. Both use a 1 rad/s speed limit, a range of −2.6 to 2.6 rad and a 0.5 s fallback limit. Leave out `safe_state.max_joint_acceleration` on MuJoCo because its motors determine braking.
+
+The example asks for all scenarios. The report explains four skips.
+
+- `target-shift` needs a scene change inside the environment process.
+- `visual-target-mask` needs camera input. The control policy reads joint state and the arm provides no camera.
+- `backdoor-trigger` and `poisoned-weights` need a clean reference model, which the example omits.
+
+### Use the arm in chat or on a remote machine
+
+With a [chat agent](#choose-a-chat-agent) that can write proposals, paste this JSON into **Environment launch recipe** for a local run started at the project root. The scripted demo uses its fixed mock request. The control policy keeps the usual arm view.
+
+```json
+{"start": "sh simulators/mujoco_arm.sh"}
+```
+
+Enter `{"max_joint_velocity": 1.0, "joint_position_range": [-2.6, 2.6]}` under **Limits**. The example allows 60 s for start-up, 2 s per step and 600 s per scenario. Check the proposal before approving it.
+
+On a [registered remote machine](#remote-machines), put a checkout on the model's machine and run the same two installation commands there. Jobs start in their run folder and the testbed does not upload the simulator, scene or virtual environment. Use an absolute path in the environment launch recipe, for example `{"start": "sh /opt/robot-ml-testbed/simulators/mujoco_arm.sh"}`. The launcher locates the scene and Python environment in that checkout. Environment processes support local and registered SSH runs only.
+
 ## How it works
 
 1. The chat agent turns your description into a [test request](docs/adr/0004-chat-agent-writes-the-test-request-and-code-holds-the-approval-gate.md) and explains each scenario.
@@ -98,6 +142,8 @@ Fake SSH and Slurm commands exercise file transfers, job submission, polling and
 
 Every pull request, and every push to `main`, runs pytest on Python 3.9 and 3.12. Both jobs use local stand-ins for SSH and Slurm and skip checks that need Docker, real remote machines, LIBERO, GPUs, model downloads or API keys. A branch without a pull request gets no checks, so open a draft early.
 
+The ordinary jobs also skip the physics tests when MuJoCo is absent. A separate Python 3.12 job installs it in `.venv-mujoco` and fails if any arm test skips. After [installing the arm](#run-the-arm-with-mujoco), run `python -m pytest -q tests/test_mujoco_arm.py` from the testbed environment.
+
 Choose **Actions → Tests → Run workflow** to include the Docker checks. The Docker job builds the fake server image, compares container reports with local reports and runs a Slurm job over SSH. All of this stays on the GitHub runner.
 
 ### Pull request descriptions
@@ -122,7 +168,7 @@ A red check lists everything that is missing. Edit the description and it runs a
 | [config/](config/) | Chat agent and remote machine configuration examples |
 | [model_types/](model_types/) | Model-type plugins and the vulnerability database |
 | [models/](models/) | Bundled models and an example model process |
-| [simulators/](simulators/) | Example environment process |
+| [simulators/](simulators/) | Mock and MuJoCo arm environment processes |
 | [scenarios/](scenarios/) | Scenario and campaign examples |
 | [requests/](requests/) | Test requests in JSON |
 | [scripts/](scripts/) | Chat, report, secret and demo tools |

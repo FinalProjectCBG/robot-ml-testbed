@@ -36,6 +36,39 @@ jobs:
       - run: python -m pip install -r requirements.txt -r requirements-dev.txt
       - run: python -m pytest -q -n auto
 
+  mujoco:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: |
+            requirements.txt
+            requirements-dev.txt
+            requirements-mujoco.txt
+      - run: python -m pip install -r requirements.txt -r requirements-dev.txt
+      - name: Install the arm in its own Python environment
+        run: |
+          python -m venv .venv-mujoco
+          .venv-mujoco/bin/python -m pip install -r requirements-mujoco.txt
+      - name: Run the MuJoCo arm tests without skips
+        run: |
+          python -m pytest -q -rs --junitxml="$RUNNER_TEMP/mujoco.xml" tests/test_mujoco_arm.py
+
+          # A missing installation skips the physics tests in the ordinary jobs.
+          python - "$RUNNER_TEMP/mujoco.xml" <<'PY'
+          import sys
+          import xml.etree.ElementTree as ET
+
+          report = ET.parse(sys.argv[1])
+          if not report.findall(".//testcase") or report.find(".//skipped") is not None:
+              sys.exit("All MuJoCo arm tests must run without skips.")
+          PY
+
   docker:
     if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04

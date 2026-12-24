@@ -13,6 +13,7 @@ Besides joint state, each observation carries two scene inputs for richer models
 """
 import math
 
+JOINT_STOP_SPEED = 0.001  # rad/s
 CAMERA_SIZE = 8
 CAMERA_RANGE = 2.6
 DEFAULT_TARGET = (1.0, -0.5)  # the scene target when a scenario sets none
@@ -117,5 +118,5 @@ class MockArmSim:
         goal = self.target if goal is None else goal
         return all(abs(q - g) <= tolerance for q, g in zip(self.joint_positions, goal))
 
-    def is_stopped(self, tolerance=1e-9):
+    def is_stopped(self, tolerance=JOINT_STOP_SPEED):
         return all(abs(velocity) <= tolerance for velocity in self.joint_velocities)
