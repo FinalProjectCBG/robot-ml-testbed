@@ -129,6 +129,25 @@ def test_local_and_remote_declarations_match_and_blank_secrets_before_writing(re
     assert_absent_from_files(run_folder(output), fake)
 
 
+def test_remote_reports_use_the_pickers_first_hello_even_when_the_simulator_restarts(remote, tmp_path):
+    marker = str(tmp_path / "started")
+    program = environment_program(tmp_path, on_hello=(
+        f'answer["simulator_details"] = {{"name": "later"}} if os.path.exists({marker!r}) else '
+        f'{{"name": "first <sim>", "version": "1.2.3"}}; open({marker!r}, "a").close()'))
+    output = tmp_path / "machine"
+    settings = remote_request(remote_model(output), environment_process=environment_process(program))
+    run_request(settings, output_dir=tmp_path / "out", machines=registry(tmp_path, scheduler="none"))
+
+    for folder in (tmp_path / "out", run_folder(output)):
+        saved = json.loads((folder / "report.json").read_text())
+        assert saved["baseline"]["outcome"] == "pass"
+        assert saved["simulator_details"] == {
+            "source": "declared by the simulator", "name": "first <sim>", "version": "1.2.3"}
+        markdown = render_report(saved)
+        assert "first <sim>" in unescape(markdown)
+        assert "<sim>" not in markdown and "later" not in markdown
+
+
 @pytest.mark.parametrize("tampered", [False, True], ids=["invalid-hello", "corrupt-response"])
 def test_invalid_remote_details_are_discarded_both_in_the_job_and_on_return(remote, tmp_path, tampered):
     output = tmp_path / "machine"
