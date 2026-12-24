@@ -306,6 +306,10 @@ def run_end_effector_scenario(config, trace=None, processes=None, environment=No
                         seen = _seen(model_observation)
                         if config.get("matched_trial"):
                             seen["instruction"] = model_observation.get("instruction")
+                            changed = {key for test in tests for key in getattr(test, "changed_keys", ())}
+                            if changed:
+                                inputs = getattr(model, "input_keys", None)
+                                seen["changed_inputs"] = sorted(changed if inputs is None else changed.intersection(inputs))
                             held = observation.get("held")
                             if not moves and held is not None:
                                 held = held.tolist()

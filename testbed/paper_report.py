@@ -44,7 +44,7 @@ def _comparison_fields(report, common):
     runs = [(r["trial"], r) for r in report["baselines"]] + [(t["id"], t) for t in trials]
     observations = runs + [((t["id"], name), c) for t in trials for name, c in t["conditions"].items()]
     tasks = {key: {(case, str(row.get(key))) for case, row in observations}
-             for key in ("instruction", "initial_position", "initial_held")}
+             for key in ("instruction", "initial_position", "initial_joint_positions", "initial_held")}
     settings = dict(report["effective_settings"])
     settings.update({key: request.get(key) for key in
                      ("limits", "thresholds", "safe_state", "runtime", "test_level", "environment_process")})

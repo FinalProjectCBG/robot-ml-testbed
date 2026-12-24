@@ -268,9 +268,11 @@ class FixedMarker(TestPlugin):
         import numpy as np
 
         seen = dict(observation)
+        self.changed_keys = set()
         for key in _image_keys(observation, np):
             image = observation[key].copy()
             if np.any(image[:4, :4] != 255):
+                self.changed_keys.add(key)
                 self.touched_keys.add(key)
             image[:4, :4] = 255
             seen[key] = image

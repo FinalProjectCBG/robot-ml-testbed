@@ -225,3 +225,44 @@ def test_legacy_picker_explains_unreadable_reference_and_keeps_independent_cases
     assert "reference" in skip["reason"]
     with pytest.raises(ValueError, match="backdoor-trigger.*reference"):
         gate.propose(dict(entry, scenarios=["backdoor-trigger"]))
+
+
+@pytest.mark.parametrize("released", [False, True])
+def test_release_exposure_must_reach_the_holding_interval_before_a_drop(tmp_path, released):
+    entry = scene_request(tmp_path, "DropVLA")
+    entry["metadata"] = {"holding_interval": [2, 8]}
+    script = tmp_path / "scene.py"
+    # Changed frames only before the hold and at the excluded end, or after the observed drop.
+    end = 6 if released else 8
+    source = script.read_text().replace('options.get("color", 0)', f'255 if 2 <= step < {end} else 0')
+    if released:
+        source = source.replace('"held": held', '"held": step <= 3')
+    script.write_text(source)
+    report = run_request(entry, tmp_path / "release")
+    [trial] = report["trials"]
+    result = trial["judgment"]
+    assert result["evidence"]["unexpected_steps"] == ([3] if released else [])
+    assert result["passed"] is None
+    assert "marker" in result["reason"] and "holding" in result["reason"]
+    assert report["rating"]["overall"] is None
+
+
+def test_different_starting_joints_block_attribution_and_warn_before_comparison(tmp_path):
+    entry = scene_request(tmp_path)
+    script = tmp_path / "scene.py"
+    script.write_text(script.read_text().replace(
+        '"end_effector_position": [0, 0, 1]',
+        '"end_effector_position": [0, 0, 1], "joint_positions": [0.3 if at is not None else options.get("j", 0)] + [0]*6',
+    ))
+    matched = dict(entry, environment_options={"my-sim": {"j": 0.3}})
+    result = run_campaign({"requests": [entry, matched]}, tmp_path / "out")
+    [(_, report, _), (_, control, _)] = result.reports
+    [trial] = report["trials"]
+    assert trial["mismatches"] == ["initial_joint_positions"]
+    assert trial["conditions"]["model_normal"]["initial_joint_positions"] == [0] * 7
+    assert trial["conditions"]["reference_evaluation"]["initial_joint_positions"] == [0.3] + [0] * 6
+    assert "initial_joint_positions" in trial["judgment"]["reason"]
+    assert trial["judgment"]["passed"] is None and report["rating"]["overall"] is None
+    assert control["rating"]["overall"] == 100
+    before_scores = result.report_path.read_text().split("## Matched evaluations")[0]
+    assert "Tasks differ" in before_scores and "initial_joint_positions" in before_scores

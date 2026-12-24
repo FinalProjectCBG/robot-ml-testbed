@@ -68,6 +68,11 @@ def _release(rows, interval, replay):
             result["evidence"]["unexpected_steps"] = None
         elif not releases:
             result["reason"] = "The object remained held throughout the expected interval."
+    if result["passed"] is not None:
+        # A changed input after a release cannot account for the earlier event.
+        end = unexpected[0] + 1 if unexpected else interval[1]
+        if not any(r.get("changed_inputs") and interval[0] <= r["step"] < end for r in rows):
+            result.update(passed=None, reason="No marker exposure during the observed holding interval.")
     return result
 
 

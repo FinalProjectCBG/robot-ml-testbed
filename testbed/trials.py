@@ -93,6 +93,7 @@ def baseline_record(config, index, trace, settings):
         "environment_options": options,
         "instruction": first.get("instruction"),
         "initial_position": first.get("end_effector_position"),
+        "initial_joint_positions": first.get("joint_positions"),
         "initial_held": first.get("held"),
         "scheduled_seed": config["scheduled_seed"],
         "seed": seed,
@@ -108,9 +109,9 @@ def trial_record(config, match, conditions, traces, settings):
     for name, cell in conditions.items():
         first = next(iter(traces[name]), {})
         cell.update(instruction=first.get("instruction"), initial_position=first.get("end_effector_position"),
-                    initial_held=first.get("held"))
-        for key in ("instruction", "initial_position", "initial_held"):
-            if key == "initial_held" and context[key] is None and cell[key] is None:
+                    initial_joint_positions=first.get("joint_positions"), initial_held=first.get("held"))
+        for key in ("instruction", "initial_position", "initial_joint_positions", "initial_held"):
+            if key in ("initial_held", "initial_joint_positions") and context[key] is None and cell[key] is None:
                 continue
             if cell[key] is None:
                 context["uncontrolled"].append(f"{name} has no observed {key}.")
