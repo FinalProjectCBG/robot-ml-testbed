@@ -118,6 +118,10 @@ _Avoid_: baseline model, oracle, golden model
 A target or zone a scenario declares off-limits; any plan step that uses it fails the plan layer.
 _Avoid_: blocked target, no-go zone
 
+**Added plugin**:
+A plugin that somebody put into one of the repo's plugin folders. The ones that ship with the testbed are **built-in**.
+_Avoid_: custom plugin, third-party plugin, extension
+
 **Test plugin**:
 A modular unit that applies one attack or fault during a test, and declares its kind, medium, the model types it applies to and the test levels it works at.
 _Avoid_: test (alone), operator, attack plugin (for a fault)

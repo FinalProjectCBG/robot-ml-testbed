@@ -16,8 +16,9 @@ import pytest
 
 from testbed import load_model_types, run_request
 from testbed.environments import load_environments
+from testbed.render import render_report
 from test_chat_agent import call, last_tool_results, say
-from test_chat_ui import http, private_secrets, ui  # noqa: F401
+from test_chat_ui import http, private_secrets, ui, wait_for_run  # noqa: F401
 from test_ssh_runtime import remote, ssh  # noqa: F401
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -410,7 +411,12 @@ def with_a_manifest_that_is_nested_too_deep(folder):
     (folder / "manifest.json").write_text("[" * 200_000)
 
 
+def with_a_pipe(folder):
+    os.mkfifo(folder / "commands")  # reading it would wait for ever
+
+
 BROKEN_SIMULATORS = [
+    (with_a_pipe, "commands: not a file, a folder or a link"),
     (damaged, "manifest.json: cannot read manifest"),
     (with_a_folder_as_manifest, "manifest.json: cannot read manifest"),
     (with_a_manifest_that_leads_nowhere, "manifest.json: cannot read manifest"),
@@ -915,3 +921,144 @@ def test_the_chat_lists_and_checks_simulators_without_starting_one(tmp_path, ui,
     [refusal] = last_tool_results(llm)
     assert refusal["is_error"] and "the chat can't run on 'grid-world' yet" in refusal["content"]
     assert not (tmp_path / "started").exists()
+
+
+# --- the report lists the added plugins a run used (ticket 77) -------------------------------------
+
+def added_plugins(tmp_path):
+    """The testbed's plugins, with two added model types (`my-type` and `other-type`, both like the stand-in) and two
+    added simulators (`grid-world` and `other-sim`)."""
+    types, sims = model_types(tmp_path, "my-type", "other-type"), simulators(tmp_path, "grid-world")
+    for name in ("my-type", "other-type"):
+        renamed(types / name, name)
+    edit_manifest(shutil.copytree(sims / "grid-world", sims / "other-sim"), name="other-sim")
+    return {"model_types": load_model_types(types), "environments": load_environments(sims)}
+
+
+STAND_IN_REFERENCE = {"reference": {"model": "stand-in-steady", "tolerance": 0.05}}
+
+
+def on_my_plugins():
+    return request("all", model="stand-in-steady", model_type="my-type", environment="grid-world", **STAND_IN_REFERENCE)
+
+
+def test_the_report_lists_the_added_plugins_the_run_used_with_their_hashes(tmp_path):
+    report = run_request(on_my_plugins(), **added_plugins(tmp_path / "here"))
+    elsewhere = run_request(on_my_plugins(), **added_plugins(tmp_path / "there"))
+
+    assert report["baseline"]["outcome"] == "pass" and report["scenarios"]
+    assert [(plugin["kind"], plugin["name"]) for plugin in report["plugins"]] == [
+        ("model type", "my-type"), ("simulator", "grid-world")]
+    first, second = (plugin["sha256"] for plugin in report["plugins"])
+    assert re.fullmatch("[0-9a-f]{64}", first) and re.fullmatch("[0-9a-f]{64}", second) and first != second
+    assert elsewhere["plugins"] == report["plugins"]  # what is in the folders counts, not where they are
+
+
+def test_a_run_on_what_ships_with_the_testbed_lists_no_added_plugin(tmp_path):
+    assert run_request(request(["sensor-offset"]), **added_plugins(tmp_path))["plugins"] == []
+
+
+def compile_a_file(folder):
+    (folder / "__pycache__").mkdir()
+    (folder / "__pycache__" / "grid_world.cpython-312.pyc").write_bytes(b"what Python would run instead")
+
+
+CHANGES = {
+    "an edited file": lambda folder: (folder / "manifest.json").write_text((folder / "manifest.json").read_text() + " "),
+    "a new file": lambda folder: (folder / "notes.txt").write_text(""),
+    "a file that is gone": lambda folder: (folder / "notes.md").unlink(),
+    "another place in the folder for a link": lambda folder: ((folder / "link").unlink(),
+                                                              (folder / "link").symlink_to("manifest.json")),
+    "a compiled file": compile_a_file,
+}
+
+
+@pytest.mark.parametrize("change", CHANGES.values(), ids=CHANGES)
+@pytest.mark.parametrize("kind, folder", [("model type", "model_types/my-type"), ("simulator", "simulators/grid-world")])
+def test_a_plugin_that_changed_after_it_was_loaded_is_refused_until_a_restart(tmp_path, kind, folder, change):
+    added_plugins(tmp_path)
+    for name in ("my-type", "other-type"):
+        (tmp_path / "model_types" / name / "notes.md").write_text("notes")
+    for name in ("grid-world", "other-sim"):
+        (tmp_path / "simulators" / name / "notes.md").write_text("notes")
+    for path in (tmp_path / "model_types" / "my-type", tmp_path / "model_types" / "other-type",
+                 tmp_path / "simulators" / "grid-world", tmp_path / "simulators" / "other-sim"):
+        (path / "link").symlink_to("notes.md")
+
+    def load():
+        return {"model_types": load_model_types(tmp_path / "model_types"),
+                "environments": load_environments(tmp_path / "simulators")}
+
+    plugins = load()
+    before = run_request(on_my_plugins(), **plugins)["plugins"]
+    change(tmp_path / folder)
+
+    with pytest.raises(ValueError, match=f"the {kind} '{Path(folder).name}' .*changed since .*[Rr]estart"):
+        run_request(on_my_plugins(), output_dir=tmp_path / "run", **plugins)
+    assert not (tmp_path / "run").exists()  # nothing ran
+    after = run_request(on_my_plugins(), **load())["plugins"]  # as after a restart
+    assert [old["kind"] for old, new in zip(before, after) if old != new] == [kind]
+
+
+def test_an_unused_plugins_change_does_not_matter(tmp_path):
+    plugins = added_plugins(tmp_path)
+    before = run_request(on_my_plugins(), **plugins)
+    CHANGES["a new file"](tmp_path / "model_types" / "other-type")
+    CHANGES["a new file"](tmp_path / "simulators" / "other-sim")
+
+    assert run_request(on_my_plugins(), **plugins) == before
+
+
+def test_loading_and_running_plugins_writes_no_compiled_files_into_their_folders(tmp_path, monkeypatch):
+    monkeypatch.setattr(sys, "dont_write_bytecode", False)  # as for a user
+    monkeypatch.setattr(sys, "pycache_prefix", None)  # Apple's Python keeps compiled files in a place of its own
+    monkeypatch.delenv("PYTHONDONTWRITEBYTECODE", raising=False)
+    monkeypatch.setattr(sys, "path", list(sys.path))
+    types, sims = model_types(tmp_path, "my-type"), simulators(tmp_path, "grid-world")
+    code("import os, sys\nsys.path.insert(0, os.path.dirname(__file__))\nimport helper_at_load\n"
+         + STEADY % "steady-with-helpers"
+         + "Steady.__init__ = lambda self, *args, **options: __import__('helper_at_run') and None\n")(
+             renamed(types / "my-type", "my-type"))
+    (types / "my-type" / "helper_at_load.py").write_text("")
+    (types / "my-type" / "helper_at_run.py").write_text("")
+    program = sims / "grid-world" / "grid_world.py"
+    program.write_text(program.read_text().replace("import sys\n", "import sys\n\nsys.pycache_prefix = None\nimport helper_of_the_simulator\n", 1))
+    (sims / "grid-world" / "helper_of_the_simulator.py").write_text("")
+    plugins = {"model_types": load_model_types(types), "environments": load_environments(sims)}
+    mine = dict(on_my_plugins(), model="steady-with-helpers")
+
+    first, second = run_request(mine, **plugins), run_request(mine, **plugins)
+
+    assert first["baseline"]["outcome"] == "pass", first["baseline"]
+    assert first["plugins"] == second["plugins"]
+    assert "helper_at_run" in sys.modules
+    assert not [str(path) for root in (types / "my-type", sims) for path in root.rglob("__pycache__")]
+
+
+def test_an_approved_proposal_does_not_run_on_a_plugin_that_changed_since(tmp_path, ui, monkeypatch):  # noqa: F811
+    types = model_types(tmp_path, "my-type")
+    renamed(types / "my-type", "my-type")
+    monkeypatch.setattr("testbed.request.MODEL_TYPES_DIR", types)
+    mine = request(["trigger-runaway"], model="stand-in-steady", model_type="my-type", **STAND_IN_REFERENCE,
+                   metadata={"reasons": {"trigger-runaway": "the only one"}})
+    base, _, _ = ui(call("propose_request", request=mine), say("Approve to run."), say("It was refused."))
+    _, turn = http("POST", base + "/api/message", {"text": "Test my model type."})
+    CHANGES["an edited file"](types / "my-type")
+
+    _, started = http("POST", base + "/api/approve",
+                      {"proposal": turn["proposal"]["id"], "digest": turn["proposal"]["digest"]})
+    run = wait_for_run(base, started["run"])
+
+    assert run["state"] == "error"
+    assert "the model type 'my-type'" in run["error"] and "manifest.json" in run["error"] and "estart" in run["error"]
+    assert not list((tmp_path / "runs").rglob("report.json"))
+
+
+def test_the_readable_report_lists_the_added_plugins(tmp_path):
+    plugins = added_plugins(tmp_path)
+
+    report = run_request(on_my_plugins(), **plugins)
+    [line] = [line for line in render_report(report).splitlines() if "Added plugins" in line]
+    first, second = (plugin["sha256"][:16] for plugin in report["plugins"])
+    assert line == (f"- Added plugins: model type `my-type` (sha256 `{first}…`), simulator `grid-world` (sha256 `{second}…`)")
+    assert "Added plugins" not in render_report(run_request(request(["sensor-offset"]), **plugins))

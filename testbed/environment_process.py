@@ -130,7 +130,8 @@ class EnvironmentProcess(JsonLinesProcess):
     def __init__(self, spec, stderr_path, redact=None, env=None):
         self.limits = spec["time_limits"]
         if "folder" in spec:
-            env = dict(os.environ if env is None else env, **{FOLDER_VARIABLE: spec["folder"]})
+            env = dict(os.environ if env is None else env, PYTHONDONTWRITEBYTECODE="1",  # its folder stays as it is
+                       **{FOLDER_VARIABLE: spec["folder"]})
         super().__init__(spec["launch_recipe"], self.limits["start_up"], stderr_path, redact, env)
         hello = self.hello
         capabilities, time_step = hello.get("capabilities"), hello.get("time_step")

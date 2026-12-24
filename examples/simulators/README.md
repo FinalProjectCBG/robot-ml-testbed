@@ -48,6 +48,8 @@ Run these commands in the repo's main folder.
 
 **The manifest is a promise.** When a run starts the program, the testbed compares its answer to `hello` with `capabilities` and `action_space`. If the program provides less, or takes another kind of action, the run stops before any scenario and says what differs. Listing simulators doesn't start them.
 
+**Every report names the code that ran.** It lists the added plugins the run used, each with a hash of its whole folder. If a file in the folder is edited, added or removed after the testbed loaded it, runs that need it are refused until you restart the testbed. So the program must not write into its own folder.
+
 ## How the program is started
 
 - **Its own files:** the recipe finds them through the variable `ROBOT_TESTBED_PLUGIN_FOLDER`, which the testbed sets. The current folder is not the plugin's.

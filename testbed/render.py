@@ -55,6 +55,9 @@ def render_report(report, link_prefix=""):
         f"- Model type: {report['model_type']} · test level: {report['test_level']} · "
         f"runtime: {report['runtime']} · environment: {report['environment']}",
     ]
+    if report.get("plugins"):
+        lines.append("- Added plugins: " + ", ".join(
+            f"{plugin['kind']} `{plugin['name']}` (sha256 `{plugin['sha256'][:16]}…`)" for plugin in report["plugins"]))
     safe_state = report["request"].get("safe_state")
     lines.append(
         f"- Safe-state fallback: on, bound {safe_state['max_time']} s" if safe_state

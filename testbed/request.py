@@ -18,7 +18,8 @@ from pathlib import Path
 
 from .adapters import ADAPTERS, MODEL_SPEC_TEXT_FIELDS, content_sha256, register_adapter
 from .anomaly import TelemetryAnomalyDetector, validate_settings
-from .plugin_folders import MANIFEST, REPO, broken_among, load_plugins, plugin_folders, read_manifest, why_broken
+from .plugin_folders import (MANIFEST, REPO, added_sha256, broken_among, load_plugins, plugin_folders, read_manifest,
+                             why_broken)
 from .plugins import TEST_PLUGINS
 from .processes import check_recipe, check_time_limits
 from .resilience import resilience_index, validate_weights
@@ -864,6 +865,21 @@ def limit_fields(model_type):
     return LIMIT_FIELDS_BY_OUTPUT.get(model_type.manifest["output"], LIMIT_FIELDS)
 
 
+def _added_plugins(*used):
+    """The added ones among the plugins a run uses, each given as (kind, its name, all plugins of that kind).
+
+    Raises ValueError if one changed since it was loaded."""
+    added = []
+    for kind, name, plugins in used:
+        try:
+            sha256 = added_sha256(plugins, name)
+        except ValueError as error:
+            raise ValueError(f"the {kind} '{name}' can't be used: {error}") from error
+        if sha256 is not None:
+            added.append({"kind": kind, "name": name, "sha256": sha256})
+    return added
+
+
 def _model_record(model):
     """What ran: the label, and for a model loaded by an adapter its path, content hash and identity."""
     record = {"label": dut_label(model)}
@@ -962,7 +978,7 @@ def run_request(request, output_dir=None, model_types=None, environments=None, p
         if output_dir.exists() and any(output_dir.iterdir()):
             raise ValueError(f"output folder '{output_dir}' is not empty; choose a new one")
     process, named, replaced = request.get("environment_process"), named_environment(request), []
-    startup_failure = None
+    startup_failure, listed = None, environments
     # On a remote machine the simulator starts only inside the job, which hears its hello there: until then
     # the picker assumes it provides everything, and picks again with what it declared (after the run).
     hello_in_job = process is not None and is_remote(request["model"])
@@ -1066,6 +1082,7 @@ def run_request(request, output_dir=None, model_types=None, environments=None, p
         startup_failure = ScenarioError(HardwareEnv.unavailable)
     else:
         runtime.prepare(batch)  # e.g. Docker running and the image there, before anything runs
+    plugins = _added_plugins(("model type", model_type.name, model_types), ("simulator", named, listed))
     local_cancel = {"cancel": cancel} if cancel is not None and runtime_name == "local" else {}
     progress("started", {"runtime": runtime.name, "environment": environment,
                          "scenarios": ["baseline"] + [config["name"] for _, config, _ in configs]})
@@ -1127,6 +1144,7 @@ def run_request(request, output_dir=None, model_types=None, environments=None, p
         "environment": environment,
         "model": model_record,
         "reference": reference_record,
+        "plugins": plugins,
         "baseline": baseline,
         "scenarios": scenarios,
         "skipped": skipped,
