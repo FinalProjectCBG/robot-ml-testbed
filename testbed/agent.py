@@ -45,6 +45,7 @@ import posixpath
 import re
 import threading
 import unicodedata
+import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -635,6 +636,7 @@ class ChatSession:
                  reports=None, after=None):
         """`after`: the conversation this one follows (New run). Nothing said or waiting in it comes along; the gate's
         settings do, run numbers go on, and both hold one lock."""
+        self.id = uuid.uuid4().hex  # which conversation this is: never the same again, also after a restart
         self.llm = llm
         self.machines = dict(machines or {})  # registered remote machines: the read-only tools look inside them
         self.records = ModelRecords(model_records)  # each model's saved run interview answers
