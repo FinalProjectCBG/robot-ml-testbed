@@ -1216,6 +1216,17 @@ def test_passes_and_skipped_vulnerabilities_left_out_are_folded_and_open_with_th
     assert all(line in after for line in folded)
 
 
+@pytest.mark.parametrize("explanation", ["", " \n", None])
+def test_an_empty_explanation_draws_no_bubble_and_the_chat_says_that_there_is_none(ui, remote, page, explanation):
+    base, _, _ = ui([machine()])
+
+    explained_in_page(page, base, dict(EXPLAINED_RUN, explanation=explanation))
+
+    assert page.locator(".msg.agent").count() == 0
+    assert notes(page, "explanation") == ["The agent ended its turn without an explanation."]
+    assert "sensor-offset: fail" in page.inner_text("#messages")  # what it leaves out is still listed
+
+
 # --- tickets 63 and 72: a whole conversation, with every folded part of the page opened by the keyboard alone, the
 # status line at each phase, a confirmed fix and New run ---------------------------------------------------------------
 
