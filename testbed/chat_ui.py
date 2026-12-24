@@ -20,6 +20,10 @@ a run and is not an approval: the proposal it leads to still needs Approve.
 New run ends the conversation and starts a new one. The page asks first, with what the server says would be lost, and
 the server refuses it while a run goes or is explained, an approved command runs, or the agent answers.
 
+A page names the conversation it shows in every request that acts on it, and one that has ended (New run, or the testbed
+was restarted) is refused: nothing is done, and the page tells the user to reload. A script may leave the name out and
+then acts on the conversation there is now; a browser may not.
+
 The server listens on 127.0.0.1 only, answers only requests whose Host is that address (or
 localhost), refuses requests sent from other sites (their Origin), and takes JSON only, so
 another web page open in the same browser cannot drive it. The page names the secrets that
@@ -202,15 +206,15 @@ class ChatApp:
                               "state": command.state, "result": command.result, "fetch": command.fetch})
 
     def state(self):
-        with self._state:
-            runs = [{"id": run_id, "state": run["state"]} for run_id, run in self.runs.items()]
         llm = self.session.llm
         agent = {"scripted": bool(getattr(llm, "scripted", False)), "label": getattr(llm, "label", None) or "LLM agent"}
-        return {"requester": self.requester, "agent": agent, "secrets": secret_store.status(self.secret_names),
-                "proposal": self._proposal(self.latest), "runs": runs, "form": self.form,
-                "conversation_id": self.session.id,  # a page sends it with every request that acts on the conversation
-                "conversation": self.session.context(),  # where the user is, as the agent is told
-                "commands": [self._command(c) for c in self.session.commands.proposals.values()]}
+        with self._state:  # held to the end: New run can't come in between, so all of it is of one conversation
+            runs = [{"id": run_id, "state": run["state"]} for run_id, run in self.runs.items()]
+            return {"requester": self.requester, "agent": agent, "secrets": secret_store.status(self.secret_names),
+                    "proposal": self._proposal(self.latest), "runs": runs, "form": self.form,
+                    "conversation_id": self.session.id,  # a page names it in every request that acts on the conversation
+                    "conversation": self.session.context(),  # where the user is, as the agent is told
+                    "commands": [self._command(c) for c in self.session.commands.proposals.values()]}
 
     def _check_conversation(self, conversation_id):
         """Raise OtherConversation unless the request is for the conversation there is now (None: it names none). Held
@@ -361,11 +365,12 @@ class ChatApp:
                         form=run["form"] if run["form"] is self.form else None,
                         commands=[self._command(c) for c in run["commands"] if c.state == "waiting"])
 
-    def cancel(self, run_id, confirm=False):
+    def cancel(self, run_id, confirm=False, conversation_id=None):
         """The user's Cancel run: only once confirmed (the page asks first), the run's job is cancelled, or, for a
         run on this computer's local runtime, its model and environment processes are stopped. The run ends with
         every scenario not finished as an error saying so."""
         with self._state:
+            self._check_conversation(conversation_id)
             run = self.runs.get(run_id)
             if run is None:
                 raise KeyError(run_id)
@@ -384,11 +389,12 @@ class ChatApp:
             run["cancel"].set()
         return {"cancelling": run_id}
 
-    def new_run(self, confirm=False):
+    def new_run(self, confirm=False, conversation_id=None):
         """The user's New run: ends this conversation and starts a new one, only once confirmed (an empty one needs
         no confirmation). The registered machines, their allowed folders, the model records and the saved reports
         stay."""
         with self._state:
+            self._check_conversation(conversation_id)
             for run_id, run in self.runs.items():
                 if run["state"] in ("running", "explaining"):
                     raise ValueError(f"New run waits for run {run_id}, which is {RUN_WORDS[run['state']]}")
@@ -699,6 +705,8 @@ class _Handler(BaseHTTPRequestHandler):
         path = urlparse(self.path).path
         try:
             conversation_id = body.get("conversation_id")
+            if conversation_id is None and self.headers.get("Origin"):
+                conversation_id = ""  # a page (only a browser sends an Origin) must name it: "" is no conversation's
             if path == "/api/message":
                 return self._send(HTTPStatus.OK, self.app.message(body.get("text"), conversation_id))
             if path == "/api/interview":
@@ -717,14 +725,14 @@ class _Handler(BaseHTTPRequestHandler):
             if path.startswith("/api/runs/") and path.endswith("/cancel"):
                 try:
                     return self._send(HTTPStatus.OK, self.app.cancel(path[len("/api/runs/"):-len("/cancel")],
-                                                                     body.get("confirm")))
+                                                                     body.get("confirm"), conversation_id))
                 except KeyError:
                     return self._error(HTTPStatus.NOT_FOUND, "no such run")
                 except NeedsConfirmation as question:
                     return self._error(HTTPStatus.CONFLICT, str(question))
             if path == "/api/new-run":
                 try:
-                    return self._send(HTTPStatus.OK, self.app.new_run(body.get("confirm")))
+                    return self._send(HTTPStatus.OK, self.app.new_run(body.get("confirm"), conversation_id))
                 except NeedsConfirmation as asked:
                     return self._send(HTTPStatus.CONFLICT, {"error": str(asked), "question": asked.question})
             if path == "/api/approve":

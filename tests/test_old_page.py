@@ -4,6 +4,7 @@ The scripted LLM and the fake remote machine are those of the other tests.
 """
 import threading
 
+import testbed.agent as agent
 import testbed.chat_ui as chat_ui
 from test_chat_agent import call, request, say
 from test_chat_ui import http, wait_for_run
@@ -194,3 +195,73 @@ def test_new_run_cannot_come_in_the_middle_of_a_fetch_and_put_its_card_in_the_ne
     clicked.join(30)
     assert status == 200 and [status for status, _ in answers] == [200]
     assert conversation(base)["runs"] == [] and http("GET", base + "/api/state")[1]["commands"] == []
+
+
+def test_new_run_from_a_page_on_the_old_conversation_neither_asks_nor_clears_the_new_one(ui):
+    base, _ = ui({}, say("Hello."), call("propose_request", request=request()), say("Approve it to run."))
+    message(base, "Hello.")
+    old = on(base)
+    assert new_run(base, conversation_id=old, confirm=True)[0] == 200
+    message(base, "Test my policy.")
+    before = http("GET", base + "/api/state")[1]
+
+    refused = [new_run(base, conversation_id=old), new_run(base, conversation_id=old, confirm=True)]
+
+    assert refused == [(410, {"error": OLD_PAGE})] * 2
+    assert http("GET", base + "/api/state")[1] == before
+
+
+def test_after_a_restart_a_page_on_the_old_conversation_cannot_cancel_the_run_with_the_same_number(ui, monkeypatch):
+    go_on, cancelled = threading.Event(), []
+
+    def run_request(*args, cancel=None, **kwargs):
+        assert go_on.wait(30)
+        cancelled.append(cancel.is_set())
+        raise RuntimeError("the test needs no report")
+
+    monkeypatch.setattr(agent, "run_request", run_request)
+    before, _ = ui({})
+    old = on(before)
+    base, _ = ui({}, call("propose_request", request=request()), say("Approve it to run."))
+    run_id = approve(base, message(base, "Test my policy.")["proposal"])
+    try:
+        refused = http("POST", f"{base}/api/runs/{run_id}/cancel", {"confirm": True, "conversation_id": old})
+    finally:
+        go_on.set()
+    wait_for_run(base, run_id)
+
+    assert refused == (410, {"error": OLD_PAGE}) and cancelled == [False]
+
+
+def test_a_page_that_names_no_conversation_is_refused_and_a_script_acts_on_the_one_there_is_now(ui):
+    base, app = ui({}, say("Hello."))
+    page = {"Origin": base}  # a browser adds it to every request a page posts; a script sends none
+
+    refused = [http("POST", base + "/api/message", dict(said, text="Hello."), headers=page)
+               for said in ({}, {"conversation_id": None})]  # a page from before this check, or one that read no state
+
+    assert refused == [(410, {"error": OLD_PAGE})] * 2 and not app.session.llm.calls
+    status, turn = http("POST", base + "/api/message", {"text": "Hello."})
+    assert (status, turn["reply"]) == (200, "Hello.")
+
+
+def test_the_state_never_mixes_two_conversations_so_a_page_is_on_the_one_it_shows(ui, monkeypatch):
+    base, _ = ui({}, call("propose_request", request=request()), say("Approve it to run."), say("Explained."))
+    wait_for_run(base, approve(base, message(base, "Test my policy.")["proposal"]))
+    before, answers, status_of = http("GET", base + "/api/state")[1], [], chat_ui.secret_store.status
+    clicked = threading.Thread(target=lambda: answers.append(new_run(base, confirm=True)))
+
+    def new_run_meanwhile(names):  # the state reads it while it is put together: New run is pressed right then
+        if clicked.ident is None:
+            clicked.start()
+            clicked.join(1)  # it ends now if nothing holds it back
+        return status_of(names)
+
+    monkeypatch.setattr(chat_ui.secret_store, "status", new_run_meanwhile)
+
+    state = http("GET", base + "/api/state")[1]
+
+    clicked.join(30)
+    after = http("GET", base + "/api/state")[1]
+    assert [status for status, _ in answers] == [200] and before["conversation_id"] != after["conversation_id"]
+    assert state in (before, after)
