@@ -683,3 +683,23 @@ def test_family_weights_survive_unequal_judged_counts_after_an_error():
     assert rating["families"]["patch"]["passed"] == 2 and rating["families"]["drift"]["failed"] == 1
     assert rating["coverage"]["judged"] == 3 and rating["coverage"]["errored"] == 1
     assert rating["overall"] == 50
+
+
+def test_skipped_fixed_marker_cannot_display_unsupported_settings_for_approval(tmp_path):
+    from testbed.agent import ApprovalGate
+
+    entry = scene_request(tmp_path, "TRAP")
+    entry["metadata"] = {"model_visibility": []}
+    entry["overrides"] = {"adversarial-patch": {"fixed-marker": {"size": 1}}}
+    with pytest.raises(ValueError, match="fixed-marker.*size"):
+        ApprovalGate().propose(entry)
+
+
+def test_video_only_campaign_cannot_use_a_simulation_process_as_a_baseline(tmp_path):
+    from testbed.campaign import run_campaign
+
+    first = scene_request(tmp_path, "TRAP")
+    out = tmp_path / "campaign"
+    with pytest.raises(ValueError, match="campaign request 2.*video-only"):
+        run_campaign({"requests": [first, dict(first, test_level="video-only")]}, out)
+    assert not out.exists()

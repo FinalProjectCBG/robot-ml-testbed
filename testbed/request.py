@@ -20,7 +20,7 @@ from .adapters import ADAPTERS, MODEL_SPEC_TEXT_FIELDS, content_sha256, register
 from .anomaly import TelemetryAnomalyDetector, validate_settings
 from .evaluations import effective_settings as evaluation_settings
 from .evaluations import evaluation_metadata, missing_visibility, selected_evaluations
-from .plugins import TEST_PLUGINS
+from .plugins import TEST_PLUGINS, validate_tests
 from .rating import rate_report
 from .resilience import resilience_index, validate_weights
 from .trials import baseline_record, schedule, trial_record
@@ -472,7 +472,10 @@ def effective_settings(request, model_type, environments=None):
 
     def resolve(needed, overrides):
         process = request.get("environment_process")
-        environment = process["name"] if process else _pick_environment(needed, level, environments)
+        if process:
+            environment = process["name"] if level == PROCESS_LEVEL else None
+        else:
+            environment = _pick_environment(needed, level, environments)
         return _scenario_settings(request, defaults, environment, overrides)
 
     settings["preflight_picks"], _ = pick_scenarios(model_type, request, environments)
@@ -632,11 +635,16 @@ def validate_request(request, model_types, environments=None, *, require_baselin
         if settings["baseline"]["environment"] is not None:
             _validated_scenario(request, model_type, BASELINE, settings["baseline"])
         elif require_baseline:
+            if process:
+                raise ValueError(f"environment process '{process['name']}' cannot run at level '{request['test_level']}'")
             needed = _type_capabilities(model_type, request["test_level"])
             raise ValueError(_unavailable(request, needed, _selected_environments(request, environments)))
-        for name in settings["preflight_picks"]:
-            record = _evaluation_record(model_type.vulnerabilities[name])
-            _validated_scenario(request, model_type, record, settings["scenarios"][name])
+        for name, scenario in settings["scenarios"].items():
+            if name in settings["preflight_picks"]:
+                record = _evaluation_record(model_type.vulnerabilities[name])
+                _validated_scenario(request, model_type, record, scenario)
+            else:
+                validate_tests(scenario["tests"])  # Even skipped settings appear in the proposal.
     on_machine = runtime_settings.get("machine") if runtime == "ssh" else None
     remote = [spec for spec in (model, (request.get("reference") or {}).get("model")) if is_remote(spec)]
     for spec in remote:
