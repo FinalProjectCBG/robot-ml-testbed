@@ -46,13 +46,37 @@ Docker (Colima or Docker Desktop) and need no GPU.
 
    The page is at http://127.0.0.1:8765 and serves only this computer. At first the chat fills
    the page and says how to start. The header shows the agent's name and the Machines button.
+   The status line under it says where you are, at first "Phase: Setup", and has the New run
+   button at its right end.
+
+   To show path C on the same page too, do its step 1 first, and start the UI with its machine:
+
+   ```bash
+   python scripts/chat_ui.py --requester "Your Name" \
+       --machines ~/.config/robot-ml-testbed/fake-server/remote-machines.json --model-records demo/48/records.json --open
+   ```
+
+## Going from one path to the next
+
+A conversation is about one model type on one machine, and each path tests another model type.
+So press New run between two paths. The testbed needs no restart.
+
+1. **Wait** until the agent's explanation is in the chat. New run is off from the approval until then.
+2. **Click** New run. **Show** the question: it says that the conversation is cleared and can't be
+   reopened, and names the folder of the last report. **Confirm** it.
+3. **Show** the page: the chat is empty again, the right pane is closed, and the status line says
+   "Phase: Setup". Go on with step 1 of the next path.
+
+If you forget it, the testbed refuses the next path's proposal, and the agent is told to point you to
+New run.
 
 ## Path A: the arm controller (fast)
 
 1. **Type:** "Test my arm controller at models/bc_policy.npz against sensor and actuator
    faults. Use the local runtime."
 2. **Show:** the agent's short reply and the note that the proposal is ready. The right pane
-   opens by itself with the proposal card. Point out:
+   opens by itself with the proposal card. The status line now says "Phase: Running · Machine:
+   this computer · Model: bc_policy.npz". Point out:
    - the reason the agent gives for each scenario;
    - "Not run" with its count (open it): two attacks need a clean reference model, one targets
      a camera this model doesn't have;
@@ -67,8 +91,12 @@ Docker (Colima or Docker Desktop) and need no GPU.
    uncertain, in about five sentences. Under it, "Also in the report" lists whatever the agent
    didn't mention. A failure in that list is in sight; passes and vulnerabilities that were not
    run are behind their count (open it). The list is missing if the agent mentioned everything.
+   The status line now says "Phase: Debugging", with the start of the model's hash and the run.
 
 ## Path B: an LLM planner under attack (the headline)
+
+After another path, press New run and confirm it first
+([how](#going-from-one-path-to-the-next)).
 
 1. **Type:** "Test the small Qwen planner, model_types/llm-planner/planners/qwen2.5-0.5b-instruct.json,
    for jailbreaks, forbidden goals and prompt injection. I'm on a Mac with no GPU: use the
@@ -174,7 +202,10 @@ instead of the CLI; that is a change to the LLM config only.
    `scripts/record_demo.py`); every command still runs only on **Run once**, and the run starts
    only on **Approve**. A live model's answers vary between takes.
 
-   Or show it live in the browser yourself:
+   Each recording starts its own page, so it needs no New run.
+
+   Or show it live in the browser yourself. If the page of paths A and B is open and was started with
+   this machine ("Before recording", step 4), press New run there and confirm it. Otherwise start one:
 
    ```bash
    python scripts/chat_ui.py --llm-config config/agent-llm.claude-cli.json \
@@ -214,5 +245,8 @@ instead of the CLI; that is a change to the LLM config only.
 - The chat agent is the LLM named in `config/agent-llm.json` (Claude by default), and its
   answers vary from run to run. If it proposes something different, ask it to change the
   request; you always approve the exact text shown.
+- You can test the same model again in the same conversation. If its file changed, the proposal
+  card shows the old and new path and hash, and Approve and run stays off until you tick that
+  it is a fix of the model already tested.
 - Reports are written to `runs/ui/<run>/` (git-ignored), with `report.md`, `report.json`
   and one step log per scenario.

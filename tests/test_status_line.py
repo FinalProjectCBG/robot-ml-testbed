@@ -8,17 +8,10 @@ import hashlib
 from test_chat_agent import call, say
 from test_chat_agent import request as local_request
 from test_page_in_chrome import (  # noqa: F401  (chrome and page: fixtures)
-    approved_in_page, asked, chrome, local_app, opened, page, served, sync_api, until)
+    approved_in_page, asked, chrome, local_app, opened, page, served, shows, until)
 from test_remote_runs import private_secrets, registry, remote, remote_model  # noqa: F401  (two fixtures)
 from test_remote_runs import request as remote_request
 from test_run_interview import interview, ui  # noqa: F401  (ui: a fixture: (base URL, the app))
-
-
-def shows(page, text):
-    """Wait until the status line reads exactly `text`, in sight."""
-    line = page.locator("#status-line")
-    sync_api.expect(line).to_have_text(text, timeout=15000)
-    assert line.is_visible()
 
 
 def test_a_new_conversation_shows_only_its_phase_in_one_line_above_the_chat(ui, page):

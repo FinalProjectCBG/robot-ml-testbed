@@ -6,6 +6,7 @@ loaded from it and read as rendered text. Skipped when Playwright or Google Chro
 import contextlib
 import hashlib
 import shlex
+import shutil
 import sys
 import threading
 import time
@@ -20,6 +21,7 @@ from testbed.run_interview import ModelRecords
 from test_chat_agent import ScriptedLLM, call, say
 from test_chat_agent import request as local_request
 from test_chat_ui import http
+from test_confirm_a_fix import NEW_HASH, OLD_HASH, RETRAINED, TESTED
 from test_remote_machines import machine, private_secrets, remote, ui  # noqa: F401  (fixtures)
 from test_run_interview import interview
 from test_remote_runs import Remote, model_program, registry, remote_model, wrapped
@@ -1212,7 +1214,16 @@ def test_passes_and_skipped_vulnerabilities_left_out_are_folded_and_open_with_th
     assert all(line in after for line in folded)
 
 
-# --- ticket 63: a whole conversation, with every folded part of the page opened by the keyboard alone ----------------
+# --- tickets 63 and 72: a whole conversation, with every folded part of the page opened by the keyboard alone, the
+# status line at each phase, a confirmed fix and New run ---------------------------------------------------------------
+
+def shows(page, text):
+    """Wait until the status line reads exactly `text`, in sight."""
+    line = page.locator("#status-line")
+    sync_api.expect(line).to_have_text(text, timeout=15000)
+    assert line.is_visible()
+
+
 def pressed(page, name):
     """Go to the control called `name` with Tab alone, as a keyboard user does, and press Enter on it."""
     for _ in range(80):
@@ -1238,7 +1249,8 @@ def still_folded(page):
 
 
 def test_in_a_whole_conversation_every_folded_part_opens_with_the_keyboard(slurm_machine, page, tmp_path):
-    model = remote_model(tmp_path / "out")
+    policy = shutil.copy(TESTED, tmp_path / "policy.npz")
+    model = remote_model(tmp_path / "out", path=policy)
     request = remote_request(model, metadata={"reasons": {"sensor-offset": "a check", "stuck-joint": "a check"}})
     records = tmp_path / "model-records.json"  # an earlier run interview's answers: the form has nothing left to ask
     ModelRecords(records).save("arm-policy", {"answers": {name: {"value": value} for name, value in {
@@ -1246,18 +1258,22 @@ def test_in_a_whole_conversation_every_folded_part_opens_with_the_keyboard(slurm
         "model_recipe": model["launch_recipe"], "environment_recipe": None, "start_up_limit": 20, "step_limit": 5,
         "scenario_limit": 600, "limits": request["limits"], "scenarios": request["scenarios"]}.items()}})
     app = ChatApp(ScriptedLLM(
+        call("survey_remote_machine", machine="lab-gpu"),
         call("propose_command", machine="lab-gpu", command="seq 1001 1300", reason="to count"), say("Run it once?"),
         interview(), say("Press Use these."),
         call("propose_request", request=request), say("Approve to run."),
-        say("The arm went past its joint limit.")),  # an explanation that names no scenario
+        say("The arm went past its joint limit."),  # an explanation that names no scenario
+        call("propose_request", request=request), say("Is it a fix?"), say("The new version did no better.")),
         out_dir=tmp_path / "runs", machines=registry(tmp_path, scheduler="none"), model_records=records)
 
     with served(app) as base:
         opened(page, base)
+        shows(page, "Phase: Setup")
 
         # the command: the full line, before it runs and after, and all its output
         turn = asked(page, "Run the testbed on arm-policy on lab-gpu.")
         line = turn["commands"][0]["line"]
+        shows(page, "Phase: Model selection · Machine: lab-gpu")
         unfolded(page, "Show exactly what runs", inside=line)
         assert still_folded(page) == []
         pressed(page, "Run once")
@@ -1275,10 +1291,13 @@ def test_in_a_whole_conversation_every_folded_part_opens_with_the_keyboard(slurm
         unfolded(page, "Not run (7)", inside="sensor-noise (not selected in the request)")
         unfolded(page, "The exact request that will run", inside='"model_type": "control-policy"')
         assert still_folded(page) == []
+        shows(page, "Phase: Running · Machine: lab-gpu · Model: arm-policy")
         pressed(page, "Approve and run")
+        shows(page, "Phase: Running · Machine: lab-gpu · Model: arm-policy · Run: R1")
 
         # the run, its report and the agent's explanation
         page.get_by_text("The arm went past its joint limit.", exact=True).wait_for(timeout=120000)
+        shows(page, f"Phase: Debugging · Machine: lab-gpu · Model: arm-policy (hash {OLD_HASH[:8]}) · Run: R1")
         unfolded(page, "Model hash", inside=hashlib.sha256(Path(model["path"]).read_bytes()).hexdigest())
         [files] = [name for name in still_folded(page) if name.startswith("Files left on lab-gpu, not copied back")]
         unfolded(page, files, inside="baseline.stderr.log")
@@ -1289,3 +1308,22 @@ def test_in_a_whole_conversation_every_folded_part_opens_with_the_keyboard(slurm
 
         assert notes(page, "P1", "ready") == ["Proposal P1 is ready. Nothing runs until you approve it."]
         assert notes(page, "R1", "ended") == ["Run R1 has ended. Its results are on the right."]
+
+        # a changed version of the model: Approve is off until the user confirms that it is a fix, and then it runs
+        shutil.copy(RETRAINED, policy)
+        asked(page, "I retrained it. Test it again.")
+        approve = page.get_by_role("button", name="Approve and run")
+        assert approve.is_disabled()
+        page.get_by_label("I confirm that this is a fix of the model tested in R1").press("Space")
+        assert approve.is_enabled()
+        pressed(page, "Approve and run")
+        shows(page, "Phase: Running · Machine: lab-gpu · Model: arm-policy · Run: R2")
+        page.get_by_text("The new version did no better.", exact=True).wait_for(timeout=120000)
+        shows(page, f"Phase: Debugging · Machine: lab-gpu · Model: arm-policy (hash {NEW_HASH[:8]}) · Run: R2")
+
+        # New run: once confirmed, the line shows Setup and the right pane is empty
+        page.on("dialog", lambda question: question.accept())
+        sync_api.expect(page.get_by_role("button", name="New run", exact=True)).to_be_enabled(timeout=15000)
+        pressed(page, "New run")
+        shows(page, "Phase: Setup")
+        assert page.locator("#panel").text_content() == "" and not page.locator("#panel").is_visible()
