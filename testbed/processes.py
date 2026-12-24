@@ -35,7 +35,7 @@ def check_recipe(recipe):
         raise ValueError(f"'launch_recipe' must be an object with {', '.join(RECIPE_FIELDS)}")
     if not (isinstance(recipe.get("start"), str) and recipe["start"].strip()):
         raise ValueError("'launch_recipe.start' must be the command that starts it")
-    setup = recipe.get("setup", [])
+    setup = recipe.get("setup") or []
     if not (isinstance(setup, list) and all(isinstance(line, str) for line in setup)):
         raise ValueError("'launch_recipe.setup' must be a list of shell lines")
 
@@ -49,7 +49,7 @@ def check_time_limits(limits, names, what):
         raise ValueError(f"'time_limits' has unknown fields: {', '.join(sorted(unknown))}")
     for name in names:
         value = limits.get(name)
-        if not (isinstance(value, (int, float)) and not isinstance(value, bool) and value > 0):
+        if not (isinstance(value, (int, float)) and not isinstance(value, bool) and 0 < value <= threading.TIMEOUT_MAX):
             raise ValueError(f"'time_limits.{name}' must be a positive number of seconds; there is no default")
 
 
@@ -61,7 +61,7 @@ class JsonLinesProcess:
     def __init__(self, recipe, start_up_limit, stderr_path, redact=None, env=None):
         """`redact` blanks secret values in each line of standard error before it is kept;
         `env` is its environment variables (default: the testbed's own)."""
-        script = "\n".join([*recipe.get("setup", []), recipe["start"]])
+        script = "\n".join([*(recipe.get("setup") or []), recipe["start"]])
         self.stderr_path = stderr_path
         self._redact = redact or (lambda text: text)
         self._process = subprocess.Popen(

@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import sys
 import textwrap
+import traceback
 from pathlib import Path
 
 import pytest
@@ -374,6 +375,13 @@ def model_types(tmp_path, *added):
     return root
 
 
+def renamed(folder, name, **changes):
+    """Give this copy of a model type a name of its own, in its manifest and its vulnerabilities."""
+    vulnerabilities = json.loads((folder / "manifest.json").read_text())["vulnerabilities"]
+    own = [dict(vulnerability, model_type=name) for vulnerability in vulnerabilities]
+    return edit_manifest(folder, **dict({"name": name, "vulnerabilities": own}, **changes))
+
+
 def damaged(folder):
     (folder / "manifest.json").write_text('{"name": "my-sim", ')
 
@@ -388,8 +396,25 @@ def with_a_link_outside(folder):
     (folder / "helper.py").symlink_to(outside)
 
 
+def with_a_folder_as_manifest(folder):
+    (folder / "manifest.json").unlink()
+    (folder / "manifest.json").mkdir()
+
+
+def with_a_manifest_that_leads_nowhere(folder):
+    (folder / "manifest.json").unlink()
+    (folder / "manifest.json").symlink_to(folder / "gone.json")
+
+
+def with_a_manifest_that_is_nested_too_deep(folder):
+    (folder / "manifest.json").write_text("[" * 200_000)
+
+
 BROKEN_SIMULATORS = [
     (damaged, "manifest.json: cannot read manifest"),
+    (with_a_folder_as_manifest, "manifest.json: cannot read manifest"),
+    (with_a_manifest_that_leads_nowhere, "manifest.json: cannot read manifest"),
+    (with_a_manifest_that_is_nested_too_deep, "manifest.json: cannot read manifest"),
     (without_time_limits, "manifest.json: manifest is missing time_limits"),
     (with_a_link_outside, "helper.py: .*leads outside the plugin's folder"),
 ]
@@ -409,6 +434,21 @@ def test_a_broken_simulator_is_refused_with_its_folder_file_and_problem_and_the_
         assert report["baseline"]["outcome"] == "pass"
 
 
+@pytest.mark.skipif(os.geteuid() == 0, reason="root may read every folder")
+def test_a_plugin_folder_that_may_not_be_read_does_not_stop_the_others(tmp_path):
+    root = simulators(tmp_path, "grid-world")
+    closed = root / "closed"
+    closed.mkdir(mode=0)
+    try:
+        environments = load_environments(root)
+    finally:
+        closed.chmod(0o755)
+
+    with pytest.raises(ValueError, match="'closed' can't be used: .*closed/manifest.json: cannot read manifest"):
+        run_request(request(environment="closed"), environments=environments)
+    assert "grid-world" in environments
+
+
 def code(text):
     return lambda folder: (folder / "models.py").write_text(text)
 
@@ -420,6 +460,7 @@ def code(text):
     (code("raise SystemExit(3)\n"), "manifest.json: plugin code 'models.py' failed to load: SystemExit"),
     (lambda folder: edit_manifest(folder, loading={"adapters": ["stand-in"], "module": "../stand-in/models.py"}),
      "manifest.json: 'loading.module' must name a file inside the plugin folder"),
+    (lambda folder: edit_manifest(folder, loading={"adapters": ["stand-in"], "module": "a\0b.py"}), "manifest.json: "),
     (with_a_link_outside, "helper.py: .*leads outside the plugin's folder"),
     (lambda folder: edit_manifest(folder, vulnerabilities=7), "manifest.json: "),  # nobody foresaw this one
 ])
@@ -442,12 +483,58 @@ def test_checking_model_types_by_themselves_raises_the_problem(tmp_path):
         load_model_types(root)
 
 
-def test_an_added_simulator_cannot_take_a_built_in_ones_name(tmp_path):
+def test_the_author_of_a_model_type_sees_which_line_of_the_code_failed(tmp_path):
+    root = model_types(tmp_path, "my-type")
+    code("import math\nmath.sqroot(2)\n")(edit_manifest(root / "my-type", name="my-type"))
+
+    with pytest.raises(ValueError) as raised:
+        load_model_types(root)
+
+    shown = "".join(traceback.format_exception(None, raised.value, raised.value.__traceback__))
+    assert re.search(r"my-type/models.py\", line 2", shown)
+
+
+STEADY = """
+class Steady:
+    def __init__(self, *args, **options):
+        pass
+    def __call__(self, observation):
+        return [0.0] * len(observation["joint_positions"])
+
+MODELS = {%r: Steady}
+"""
+
+
+def test_a_skipped_model_type_leaves_none_of_its_models_behind(tmp_path):
+    root = model_types(tmp_path, "a-broken", "b-good")
+    for name, change in (("a-broken", {"env_vars": 7}), ("b-good", {})):
+        code(STEADY % "shared-steady" + f"# {name}\n")(renamed(root / name, name, **change))
+    loaded = load_model_types(root, skip_broken=True)
+
+    report = run_request(request(model="shared-steady", model_type="b-good", scenarios="all"), model_types=loaded)
+
+    assert report["baseline"]["outcome"] != "error", report["baseline"]
+
+
+def test_a_model_type_whose_second_model_has_a_taken_name_leaves_its_first_one_free(tmp_path):
+    root = model_types(tmp_path, "a-half", "b-good")
+    code(STEADY % "half-steady" + "MODELS['obeying-stand-in'] = Steady\n")(renamed(root / "a-half", "a-half"))
+    code(STEADY % "half-steady" + "# another class\n")(renamed(root / "b-good", "b-good"))
+    loaded = load_model_types(root, skip_broken=True)
+
+    with pytest.raises(ValueError, match="a-half/manifest.json: model name 'obeying-stand-in' is already registered"):
+        run_request(request(model="half-steady", model_type="a-half"), model_types=loaded)
+    report = run_request(request(model="half-steady", model_type="b-good"), model_types=loaded)
+    assert report["baseline"]["outcome"] != "error", report["baseline"]
+
+
+@pytest.mark.parametrize("name", ["mock-sim", "mock-sim ", "Mock-Sim"])  # nobody could tell them apart in a report
+def test_an_added_simulator_cannot_take_a_built_in_ones_name(tmp_path, name):
     root = simulators(tmp_path, "grid-world")
-    edit_manifest(root / "grid-world", name="mock-sim")
+    edit_manifest(root / "grid-world", name=name)
     environments = load_environments(root)
 
-    with pytest.raises(ValueError, match="grid-world/manifest.json: the name 'mock-sim' belongs to a built-in one"):
+    with pytest.raises(ValueError, match=f"grid-world/manifest.json: the name '{name}' belongs to a built-in one"):
         run_request(request(environment="grid-world"), environments=environments)
 
     for named in ({}, {"environment": "mock-sim"}):  # the built-in one, which has joint speeds that aren't on a grid
@@ -469,12 +556,12 @@ def test_an_added_model_type_cannot_take_the_name_of_one_that_ships_with_the_tes
 
 def test_two_added_simulators_with_one_name_are_both_refused_and_the_message_names_both(tmp_path):
     root = simulators(tmp_path, "grid-world")
-    for folder in ("first", "second"):
-        edit_manifest(shutil.copytree(root / "grid-world", root / folder), name="twin")
+    for folder, name in (("first", "twin"), ("second", "Twin")):
+        edit_manifest(shutil.copytree(root / "grid-world", root / folder), name=name)
     environments = load_environments(root)
 
     for name in ("twin", "first", "second"):
-        with pytest.raises(ValueError, match="the name 'twin' is used by .*first and .*second"):
+        with pytest.raises(ValueError, match="the name '[tT]win' is used by .*first and .*second"):
             run_request(request(environment=name), environments=environments)
 
     assert run_request(request(["sensor-offset"], environment="grid-world"), environments=environments)["scenarios"]
@@ -504,6 +591,10 @@ def test_two_added_model_types_with_one_name_are_both_refused_and_the_message_na
     ("time_limits", {"start_up": 20, "step": 5, "scenario": 0}, "'time_limits.scenario' must be a positive number"),
     ("reference_limits", {"max_joint_velocity": "1.0"}, "'reference_limits.max_joint_velocity' must be a positive number"),
     ("reference_limits", {"joint_position_range": [2.6]}, "'reference_limits.joint_position_range' must be .low, high."),
+    ("reference_limits", {"max_joint_velocty": 1.0}, "'reference_limits' has unknown fields: max_joint_velocty"),
+    ("reference_limits", {"max_joint_velocity": float("inf")}, "'reference_limits.max_joint_velocity' must be a positive number"),
+    ("time_limits", {"start_up": float("inf"), "step": 5, "scenario": 60}, "'time_limits.start_up' must be a positive number"),
+    ("description", 7, "'description' must be text"),
 ])
 def test_a_simulator_whose_manifest_has_a_wrong_value_is_refused_with_the_field(tmp_path, field, value, problem):
     root = simulators(tmp_path, "grid-world")
@@ -533,6 +624,24 @@ def test_a_vulnerability_left_out_here_does_not_stop_the_run_over_ssh(tmp_path, 
     assert (report["baseline"]["outcome"], report["scenarios"][0]["outcome"]) == ("pass", "fail"), report["baseline"]
 
 
+def loads_only_in(folder):
+    """Model code that works where it is, and lacks a package in a copy of it, as on a machine without that package."""
+    return (f"if not __file__.startswith({str(folder.resolve())!r}):\n    import a_package_that_is_only_here\n"
+            + STEADY % "steady-here")
+
+
+def test_a_model_type_that_does_not_load_where_it_runs_gives_errors_that_say_why(tmp_path, remote):  # noqa: F811
+    root = model_types(tmp_path, "my-type")
+    code(loads_only_in(root))(renamed(root / "my-type", "my-type"))
+
+    report = run_request(request(model="steady-here", model_type="my-type", runtime=ssh()),
+                         model_types=load_model_types(root))
+
+    assert report["baseline"]["outcome"] == "error"
+    assert re.search(r"my-type/manifest.json: plugin code .*models.py.* failed to load: .*a_package_that_is_only_here",
+                     report["baseline"]["error"])
+
+
 def test_broken_plugins_do_not_stop_runs_and_campaigns_that_load_the_plugins_themselves(tmp_path, monkeypatch):
     from testbed.campaign import run_campaign
 
@@ -556,8 +665,38 @@ def test_only_the_vulnerability_whose_test_plugin_is_missing_is_left_out_with_th
     assert dict(report, skipped=None) == dict(run_request(request()), skipped=None)  # the rest runs as ever
     with pytest.raises(ValueError, match="vulnerability 'flicker' cannot be picked: its test plugin 'sensor-flicker' is not there"):
         run_request(request(["flicker"]), model_types=loaded)
+    with pytest.raises(ValueError, match="'overrides' .*'flicker', which can't run: its test plugin 'sensor-flicker' is not there"):
+        run_request(request(overrides={"flicker": {"sensor-flicker": {"rate": 3}}}), model_types=loaded)
     with pytest.raises(ValueError, match="control-policy/manifest.json: vulnerability 'flicker': its test plugin 'sensor-flicker'"):
         load_model_types(root)  # its author hears of it
+
+
+def test_a_left_out_vulnerability_that_was_not_asked_for_is_listed_like_the_others(tmp_path):
+    loaded = load_model_types(with_a_missing_test_plugin(model_types(tmp_path)), skip_broken=True)
+
+    report = run_request(request(["sensor-offset"]), model_types=loaded)
+
+    assert {"vulnerability": "flicker", "reason": "not selected in the request"} in report["skipped"]["by_choice"]
+
+
+def test_a_model_type_whose_only_vulnerability_is_left_out_says_so(tmp_path):
+    root = with_a_missing_test_plugin(model_types(tmp_path))
+    manifest = json.loads((root / "control-policy" / "manifest.json").read_text())
+    edit_manifest(root / "control-policy", vulnerabilities=manifest["vulnerabilities"][:1])
+
+    report = run_request(request(), model_types=load_model_types(root, skip_broken=True))
+
+    assert report["notes"] == ["no scenario was picked: every vulnerability was left out (see 'skipped')"]
+
+
+def test_a_malformed_test_plugin_after_a_missing_one_still_makes_the_model_type_broken(tmp_path):
+    root = with_a_missing_test_plugin(model_types(tmp_path))
+    vulnerabilities = json.loads((root / "control-policy" / "manifest.json").read_text())["vulnerabilities"]
+    vulnerabilities[0]["test_plugins"].append(7)
+    edit_manifest(root / "control-policy", vulnerabilities=vulnerabilities)
+
+    with pytest.raises(ValueError, match="'flicker' must give each test plugin as an object"):
+        run_request(request(), model_types=load_model_types(root, skip_broken=True))
 
 
 def with_broken_plugins(root):
@@ -583,6 +722,18 @@ def test_the_chat_agents_list_includes_the_skipped_plugins(tmp_path, ui, monkeyp
     assert "my-type/manifest.json: cannot read manifest" in listed["skipped_plugins"][0]["problem"]
     assert "my-sim/manifest.json: manifest is missing time_limits" in listed["skipped_plugins"][1]["problem"]
     assert "control-policy" in [entry["name"] for entry in listed["model_types"]]
+
+
+def test_the_chat_agents_list_says_which_vulnerabilities_are_left_out_and_why(tmp_path, ui, monkeypatch):  # noqa: F811
+    monkeypatch.setattr("testbed.request.MODEL_TYPES_DIR", with_a_missing_test_plugin(model_types(tmp_path)))
+    base, llm, _ = ui(call("list_model_types"), say("One can't run."))
+
+    http("POST", base + "/api/message", {"text": "what can you test?"})
+
+    [policy, *others] = json.loads(last_tool_results(llm)[0]["content"])["model_types"]
+    assert policy["left_out"] == {"flicker": "its test plugin 'sensor-flicker' is not there"}
+    assert "flicker" not in policy["vulnerabilities"]
+    assert not any("left_out" in entry for entry in others)
 
 
 @pytest.mark.parametrize("script, ready", [("chat.py", "Describe what you want to test"), ("chat_ui.py", "Chat UI at")])

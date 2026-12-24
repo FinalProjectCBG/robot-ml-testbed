@@ -13,14 +13,15 @@ import sys
 
 
 def run_batch(configs):
-    from .request import load_model_types
+    from .request import check_model_loaded, load_model_types
     from .runner import run_scenario
 
-    load_model_types(skip_broken=True)  # another plugin may be broken; the one these runs need was checked
+    model_types = load_model_types(skip_broken=True)
     results = []
     for config in configs:
         trace = []
         try:
+            check_model_loaded(config, model_types)
             record = run_scenario(config, trace=trace)
         except Exception as error:  # report it; the other scenarios still run
             results.append({"error": repr(error), "trace": trace})

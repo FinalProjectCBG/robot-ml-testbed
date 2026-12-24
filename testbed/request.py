@@ -18,7 +18,7 @@ from pathlib import Path
 
 from .adapters import ADAPTERS, MODEL_SPEC_TEXT_FIELDS, content_sha256, register_adapter
 from .anomaly import TelemetryAnomalyDetector, validate_settings
-from .plugin_folders import REPO, load_plugins, plugin_folders, read_manifest, why_broken
+from .plugin_folders import MANIFEST, REPO, broken_among, load_plugins, plugin_folders, read_manifest, why_broken
 from .plugins import TEST_PLUGINS
 from .resilience import resilience_index, validate_weights
 from .models import MODELS
@@ -160,18 +160,21 @@ def _check_vulnerability(record, model_type, where):
             raise ValueError(f"{where}: only model vulnerabilities compare against a reference ('{name}')")
         if not record["test_plugins"]:
             raise ValueError(f"{where}: vulnerability '{name}' needs at least one test plugin")
+        absent = []
         for spec in record["test_plugins"]:
             if not (isinstance(spec, dict) and isinstance(spec.get("plugin"), str)):
                 raise ValueError(f"{where}: vulnerability '{name}' must give each test plugin as an object that names it "
                                  f"in 'plugin', not {spec!r}")
             plugin = TEST_PLUGINS.get(spec["plugin"])
             if plugin is None:
-                return f"its test plugin '{spec['plugin']}' is not there"
-            if plugin.hook != record["type"]:
+                absent.append(spec["plugin"])
+            elif plugin.hook != record["type"]:
                 raise ValueError(
                     f"{where}: vulnerability '{name}' is type '{record['type']}' but test plugin "
                     f"'{plugin.name}' acts at the '{plugin.hook}' hook"
                 )
+        if absent:
+            return f"its test plugin '{absent[0]}' is not there"
     return None
 
 
@@ -185,14 +188,14 @@ def plugin_model_names():
 
 
 def _load_plugin_code(folder, loading, where):
-    """Import the plugin's own code (`loading.module`) and register the models it lists in MODELS.
+    """Import the plugin's own code (`loading.module`): (its path, its sha256, its MODELS, its ADAPTERS), or None.
 
     A module with the same source is imported once, so loading the plugins again, or a copy of
-    the same folder, registers the same classes and is harmless.
+    the same folder, gives the same classes and is harmless.
     """
     module_name = loading.get("module") if isinstance(loading, dict) else None
     if module_name is None:
-        return
+        return None
     if not isinstance(module_name, str):
         raise ValueError(f"{where}: 'loading.module' must be a file name")
     path = (folder / module_name).resolve()
@@ -218,20 +221,30 @@ def _load_plugin_code(folder, loading, where):
     adapters = getattr(module, "ADAPTERS", {})  # model adapters the type brings (e.g. a checkpoint loader)
     if not isinstance(adapters, dict):
         raise ValueError(f"{where}: plugin code '{module_name}' must define ADAPTERS as a dict of name to class")
+    return path, key, models, adapters
+
+
+def _register_plugin_code(path, key, models, adapters):
+    """Register the plugin's models and adapters: all of them, or none if a name is taken (ValueError)."""
+    before = [(names, dict(names)) for names in (MODELS, ADAPTERS)]
+    try:
+        _register_all(path, key, models, adapters)
+    except ValueError:
+        for names, kept in before:
+            names.clear()
+            names.update(kept)
+        raise
+
+
+def _register_all(path, key, models, adapters):
     for name, adapter_class in adapters.items():
-        try:
-            register_adapter(name, adapter_class)
-        except ValueError as error:
-            raise ValueError(f"{where}: {error}") from error
+        register_adapter(name, adapter_class)
     previous = _PLUGIN_NAMES.get(path)
     if previous and previous[0] != key:  # this file was edited since it was loaded: drop its old models
         for name in previous[1]:
             MODELS.pop(name, None)
     for name, model_class in models.items():
-        try:
-            register_model(name, model_class)
-        except ValueError as error:
-            raise ValueError(f"{where}: {error}") from error
+        register_model(name, model_class)
     _PLUGIN_NAMES[path] = (key, list(models))
 
 
@@ -295,7 +308,7 @@ def load_model_type(folder):
     loading = manifest["loading"]
     if not isinstance(loading, dict) or not isinstance(loading.get("adapters"), list):
         raise ValueError(f"{where}: manifest field 'loading' must be an object with an 'adapters' list")
-    _load_plugin_code(folder, loading, where)
+    code = _load_plugin_code(folder, loading, where)
     _check_runtime_section(folder, manifest.get("runtime", {}), where)
     env_vars = manifest.get("env_vars", [])
     if not isinstance(env_vars, list):
@@ -322,6 +335,11 @@ def load_model_type(folder):
         if other != {"role": next(r for r in PLANNER_ROLES if r != pairing["role"]), "pair": record["name"]}:
             raise ValueError(f"{where}: {pairing['role']} request '{record['name']}' needs its pair "
                              f"'{pairing['pair']}': a record of the other role that names it back")
+    if code is not None:  # only now: a type that is skipped must not leave models behind
+        try:
+            _register_plugin_code(*code)
+        except ValueError as error:
+            raise ValueError(f"{where}: {error}") from error
     runnable = {key: record for key, record in vulnerabilities.items() if key not in left_out}
     return ModelType(name=name, folder=folder, manifest=manifest, vulnerabilities=runnable, left_out=left_out)
 
@@ -338,12 +356,25 @@ def load_model_types(root=None, skip_broken=False):
     folders = plugin_folders(root if root is not None else MODEL_TYPES_DIR)
     built_in = load_plugins([folder for folder in folders if folder.name in BUILT_IN_MODEL_TYPES], load)
     model_types = load_plugins([folder for folder in folders if folder.name not in BUILT_IN_MODEL_TYPES], load, built_in)
-    problems = [plugin.problem for plugin in model_types.broken]
-    problems += [f"{model_type.folder / 'manifest.json'}: vulnerability '{name}': {reason}"
-                 for model_type in model_types.values() for name, reason in model_type.left_out.items()]
-    if problems and not skip_broken:
-        raise ValueError(problems[0])
+    if not skip_broken:
+        for plugin in model_types.broken:
+            raise ValueError(plugin.problem) from plugin.error
+        for model_type in model_types.values():
+            for name, reason in model_type.left_out.items():
+                raise ValueError(f"{model_type.folder / MANIFEST}: vulnerability '{name}': {reason}")
     return model_types
+
+
+def check_model_loaded(config, model_types):
+    """Raise ValueError if a model of this scenario is unknown here because a model type is broken here.
+
+    A type that loads on the user's computer may lack a package where the run takes place."""
+    for run in (config, config.get("reference") or {}):
+        model = run.get("dut")
+        known = (model in MODELS if isinstance(model, str) else
+                 model is None or is_model_process(model) or model.get("adapter") in ADAPTERS)
+        if not known and broken_among(model_types):
+            raise ValueError("; ".join(plugin.problem for plugin in broken_among(model_types)))
 
 
 def _unread_input(vulnerability, model_type):
@@ -508,6 +539,8 @@ def validate_request(request, model_types, environments=None):
     if not isinstance(overrides, dict):
         raise ValueError("request field 'overrides' must be an object of vulnerability name to settings")
     for name, settings in overrides.items():
+        if name in model_type.left_out:
+            raise ValueError(f"request field 'overrides' names '{name}', which can't run: {model_type.left_out[name]}")
         if name not in model_type.vulnerabilities:
             raise ValueError(f"request field 'overrides' names unknown vulnerability '{name}'")
         if not isinstance(settings, dict):

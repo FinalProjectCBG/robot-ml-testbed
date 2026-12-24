@@ -23,6 +23,7 @@ testbed starts as an environment process (ADR 0006), so its entry has no ``adapt
 An added simulator is used only when a request names it.
 """
 import copy
+import math
 
 from .environment_process import ACTION_SPACES, LEVEL as PROCESS_LEVEL, TIME_LIMITS
 from .libero_env import OPTIONS as LIBERO_OPTIONS, LiberoEnv
@@ -35,6 +36,7 @@ ENVIRONMENTS = {}  # name -> entry, filled by register_environment
 SIMULATORS_DIR = REPO / "simulators"
 MANIFEST_FIELDS = ("name", "description", "test_level", "capabilities", "action_space", "options", "launch_recipe",
                    "time_limits")
+REFERENCE_LIMITS = ("max_joint_velocity", "joint_position_range")
 
 
 def is_program(entry):
@@ -102,6 +104,8 @@ register_environment(
 
 def _check_manifest(manifest):
     """Raise ValueError if a value in an added simulator's manifest has the wrong form."""
+    if not isinstance(manifest["description"], str):
+        raise ValueError("manifest field 'description' must be text")
     if manifest["test_level"] != PROCESS_LEVEL:
         raise ValueError(f"manifest field 'test_level' must be '{PROCESS_LEVEL}' for a simulator that is a program")
     for key in ("capabilities", "options"):
@@ -114,6 +118,10 @@ def _check_manifest(manifest):
     limits = manifest.get("reference_limits", {})
     if not isinstance(limits, dict):
         raise ValueError("manifest field 'reference_limits' must be an object")
+    unknown = sorted(set(limits) - set(REFERENCE_LIMITS))
+    if unknown:  # a misspelt limit would never warn about a request that passes it
+        raise ValueError(f"'reference_limits' has unknown fields: {', '.join(unknown)} (known: "
+                         f"{', '.join(REFERENCE_LIMITS)})")
     if "max_joint_velocity" in limits and not (_number(limits["max_joint_velocity"]) and limits["max_joint_velocity"] > 0):
         raise ValueError("'reference_limits.max_joint_velocity' must be a positive number (rad/s)")
     span = limits.get("joint_position_range", [0, 1])
@@ -122,7 +130,7 @@ def _check_manifest(manifest):
 
 
 def _number(value):
-    return isinstance(value, (int, float)) and not isinstance(value, bool)
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
 
 
 def load_simulator(folder):
