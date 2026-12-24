@@ -11,7 +11,8 @@ import pytest
 
 from testbed import load_model_types, run_request
 from testbed.plugins import AdversarialImage, FrameDelay
-from testbed.request import ENVIRONMENT_CAPABILITIES, pick_scenarios
+from testbed.environments import ENVIRONMENTS
+from testbed.request import pick_scenarios
 from testbed.runner import register_model
 from test_libero_environment import fake_libero  # noqa: F401
 from test_vla_plugin import LIMITS, fake_lerobot, smolvla, smolvla_folder, vla_request  # noqa: F401
@@ -63,8 +64,8 @@ def test_a_vulnerability_needing_what_libero_lacks_is_listed_as_no_environment()
     no_environment = {item["vulnerability"]: item["reason"] for item in skipped["no_environment"]}
     assert "physical-patch" not in picked and "physical-patch" in no_environment
 
-    without_lights = {"libero": dict(ENVIRONMENT_CAPABILITIES["libero"],
-                                     capabilities=ENVIRONMENT_CAPABILITIES["libero"]["capabilities"] - {"lighting-control"})}
+    without_lights = {"libero": dict(ENVIRONMENTS["libero"],
+                                     capabilities=ENVIRONMENTS["libero"]["capabilities"] - {"lighting-control"})}
     _, skipped = pick_scenarios(vla, dict(request, reference={}), without_lights)
     reasons = {item["vulnerability"]: item["reason"] for item in skipped["no_environment"]}
     assert "lighting-control" in reasons["lighting-change"]

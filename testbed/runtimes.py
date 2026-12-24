@@ -19,6 +19,7 @@ import threading
 from pathlib import Path
 from types import SimpleNamespace
 
+from .environments import ENVIRONMENTS
 from .model_process import StartupFailure, uses_model_process
 from .processes import RunProcesses
 from .models import MODELS
@@ -181,13 +182,9 @@ def parse_probe(stdout, what):
     return data["probe"]
 
 
-# Environments whose dependencies need their own runtime image: docker/<name>/Dockerfile.
-ENVIRONMENT_RUNTIMES = {"libero": {"dockerfile": "Dockerfile", "gpus": True}}
-
-
 def environment_runtime(name):
     """What a runtime needs to probe an environment on its own: its image settings, as a model type carries them."""
-    settings = ENVIRONMENT_RUNTIMES.get(name)
+    settings = ENVIRONMENTS.get(name, {}).get("docker")
     folder = REPO / "docker" / name if settings else DEFAULT_DOCKERFILE.parent
     return SimpleNamespace(name=name, folder=folder, manifest={"runtime": {"docker": settings or {}}}, vulnerabilities={})
 

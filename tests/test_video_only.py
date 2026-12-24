@@ -12,7 +12,8 @@ import pytest
 from testbed import load_model_types, run_request
 from testbed.libero_env import LiberoEnv
 from testbed.recording import FORMAT, RecordingEnv, record
-from testbed.request import ENVIRONMENT_CAPABILITIES, load_model_type, pick_scenarios
+from testbed.environments import ENVIRONMENTS
+from testbed.request import load_model_type, pick_scenarios
 from testbed.runner import register_model
 from test_libero_environment import fake_libero  # noqa: F401
 from test_llm_planner import LIMITS, planner_request
@@ -58,7 +59,7 @@ def test_replaying_gives_back_the_recorded_observations_and_nothing_moves(record
 
 
 def test_the_picker_treats_video_only_as_a_test_level_like_the_others():
-    assert ENVIRONMENT_CAPABILITIES["recording"]["level"] == "video-only"
+    assert ENVIRONMENTS["recording"]["level"] == "video-only"
     vla = load_model_types()["vla"]
 
     picked, skipped = pick_scenarios(vla, {"test_level": "video-only", "scenarios": "all"})

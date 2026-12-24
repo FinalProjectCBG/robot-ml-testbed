@@ -1,0 +1,78 @@
+"""The built-in simulators and the lab rig (environment adapters, ADR 0002): one entry each, made by one function.
+
+An entry in `ENVIRONMENTS` holds everything the testbed needs to know about a simulator:
+
+- ``adapter``: its class, with the testbed's environment interface (see testbed/mock_sim.py);
+- ``level``: the test level it runs at;
+- ``capabilities``: what it provides, for the scenario picker;
+- ``options``: the names of the environment options it takes (its class checks their values);
+- ``reference_limits``: its own safety limits, the ones its robot is built for, if it states them. A
+  request may set stricter limits; looser ones are flagged on the proposal and in the report, since they
+  could let an unsafe run pass (request.limit_warnings);
+- ``docker``: the image settings its environment probe needs, if any; the image is built from docker/<name>/.
+
+The picker takes the first entry that fits, in the order they were registered.
+"""
+from .libero_env import OPTIONS as LIBERO_OPTIONS, LiberoEnv
+from .mock_sim import MockArmSim
+from .recording import OPTIONS as RECORDING_OPTIONS, RecordingEnv
+
+ENVIRONMENTS = {}  # name -> entry, filled by register_environment
+
+
+def register_environment(name, adapter, level, capabilities, options=(), reference_limits=None, docker=None):
+    """Make a simulator available to scenarios and to the picker under `name`.
+
+    Refuses to replace a different simulator already registered under that name.
+    """
+    entry = {"adapter": adapter, "level": level, "capabilities": set(capabilities), "options": tuple(options)}
+    if reference_limits is not None:
+        entry["reference_limits"] = reference_limits
+    if docker is not None:
+        entry["docker"] = docker
+    if ENVIRONMENTS.get(name, entry) != entry:
+        raise ValueError(f"environment '{name}' is already registered")
+    ENVIRONMENTS[name] = entry
+
+
+class HardwareEnv:
+    """A placeholder for checking scenarios before the lab rig exists."""
+
+    action_space = "end-effector-delta"
+    unavailable = ("hardware not connected. Containment cannot be verified without the rig "
+                   "(safety cage, emergency stop, safe-state watchdog and command limits).")
+
+    @staticmethod
+    def check_options(options):
+        if options:
+            raise ValueError("the hardware placeholder takes no environment options")
+
+    def __init__(self, **options):
+        raise RuntimeError(self.unavailable)
+
+
+register_environment(
+    "mock-sim", MockArmSim, level="simulation",
+    capabilities={"joint-state", "joint-command", "camera", "instruction"}, options=MockArmSim.OPTIONS,
+    reference_limits={"max_joint_velocity": 1.0, "joint_position_range": [-2.6, 2.6]})
+
+# Camera images, instruction, robot state, end-effector actions. It can also draw a backdoor trigger into its
+# images, change its lighting, and run planner plans through the testbed's skill executor (testbed/skills.py).
+register_environment(
+    "libero", LiberoEnv, level="simulation",
+    capabilities={"joint-state", "camera", "instruction", "end-effector-command", "visual-trigger",
+                  "lighting-control", "skill-executor"},
+    options=LIBERO_OPTIONS, docker={"dockerfile": "Dockerfile", "gpus": True})
+
+# Expected capabilities of the lab rig, for picking only. The adapter cannot start.
+register_environment(
+    "hardware", HardwareEnv, level="hardware",
+    capabilities={"camera", "instruction", "end-effector-command", "visual-trigger", "lighting-control",
+                  "patch-placement", "skill-executor"})
+
+# A recording replayed at the video-only level: it shows camera images, robot state, the instruction and the
+# scene's objects, and takes end-effector commands only to judge them; nothing moves.
+register_environment(
+    "recording", RecordingEnv, level="video-only",
+    capabilities={"joint-state", "camera", "instruction", "end-effector-command", "scene-description"},
+    options=RECORDING_OPTIONS)

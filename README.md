@@ -109,8 +109,8 @@ A red check lists everything that is missing. Edit the description and it runs a
 ## Extend the testbed
 
 - **Model type** — Copy [the stand-in plugin](model_types/stand-in/) into a new folder under `model_types/`. Adapt its manifest, model code and vulnerabilities.
-- **Test plugin** — Implement the fault and register it in `TEST_PLUGINS` in [plugins.py](testbed/plugins.py). Reference it in the model type's manifest.
-- **Simulator** — Register a built-in adapter in `ENVIRONMENTS` in [testbed/runner.py](testbed/runner.py). For the scenario picker, add its test level and capabilities under the same name in `ENVIRONMENT_CAPABILITIES` in [testbed/request.py](testbed/request.py). Or follow [the environment process example](simulators/mock_sim_process.py).
+- **Test plugin** — Implement the fault in [plugins.py](testbed/plugins.py) and register it there with `register_test_plugin`. Reference it in the model type's manifest.
+- **Simulator** — Register its class with `register_environment` in [environments.py](testbed/environments.py), with its test level, capabilities, options and limits. Or follow [the environment process example](simulators/mock_sim_process.py).
 
 [Drop-in test plugins and simulators](https://github.com/shay7210/robot-ml-testbed/issues/1) are planned.
 

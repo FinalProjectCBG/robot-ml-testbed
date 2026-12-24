@@ -46,7 +46,8 @@ from . import secrets as secret_store
 from .commands import CommandApprovals, command_tool
 from .machines import MACHINE_TOOLS, OutsideFolders, blank_secrets, machine_tools, run_machine_tool
 from .remote_runs import is_remote
-from .request import (ENVIRONMENT_CAPABILITIES, limit_warnings, load_model_types, pick_scenarios, reference_limits,
+from .environments import ENVIRONMENTS
+from .request import (limit_warnings, load_model_types, pick_scenarios, reference_limits,
                       run_request, validate_request)
 from .run_interview import (FIELDS as INTERVIEW_FIELDS, WHERE as INTERVIEW_WHERE, ModelRecords, build_form,
                             candidates, check_answers, check_proposal, model_hash, scenario_history)
@@ -472,7 +473,7 @@ class ApprovalGate:
 
 
 def list_model_types(model_types, environments=None):
-    environments = environments if environments is not None else ENVIRONMENT_CAPABILITIES
+    environments = environments if environments is not None else ENVIRONMENTS
     return {
         "model_types": [
             {

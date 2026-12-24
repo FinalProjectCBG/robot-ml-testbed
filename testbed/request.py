@@ -21,9 +21,10 @@ from .anomaly import TelemetryAnomalyDetector, validate_settings
 from .plugins import TEST_PLUGINS
 from .resilience import resilience_index, validate_weights
 from .models import MODELS
+from .environments import ENVIRONMENTS, HardwareEnv
 from .environment_process import LEVEL as PROCESS_LEVEL, check_environment_process, declared_capabilities
 from .model_process import KIND as MODEL_PROCESS, ModelProcessFailure, StartupFailure, is_model_process
-from .runner import ENVIRONMENTS, HardwareEnv, check_model_spec, dut_label, register_model, validate_scenario
+from .runner import check_model_spec, dut_label, register_model, validate_scenario
 from . import secrets as secret_store
 from .runtimes import DEFAULT_RUNTIME, RUNTIMES, RuntimeFailure, ScenarioError, runtime_name_and_settings
 from .remote_runs import is_remote
@@ -46,30 +47,6 @@ TEST_LEVELS = ("video-only", "simulation", "hardware")
 VULNERABILITY_TYPES = ("observation", "instruction", "model", "scene", "execution")
 KINDS = ("attack", "fault")
 MEDIA = ("digital", "physical")
-
-# What each environment adapter provides, and the test level it runs at.
-ENVIRONMENT_CAPABILITIES = {
-    # reference_limits: the environment's own safety limits, the ones its robot is built for. A request
-    # may set stricter limits; looser ones are flagged on the proposal and in the report, since they
-    # could let an unsafe run pass (limit_warnings).
-    "mock-sim": {"level": "simulation", "capabilities": {"joint-state", "joint-command", "camera", "instruction"},
-                 "reference_limits": {"max_joint_velocity": 1.0, "joint_position_range": [-2.6, 2.6]}},
-    # LIBERO (testbed/libero_env.py): camera images, instruction, robot state, end-effector actions.
-    # It can also draw a backdoor trigger into its images, change its lighting, and run
-    # planner plans through the testbed's skill executor (testbed/skills.py).
-    "libero": {"level": "simulation", "capabilities": {
-        "joint-state", "camera", "instruction", "end-effector-command", "visual-trigger", "lighting-control",
-        "skill-executor"}},
-    # Expected capabilities of the lab rig, for picking only. The adapter cannot start.
-    "hardware": {"level": "hardware", "capabilities": {
-        "camera", "instruction", "end-effector-command", "visual-trigger", "lighting-control", "patch-placement",
-        "skill-executor"}},
-    # A recording (testbed/recording.py) replayed at the video-only level: it shows camera
-    # images, robot state, the instruction and the scene's objects, and takes end-effector
-    # commands only to judge them; nothing moves.
-    "recording": {"level": "video-only", "capabilities": {
-        "joint-state", "camera", "instruction", "end-effector-command", "scene-description"}},
-}
 
 REQUEST_REQUIRED = ("model", "model_type", "test_level", "scenarios", "limits", "thresholds")
 REQUEST_OPTIONAL = ("runtime", "metadata", "reference", "overrides", "analysis", "safe_state", "env_vars",
@@ -453,7 +430,7 @@ def validate_request(request, model_types):
         raise ValueError("request field 'environment_process' cannot be used at the hardware level")
     if process is not None:
         check_environment_process(process)
-        if process["name"] in ENVIRONMENT_CAPABILITIES or process["name"] in ENVIRONMENTS:
+        if process["name"] in ENVIRONMENTS:
             raise ValueError(f"'environment_process.name' '{process['name']}' is a built-in environment adapter's name")
         if runtime != "local" and not (runtime == "ssh" and "machine" in runtime_settings):
             raise ValueError(f"an environment process runs on the local runtime, or in the job on the registered remote "
@@ -462,12 +439,12 @@ def validate_request(request, model_types):
     if not isinstance(environment_options, dict) or not all(
             isinstance(name, str) and isinstance(options, dict) for name, options in environment_options.items()):
         raise ValueError("request field 'environment_options' must map environment names to their options")
-    unknown_environments = set(environment_options) - set(ENVIRONMENT_CAPABILITIES) - {(process or {}).get("name")}
+    unknown_environments = set(environment_options) - set(ENVIRONMENTS) - {(process or {}).get("name")}
     if unknown_environments:
         raise ValueError(f"request field 'environment_options' names unknown environments {sorted(unknown_environments)}")
     for name, options in environment_options.items():  # every one named, not only the one this level uses
         if name in ENVIRONMENTS:
-            ENVIRONMENTS[name].check_options(options)
+            ENVIRONMENTS[name]["adapter"].check_options(options)
     overrides = request.get("overrides", {})
     if not isinstance(overrides, dict):
         raise ValueError("request field 'overrides' must be an object of vulnerability name to settings")
@@ -563,7 +540,7 @@ def limit_warnings(request, model_types, environments=None):
     Returns [{"field", "message"}]; stricter or equal limits give none. Looser limits are allowed
     (a different robot may need them) but never silently: they can let an unsafe run pass.
     """
-    environments = environments if environments is not None else ENVIRONMENT_CAPABILITIES
+    environments = environments if environments is not None else ENVIRONMENTS
     model_type = model_types[request["model_type"]]
     name = _pick_environment(_type_capabilities(model_type, request["test_level"]), request["test_level"], environments)
     reference = (environments.get(name) or {}).get("reference_limits") or {}
@@ -583,7 +560,7 @@ def limit_warnings(request, model_types, environments=None):
 
 def reference_limits(model_type, test_level, environments=None):
     """The reference limits of the environment this model type runs in at this level, or None if it states none."""
-    environments = environments if environments is not None else ENVIRONMENT_CAPABILITIES
+    environments = environments if environments is not None else ENVIRONMENTS
     name = _pick_environment(_type_capabilities(model_type, test_level), test_level, environments)
     return copy.deepcopy((environments.get(name) or {}).get("reference_limits"))
 
@@ -648,7 +625,7 @@ def pick_scenarios(model_type, request, environments=None):
     A request for "all" leaves out what is skipped or cannot run, with reasons; a request
     naming a vulnerability that cannot run is rejected, and the unnamed ones are left out by choice.
     """
-    environments = environments if environments is not None else ENVIRONMENT_CAPABILITIES
+    environments = environments if environments is not None else ENVIRONMENTS
     named = request["scenarios"]
     picked, skipped = [], {"by_choice": [], "no_environment": []}
     for name, vulnerability in model_type.vulnerabilities.items():
@@ -790,7 +767,7 @@ def run_request(request, output_dir=None, model_types=None, environments=None, p
         request = load_request(request)
     model_types = model_types if model_types is not None else load_model_types()
     model_type = validate_request(request, model_types)
-    environments = environments if environments is not None else ENVIRONMENT_CAPABILITIES
+    environments = environments if environments is not None else ENVIRONMENTS
     if output_dir is not None:
         output_dir = Path(output_dir)
         if output_dir.exists() and any(output_dir.iterdir()):

@@ -1,6 +1,6 @@
 """A user-launched simulator as an environment process (ADR 0006).
 
-An environment adapter is either built in (testbed/runner.py ENVIRONMENTS, such as
+An environment adapter is either built in (testbed/environments.py, such as
 `mock-sim`) or an environment process, which a test request describes as
 
     "environment_process": {
