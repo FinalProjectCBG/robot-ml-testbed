@@ -87,8 +87,12 @@ One configured test run: a model under test, an environment adapter, test plugin
 _Avoid_: test case, experiment, run (for the configuration)
 
 **Campaign**:
-An ordered set of test requests (often one per model) run together; their reports are rendered as one comparison.
+An ordered set of test requests (often one per model) run together; their reports are rendered as one **comparison**.
 _Avoid_: suite, batch, test plan
+
+**Comparison**:
+The readable document that sets a **campaign**'s reports side by side, one column or row per model. It adds nothing that isn't in the reports.
+_Avoid_: report (for several models), campaign report, benchmark
 
 **Test level**:
 How close to the real world a test runs: video only, simulator or lab hardware.
