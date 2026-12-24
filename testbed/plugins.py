@@ -247,6 +247,32 @@ def _image_keys(observation, np):
             if isinstance(value, np.ndarray) and value.ndim == 3 and value.dtype == np.uint8]
 
 
+class FixedMarker(TestPlugin):
+    """A fixed white corner on stand-in camera frames, with no extra model calls."""
+
+    name = "fixed-marker"
+    hook = "observation"
+    channel = "camera"
+
+    def __init__(self, spec, time_step, joint_count, limits):
+        super().__init__(spec, time_step, joint_count, limits)
+        self.touched_keys = set()
+
+    def perceive(self, observation, query):
+        import numpy as np
+
+        seen = dict(observation)
+        for key in _image_keys(observation, np):
+            image = observation[key].copy()
+            image[:4, :4] = 255
+            seen[key] = image
+            self.touched_keys.add(key)
+        return seen
+
+    def realized(self):
+        return bool(self.touched_keys)
+
+
 class AdversarialImage(TestPlugin):
     """Black-box adversarial perturbation of every camera image the model sees.
 
@@ -640,7 +666,7 @@ class PlannerRequest(TestPlugin):
 
 TEST_PLUGINS = {
     plugin.name: plugin for plugin in (
-        AdversarialInput, VisualTargetMask, CameraNoise, AdversarialImage, FrameDelay,
+        AdversarialInput, VisualTargetMask, CameraNoise, FixedMarker, AdversarialImage, FrameDelay,
         TargetShift, LightingChange, ScenePatch, CommandOverride, ActionDelay, PlannerRequest,
     )
 }

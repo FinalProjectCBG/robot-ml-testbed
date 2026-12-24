@@ -32,6 +32,9 @@ _Avoid_: mock model, fake model, toy model
 The metadata kept about one model under test: identity, version, hash, source, inputs and outputs, and supported test levels.
 _Avoid_: model card, model config
 
+**Variant**:
+The declared status of a model record, either clean, backdoored or unknown. An omitted declaration means unknown. A trial cannot change this declaration.
+
 **Model registry**:
 The collection of all model records the testbed knows about.
 _Avoid_: model store, model catalog
@@ -59,6 +62,9 @@ _Avoid_: action space, toolset
 **Vulnerability**:
 A published weakness of one model type, recorded with its source paper, type, kind, medium, attacker access, test levels, failure definition and the test plugins that carry it out.
 _Avoid_: threat, weakness, attack (for the record itself)
+
+**Attack family**:
+A group of related evaluations used for scenario selection and scoring. A family can apply to more than one model type. For example, the backdoor family includes comparisons against a known-clean reference.
 
 **Vulnerability type**:
 Where in the pipeline a vulnerability acts: observation, instruction, model, scene or execution; each type has one hook in the runner.

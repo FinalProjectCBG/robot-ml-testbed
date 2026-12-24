@@ -44,6 +44,7 @@ from pathlib import Path
 
 from . import secrets as secret_store
 from .commands import CommandApprovals, command_tool
+from .evaluations import effective_settings
 from .machines import MACHINE_TOOLS, OutsideFolders, blank_secrets, machine_tools, run_machine_tool
 from .remote_runs import is_remote
 from .request import (ENVIRONMENT_CAPABILITIES, limit_warnings, load_model_types, pick_scenarios, reference_limits,
@@ -100,7 +101,11 @@ TOOLS = [
         "name": "propose_request",
         "description": "Propose a test request for the user to approve. Fields: model ({adapter, path} or a "
                        "stand-in name), model_type, test_level, runtime (optional, default docker), scenarios "
-                       "('all' or vulnerability names), limits (for joint-command types such as control-policy: "
+                       "('all' or vulnerability names). For local VLA paper evaluations, give scenarios as "
+                       "{papers, families, vulnerabilities} with one or more lists of names from the evaluation "
+                       "records, or {all:true}. Give metadata.trials, seed, evaluation_thresholds and rating_weights "
+                       "when requested. An optional simulator name restricts the scenario picker. Supply limits "
+                       "(for joint-command types such as control-policy: "
                        "{max_joint_velocity, joint_position_range}; for end-effector types such as vla: "
                        "{max_end_effector_speed in m/s, workspace [[x, y, z low], [x, y, z high]] in m}; for "
                        "llm-planner: the same plus forbidden_targets, a list of object names; take them from the user, or "
@@ -351,7 +356,12 @@ class ApprovalGate:
         if unexplained:
             raise ValueError(f"metadata.reasons needs a reason for every scenario that would run; missing: {', '.join(unexplained)}")
         request["metadata"] = dict(metadata, requested_by=self.requester, proposed_at=self.clock())
+        if isinstance(request["scenarios"], dict):
+            request["metadata"]["effective_settings"] = effective_settings(request, model_type)
         identity_warnings = []
+        if isinstance(request["scenarios"], dict) and request.get("environment_process"):
+            identity_warnings.append(f"capabilities of {request['environment_process']['name']} will be checked "
+                                     "after approval before any trial starts")
         if is_remote(request["model"]):  # what identifies the remote model, in the text the approval covers
             self._check_job_wall_time(request["model"])
             added = self._joins_read_folders(request["model"])  # refuses folders that must never be looked in
