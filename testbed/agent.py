@@ -785,8 +785,9 @@ class ChatSession:
     def _context(self):
         with self.lock:
             runs = [{"id": run_id, "state": run["state"], "machine": run["about"]["machine"],
-                     "model": dict(run["about"]["model"]), "changed_since": run["changed_since"],
-                     "folder": str(run["folder"])} for run_id, run in self.runs.items()]
+                     "model": dict(run["about"]["model"]), "folder": str(run["folder"]),
+                     **({"changed_since": run["changed_since"]} if run["changed_since"] else {})}
+                    for run_id, run in self.runs.items()]
             if runs:  # what was run counts, not what is looked at or proposed since
                 phase = "running" if any(run["state"] in ("running", "explaining") for run in runs) else "debugging"
                 return {"phase": phase, "machine": runs[-1]["machine"], "model": runs[-1]["model"], "runs": runs}

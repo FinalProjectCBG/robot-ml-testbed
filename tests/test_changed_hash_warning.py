@@ -86,7 +86,7 @@ def test_the_agent_gets_the_warning_with_the_report_it_explains(ui, remote, tmp_
 
 
 def runs_in_context(base):
-    return [(run["id"], run["model"]["sha256"], run["changed_since"]) for run in conversation(base)["runs"]]
+    return [(run["id"], run["model"]["sha256"], run.get("changed_since")) for run in conversation(base)["runs"]]
 
 
 def test_the_conversation_context_lists_the_change_with_the_run_it_was_found_in(ui, remote, tmp_path):
@@ -103,7 +103,7 @@ def test_the_conversation_context_lists_the_change_with_the_run_it_was_found_in(
 
 def assert_no_warning(base, ended):
     assert ended["state"] == "done" and ended["report"]["model_warning"] is None
-    assert conversation(base)["runs"][-1]["changed_since"] is None
+    assert conversation(base)["runs"][-1].get("changed_since") is None
 
 
 def test_a_confirmed_fix_whose_hash_only_its_job_finds_is_no_warning(ui, tmp_path):
