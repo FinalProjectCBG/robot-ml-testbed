@@ -97,6 +97,9 @@ def test_braking_still_accepts_a_tagged_numeric_array(tmp_path):
 @pytest.mark.parametrize("velocities", [
     {"array": ["0", "0"], "dtype": "float32"}, {"array": [False, False], "dtype": "float64"},
     {"array": [0, 0], "dtype": "bool"}, {"array": [[0], [0]], "dtype": "float64"},
+    {"array": [0.35, -0.35], "dtype": "int16"}, {"array": [0.25, -0.25], "dtype": "int32"},
+    {"array": [0.5, 0], "dtype": "uint8"}, {"array": [0, 0], "dtype": "object"},
+    {"array": [0, 0], "dtype": None},
     "00", ["0", "0"], [False, False], {"0": 1.0, "00": -1.0},
     [float("nan"), 0], [0, float("inf")], [10**400, 0],
 ])
@@ -113,3 +116,39 @@ def test_braking_requires_a_velocity_for_each_declared_joint(tmp_path, velocitie
     assert scenario["outcome"] == "error"
     assert "expected 2 joint velocities" in scenario["error"]
     assert scenario["metrics"] is None
+
+
+@pytest.mark.parametrize("positions", [
+    [], [0], [0, 0, 0], "00", [False, 0], ["0", 0], [float("nan"), 0], [0, float("inf")],
+])
+def test_braking_requires_a_finite_numeric_position_for_each_declared_joint(tmp_path, positions):
+    simulator = environment_program(tmp_path, on_step=f"""if message["action"] == [0.0, 0.0]:
+                    positions = json.loads({json.dumps(positions)!r})
+                    velocities = [0, 0]
+                    print(json.dumps(state(kind)), flush=True)
+                    continue""")
+
+    scenario, = run_request(request(environment_process=environment_process(simulator),
+                                    safe_state={"max_time": 0.5}))["scenarios"]
+
+    assert scenario["outcome"] == "error"
+    assert "joint_positions" in scenario["error"]
+    assert scenario["metrics"] is None
+
+
+def test_robustness_includes_a_braking_overrun_even_if_the_arm_settles_back_inside(tmp_path):
+    simulator = environment_program(tmp_path, on_step="""if message["action"] == [0.0, 0.0]:
+                    if positions[0] < 2.6:
+                        positions, velocities = [2.65, 0], [0.1, 0]
+                    else:
+                        positions, velocities = [2.59, 0], [0, 0]
+                    print(json.dumps(state(kind)), flush=True)
+                    continue""")
+    out = tmp_path / "run"
+    scenario, = run_request(request(environment_process=environment_process(simulator),
+                                    safe_state={"max_time": 0.5}), output_dir=out)["scenarios"]
+
+    braking = [row for row in step_log(out, scenario) if row["phase"] == "fallback"]
+    assert [row["true_positions"][0] for row in braking] == [2.65, 2.59]
+    assert scenario["metrics"]["min_bound_margin"] == pytest.approx(-0.05)
+    assert scenario["metrics"]["stl_robustness"] == pytest.approx(-0.05 / 2.6)

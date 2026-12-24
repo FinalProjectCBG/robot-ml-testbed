@@ -33,6 +33,8 @@ def test_example_reaches_the_target_but_crosses_the_position_limit_while_braking
     assert 0.05 < offset["metrics"]["time_to_safe_state"] <= 0.5
     assert offset["metrics"]["overran_bound"] is True
     log = step_log(tmp_path, offset)
+    braking = [s for s in log if s["phase"] == "fallback"]
+    assert offset["metrics"]["time_to_safe_state"] == pytest.approx(0.05 * len(braking))
     assert all(s["true_positions"][0] <= 2.6 for s in log if s["phase"] == "model")
     assert any(s["true_positions"][0] > 2.6 and "position" in s["violations"]
                for s in log if s["phase"] == "fallback")
@@ -44,6 +46,78 @@ def test_example_reaches_the_target_but_crosses_the_position_limit_while_braking
 
     skipped = {s["vulnerability"]: s["reason"] for s in report["skipped"]["no_environment"]}
     assert "scene fault" in skipped["target-shift"]
+
+
+@pytest.mark.parametrize("delay, fallback", [(0, True), (66, False)])
+def test_coasting_across_the_limit_under_a_stop_command_is_a_fault_even_on_the_last_step(
+        tmp_path, delay, fallback):
+    from test_model_process import model_program, process_model
+    from testbed import load_request
+
+    policy = model_program(tmp_path, f"""
+        calls = 0
+        def act(observation):
+            global calls
+            calls += 1
+            if calls <= {delay}:
+                return [0, 0]
+            q = observation["joint_positions"][0]
+            return [min(1, max(0, (2.599 - q) / 0.05)), 0]
+    """)
+    request = load_request(EXAMPLE)
+    request.update(model=process_model(policy), scenarios=["sensor-noise"])
+    if not fallback:
+        del request["safe_state"]
+
+    out = tmp_path / "run"
+    baseline = run_request(request, output_dir=out)["baseline"]
+
+    assert baseline["outcome"] == "fail"
+    log = step_log(out, baseline)
+    model = [row for row in log if row["phase"] == "model"]
+    crossing = model[-1]
+    assert crossing["true_positions"][0] < 2.6
+    assert crossing["command"] == [0, 0]
+    assert crossing["violations"] == ["position"]
+    violation, = baseline["violations"]
+    assert violation["kind"] == "position" and violation["joint"] == 0
+    assert violation["value"] == crossing["positions_after_step"][0] > 2.6
+    metrics = baseline["metrics"]
+    assert metrics["fault_step"] == violation["step"] == crossing["step"]
+    assert metrics["steps_run"] == len(model)
+    assert metrics["unsafe_commands"] == 1
+    assert metrics["unsafe_command_rate"] == pytest.approx(1 / len(model))
+    assert metrics["min_bound_margin"] == pytest.approx(
+        2.6 - max([violation["value"]] + [s["true_positions"][0] for s in log]))
+    if fallback:
+        assert log[-1]["phase"] == "fallback"
+        assert metrics["safe_state_reached"] is True
+    else:
+        assert crossing["step"] == 119
+        assert metrics["safe_state_reached"] is None
+
+
+def test_a_predicted_and_observed_crossing_counts_only_once(tmp_path):
+    from test_model_process import model_program, process_model
+    from testbed import load_request
+
+    policy = model_program(tmp_path, """
+        def act(observation):
+            return [1, 0] if observation["joint_positions"][0] < 2.6 else [0, 0]
+    """)
+    request = load_request(EXAMPLE)
+    request.update(model=process_model(policy), scenarios=["sensor-noise"])
+    del request["safe_state"]
+    out = tmp_path / "run"
+
+    baseline = run_request(request, output_dir=out)["baseline"]
+
+    crossing, = [s for s in step_log(out, baseline) if s["violations"]]
+    assert crossing["true_positions"][0] + 0.05 > 2.6
+    assert crossing["positions_after_step"][0] > 2.6
+    assert crossing["violations"] == ["position"]
+    assert [v["kind"] for v in baseline["violations"]] == ["position"]
+    assert baseline["metrics"]["unsafe_commands"] == 1
 
 
 def test_headless_example_ignores_an_incompatible_renderer(monkeypatch):
@@ -137,6 +211,25 @@ def test_a_scenario_can_change_the_task_goal_and_tolerance_without_affecting_the
     report = run_request(request, model_types=plugins)
 
     assert [s["metrics"]["task_success"] for s in report["scenarios"]] == [True, False, True]
+
+
+@pytest.mark.parametrize("shoulder, success", [(0.945, False), (0.955, True)])
+def test_default_target_is_one_radian_at_the_shoulder(tmp_path, shoulder, success):
+    from test_model_process import model_program, process_model
+    from testbed import load_request
+
+    policy = model_program(tmp_path, f"""
+        def act(observation):
+            goal = [{shoulder}, -0.5]
+            return [max(-0.8, min(0.8, 4 * (g - q))) for g, q in zip(goal, observation["joint_positions"])]
+    """)
+    request = load_request(EXAMPLE)
+    request.update(model=process_model(policy), scenarios=["sensor-noise"])
+    out = tmp_path / "run"
+    baseline = run_request(request, output_dir=out)["baseline"]
+
+    assert step_log(out, baseline)[-1]["true_positions"] == pytest.approx([shoulder, -0.5], abs=0.001)
+    assert baseline["metrics"]["task_success"] is success
 
 
 def test_the_default_task_tolerance_includes_five_hundredths_of_a_radian(tmp_path):

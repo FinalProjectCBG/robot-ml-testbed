@@ -111,9 +111,7 @@ def model_hash(path):
 
 
 def _hear_environment(folder, configs, needs, secrets):
-    """Start the environment process once, here, to hear the capabilities it declares in its hello (kept in
-    environment.json for the testbed's picker). Returns whether the scenarios may run: False if it provides less
-    than the model type needs, or if it never became ready (then every scenario's result is why, as locally)."""
+    """Keep the first hello for the picker and return the indices of scenarios this simulator can run."""
     from .environment_process import environment_declaration
     from .processes import StartupFailure
 
@@ -124,9 +122,13 @@ def _hear_environment(folder, configs, needs, secrets):
             log = folder / step_log_folder(index, config["name"])
             log.mkdir(parents=True, exist_ok=True)
             _write_json(log / "result.json", {"error": str(failure)})
-        return False
+        return []
     _write_json(folder / "environment.json", declaration)
-    return set(needs) <= set(declaration["capabilities"])
+    available = set(declaration["capabilities"])
+    if not set(needs) <= available:
+        return []
+    return [index for index, config in enumerate(configs)
+            if set(config.get("required_capabilities", [])) <= available]
 
 
 def run(folder):
@@ -149,13 +151,18 @@ def run(folder):
             _write_json(folder / "model.json", model_hash(job["model_path"]))
         load_model_types()  # the model-type plugins' models are registered
         configs = job["configs"]
-        if "environment_needs" in job and not _hear_environment(folder, configs, job["environment_needs"], secrets):
-            _stage(folder, {"stage": DONE})  # the simulator did not start, or lacks what is needed: nothing runs
-            return
+        indices = range(len(configs))
+        if "environment_needs" in job:
+            indices = _hear_environment(folder, configs, job["environment_needs"], secrets)
+            if not indices:
+                _stage(folder, {"stage": DONE})  # the simulator did not start, or lacks what the model needs
+                return
+            configs = [configs[i] for i in indices]
         traces = {}
 
         def trace_for(index, config):
-            log = folder / step_log_folder(index, config["name"])
+            # Progress counts runnable scenarios. File names retain the batch indices used by collect().
+            log = folder / step_log_folder(indices[index], config["name"])
             log.mkdir(parents=True, exist_ok=True)
             _stage(folder, {"stage": "scenario", "number": index + 1, "of": len(configs),
                                                   "name": config["name"], "step_log": f"{log.relative_to(folder)}/trace.jsonl"})
@@ -169,7 +176,7 @@ def run(folder):
                 result = {"error": redact(error)}
             else:
                 result = {"record": redact(dataclasses.asdict(outcome))}
-            _write_json(folder / step_log_folder(index, config["name"]) / "result.json", result)
+            _write_json(folder / step_log_folder(indices[index], config["name"]) / "result.json", result)
 
         LocalRuntime(None).run(configs, secrets, run_folder=folder, trace_for=trace_for, finished=finished)
     except BaseException as error:
@@ -297,7 +304,13 @@ KEPT = {"job.json", "status.json", "stages.jsonl", "model.json", "environment.js
 
 def collect(folder, count, names):
     """Each scenario's result (None if it has none), the model's hash, and the files that stay on the machine."""
+    from .environment_process import decode_environment_declaration
+
     folder = Path(folder)
+    try:
+        environment = decode_environment_declaration((folder / "environment.json").read_text())
+    except (OSError, ValueError, RecursionError):
+        environment = None
     results = [_read_json(folder / step_log_folder(index, names[index]) / "result.json") for index in range(count)]
     files = []
     for path in sorted(p for p in folder.rglob("*") if p.is_file()):
@@ -306,7 +319,7 @@ def collect(folder, count, names):
             continue
         files.append({"path": str(path), "size": path.stat().st_size})
     return {"results": results, "model": _read_json(folder / "model.json"),
-            "environment": _read_json(folder / "environment.json"), "files": files,
+            "environment": environment, "files": files,
             "err_tail": _tail(folder / "job.err")}
 
 

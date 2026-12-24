@@ -830,9 +830,8 @@ def run_request(request, output_dir=None, model_types=None, environments=None, p
     for name in names:
         vulnerability = model_type.vulnerabilities[name]
         settings = _apply_overrides(vulnerability, request.get("overrides", {}).get(name, {}))
-        scenario_environment = _pick_environment(
-            _needed_capabilities(vulnerability, model_type, request["test_level"]), request["test_level"], environments
-        )
+        needed = _needed_capabilities(vulnerability, model_type, request["test_level"])
+        scenario_environment = _pick_environment(needed, request["test_level"], environments)
         config = {
             "steps": defaults.get("steps", 120),
             "name": name,
@@ -845,6 +844,8 @@ def run_request(request, output_dir=None, model_types=None, environments=None, p
             "thresholds": request["thresholds"],
             **copy.deepcopy(settings),
         }
+        if hello_in_job:
+            config["required_capabilities"] = sorted(needed)
         if "environment_options" in settings:  # the vulnerability's options go over the type's defaults
             config["environment_options"] = dict(
                 _default_options(defaults, scenario_environment, request).get("environment_options", {}),
@@ -911,6 +912,8 @@ def run_request(request, output_dir=None, model_types=None, environments=None, p
     except RuntimeFailure as error:  # the runtime itself broke: every run is an error, the report survives
         results = [(error, []) for _ in batch]
     results = [(outcome, redact(trace)) for outcome, trace in results]
+    # Keep the job's original indices for both the results and the report's step log paths.
+    indexed_configs = list(enumerate(configs, 1))
     heard = (runtime.job.environment if hello_in_job and runtime.job is not None else None) or {}
     if "capabilities" in heard:  # pick again, as locally, with what the simulator declared in the job
         declaration = heard
@@ -918,15 +921,14 @@ def run_request(request, output_dir=None, model_types=None, environments=None, p
         if _pick_environment(type_needs, request["test_level"], environments) is None:
             raise ValueError(f"no environment at level '{request['test_level']}' provides {sorted(type_needs)}")
         names, skipped = pick_scenarios(model_type, request, environments)
-        kept = [index for index, (_, config, _) in enumerate(configs, 1) if config["name"] in names]
-        configs, results = [configs[index - 1] for index in kept], [results[0]] + [results[index] for index in kept]
+        indexed_configs = [(index, item) for index, item in indexed_configs if item[1]["name"] in names]
 
     baseline, baseline_trace = _run_entry(
         {"environment": environment}, BASELINE, baseline_config, output_dir, 0, results[0]
     )
     progress("scenario", _heard("baseline", baseline, redact))
     scenarios, traces = [], []
-    for index, (vulnerability, config, settings) in enumerate(configs, 1):
+    for index, (vulnerability, config, settings) in indexed_configs:
         entry = {
             "vulnerability": vulnerability["name"],
             "environment": config["environment"],
