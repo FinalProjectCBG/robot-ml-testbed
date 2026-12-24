@@ -1,6 +1,6 @@
 # Spec #34: A Conversation Flow That Keeps the Agent on Task
 
-Status: draft. Dekel settled D1–D6 on 2026-12-24. Open: shay7210 needs to know what this spec leaves to [issue 2](https://github.com/shay7210/robot-ml-testbed/issues/2), which is assigned to them. See "Open Questions".
+Status: built. Dekel settled D1–D6 on 2026-12-24, and shshalom had it built the same day, in local tickets [64](../.scratch/robot-ml-testbed/issues/64-the-agent-knows-where-the-user-is.md) to [72](../.scratch/robot-ml-testbed/issues/72-documents-match-the-conversation-flow.md). Open: shay7210 needs to know what this spec leaves to [issue 2](https://github.com/shay7210/robot-ml-testbed/issues/2), which is assigned to them. See "Open Questions".
 
 **Needs shay7210's attention, not yet agreed by them:** the ticket asks how earlier conversations are found again. **D5** leaves that, and debugging an old run from the page, to issue 2 (teams and saved sessions).
 
@@ -199,7 +199,7 @@ The terminal chat is tested through its existing tests, as agreed for spec #32.
 
 ## Proposed Glossary and ADR Changes
 
-Not applied.
+Applied: the glossary has the three terms, and the decision is [ADR 0007](../docs/adr/0007-a-conversation-is-about-one-model-and-its-phases-guide-without-blocking.md), whose text is the one that holds.
 
 **`GLOSSARY.md`**, a new section "Conversation":
 
