@@ -1,6 +1,6 @@
 # Spec #62: MuJoCo as a Standalone Simulator, Starting with a Two-Joint Arm
 
-Status: draft, waiting for review
+Approved for implementation on 24 December 2026. See [local tickets 57–59](README.md#task-triage).
 
 Task: [#62](https://github.com/shay7210/robot-ml-testbed/issues/62). Source: a grilling session on 2026-12-24 (two rounds), plus measurements with the bundled control policy on a rough MuJoCo arm (see Further Notes). It follows [ADR 0002](../docs/adr/0002-simulators-are-swappable-environment-adapters.md) and [ADR 0006](../docs/adr/0006-models-and-simulators-run-as-json-lines-processes.md), and uses the words in the [glossary](../GLOSSARY.md).
 

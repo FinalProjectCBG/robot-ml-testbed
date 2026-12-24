@@ -7,7 +7,7 @@
 | [#32 · Simpler chat UI](spec-32-simplify-chat-ui.md) | **Draft extension.** Covers command approval cards, reply length, page layout, and the proposal, report and explanation. |
 | [#34 · Conversation flow](spec-34-keep-the-agent-on-task.md) | **Draft extension.** Covers conversation phases, one model per conversation, off-task requests, New run and the status line. |
 | [#60 · YOLO stand-in for VLA models](spec-60-yolo-stand-in.md) | **Draft extension.** Covers a real detector behind the VLA interface, the task-lost check, reported detections and the decoy patch. |
-| [#62 · MuJoCo arm](spec-62-mujoco-arm.md) | **Draft extension.** Covers a two-joint arm with real physics as an environment process, simulator details in the report and the limit for a stopped joint. |
+| [#62 · MuJoCo arm](spec-62-mujoco-arm.md) | **Approved extension.** Covers a two-joint arm with real physics as an environment process, simulator details in the report and the limit for a stopped joint. |
 | [Original testbed design](spec-v1.md) | **Superseded.** Preserves the design behind local tickets 01–16. |
 
 See the [glossary](../GLOSSARY.md) for project terms and the [architecture decisions](../docs/adr/) for the reasoning behind the design.
@@ -20,7 +20,7 @@ See the [glossary](../GLOSSARY.md) for project terms and the [architecture decis
 
 ### Open tasks
 
-Eleven of the thirteen open tasks need grilling. Discuss [#34](https://github.com/shay7210/robot-ml-testbed/issues/34) before #32 and #2 because conversation flow affects both the chat layout and saved sessions.
+Ten of the thirteen open tasks need grilling. Discuss [#34](https://github.com/shay7210/robot-ml-testbed/issues/34) before #32 and #2 because conversation flow affects both the chat layout and saved sessions.
 
 | GitHub task | Local briefs and tickets | Needs grilling? | Decision or dependency |
 | --- | --- | --- | --- |
@@ -35,7 +35,7 @@ Eleven of the thirteen open tasks need grilling. Discuss [#34](https://github.co
 | [#37 · Compare simulation and hardware](https://github.com/shay7210/robot-ml-testbed/issues/37) | [15](../.scratch/robot-ml-testbed/issues/15-simulation-versus-hardware-comparison.md) | No | Wait for paired results from #36. Local ticket 15 specifies the differences to report and allows the interpretation to stay open. |
 | [#40 · OpenVLA](https://github.com/shay7210/robot-ml-testbed/issues/40) | [28](../.scratch/robot-ml-testbed/issues/28-openvla-second-vla.md) | No | Local ticket 28 specifies the same request for both models and a separate [OpenVLA runtime](spec.md#further-notes). Verification needs an isolated runtime, weights and access to LIBERO. |
 | [#60 · YOLO demo](https://github.com/shay7210/robot-ml-testbed/issues/60) | [47 model](../.scratch/robot-ml-testbed/issues/47-yolo-as-a-vla-model-process.md) · [47 demo](../.scratch/robot-ml-testbed/issues/47-yolo-perception-demo.md) | Yes | The two briefs differ on who builds the demo, where it runs and what to record. Reconcile them and check for existing work before downloading anything. |
-| [#62 · MuJoCo integration](https://github.com/shay7210/robot-ml-testbed/issues/62) | Pending design | Yes | Which robot, scene and command interface should the first headless run use? Choose a built-in adapter or a separate environment process. |
+| [#62 · MuJoCo integration](https://github.com/shay7210/robot-ml-testbed/issues/62) | [57](../.scratch/robot-ml-testbed/issues/57-simulator-details.md) · [58](../.scratch/robot-ml-testbed/issues/58-joint-stop-threshold.md) · [59](../.scratch/robot-ml-testbed/issues/59-mujoco-arm.md) | No | [Approved spec](spec-62-mujoco-arm.md). Run the two-joint arm as a separate environment process. The arm depends on simulator details and the stop threshold. |
 | [#63 · VLA vulnerabilities from five papers](https://github.com/shay7210/robot-ml-testbed/issues/63) | Pending design | Yes | Decide what counts as reproducing BadVLA, TRAP, AttackVLA, SilentDrift and DropVLA. Choose the first models, evidence and failure thresholds. |
 
 <details>
