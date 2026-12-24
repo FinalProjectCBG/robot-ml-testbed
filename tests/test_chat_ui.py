@@ -4,6 +4,7 @@ The UI is a small web server on localhost (testbed/chat_ui.py) and one page. Tes
 server over HTTP with the scripted fake LLM of the ticket 36 tests; the runs are real
 control-policy runs on the local runtime, which take well under a second.
 """
+import hashlib
 import json
 import threading
 import time
@@ -86,6 +87,33 @@ def test_the_page_is_served_and_the_chat_shows_the_exact_proposal(ui):
     assert proposal["would_run"] == ["sensor-noise", "sensor-offset"]
 
 
+def standing_instructions(ui):
+    """The standing instructions the LLM gets with a message typed on the page, as one line of text."""
+    base, llm, app = ui(say("Which model shall I test?"))
+    http("POST", base + "/api/message", {"text": "Hello."})
+    return " ".join(llm.calls[0]["system"].split())
+
+
+def test_the_agent_is_told_to_keep_a_reply_to_three_short_sentences_and_not_to_repeat_a_card(ui):
+    told = standing_instructions(ui)
+
+    assert "at most three short sentences" in told
+    assert "do not repeat what a card" in told
+
+
+def test_the_agent_is_told_that_brevity_never_costs_an_answer_a_warning_or_a_question(ui):
+    told = standing_instructions(ui)
+
+    assert "a direct question gets the answer it needs, even if that takes more" in told
+    assert "never leave out a warning, an error or a question to the user" in told
+
+
+def test_the_agent_is_told_that_the_explanation_after_a_run_follows_its_own_instructions(ui):
+    told = standing_instructions(ui)
+
+    assert "explain a finished run, follow the instructions in that message instead" in told
+
+
 def test_approving_runs_the_request_and_the_report_view_lists_every_scenario(ui):
     base, llm, app = ui(*PROPOSE, say("The baseline passed. sensor-noise passed; sensor-offset failed."))
     _, turn = http("POST", base + "/api/message", {"text": "Test my policy."})
@@ -103,6 +131,22 @@ def test_approving_runs_the_request_and_the_report_view_lists_every_scenario(ui)
     assert [e["kind"] for e in run["events"]][:2] == ["started", "scenario"]  # progress while it ran
     status, log = http("GET", f"{base}/runs/{started['run']}/{report['scenarios'][0]['step_log']}")
     assert status == 200 and log.strip()
+
+
+def test_an_approval_covers_the_exact_request_the_proposal_folds_and_that_request_is_what_runs(ui, monkeypatch):
+    import testbed.agent as agent
+
+    started = []
+    monkeypatch.setattr(agent, "run_request", lambda request, *a, **k: started.append(request) or {})
+    base, llm, app = ui(*PROPOSE)
+    proposal = http("POST", base + "/api/message", {"text": "Test my policy."})[1]["proposal"]
+
+    status, answer = http("POST", base + "/api/approve", {
+        "proposal": proposal["id"], "digest": hashlib.sha256(proposal["text"].encode()).hexdigest()})
+    assert status == 200, answer
+    wait_for_run(base, answer["run"])
+
+    assert started == [json.loads(proposal["text"])]
 
 
 def test_a_wrong_digest_or_an_older_proposal_runs_nothing(ui, monkeypatch):
@@ -134,7 +178,7 @@ def test_requests_from_another_site_are_refused(ui):
     assert llm.calls == []
 
 
-def test_the_page_shows_which_secrets_are_set_never_their_values(ui, tmp_path):
+def test_the_state_says_which_secrets_are_missing_never_a_value(ui, tmp_path):
     secrets.set_secret("ANTHROPIC_API_KEY", "sk-ant-secret-value-1234")
     base, llm, app = ui(*PROPOSE, secret_names=("ANTHROPIC_API_KEY", "OTHER_KEY"))
 

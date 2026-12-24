@@ -19,8 +19,8 @@ a run and is not an approval: the proposal it leads to still needs Approve.
 
 The server listens on 127.0.0.1 only, answers only requests whose Host is that address (or
 localhost), refuses requests sent from other sites (their Origin), and takes JSON only, so
-another web page open in the same browser cannot drive it. Secrets show as set or missing,
-never their values.
+another web page open in the same browser cannot drive it. The page names the secrets that
+are missing, never a value.
 
     python scripts/chat_ui.py          # then open http://127.0.0.1:8765
 """

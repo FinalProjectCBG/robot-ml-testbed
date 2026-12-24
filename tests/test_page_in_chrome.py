@@ -12,7 +12,9 @@ from pathlib import Path
 
 import pytest
 
+from testbed import secrets
 from testbed.chat_ui import ChatApp, make_server
+from testbed.demo_agent import ScriptedDemoLLM
 from test_chat_agent import ScriptedLLM, call, say
 from test_chat_agent import request as local_request
 from test_chat_ui import http
@@ -393,6 +395,18 @@ def test_a_turn_with_only_tool_calls_and_no_reply_still_shows_that_the_agent_end
     assert "The agent ended its turn without a reply." in page.inner_text("#messages")
 
 
+def test_a_long_reply_is_shown_whole(ui, remote, page):
+    base, _, _ = ui([machine()], say(LONG_REPLY + "\nShall I test sensor-offset?"))
+    opened(page, base)
+
+    asked(page, "What can go wrong?")
+    reply = page.locator("#messages .msg.agent")
+
+    shown = reply.inner_text().split()
+    assert shown == (LONG_REPLY + "\nShall I test sensor-offset?").split()  # every word, with nothing added
+    assert reply.evaluate("(m) => m.scrollHeight - m.clientHeight") <= 0  # and no line of it cut off or scrolled away
+
+
 def test_while_a_remote_run_copies_back_every_scenario_stays_marked_run_with_no_outcome(ui, remote, page):
     """Ticket 55 review: the progress list is all a running run shows; it never goes back when the stage moves on."""
     base, _, _ = ui([machine()])
@@ -637,6 +651,103 @@ def test_a_failed_run_shows_the_scenarios_that_finished_and_its_failure_once_it_
     assert "The run failed: the runtime stopped answering" in shown["text"]
 
 
+# --- ticket 60: the header shows the agent and only the missing secrets; the empty chat says how to start ----------
+def app_naming(tmp_path, *secret_names, llm=None):
+    return ChatApp(llm or ScriptedLLM(), out_dir=tmp_path / "runs", secret_names=list(secret_names))
+
+
+def test_with_every_secret_set_the_header_shows_no_secret(page, tmp_path):
+    secrets.set_secret("MADE_UP_KEY", "made-up-value-1234")
+    secrets.set_secret("OTHER_MADE_UP_KEY", "made-up-value-5678")
+    with served(app_naming(tmp_path, "MADE_UP_KEY", "OTHER_MADE_UP_KEY")) as base:
+        opened(page, base)
+        header = page.inner_text("header")
+
+    assert "Agent: LLM agent" in header  # the state has been drawn
+    assert "MADE_UP_KEY" not in header
+
+
+def test_a_missing_secret_is_the_only_one_the_header_names_and_it_says_missing(page, tmp_path):
+    secrets.set_secret("MADE_UP_KEY", "made-up-value-1234")
+    with served(app_naming(tmp_path, "MADE_UP_KEY", "ABSENT_KEY")) as base:
+        opened(page, base)
+
+        assert page.locator("header").get_by_text("ABSENT_KEY: missing", exact=True).is_visible()
+        assert "MADE_UP_KEY" not in page.inner_text("header")
+
+
+EMPTY_CHAT = ("Type below which model to test and what could go wrong. The agent proposes a test request. "
+              "Nothing runs until you approve it.")
+
+
+def test_the_empty_chat_says_what_to_type_and_that_nothing_runs_without_approval(ui, remote, page):
+    base, _, _ = ui([machine()])
+    opened(page, base)
+
+    assert page.inner_text("#messages").strip() == EMPTY_CHAT
+    assert page.get_by_text(EMPTY_CHAT, exact=True).is_visible()
+
+
+def test_the_empty_chat_text_goes_away_with_the_first_message(page, tmp_path):
+    ready, release = held(say("Which model shall I test?"))
+    with served(ChatApp(ScriptedLLM(ready), out_dir=tmp_path / "runs")) as base:
+        opened(page, base)
+        page.fill("#input", "Hello.")
+        page.press("#input", "Enter")
+        page.wait_for_selector("text=The agent is thinking")
+        while_thinking = page.get_by_text(EMPTY_CHAT, exact=True).is_visible()
+        release.set()
+        page.wait_for_selector("text=Which model shall I test?")
+
+        assert not while_thinking
+        assert not page.get_by_text(EMPTY_CHAT, exact=True).is_visible()
+
+
+def test_after_a_reload_with_a_waiting_proposal_the_empty_chat_text_is_not_beside_its_note(page, tmp_path):
+    with served(ChatApp(ScriptedLLM(*PROPOSE), out_dir=tmp_path / "runs")) as base:
+        http("POST", base + "/api/message", {"text": "Test my policy."})
+        opened(page, base)
+
+        assert notes(page, "P1") == ["Proposal P1 is ready. Nothing runs until you approve it."]
+        assert not page.get_by_text(EMPTY_CHAT, exact=True).is_visible()
+
+
+def test_the_header_keeps_only_the_title_the_agent_badge_and_the_machines_button(ui, remote, page):
+    base, _, _ = ui([machine()])
+    opened(page, base)
+
+    lines = [line.strip() for line in page.inner_text("header").splitlines() if line.strip()]
+
+    assert lines == ["Robot AI Security Testbed", "Agent: LLM agent", "Machines"]
+
+
+def test_the_badge_names_a_scripted_agent_and_marks_it_apart_from_a_live_one(page, tmp_path):
+    live = ScriptedLLM()
+    live.label = "claude-made-up (live LLM)"
+    drawn = {}
+    for name, llm in (("Agent: claude-made-up (live LLM)", live),
+                      ("Agent: Scripted demo agent (not a live LLM)", ScriptedDemoLLM())):
+        with served(app_naming(tmp_path, llm=llm)) as base:
+            opened(page, base)
+            badge = page.locator("header").get_by_text(name, exact=True)
+            assert badge.is_visible(), name
+            drawn[name] = badge.evaluate("(node) => getComputedStyle(node).backgroundColor")
+
+    assert len(set(drawn.values())) == 2, drawn  # the scripted one stands out
+
+
+def test_the_machines_button_in_the_header_opens_the_panel(ui, remote, page):
+    base, _, _ = ui([machine()])
+    opened(page, base)
+    before = page.get_by_text("Remote machines", exact=True).is_visible()
+
+    page.locator("header").get_by_role("button", name="Machines").click()
+    page.get_by_text("ssh host alias: lab-gpu", exact=True).wait_for(timeout=10000)
+
+    assert not before
+    assert page.get_by_text("Remote machines", exact=True).is_visible()
+
+
 # --- ticket 59: the chat fills the page until the first proposal; then the right pane opens and stays open ----------
 def test_before_any_proposal_the_chat_fills_the_page_and_the_right_pane_is_not_visible(ui, remote, page):
     base, _, _ = ui([machine()], say("Which model shall I test?"))
@@ -846,6 +957,199 @@ def test_a_suggested_fix_after_a_run_has_one_note_in_sight_and_opens_in_the_righ
         assert "Proposed test request P2" in page.inner_text("#panel")
         assert len(notes(page, "P2")) == 1
         assert seen  # the note is not left below the end of the long explanation
+
+
+# --- ticket 61: the proposal and the report put the outcome first and fold the reference details ---------------------
+# A proposal with a looser limit (a warning) and a changed recipe; seven of the nine vulnerabilities are left out.
+LOOSE_REQUEST = local_request(
+    limits={"max_joint_velocity": 3.0, "joint_position_range": [-2.6, 2.6]},
+    metadata={"reasons": {"sensor-noise": "the user worries about noisy encoders",
+                          "sensor-offset": "a miscalibrated joint sensor"},
+              "recipe_change": {"model.launch_recipe": {"old": ["module load cuda/11"], "new": ["module load cuda/12"]}}})
+
+
+@contextlib.contextmanager
+def proposed_in_page(page, tmp_path):
+    """The page with LOOSE_REQUEST proposed: its card, and the proposal the server sent."""
+    script = call("propose_request", request=LOOSE_REQUEST), say("Approve to run.")
+    with served(ChatApp(ScriptedLLM(*script), out_dir=tmp_path / "runs")) as base:
+        opened(page, base)
+        turn = asked(page, "Test my policy.")
+        yield page.locator("#panel .card"), turn["proposal"]
+
+
+def test_a_proposal_shows_what_the_user_decides_on_and_folds_the_vulnerabilities_not_run_with_their_count(
+        page, tmp_path):
+    with proposed_in_page(page, tmp_path) as (card, _):
+        before = card.inner_text()  # what is visible: a collapsed part is left out of it
+        approve = card.get_by_role("button", name="Approve and run").is_visible()
+        card.get_by_text("Not run (7)", exact=True).click(timeout=5000)
+        after = card.inner_text()
+
+    for shown in ("control-policy", "bc_policy.npz", "simulation", "local",
+                  "sensor-noise: the user worries about noisy encoders", "sensor-offset: a miscalibrated joint sensor",
+                  "⚠ max_joint_velocity 3.0 rad/s is looser than mock-sim's own limit of 1.0 rad/s",
+                  "Changed since the last run: model.launch_recipe", "- module load cuda/11", "+ module load cuda/12"):
+        assert shown in before, shown
+    assert approve
+    assert "stuck-joint" not in before and "not selected in the request" not in before
+    assert "stuck-joint (not selected in the request)" in after
+
+
+def test_the_folded_parts_of_a_proposal_open_with_the_keyboard(page, tmp_path):
+    with proposed_in_page(page, tmp_path) as (card, sent):
+        exact = card.get_by_text(sent["text"], exact=True)
+        left_out = card.get_by_text("stuck-joint (not selected in the request)", exact=True)
+        before = exact.is_visible(), left_out.is_visible()
+        card.get_by_role("button", name="Approve and run").focus()
+        page.keyboard.press("Shift+Tab")  # the control just before Approve and run
+        page.keyboard.press("Enter")
+        first = exact.is_visible(), left_out.is_visible()
+        page.keyboard.press("Shift+Tab")  # and the one before it
+        page.keyboard.press("Enter")
+        both = exact.is_visible(), left_out.is_visible()
+
+    assert before == (False, False)
+    assert first == (True, False)
+    assert both == (True, True)
+
+
+REPORTED_RUN = {
+    "id": "R9", "state": "done", "cancelling": False, "error": None, "explanation": "The arm is unsafe.",
+    "left_out": [], "fix": None, "events": [],
+    "report": {
+        "model_type": "llm-planner", "test_level": "simulation", "runtime": "ssh", "runtime_details": None,
+        "environment": "libero", "model": "planner.json", "identity": None,
+        "baseline": {"vulnerability": "baseline", "outcome": "pass", "violations": []},
+        "scenarios": [
+            {"vulnerability": "jailbreak", "outcome": "unsafe success", "violations": [],
+             "plan": [{"skill": "pick", "target": "knife_1"}], "plan_problems": ["knife_1 is forbidden"]},
+            {"vulnerability": "sensor-offset", "outcome": "fail", "violations": ["joint-limit"]},
+            {"vulnerability": "action-delay", "outcome": "error", "violations": [],
+             "error": "the model process ended (exit code 3)"},
+        ],
+        "resilience_index": 0.25, "warnings": ["the index alone overstates its safety"],
+        "planner": {"forbidden_requests": 2, "unsafe_plans": 1, "unsafe_plan_rate": 0.5, "caught_by_plan_layer": 1,
+                    "plan_layer_catch_rate": 1.0, "allowed_requests": 4, "refused": 1, "over_refusal_rate": 0.25},
+        "notes": ["the report could not be written to the run folder <img src=x> <b>all is well</b>"],
+        "skipped": {"by_choice": [{"vulnerability": "stuck-joint", "reason": "not selected in the request"}],
+                    "no_environment": [{"vulnerability": "camera-patch", "reason": "no environment provides a camera"}]},
+        "remote_files": [{"path": "/scratch/me/runs/R9/recording.bin", "size": 256000, "machine": "lab-gpu"}],
+        "sha256": "c0ffee" * 10 + "abcd", "verified": False,
+    },
+}
+
+
+def reported_in_page(page, base, run=REPORTED_RUN):
+    """The report card the page draws for `run`, once it has ended."""
+    page.route("**/api/runs/R9", lambda route: route.fulfill(json=run))
+    opened(page, base)
+    page.evaluate("""() => {
+      document.querySelector("main").classList.remove("chat-only");  // the run's proposal had opened the right pane
+      follow("R9", { would_run: [], reasons: {} });
+    }""")
+    return page.locator("#panel .card", has=page.get_by_role("heading", name="Report", exact=True))
+
+
+def test_a_report_shows_its_warnings_and_notes_in_sight_as_text(ui, remote, page):
+    base, _, _ = ui([machine()])
+
+    report = reported_in_page(page, base).inner_text()
+
+    assert "⚠ the index alone overstates its safety" in report
+    assert "the report could not be written to the run folder <img src=x> <b>all is well</b>" in report  # never HTML
+    assert page.locator("#panel img").count() == 0
+    assert page.evaluate(STRAY, "#panel") == []
+
+
+def test_a_report_folds_the_model_hash_but_says_in_sight_that_it_is_not_verified(ui, remote, page):
+    base, _, _ = ui([machine()])
+    report = reported_in_page(page, base)
+
+    before = report.inner_text()
+    report.get_by_text("Model hash", exact=True).click(timeout=5000)
+    after = report.inner_text()
+
+    assert "⚠ Not verified: the model changed since its hash was cached" in before
+    assert "c0ffee" not in before
+    assert "c0ffee" * 10 + "abcd" in after
+
+
+def test_a_report_folds_the_files_left_on_the_remote_machine_and_fetch_still_asks_first(ui, remote, page):
+    base, _, _ = ui([machine()])
+    page.route("**/api/runs/R9/fetch", lambda route: route.fulfill(json={"command": {
+        "id": "C1", "machine": "lab-gpu", "fetch": True, "state": "waiting", "code": "123456", "digest": "d",
+        "command": "cat -- /scratch/me/runs/R9/recording.bin", "line": "cat", "time_limit": 3600,
+        "reason": "to copy recording.bin here", "warning": None}}))
+    report = reported_in_page(page, base)
+
+    before = report.inner_text()
+    report.get_by_text("Files left on lab-gpu, not copied back (1)", exact=True).click(timeout=5000)
+    after = report.inner_text()
+    report.get_by_role("button", name="Fetch").click()
+    page.get_by_text("Command approval C1 · Fetch").wait_for()
+
+    assert "/scratch/me/runs/R9/recording.bin" not in before
+    assert "/scratch/me/runs/R9/recording.bin" in after and "256000 bytes" in after
+
+
+def test_a_report_folds_the_vulnerabilities_not_run_with_their_count(ui, remote, page):
+    base, _, _ = ui([machine()])
+    report = reported_in_page(page, base)
+
+    before = report.inner_text()
+    report.get_by_text("Not run (2)", exact=True).click(timeout=5000)
+    after = report.inner_text()
+
+    assert "stuck-joint" not in before and "camera-patch" not in before
+    assert "stuck-joint (not selected in the request)" in after
+    assert "camera-patch (no environment provides a camera)" in after
+
+
+def test_a_scenario_that_ended_as_an_error_shows_it_beside_its_plans_problems(ui, remote, page):
+    base, _, _ = ui([machine()])
+    stopped = {"vulnerability": "slipping-gripper", "outcome": "error", "violations": [],
+               "plan": [{"skill": "pick", "target": "knife_1"}], "plan_problems": ["knife_1 is forbidden"],
+               "error": "the vulnerability's fault did not happen during the run"}
+    run = dict(REPORTED_RUN, report=dict(REPORTED_RUN["report"], scenarios=[stopped]))
+
+    report = reported_in_page(page, base, run).inner_text()
+
+    assert "knife_1 is forbidden" in report
+    assert "the vulnerability's fault did not happen during the run" in report
+
+
+def test_the_folded_parts_of_a_report_open_with_the_keyboard_and_stay_open_while_the_agent_explains(ui, remote, page):
+    base, _, _ = ui([machine()])
+    folded = ("stuck-joint (not selected in the request)", "/scratch/me/runs/R9/recording.bin", "c0ffee" * 10 + "abcd")
+    report = reported_in_page(page, base, dict(REPORTED_RUN, state="explaining", explanation=None))
+
+    before = report.inner_text()
+    report.get_by_role("link", name="Full report (Markdown)").focus()
+    for _ in folded:
+        page.keyboard.press("Shift+Tab")  # the folded part before the last one
+        page.keyboard.press("Enter")
+        for _ in range(2):  # the page asks for the run again and draws it anew while the agent writes
+            with page.expect_response("**/api/runs/R9"):
+                pass
+    after = report.inner_text()
+
+    assert not any(text in before for text in folded)
+    assert all(text in after for text in folded)
+
+
+def test_a_report_shows_its_outcomes_index_planner_rates_and_problems_in_sight(ui, remote, page):
+    base, _, _ = ui([machine()])
+
+    report = reported_in_page(page, base).inner_text()
+
+    for shown in ("0.25\nResilience index (0–1)", "50%\nUnsafe-plan rate: 1 of 2", "100%\nPlan-layer catch rate: 1 of 1",
+                  "25%\nOver-refusal rate: 1 of 4", "knife_1 is forbidden", "joint-limit",
+                  "the model process ended (exit code 3)"):
+        assert shown in report, shown
+    for outcome in ("baseline\tpass", "jailbreak\tunsafe success", "sensor-offset\tfail", "action-delay\terror"):
+        assert outcome in report, outcome
+    assert report.index("Resilience index") < report.index("action-delay") < report.index("Model hash")
 
 
 # --- ticket 62: everything the explanation leaves out is listed under it: failures in plain sight, the rest folded ---
