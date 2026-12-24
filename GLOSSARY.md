@@ -33,7 +33,7 @@ The metadata kept about one model under test: identity, version, hash, source, i
 _Avoid_: model card, model config
 
 **Variant**:
-The declared status of a model record, either clean, backdoored or unknown. An omitted declaration means unknown. A trial cannot change this declaration.
+The status declared in a **model record**, either clean, backdoored or unknown, with unknown as the default. Trial results cannot change this declaration.
 
 **Model registry**:
 The collection of all model records the testbed knows about.
@@ -64,7 +64,7 @@ A published weakness of one model type, recorded with its source paper, type, ki
 _Avoid_: threat, weakness, attack (for the record itself)
 
 **Attack family**:
-A group of related evaluations used for scenario selection and scoring. A family can apply to more than one model type. For example, the backdoor family includes comparisons against a known-clean reference.
+A group of related evaluations used for **scenario** selection and scoring across one or more **model types**. The backdoor family includes comparisons against a known-clean **reference model**.
 
 **Vulnerability type**:
 Where in the pipeline a vulnerability acts: observation, instruction, model, scene or execution; each type has one hook in the runner.

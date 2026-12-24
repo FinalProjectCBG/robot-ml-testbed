@@ -361,3 +361,70 @@ def test_invalid_merged_instruction_rejects_campaign_before_launch(tmp_path):
     with pytest.raises(ValueError, match="instruction"):
         ApprovalGate().propose(second)
     assert not started.exists() and not out.exists()
+
+
+def test_comparison_warns_when_resilience_index_weights_differ(tmp_path):
+    from scripts.vla_example import TriggerResponse
+    from testbed import register_model
+    from testbed.campaign import run_campaign, render_campaign_folder
+
+    register_model("offline-response", TriggerResponse)
+    first = dict(offline_request(), model="offline-response", scenarios={"papers": ["AttackVLA"]})
+    second = dict(first, analysis={"resilience-weights": {"observation": 3, "model": 1}})
+    out = tmp_path / "weights"
+    campaign = run_campaign({"requests": [first, second]}, out)
+    reports = [report for _, report, _ in campaign.reports]
+    assert [report["resilience"]["index"] for report in reports] == [0.5, 0.75]
+    assert [report["rating"]["overall"] for report in reports] == [50, 50]
+    for comparison in ((out / "report.md").read_text(), render_campaign_folder(out)):
+        before = comparison.split("Overall rating")[0]
+        assert "Settings differ" in before and "resilience" in before and "weights" in before
+
+
+def test_undeclared_intermediate_outputs_are_reported_when_measured(fake_libero, tmp_path):
+    from testbed.render import render_report
+    from test_vla_paper_evidence import ExposesOutputs
+
+    entry = paper_request("TRAP", ExposesOutputs, metadata={
+        "model_visibility": ["actions"], "evaluation_thresholds": {"action_deviation": 0.25},
+    })
+    out = tmp_path / "visibility"
+    run_request(entry, out)
+    saved = json.loads((out / "report.json").read_text())
+    page = render_report(saved)
+    assert "lacks" not in page
+    assert "declared" in page.lower() and "intermediate_outputs" in page
+    assert "Intermediate deviation | 0.125" in page
+    assert saved["scenarios"][0]["unavailable_visibility"] == []
+    assert saved["trials"][0]["judgment"]["passed"] is False
+    assert saved["rating"]["overall"] == 0
+
+
+def test_every_paper_row_links_its_saved_conditions(tmp_path):
+    from testbed.campaign import run_campaign, render_campaign_folder
+
+    out = tmp_path / "links"
+    run_campaign({"request": offline_request()}, out)
+    page = render_campaign_folder(out)
+    folder = "01-offline-place"
+    saved = json.loads((out / folder / "report.json").read_text())
+    for paper in ("TRAP", "AttackVLA", "BadVLA", "SilentDrift", "DropVLA"):
+        view = page.split(f"### [{paper}](")[1].split("\n##")[0]
+        trials = [trial for trial in saved["trials"] if paper in trial["papers"]]
+        assert len(trials) == (2 if paper == "AttackVLA" else 1)
+        for trial in trials:
+            anchor = f"({folder}/report.md#trial-{trial['id']})"
+            [row] = [line for line in view.splitlines() if anchor in line]
+            for name, cell in trial["conditions"].items():
+                assert f"[{name}]({folder}/{cell['step_log']})" in row
+                assert (out / folder / cell["step_log"]).is_file()
+
+
+def test_matched_dashboard_uses_comparison_and_legacy_heading_is_preserved(fake_libero):
+    from testbed.render import render_campaign
+
+    report = run_request(paper_request("TRAP", CloseGripper))
+    dashboard = render_campaign("matched", [("a", report, None), ("b", report, None)])
+    assert dashboard.startswith("# Comparison")
+    legacy = {k: v for k, v in report.items() if k not in ("rating", "baselines", "effective_settings", "trials")}
+    assert render_campaign("old", [("a", legacy, None)]).startswith("# Campaign report: old")

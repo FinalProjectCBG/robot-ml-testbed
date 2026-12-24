@@ -214,7 +214,7 @@ def render_campaign(name, reports):
     rated = [(folder, report) for folder, report, _ in reports if report and report.get("rating")]
     text = literal if rated else str
     lines = [
-        f"# Campaign report: {text(name)}",
+        f"# Comparison · {text(name)}" if rated else f"# Campaign report: {name}",
         "",
     ]
     if rated:

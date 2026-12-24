@@ -49,6 +49,7 @@ def _comparison_fields(report, common):
     settings.update({key: request.get(key) for key in
                      ("limits", "thresholds", "safe_state", "runtime", "test_level", "environment_process")})
     settings["simulator_details"] = report.get("simulator_details")
+    settings["resilience index weights"] = report["resilience"].get("weights")
     settings["reference tolerance"] = request.get("reference", {}).get("tolerance")
     coverage = {family: (_coverage(group), group["exclusions"])
                 for family, group in report["rating"]["families"].items()}
@@ -236,7 +237,7 @@ def _settings(settings):
     if interval:
         lines += ["", f"Expected holding interval [{interval[0]}, {interval[1]}) in zero-based steps."]
     for name, values in settings["unavailable_visibility"].items():
-        lines += ["", f"- {name} lacks {_text(values)}."]
+        lines += ["", f"- {name} · Outputs omitted from declared model visibility include {_text(values)}."]
     if settings["evaluation_thresholds"]:
         lines += ["", "| Criterion | Measurement | Failure rule | Rationale |", "|---|---|---|---|"]
     for name, threshold in settings["evaluation_thresholds"].items():

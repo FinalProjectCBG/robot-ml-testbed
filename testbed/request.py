@@ -1095,8 +1095,7 @@ def run_request(request, output_dir=None, model_types=None, environments=None, p
         }
         if isinstance(request["scenarios"], dict):
             entry.update(family=vulnerability["family"], papers=vulnerability["papers"],
-                         evidence=vulnerability["evidence"],
-                         unavailable_visibility=missing_visibility(request, vulnerability, "optional_visibility"))
+                         evidence=vulnerability["evidence"])
         if not vulnerability["in_review"]:
             entry["flag"] = vulnerability["flag"]
         if "planner_request" in vulnerability:
@@ -1113,6 +1112,11 @@ def run_request(request, output_dir=None, model_types=None, environments=None, p
                 cell["model"] = dut_label(batch[i]["dut"])
                 conditions[name] = cell
             logs = {name: results[i][1] for name, i in match.indices.items()}
+            undeclared = evaluation["unavailable_visibility"].get(vulnerability["name"], [])
+            entry["unavailable_visibility"] = [
+                field for field in undeclared
+                if not any(row.get(field) is not None for rows in logs.values() for row in rows)
+            ]
             trials.append(trial_record(config, match, conditions, logs, evaluation))
 
     analysis = request.get("analysis", {})
