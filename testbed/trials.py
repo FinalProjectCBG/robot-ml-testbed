@@ -1,4 +1,5 @@
 """Matched normal and evaluation runs for one request."""
+import json
 from dataclasses import dataclass
 
 
@@ -52,7 +53,9 @@ def schedule(baseline, configs, settings, environments):
             config = scheduled(config)
             control = dict(normal_run, environment=config["environment"],
                            environment_options=config.get("environment_options", {}))
-            effective = _normal_settings(control)
+            # Preserve JSON types, including true versus 1, even inside nested options.
+            options = _normal_settings(control)["environment_options"]
+            effective = (control["environment"], json.dumps(options, sort_keys=True))
             normal = next((i for spec, i in normals if effective == spec), None)
             if normal is None:
                 normal = add(control)
@@ -81,7 +84,7 @@ def baseline_record(config, index, trace, settings):
     if config["environment"] == "recording":
         uncontrolled.append("The recording has fixed frames. No trial seed can be applied.")
     elif seed is None:
-        uncontrolled.append("The environment did not provide a trial seed.")
+        uncontrolled.append("No trial seed was recorded for this environment adapter.")
     return {
         "baseline_id": f"baseline-{index}",
         "trial": config["matched_trial"],

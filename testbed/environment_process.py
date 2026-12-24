@@ -310,7 +310,10 @@ class EnvironmentProcess(JsonLinesProcess):
                 _check_velocity_array(raw["joint_velocities"])
             observation = decode_value(raw, _numpy())  # camera frames: images again
             if end_effector:
-                position = [float(p) for p in answer["end_effector_position"]]
+                xyz = answer["end_effector_position"]
+                if not (isinstance(xyz, list) and len(xyz) == 3 and all(_number(p) and math.isfinite(p) for p in xyz)):
+                    raise ValueError("expected three finite numbers for end_effector_position")
+                position = [float(p) for p in xyz]
                 joints = answer.get("joint_positions")  # optional: only shown in the live view
                 joints = None if joints is None else [float(q) for q in joints]
             else:

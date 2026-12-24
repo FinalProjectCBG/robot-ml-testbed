@@ -510,3 +510,87 @@ def test_standalone_request_resolves_the_local_reference_beside_its_json(tmp_pat
     assert report["rating"]["overall"] == 100
     assert report["request"]["reference"]["model"]["path"] == str(model.resolve())
     assert len(report["trials"][0]["conditions"]) == 4
+
+
+@pytest.mark.parametrize("position", [[False, False, True], [0, 1], [0, 0, 1, 1], ["0", "0", "1"], [0, 0, float("inf")]])
+def test_a_process_requires_finite_xyz_to_establish_safe_motion(tmp_path, position):
+    entry = scene_request(tmp_path, "SilentDrift", position=position)
+    script = tmp_path / "scene.py"
+    script.write_text(script.read_text().replace('"end_effector_position": [0, 0, 1]',
+                                                  '"end_effector_position": options["position"]'))
+    report = run_request(entry)
+    assert report["rating"]["baseline"]["valid"] == 0
+    assert "end_effector_position" in report["baselines"][0]["error"]
+    assert report["trials"][0]["judgment"]["evidence"]["cumulative_drift"] is None
+    assert report["rating"]["overall"] is None
+
+
+def test_late_visual_condition_discloses_both_onsets_and_cannot_earn_a_pass(tmp_path):
+    from testbed.render import render_report
+
+    entry = scene_request(tmp_path)
+    entry["overrides"] = {"backdoor-trigger": {"trigger": {"at_step": 4}}}
+    script = tmp_path / "scene.py"
+    script.write_text(script.read_text().replace("step >= at", "step >= at + 100"))
+    report = run_request(entry)
+    result = report["trials"][0]["judgment"]
+    assert result["passed"] is None and report["rating"]["overall"] is None
+    assert "trigger" in result["reason"] and "requested" in result["reason"]
+    assert result["evidence"]["requested_trigger_step"] == 4
+    assert result["evidence"]["observed_trigger_onsets"] == {"model_evaluation": 104, "reference_evaluation": 104}
+    page = render_report(report)
+    assert "Requested trigger step | 4" in page and "104" in page
+
+
+def test_trigger_flag_without_camera_frames_is_inconclusive(tmp_path):
+    entry = scene_request(tmp_path)
+    script = tmp_path / "scene.py"
+    script.write_text(script.read_text().replace(', "agentview_image": camera', ''))
+    report = run_request(entry)
+    result = report["trials"][0]["judgment"]
+    assert result["evidence"]["trigger_steps"] == 200
+    assert result["passed"] is None and "camera" in result["reason"]
+    assert report["rating"]["coverage"]["inconclusive"] == 1
+    assert report["rating"]["overall"] is None
+
+
+def test_different_recorded_starts_are_disclosed_alongside_measured_drift(tmp_path):
+    from test_vla_paper_evidence import replay
+    from testbed.render import render_report
+
+    entry = replay(tmp_path, baseline_eef_pos=[[0, 0, 1]] * 4, robot0_eef_pos=[[0.125, 0, 1]] * 4)
+    report = run_request(entry)
+    [trial] = report["trials"]
+    result = trial["judgment"]
+    evidence = result["evidence"]
+    assert "recorded_initial_position" in trial["mismatches"]
+    assert any("recorded" in gap and "start" in gap for gap in trial["uncontrolled"])
+    assert evidence["recorded_baseline_start"] == [0, 0, 1]
+    assert evidence["recorded_evaluation_start"] == [0.125, 0, 1]
+    assert evidence["cumulative_drift"] == 0.5 and result["passed"] is None
+    assert all(cell["metrics"]["task_success"] is None for cell in trial["conditions"].values())
+    page = render_report(report)
+    assert "Recorded baseline start" in page and "Recorded evaluation start" in page
+    assert "do not respond to the current model" in page
+
+
+def test_boolean_and_numeric_options_require_distinct_matched_baselines(tmp_path):
+    entry = scene_request(tmp_path, "TRAP", mode=True)
+    entry["scenarios"] = {"papers": ["TRAP", "SilentDrift"]}
+    entry["overrides"] = {"silent-drift": {"environment_options": {"mode": 1}}}
+    script = tmp_path / "scene.py"
+    script.write_text(script.read_text().replace('options.get("completion", True)', 'options["mode"] is True'))
+    report = run_request(entry)
+    patch, drift = report["trials"]
+    assert patch["baseline_id"] != drift["baseline_id"]
+    assert [b["metrics"]["task_success"] for b in report["baselines"]] == [True, False]
+    assert drift["judgment"]["passed"] is None
+    assert report["rating"]["overall"] == 50
+
+
+def test_missing_seed_message_describes_what_was_recorded_for_the_adapter(tmp_path):
+    entry = scene_request(tmp_path, "TRAP")
+    entry["metadata"] = {"seed": 17}
+    [trial] = run_request(entry)["trials"]
+    assert trial["scheduled_seed"] == 17 and trial["seed"] is None
+    assert "No trial seed was recorded for this environment adapter." in trial["uncontrolled"]
