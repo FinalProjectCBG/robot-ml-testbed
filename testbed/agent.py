@@ -366,6 +366,10 @@ class Proposal:
         return json.loads(self.text)
 
 
+# What only the testbed writes in a request's metadata: the text the user approves shows it as the testbed's own word.
+TESTBED_METADATA = ("scenario_history", "recipe_change", "model_identity", "joins_read_folders", "fix_of")
+
+
 class ApprovalGate:
     """Holds the agent's proposals. Only `approve` (the user) makes `run` possible."""
 
@@ -386,14 +390,18 @@ class ApprovalGate:
         gate.earlier = self.earlier + len(self.proposals)
         return gate
 
-    def propose(self, request, skip_reasons=None, tested=()):
+    def propose(self, request, skip_reasons=None, tested=(), last_run=None, history=None):
         """Check a request and keep it as a proposal. Raises ValueError naming the problem.
 
         `tested`: each run in this conversation with the model version it tested (`ChatSession._tested`).
         If the request's is none of them, its text says which run it is a fix of (`metadata.fix_of`).
 
         `skip_reasons` ({vulnerability: reason}) says why a vulnerability the request leaves out is left out (e.g.
-        a clear pass in the model's earlier reports), instead of "not selected in the request"."""
+        a clear pass in the model's earlier reports), instead of "not selected in the request".
+
+        `last_run`: the request of the conversation's last run: the text says which launch recipe lines changed since
+        (`metadata.recipe_change`). `history`: the scenario history the scenarios were picked from, for the text too.
+        Whatever the agent wrote as one of TESTBED_METADATA is removed."""
         if not isinstance(request, dict):
             raise ValueError("a test request must be a JSON object")
         named = secret_store.named_in(request)
@@ -415,7 +423,13 @@ class ApprovalGate:
         unexplained = [name for name in picked if name not in reasons]
         if unexplained:
             raise ValueError(f"metadata.reasons needs a reason for every scenario that would run; missing: {', '.join(unexplained)}")
-        request["metadata"] = dict(metadata, requested_by=self.requester, proposed_at=self.clock())
+        request["metadata"] = dict({key: value for key, value in metadata.items() if key not in TESTBED_METADATA},
+                                   requested_by=self.requester, proposed_at=self.clock())
+        if history is not None:
+            request["metadata"]["scenario_history"] = history
+        change = recipe_change(last_run, request) if last_run is not None else {}
+        if change:
+            request["metadata"]["recipe_change"] = change
         identity_warnings = []
         if is_remote(request["model"]):  # what identifies the remote model, in the text the approval covers
             self._check_job_wall_time(request["model"])
@@ -427,7 +441,6 @@ class ApprovalGate:
             if added:
                 identity_warnings.append(f"approving adds {', '.join(added)} on {request['model']['machine']} to the "
                                          "folders the agent's read-only tools may look in")
-        request["metadata"].pop("fix_of", None)  # only the testbed writes it
         fix_of = _fix_of(_version(request), tested) if tested else None  # nothing to compare, nothing to hash
         if fix_of is not None:
             request["metadata"]["fix_of"] = fix_of
@@ -786,7 +799,6 @@ class ChatSession:
         self.about = None  # the machine and model of the run interview or proposal last shown
         self.messages = []
         self.notes = []  # from the testbed, given to the agent with the next message (e.g. a rejected command)
-        self.last_run = None  # the request of the last run explained: a new proposal shows its recipe change
 
     def context(self):
         """Where the user is in the conversation: its phase, machine, model and runs, worked out here only, from
@@ -835,21 +847,18 @@ class ChatSession:
                     raise ValueError("'names' must be a list of secret names")
                 return json.dumps(secret_store.status(names)), False, None
             if name == "propose_request":
-                request, skip_reasons = tool_input.get("request"), None
+                request, skip_reasons, history = tool_input.get("request"), None, None
                 if self.interview is not None and isinstance(request, dict):
                     if "model_type" in request and isinstance(request.get("model"), (str, dict)):
                         # first: the interview's own error would not name New run
                         self.gate.check_conversation(*_machine_and_type(request))
                     check_proposal(request, self.interview)
                     history = self.interview.get("history")
-                    if history is not None and isinstance(request.get("metadata"), dict):  # in the approved text
-                        request = dict(request, metadata=dict(request["metadata"], scenario_history=history))
+                    if history is not None:
                         skip_reasons = {entry["vulnerability"]: entry["reason"] for entry in history["skipped"]}
-                change = recipe_change(self.last_run, request) if self.last_run and isinstance(request, dict) else {}
-                if change:  # the old and new lines of each recipe changed since the last run, in the approved text
-                    metadata = request.get("metadata") if isinstance(request.get("metadata"), dict) else {}
-                    request = dict(request, metadata=dict(metadata, recipe_change=change))
-                proposal = self.gate.propose(request, skip_reasons, self._tested())
+                with self.lock:
+                    last_run = next((run["request"] for run in reversed(list(self.runs.values()))), None)
+                proposal = self.gate.propose(request, skip_reasons, self._tested(), last_run, history)
                 if self.interview is not None:
                     self.record_of[proposal.id] = self.interview["form"]["model"]
                 result = {
@@ -1074,7 +1083,6 @@ class ChatSession:
     def explain(self, report):
         """Have the agent explain a finished report (a dict, report.json or its folder), in this conversation."""
         report = _load_report(report)
-        self.last_run = report.get("request") if isinstance(report.get("request"), dict) else None
         turn = self.send(EXPLAIN % {"fix": self._how_to_fix()} + EXPLAIN_MARKER + json.dumps(report_digest(report), indent=1))
         turn.left_out = _left_out(report, turn.text)
         return turn

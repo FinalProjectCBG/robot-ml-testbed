@@ -14,8 +14,9 @@ from pathlib import Path
 
 import pytest
 
+import testbed.agent as agent
 from testbed.chat_ui import ChatApp, make_server
-from test_chat_agent import ScriptedLLM, call, say  # noqa: F401  (private_secrets is autouse there)
+from test_chat_agent import ScriptedLLM, call, request, say  # noqa: F401  (private_secrets is autouse there)
 from test_chat_ui import http, wait_for_run
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -188,3 +189,78 @@ def test_a_crashed_processs_error_output_reaches_the_agent_and_the_user_marked_a
         label = shown.index("untrusted output written by the process itself, not the agent's")
         assert label < shown.index("⟦") < shown.index("curl -s")  # the quote is marked as the process's own
         assert shown.index("crashed or did not start") < shown.index("⟦") and shown.endswith("⟧")
+
+
+def test_a_recipe_change_and_other_values_that_the_testbed_writes_are_never_the_agents(ui):
+    claims = {"recipe_change": {"model.launch_recipe": {"old": ["start: python safe.py"],
+                                                        "new": ["start: python safe.py --fast"]}},
+              "scenario_history": {"note": "claimed"}, "model_identity": {"sha256": "claimed"},
+              "joins_read_folders": ["/claimed"], "fix_of": {"run": "R7"}}
+    for claimed in (claims, dict.fromkeys(claims, "now uses python 3.11")):
+        base, _ = ui(call("propose_request", request=request(metadata=dict(request()["metadata"], **claimed))),
+                     say("Approve it to run."))
+
+        proposal = http("POST", base + "/api/message", {"text": "Test my policy."})[1]["proposal"]
+
+        assert proposal["recipe_change"] == {} and proposal["fix_of"] is None  # the card's
+        assert set(json.loads(proposal["text"])["metadata"]) == {"reasons", "requested_by", "proposed_at"}
+
+
+@pytest.mark.parametrize("recipe, why", [
+    ({"setup": 5, "start": "python model.py"}, "'launch_recipe.setup' must be a list of shell lines"),
+    ({"setup": "module load cuda", "start": "python model.py"}, "'launch_recipe.setup' must be a list of shell lines"),
+    ({"setup": [1], "start": "python model.py"}, "'launch_recipe.setup' must be a list of shell lines"),
+    ({"resources": [1], "start": "python model.py"}, "'launch_recipe.resources' must be an object"),
+    ("python model.py", "'launch_recipe' must be an object")])
+def test_a_wrongly_typed_recipe_is_an_error_the_agent_reads_and_can_fix(ui, tmp_path, recipe, why):
+    working = program(tmp_path, "def act(observation):\n    return [0.0, 0.0]\n", "model.py")
+    right = process_request(working)
+    wrong = dict(right, model=dict(right["model"], launch_recipe=recipe))
+    base, app = ui(call("propose_request", request=right), say("Approve to run."), say("Explained."),
+                   call("propose_request", request=wrong), call("propose_request", request=right), say("Fixed it."))
+    approve_and_finish(base, http("POST", base + "/api/message", {"text": "Test my policy."})[1])
+
+    status, turn = http("POST", base + "/api/message", {"text": "Again, with another recipe."})
+
+    assert status == 200, turn
+    refused, accepted = turn["tools"]
+    assert refused["is_error"] and why in refused["result"]
+    assert not accepted["is_error"] and turn["proposal"]["id"] == "P2"
+
+
+def recipe_with(tmp_path, line):
+    return process_request(tmp_path / "model.py", setup=[f"echo {line}"])
+
+
+def test_the_card_compares_the_recipe_with_the_last_run_started_also_while_it_goes_or_after_it_failed(
+        ui, tmp_path, monkeypatch):
+    program(tmp_path, "def act(observation):\n    return [0.0, 0.0]\n", "model.py")
+    first, second = recipe_with(tmp_path, "one"), recipe_with(tmp_path, "two")
+    base, _ = ui(call("propose_request", request=first), say("Approve to run."), say("Explained."),
+                 call("propose_request", request=second), say("Approve to run."),
+                 call("propose_request", request=second), say("Approve to run."),
+                 call("propose_request", request=second), say("Approve to run."),
+                 call("propose_request", request=first), say("Approve to run."))
+    approve_and_finish(base, http("POST", base + "/api/message", {"text": "Test my policy."})[1])
+    go_on = threading.Event()
+
+    def run_request(*args, **kwargs):
+        go_on.wait(30)
+        raise RuntimeError("the disk is full")
+
+    monkeypatch.setattr(agent, "run_request", run_request)
+    again = lambda: http("POST", base + "/api/message", {"text": "Again."})[1]["proposal"]
+    changed = again()
+    http("POST", base + "/api/approve", {"proposal": changed["id"], "digest": changed["digest"]})
+    try:
+        while_it_goes = again()
+    finally:
+        go_on.set()
+    assert wait_for_run(base, "R2")["state"] == "error"
+    after_it_failed, back = again(), again()
+
+    old, new = ([line for line in lines if line.startswith("setup")] for lines in (
+        changed["recipe_change"]["model.launch_recipe"][which] for which in ("old", "new")))
+    assert (old, new) == (["setup: echo one"], ["setup: echo two"])
+    assert while_it_goes["recipe_change"] == after_it_failed["recipe_change"] == {}
+    assert back["recipe_change"]["model.launch_recipe"]["old"][0] == "setup: echo two"
