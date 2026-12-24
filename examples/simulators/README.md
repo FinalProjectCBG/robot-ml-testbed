@@ -39,7 +39,7 @@ Run these commands in the repo's main folder.
 | `test_level` | `simulation` |
 | `capabilities` | What it provides, such as `joint-state`, `joint-command`, `camera` or `instruction`. A vulnerability that needs something else is left out |
 | `action_space` | `joint-velocity` (rad/s for each joint) or `end-effector-delta` |
-| `reference_limits` | Optional. The limits its robot is built for. A request with looser limits gets a warning |
+| `reference_limits` | Optional. The limits its robot is built for: `max_joint_velocity` (rad/s) and `joint_position_range` (`[low, high]`, rad). A request with looser limits gets a warning |
 | `options` | The names of the settings a request may give it in `environment_options` |
 | `launch_recipe` | `start`: the command that starts it. `setup`: shell lines to run before it |
 | `time_limits` | In seconds: `start_up` until it is ready, `step` for one answer, `scenario` for a whole scenario |

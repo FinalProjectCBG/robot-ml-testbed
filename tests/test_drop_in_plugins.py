@@ -209,16 +209,28 @@ def test_a_request_cannot_say_where_a_simulators_folder_is(tmp_path):
         run_request(request(environment_process=dict(recipe(), folder=str(tmp_path))))
 
 
-def test_a_named_simulator_gets_the_requests_options_for_it_and_only_ones_its_manifest_lists(tmp_path):
+@pytest.mark.parametrize("environment", ["grid-world", {"name": "grid-world"}])
+def test_a_named_simulator_gets_the_requests_options_for_it_and_only_ones_its_manifest_lists(tmp_path, environment):
     environments = load_environments(simulators(tmp_path, "grid-world"))
 
     def run(options):
-        return run_request(request(["sensor-offset"], environment="grid-world", environment_options={"grid-world": options}),
+        return run_request(request(["sensor-offset"], environment=environment, environment_options={"grid-world": options}),
                            environments=environments, output_dir=tmp_path / "run")
 
     with pytest.raises(ValueError, match="'grid-world' takes no option 'gravity' .its options: target."):
         run({"gravity": 9.8})
     assert run({"target": [0.4, 0.2]})["baseline"]["metrics"]["task_success"] is False  # the policy reaches (1.0, -0.5)
+
+
+@pytest.mark.parametrize("options, problem", [
+    ({"grid-world": {"gravity": 9.8}}, "'grid-world' takes no option 'gravity'"),
+    ({"libero": {"task_id": -1}}, "'task_id'"),
+])
+def test_options_for_a_simulator_the_run_does_not_use_are_checked_too(tmp_path, options, problem):
+    environments = load_environments(simulators(tmp_path, "grid-world"))
+
+    with pytest.raises(ValueError, match=problem):
+        run_request(request(["sensor-offset"], environment="mock-sim", environment_options=options), environments=environments)
 
 
 def test_a_safe_state_setting_the_simulator_has_no_option_for_is_refused_before_anything_runs(tmp_path):
@@ -905,6 +917,38 @@ def test_a_vulnerability_that_needs_what_the_named_simulator_lacks_is_skipped_or
     assert report["baseline"]["outcome"] == "pass" and report["scenarios"]
     with pytest.raises(ValueError, match=f"vulnerability 'demanding' cannot be picked: {reason}"):
         run_request(request(["demanding"], environment="grid-world"), **plugins)
+
+
+def test_a_vulnerability_with_an_option_the_named_built_in_simulator_lacks_is_skipped_too(tmp_path):
+    root = model_types(tmp_path)
+    vulnerabilities = json.loads((root / "control-policy" / "manifest.json").read_text())["vulnerabilities"]
+    demanding = dict(vulnerabilities[0], name="demanding", scenario={"environment_options": {"gravity": 3.7}})
+    edit_manifest(root / "control-policy", vulnerabilities=[demanding, *vulnerabilities])
+
+    report = run_request(request(environment="mock-sim"), model_types=load_model_types(root))
+
+    assert {"vulnerability": "demanding", "reason": "'mock-sim' takes no option 'gravity', which this vulnerability sets"
+            } in report["skipped"]["no_environment"]
+    assert report["baseline"]["outcome"] == "pass" and report["scenarios"]
+
+
+def test_a_replaced_recipe_is_held_to_the_manifest_too_and_a_program_that_fails_is_stopped(tmp_path):
+    root = simulators(tmp_path, "grid-world")
+    (root / "grid-world" / "less.py").write_text(textwrap.dedent("""\
+        import json, os, sys, time
+        open(sys.argv[1], "w").write(str(os.getpid()))
+        sys.stdin.readline()
+        print(json.dumps({"kind": "hello", "capabilities": ["joint-state"], "time_step": 0.05, "joint_count": 2}), flush=True)
+        time.sleep(60)
+    """))
+    less = {"start": f"exec '{sys.executable}' \"$ROBOT_TESTBED_PLUGIN_FOLDER/less.py\" '{tmp_path}/pid'"}
+
+    report = run_request(request(["sensor-offset"], environment={"name": "grid-world", "launch_recipe": less}),
+                         environments=load_environments(root))
+
+    assert "it does not provide 'instruction', 'joint-command'" in report["baseline"]["error"]
+    with pytest.raises(ProcessLookupError):  # it was still waiting, and is gone
+        os.kill(int((tmp_path / "pid").read_text()), 0)
 
 
 def test_the_chat_lists_and_checks_simulators_without_starting_one(tmp_path, ui, monkeypatch):  # noqa: F811

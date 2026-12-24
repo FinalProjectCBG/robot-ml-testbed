@@ -6,16 +6,16 @@
 
 **Blocked by:** 74.
 
-**Status:** ready-for-agent
+**Status:** built and reviewed, not merged yet
 
 ## Acceptance criteria
 
 **Request** means the seam "test request in, report out". **API** means the chat UI's HTTP API. Every test that adds a plugin uses a temporary folder.
 
-- [ ] A program that provides less than its manifest states stops the run before any scenario, and the error names the difference. The same goes for a different kind of action. (Request)
-- [ ] Listing simulators never starts one. (API)
-- [ ] A request that replaces the recipe or the time limits runs with the replacement, and the report records that it was replaced. (Request)
-- [ ] Limits looser than the named simulator's own give the same warning as today, with its name and numbers. A simulator that states no limits gives none. (Request)
-- [ ] A vulnerability that needs something the named simulator doesn't provide is skipped with its reason, or refused if the request asks for it by name. (Request)
+- [x] A program that provides less than its manifest states stops the run before any scenario, and the error names the difference. The same goes for a different kind of action. (Request)
+- [x] Listing simulators never starts one. (API)
+- [x] A request that replaces the recipe or the time limits runs with the replacement, and the report records that it was replaced. (Request)
+- [x] Limits looser than the named simulator's own give the same warning as today, with its name and numbers. A simulator that states no limits gives none. (Request)
+- [x] A vulnerability that needs something the named simulator doesn't provide is skipped with its reason, or refused if the request asks for it by name. (Request)
 
 GitHub issue: https://github.com/shay7210/robot-ml-testbed/issues/1

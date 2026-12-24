@@ -29,7 +29,7 @@ line goes each way over its standard input and output (testbed/processes.py):
 
 where a state is {"observation": {..., "joint_velocities": [...]}, "joint_positions": [...],
 "task_success": true or false, "instruction": "..."}. `hello` declares the capabilities the
-picker checks against the model type's needs. `options` are the scenario's environment
+picker checks against the model type's needs (for an added simulator it uses the manifest's). `options` are the scenario's environment
 options, `trigger_at_step` when a backdoor trigger appears in the scene, `task` the
 scenario's task (goal, tolerance) if it states one. What it prints to standard error is kept.
 
@@ -147,7 +147,7 @@ class EnvironmentProcess(JsonLinesProcess):
             raise StartupFailure(f"{self.what}'s answer to 'hello' must declare its 'capabilities' (a list of names), "
                                  f"'time_step' (seconds) and 'joint_count', or for end-effector actions "
                                  f"'action_space': '{END_EFFECTOR}' and 'action_size': {hello!r}")
-        self._check_manifest(spec, capabilities)
+        self._compare_with_manifest(spec, capabilities)
         self.capabilities, self.time_step = capabilities, time_step
         if self.action_space == END_EFFECTOR:
             self.action_size, self.joint_positions = size, None
@@ -156,7 +156,7 @@ class EnvironmentProcess(JsonLinesProcess):
         self._idle = [float(v) for v in idle]
         self._settings = {}
 
-    def _check_manifest(self, spec, capabilities):
+    def _compare_with_manifest(self, spec, capabilities):
         """Raise StartupFailure if the program does not do what the manifest of its folder says (if it has one)."""
         if "expects" not in spec:
             return

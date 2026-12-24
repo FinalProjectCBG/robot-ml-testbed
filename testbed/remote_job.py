@@ -132,7 +132,7 @@ def _hear_environment(folder, configs, needs, secrets):
 def run(folder):
     """The job: hash the model, then run every scenario, writing step logs and results as they come."""
     from .processes import ProcessFailure
-    from .request import load_model_types
+    from .request import load_model_types, why_model_missing
     from .runtimes import LocalRuntime
     from .secrets import Redactor
 
@@ -147,7 +147,7 @@ def run(folder):
     try:
         if job.get("model_path"):
             _write_json(folder / "model.json", model_hash(job["model_path"]))
-        load_model_types(skip_broken=True)  # a broken one is no matter here: the model is a process of its own
+        model_types = load_model_types(skip_broken=True)
         configs = job["configs"]
         if "environment_needs" in job and not _hear_environment(folder, configs, job["environment_needs"], secrets):
             _stage(folder, {"stage": DONE})  # the simulator did not start, or lacks what is needed: nothing runs
@@ -165,7 +165,8 @@ def run(folder):
         def finished(index, config, outcome):
             traces[index].close()
             if isinstance(outcome, BaseException):
-                error = str(outcome) if isinstance(outcome, ProcessFailure) else repr(outcome)
+                error = str(outcome) if isinstance(outcome, ProcessFailure) else (
+                    why_model_missing(config, model_types) or repr(outcome))
                 result = {"error": redact(error)}
             else:
                 result = {"record": redact(dataclasses.asdict(outcome))}

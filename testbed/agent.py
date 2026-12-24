@@ -347,9 +347,9 @@ class ApprovalGate:
                              "through its environment")
         request = copy.deepcopy(request)
         model_type = validate_request(request, self.model_types, self.environments)  # as for a hand-written request
-        named = named_environment(request)
-        if "folder" in self.environments.get(named, {}):
-            raise ValueError(f"the chat can't run on '{named}' yet: the proposal doesn't show an added "
+        simulator = named_environment(request)
+        if "folder" in self.environments.get(simulator, {}):
+            raise ValueError(f"the chat can't run on '{simulator}' yet: the proposal doesn't show an added "
                              "simulator's launch recipe, so the user could not approve exactly what runs")
         picked, skipped = pick_scenarios(model_type, request, self.environments)
         for entry in skipped["by_choice"]:

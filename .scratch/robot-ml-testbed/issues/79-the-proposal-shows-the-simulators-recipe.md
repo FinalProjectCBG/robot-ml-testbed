@@ -18,5 +18,6 @@
 - [ ] The run interview lets the user pick a listed simulator or give a launch recipe. Leaving it empty means the usual built-in one, as today. (API)
 - [ ] A proposal with a simulator other than the interview's answer is refused. (API)
 - [ ] With a named simulator that states its limits, the user may leave the limits to the agent. (API)
+- [ ] If a program isn't what its manifest says, the agent hears of it as a simulator that didn't start, and can suggest a fix to its launch recipe. (API)
 
 GitHub issue: https://github.com/shay7210/robot-ml-testbed/issues/1

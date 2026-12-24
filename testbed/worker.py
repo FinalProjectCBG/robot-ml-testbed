@@ -13,7 +13,7 @@ import sys
 
 
 def run_batch(configs):
-    from .request import check_model_loaded, load_model_types
+    from .request import load_model_types, why_model_missing
     from .runner import run_scenario
 
     model_types = load_model_types(skip_broken=True)
@@ -21,10 +21,9 @@ def run_batch(configs):
     for config in configs:
         trace = []
         try:
-            check_model_loaded(config, model_types)
             record = run_scenario(config, trace=trace)
         except Exception as error:  # report it; the other scenarios still run
-            results.append({"error": repr(error), "trace": trace})
+            results.append({"error": why_model_missing(config, model_types) or repr(error), "trace": trace})
         else:
             results.append({"record": dataclasses.asdict(record), "trace": trace})
     return results

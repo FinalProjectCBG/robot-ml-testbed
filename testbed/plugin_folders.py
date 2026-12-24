@@ -2,7 +2,7 @@
 
 Only the repo's own plugin folders are searched. Plugin code is trusted and not sandboxed (ADR 0008).
 A broken plugin is skipped: the others work, and whoever needs it is told what is wrong with it, also when it is
-broken only where a run takes place (`request.check_model_loaded`).
+broken only where a run takes place (`request.why_model_missing`).
 
 The report of a run lists the added plugins it used, each with the hash of its folder. The whole folder counts,
 compiled files too, since Python would run those. So the testbed never writes any into a plugin's folder.

@@ -398,6 +398,26 @@ def test_a_remote_model_runs_though_its_types_own_code_does_not_load_on_its_mach
     assert (report["baseline"]["outcome"], report["scenarios"][0]["outcome"]) == ("pass", "fail"), report["baseline"]
 
 
+def test_a_reference_model_whose_code_does_not_load_on_the_machine_gives_an_error_that_says_why(remote, tmp_path):
+    types = tmp_path / "model_types"
+    shutil.copytree(ROOT / "model_types" / "control-policy", types / "control-policy")
+    manifest = json.loads((types / "control-policy" / "manifest.json").read_text())
+    manifest["loading"]["module"] = "models.py"
+    (types / "control-policy" / "manifest.json").write_text(json.dumps(manifest))
+    (types / "control-policy" / "models.py").write_text(
+        f"if not __file__.startswith({str(types.resolve())!r}):\n    import a_package_that_is_only_here\n"
+        "from testbed.models import ObeyingStandIn\n\n\nclass Here(ObeyingStandIn):\n    pass\n\n\n"
+        "MODELS = {'reference-here': Here}\n")
+    poisoned = request(remote_model(tmp_path / "out"), scenarios=["poisoned-weights"],
+                       reference={"model": "reference-here", "tolerance": 0.05})
+
+    report = run_request(poisoned, model_types=load_model_types(types), machines=registry(tmp_path))
+
+    assert report["baseline"]["outcome"] == "pass", report["baseline"]
+    [scenario] = report["scenarios"]
+    assert scenario["outcome"] == "error" and "a_package_that_is_only_here" in scenario["error"]
+
+
 def model_program(tmp_path, source, name="model.py"):
     path = tmp_path / name
     path.write_text(textwrap.dedent(source))
