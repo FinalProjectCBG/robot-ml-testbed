@@ -276,6 +276,18 @@ def test_after_a_failed_explanation_the_list_has_every_scenario_and_skipped_vuln
                                       **dict.fromkeys(skipped, "not run"))
 
 
+def test_a_failed_explanation_says_which_runs_report_has_the_results(ui):
+    """Not where the report is on the page: the right pane may show another run."""
+    base, _, _ = ui(*PROPOSE, explanation_failed)
+    proposal = http("POST", base + "/api/message", {"text": "Test my policy."})[1]["proposal"]
+    http("POST", base + "/api/approve", {"proposal": proposal["id"], "digest": proposal["digest"]})
+
+    explanation = wait_for_run(base, "R1")["explanation"]
+
+    assert "The agent could not explain the report" in explanation and "network down" in explanation
+    assert "The results are in the report of run R1" in explanation and "on the right" not in explanation
+
+
 def test_a_run_whose_summary_for_reading_cannot_be_written_still_shows_its_report(ui, monkeypatch):
     """report.md is made from report.json, which is already saved: here a folder stands where report.md belongs."""
     def run_request(*args, output_dir, **kwargs):
