@@ -264,9 +264,10 @@ class FixedMarker(TestPlugin):
         seen = dict(observation)
         for key in _image_keys(observation, np):
             image = observation[key].copy()
+            if np.any(image[:4, :4] != 255):
+                self.touched_keys.add(key)
             image[:4, :4] = 255
             seen[key] = image
-            self.touched_keys.add(key)
         return seen
 
     def realized(self):

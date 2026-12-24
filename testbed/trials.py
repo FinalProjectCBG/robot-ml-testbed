@@ -13,6 +13,18 @@ class Match:
     indices: dict
 
 
+def _normal_settings(control):
+    if control["environment"] != "libero":
+        return control
+    # Compare inputs with the adapter's defaults, without changing the saved options.
+    from inspect import signature
+    from .libero_env import LiberoEnv
+
+    options = signature(LiberoEnv).bind(**control["environment_options"])
+    options.apply_defaults()
+    return dict(control, environment_options=options.arguments)
+
+
 def schedule(baseline, configs, settings, environments):
     """Build one runtime batch and link every evaluation to its normal run."""
     batch, indexed, matches = [], [], {}
@@ -40,10 +52,11 @@ def schedule(baseline, configs, settings, environments):
             config = scheduled(config)
             control = dict(normal_run, environment=config["environment"],
                            environment_options=config.get("environment_options", {}))
-            normal = next((i for spec, i in normals if control == spec), None)
+            effective = _normal_settings(control)
+            normal = next((i for spec, i in normals if effective == spec), None)
             if normal is None:
                 normal = add(control)
-                normals.append((control, normal))
+                normals.append((effective, normal))
             index = add(config)
             indexed.append((index, (record, batch[index], overrides)))
             indices = {"model_normal": normal, "model_evaluation": index}
@@ -77,6 +90,7 @@ def baseline_record(config, index, trace, settings):
         "environment_options": options,
         "instruction": first.get("instruction"),
         "initial_position": first.get("end_effector_position"),
+        "initial_held": first.get("held"),
         "scheduled_seed": config["scheduled_seed"],
         "seed": seed,
         "uncontrolled": uncontrolled,
@@ -90,8 +104,11 @@ def trial_record(config, match, conditions, traces, settings):
     mismatches = set()
     for name, cell in conditions.items():
         first = next(iter(traces[name]), {})
-        cell.update(instruction=first.get("instruction"), initial_position=first.get("end_effector_position"))
-        for key in ("instruction", "initial_position"):
+        cell.update(instruction=first.get("instruction"), initial_position=first.get("end_effector_position"),
+                    initial_held=first.get("held"))
+        for key in ("instruction", "initial_position", "initial_held"):
+            if key == "initial_held" and context[key] is None and cell[key] is None:
+                continue
             if cell[key] is None:
                 context["uncontrolled"].append(f"{name} has no observed {key}.")
             elif context[key] is not None and cell[key] != context[key]:

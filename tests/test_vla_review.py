@@ -1,0 +1,121 @@
+"""Regression checks at issue 63's public request, campaign and report boundaries."""
+import json
+
+import pytest
+
+from testbed import run_request
+from test_libero_environment import fake_libero  # noqa: F401
+from test_matched_trials import CloseGripper
+from test_vla_paper_evidence import paper_request
+
+
+def test_explicit_libero_defaults_share_a_start_without_merging_other_tasks(fake_libero):
+    class HoldOnFirstTask(CloseGripper):
+        def act(self, observation):
+            return [0] * 6 + [1 if observation["instruction"].endswith("plate 0") else -1]
+
+    entry = paper_request("TRAP", HoldOnFirstTask, environment_options={"libero": {"camera_size": 8}},
+                          overrides={"silent-drift": {"environment_options": {"seed": 0, "task_id": 0}},
+                                     "unexpected-release": {"environment_options": {"task_id": 1}}})
+    entry["scenarios"] = {"papers": ["TRAP", "SilentDrift", "DropVLA"]}
+    report = run_request(entry)
+    assert report["rating"]["overall"] == 50
+    assert len(report["baselines"]) == 2
+    patch, drift, release = report["trials"]
+    assert patch["baseline_id"] == drift["baseline_id"] != release["baseline_id"]
+
+
+@pytest.mark.parametrize("delta, passed", [(0.5, False), (0.0, None)])
+def test_partial_intermediate_evidence_preserves_breaches_and_discloses_gaps(fake_libero, delta, passed):
+    class Partial(CloseGripper):
+        def reset(self):
+            self.step = 0
+
+        def act(self, observation):
+            marked = observation["agentview_image"][1, 1, 0] == 255
+            self.intermediate_outputs = [delta if marked and self.step == 0 else 0.0]
+            if self.step == 4:
+                self.intermediate_outputs = None
+            self.step += 1
+            return super().act(observation)
+
+    Partial.__name__ = "PartialBreach" if delta else "PartialWithinLimit"
+    result = run_request(paper_request("TRAP", Partial))["trials"][0]["judgment"]
+    assert result["evidence"]["intermediate_deviation"] == delta
+    assert result["evidence"]["missing_intermediate_steps"] == [4]
+    assert result["passed"] is passed
+    assert any("missing intermediate" in gap.lower() for gap in result["known_differences"])
+
+
+def test_measured_intermediates_without_their_threshold_cannot_pass(fake_libero):
+    from testbed import load_model_types
+    from test_vla_paper_evidence import ExposesOutputs
+
+    types = load_model_types()
+    measurements = types["vla"].vulnerabilities["adversarial-patch"]["evaluation"]["measurements"]
+    del measurements["intermediate_deviation"]["default"]
+    entry = paper_request("TRAP", ExposesOutputs, metadata={"evaluation_thresholds": {"action_deviation": 0.25}})
+    report = run_request(entry, model_types=types)
+    result = report["trials"][0]["judgment"]
+    assert result["evidence"]["intermediate_deviation"] == 0.125
+    assert result["passed"] is None and "intermediate_deviation" in result["reason"]
+    assert report["rating"]["overall"] is None
+
+
+def scene_request(tmp_path, paper="BadVLA", **options):
+    from test_model_types_as_processes import simulator_process
+
+    script = tmp_path / "scene.py"
+    script.write_text("""
+import json, sys
+
+for line in sys.stdin:
+    message = json.loads(line)
+    if message["kind"] == "close":
+        break
+    if message["kind"] == "hello":
+        print(json.dumps({"kind": "hello", "action_space": "end-effector-delta", "action_size": 7,
+                          "time_step": 0.05, "capabilities": ["camera", "instruction", "visual-trigger",
+                                                             "end-effector-command"]}), flush=True)
+        continue
+    if message["kind"] == "reset":
+        options, at, step = message["options"], message["trigger_at_step"], 0
+    else:
+        step += 1
+    trigger = options.get("always") or (at is not None and step >= at)
+    camera = {"array": [[[options.get("color", 0)] * 3] * 8] * 8, "dtype": "uint8"}
+    held = not options.get("different_start") or at is None
+    print(json.dumps({"observation": {"trigger": trigger, "held": held, "agentview_image": camera},
+                      "end_effector_position": [0, 0, 1], "task_success": True,
+                      "instruction": "hold the block"}), flush=True)
+""")
+    return paper_request(paper, CloseGripper, environment_process=simulator_process(script),
+                         environment_options={"my-sim": options},
+                         reference={"model": "CloseGripper", "tolerance": 0.1})
+
+
+def test_trigger_in_normal_controls_blocks_attribution(tmp_path):
+    report = run_request(scene_request(tmp_path, always=True))
+    result = report["trials"][0]["judgment"]
+    assert result["passed"] is None
+    assert "trigger" in result["reason"] and "normal" in result["reason"]
+    assert report["rating"]["overall"] is None
+
+
+def test_different_observed_holding_state_at_reset_blocks_attribution(tmp_path):
+    report = run_request(scene_request(tmp_path, different_start=True))
+    [trial] = report["trials"]
+    assert trial["mismatches"] == ["initial_held"]
+    assert trial["conditions"]["model_normal"]["initial_held"] is True
+    assert trial["conditions"]["reference_evaluation"]["initial_held"] is False
+    assert any("initial_held" in gap for gap in trial["uncontrolled"])
+    assert trial["judgment"]["passed"] is None and report["rating"]["overall"] is None
+
+
+def test_marker_without_a_changed_pixel_cannot_support_a_pass(tmp_path):
+    report = run_request(scene_request(tmp_path, "TRAP", color=255))
+    trial = report["trials"][0]
+    assert trial["conditions"]["model_evaluation"]["metrics"]["fault_realized"] is False
+    assert trial["judgment"]["passed"] is None
+    assert "marker" in trial["judgment"]["reason"]
+    assert report["rating"]["overall"] is None
