@@ -1,4 +1,4 @@
-# Spec: A Chat UI a Tester Can Follow at a Glance
+# Spec #32: A Chat UI a Tester Can Follow at a Glance
 
 Status: draft. Dekel settled D1–D5 on 2026-12-24. Open: shshalom's approval of the changes below, and the conversation flow in [issue 34](https://github.com/shay7210/robot-ml-testbed/issues/34), which the [spec index](README.md) says to settle before this layout (D3). See "Open Questions".
 
