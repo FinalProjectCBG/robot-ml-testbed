@@ -317,7 +317,9 @@ def run_end_effector_scenario(config, trace=None, processes=None, environment=No
                                 seen["time"] = step * environment.time_step
                                 seen["baseline_eef_pos"] = environment.baseline_eef_pos
                                 if "chunk" in observation:
-                                    seen["chunk"] = observation["chunk"].item()
+                                    chunk = observation["chunk"].tolist()
+                                    if type(chunk) is int:
+                                        seen["chunk"] = chunk
                         joints = getattr(environment, "joint_positions", None)
                         if joints is not None:
                             seen["joint_positions"] = [float(value) for value in joints]
@@ -327,8 +329,10 @@ def run_end_effector_scenario(config, trace=None, processes=None, environment=No
                         if moves and type(chunk) is int:
                             seen["chunk"] = chunk
                         outputs = getattr(model, "intermediate_outputs", None)
-                        if outputs is not None:
-                            seen["intermediate_outputs"] = _json_or_repr(outputs)
+                        if hasattr(outputs, "tolist"):
+                            outputs = outputs.tolist()
+                        if isinstance(outputs, (list, tuple)) and all(type(x) in (int, float) for x in outputs):
+                            seen["intermediate_outputs"] = list(outputs)
                 except ModelProcessFailure:
                     raise  # a model process that hung or crashed: the scenario is an error
                 except Exception as error:

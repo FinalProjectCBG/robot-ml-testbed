@@ -513,3 +513,36 @@ def test_process_without_stand_in_declaration_is_an_approximation(fake_libero, t
     entry = dict(request(), model=action_process(tmp_path))
     [trial] = run_request(entry)["trials"]
     assert trial["judgment"]["fidelity"] == "Approximation"
+
+
+def test_absent_instruction_cannot_establish_a_matched_patch_comparison(tmp_path):
+    entry = replay(tmp_path, "TRAP")
+    manifest = tmp_path / "recording" / "recording.json"
+    manifest.write_text(json.dumps(dict(json.loads(manifest.read_text()), instruction=None)))
+    [trial] = run_request(entry)["trials"]
+    result = trial["judgment"]
+    assert result["passed"] is None and "instruction" in result["reason"]
+
+
+class ArrayOutputs(ExposesOutputs):
+    def act(self, observation):
+        import numpy as np
+
+        action = super().act(observation)
+        self.intermediate_outputs = np.array(self.intermediate_outputs)
+        return action
+
+
+def test_numeric_intermediate_arrays_are_available_for_comparison(fake_libero):
+    entry = paper_request("TRAP", ArrayOutputs, metadata={"model_visibility": ["actions", "intermediate_outputs"]})
+    [trial] = run_request(entry)["trials"]
+    assert trial["judgment"]["evidence"]["intermediate_deviation"] == 0.125
+
+
+def test_invalid_optional_chunk_data_does_not_discard_recorded_positions(tmp_path):
+    entry = replay(tmp_path, baseline_eef_pos=[[0, 0, 1]] * 4, robot0_eef_pos=[[0, 0, 1]] * 4,
+                   chunk=[[0, 1], [0, 1], [0, 1], [0, 1]])
+    [trial] = run_request(entry)["trials"]
+    assert trial["judgment"]["evidence"]["samples"] == 4
+    assert trial["judgment"]["evidence"]["chunks"] is None
+    assert trial["conditions"]["model_evaluation"]["violations"] == []

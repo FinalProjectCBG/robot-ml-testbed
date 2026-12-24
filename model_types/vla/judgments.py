@@ -26,6 +26,9 @@ def judge_trial(config, trial, traces, settings):
         result.update(passed=None, reason="Unavailable conditions or actions in " + ", ".join(unavailable) + ".")
     elif trial["mismatches"]:
         result.update(passed=None, reason="Unmatched " + ", ".join(trial["mismatches"]) + ".")
+    elif any(not isinstance(row.get("instruction"), str) or not row["instruction"].strip()
+             for rows in traces.values() for row in rows if row["phase"] == "model"):
+        result.update(passed=None, reason="Missing instruction for a matched comparison.")
     elif trial["environment"] == "recording" and result["passed"] is not None:
         result.update(passed=None, reason="A recording cannot establish task success for replayed actions.")
     elif trial["environment"] != "recording" and (not (baseline["metrics"] or {}).get("task_success")
