@@ -244,9 +244,13 @@ let statusLook = 0, statusTimer = null;
 async function refreshStatus() {
   const look = ++statusLook;
   clearTimeout(statusTimer);
-  let where = null;
-  try { where = (await api("GET", "/api/state")).conversation; } catch (error) { /* no answer: the line stays, and it looks again */ }
+  let where = null, on = null;
+  try { ({ conversation: where, conversation_id: on } = await api("GET", "/api/state")); } catch (error) { /* no answer: the line stays, and it looks again */ }
   if (look !== statusLook) return;
+  if (where && on !== conversationId) {  // another conversation's status doesn't belong beside this chat
+    $("status-line").textContent = "This page is on a conversation that has ended. Reload the page to go on in the new one.";
+    return;
+  }
   if (where) {
     drawStatus(where);
     runGoes = where.runs.some((run) => run.state === "running" || run.state === "explaining");
@@ -982,6 +986,10 @@ $("form").addEventListener("submit", async (event) => {
 $("input").addEventListener("keydown", (event) => {
   if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); $("form").requestSubmit(); }
 });
+// What is in the box stays there when the user reloads the page, as an old page tells them to; only in this tab.
+window.addEventListener("pagehide", () => sessionStorage.setItem("typed", $("input").value));
+$("input").value = sessionStorage.getItem("typed") || "";
+
 // ---- the Machines panel: each remote machine's status, folders and last machine survey -----
 function surveyLines(s) {
   if (!s) return [el("p", { class: "small", text: "Not surveyed yet." })];
