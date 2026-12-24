@@ -6,7 +6,7 @@
 
 **Blocked by** 57 · Show simulator details in the report and 58 · Measure a safe stop at 0.001 rad/s
 
-**Status** Built locally, awaiting review
+**Status** Built locally, remote cancellation still open
 
 - [ ] Ship one named flat two-link scene, with force-limited velocity motors, no collisions or mechanical end stops, and multiple physics steps per 0.05 s control step. Report the scene SHA-256, simulator version, timestep, integrator and motor settings. Reset deterministically.
 - [ ] Match the mock’s joint observations, target, instruction and task tolerance. Honour a specified goal and tolerance and the existing trigger timing. Declare joint state, joint commands and instruction without a camera. Reject unsupported settings such as maximum joint acceleration with a one-line reason.
@@ -18,3 +18,7 @@
 ## Named selection
 
 This ticket follows the [approved revision](https://github.com/shay7210/robot-ml-testbed/blob/285ad55/spec/spec-62-mujoco-arm.md). The [later revision](https://github.com/shay7210/robot-ml-testbed/commit/6b989a4) depends on [#1](https://github.com/shay7210/robot-ml-testbed/issues/1) for simulator folders and choosing the arm by name. Keep #62 open for that integration. The explicit launch recipe works independently.
+
+## Review follow-up
+
+A cancelled remote job can show a capability skip as an error. See [ticket 57](57-simulator-details.md) for the related loss of the picker’s declaration.
