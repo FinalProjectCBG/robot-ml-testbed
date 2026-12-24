@@ -4,6 +4,7 @@ The UI runs on 127.0.0.1 with the scripted LLM and the fake remote machine of th
 loaded from it and read as rendered text. Skipped when Playwright or Google Chrome is not installed.
 """
 import contextlib
+import hashlib
 import shlex
 import sys
 import threading
@@ -15,6 +16,7 @@ import pytest
 from testbed import secrets
 from testbed.chat_ui import ChatApp, make_server
 from testbed.demo_agent import ScriptedDemoLLM
+from testbed.run_interview import ModelRecords
 from test_chat_agent import ScriptedLLM, call, say
 from test_chat_agent import request as local_request
 from test_chat_ui import http
@@ -1208,3 +1210,82 @@ def test_passes_and_skipped_vulnerabilities_left_out_are_folded_and_open_with_th
     assert not any(line in before for line in folded)
     assert "2 passed, 1 not run" in before
     assert all(line in after for line in folded)
+
+
+# --- ticket 63: a whole conversation, with every folded part of the page opened by the keyboard alone ----------------
+def pressed(page, name):
+    """Go to the control called `name` with Tab alone, as a keyboard user does, and press Enter on it."""
+    for _ in range(80):
+        if page.evaluate("() => document.activeElement.innerText.trim()") == name:
+            page.keyboard.press("Enter")
+            return
+        page.keyboard.press("Tab")
+    raise AssertionError(f"Tab never reached {name!r}")
+
+
+def unfolded(page, name, inside):
+    """Open the folded part called `name` with the keyboard: `inside` is in sight after that, and was not before."""
+    before = page.inner_text("body")  # what is visible: a collapsed part is left out of it
+    pressed(page, name)
+    after = page.inner_text("body")
+    assert name in before and inside not in before, f"{name!r} is not folded"
+    assert inside in after, f"{name!r} did not open"
+
+
+def still_folded(page):
+    """The names of the parts of the page that are folded now."""
+    return page.locator("details:not([open]) > summary").all_inner_texts()
+
+
+def test_in_a_whole_conversation_every_folded_part_opens_with_the_keyboard(slurm_machine, page, tmp_path):
+    model = remote_model(tmp_path / "out")
+    request = remote_request(model, metadata={"reasons": {"sensor-offset": "a check", "stuck-joint": "a check"}})
+    records = tmp_path / "model-records.json"  # an earlier run interview's answers: the form has nothing left to ask
+    ModelRecords(records).save("arm-policy", {"answers": {name: {"value": value} for name, value in {
+        "machine": "lab-gpu", "model_location": model["path"], "output_folder": model["output_folder"],
+        "model_recipe": model["launch_recipe"], "environment_recipe": None, "start_up_limit": 20, "step_limit": 5,
+        "scenario_limit": 600, "limits": request["limits"], "scenarios": request["scenarios"]}.items()}})
+    app = ChatApp(ScriptedLLM(
+        call("propose_command", machine="lab-gpu", command="seq 1001 1300", reason="to count"), say("Run it once?"),
+        interview(), say("Press Use these."),
+        call("propose_request", request=request), say("Approve to run."),
+        say("The arm went past its joint limit.")),  # an explanation that names no scenario
+        out_dir=tmp_path / "runs", machines=registry(tmp_path, scheduler="none"), model_records=records)
+
+    with served(app) as base:
+        opened(page, base)
+
+        # the command: the full line, before it runs and after, and all its output
+        turn = asked(page, "Run the testbed on arm-policy on lab-gpu.")
+        line = turn["commands"][0]["line"]
+        unfolded(page, "Show exactly what runs", inside=line)
+        assert still_folded(page) == []
+        pressed(page, "Run once")
+        page.get_by_text("Press Use these.", exact=True).wait_for()
+        unfolded(page, "All output kept", inside="\n1300")
+        unfolded(page, "Show exactly what runs", inside=line)
+
+        # the run interview: the answers saved in the model record
+        unfolded(page, "Saved in the model record (10)", inside="scenario_limit: 600")
+        assert still_folded(page) == []
+        pressed(page, "Use these")
+
+        # the proposal
+        page.get_by_text("Approve to run.", exact=True).wait_for()
+        unfolded(page, "Not run (7)", inside="sensor-noise (not selected in the request)")
+        unfolded(page, "The exact request that will run", inside='"model_type": "control-policy"')
+        assert still_folded(page) == []
+        pressed(page, "Approve and run")
+
+        # the run, its report and the agent's explanation
+        page.get_by_text("The arm went past its joint limit.", exact=True).wait_for(timeout=120000)
+        unfolded(page, "Model hash", inside=hashlib.sha256(Path(model["path"]).read_bytes()).hexdigest())
+        [files] = [name for name in still_folded(page) if name.startswith("Files left on lab-gpu, not copied back")]
+        unfolded(page, files, inside="baseline.stderr.log")
+        unfolded(page, "Not run (7)", inside="sensor-noise (not selected in the request)")
+        assert "sensor-offset: fail" in page.inner_text("#messages")  # a failure left out is in sight without a click
+        unfolded(page, "1 passed, 7 not run", inside="stuck-joint: pass")
+        assert still_folded(page) == []
+
+        assert notes(page, "P1", "ready") == ["Proposal P1 is ready. Nothing runs until you approve it."]
+        assert notes(page, "R1", "ended") == ["Run R1 has ended. Its results are on the right."]

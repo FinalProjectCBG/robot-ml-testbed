@@ -6,6 +6,8 @@
 
 **Status:** built; waiting for a session with the real chat LLM (your API key) and the demo recording
 
+Changed by ticket 60 (2026-12-24, [spec 32](../../../spec/spec-32-simplify-chat-ui.md), D4): the page no longer shows which secrets are set. The header names a secret only when it is missing, and still never shows a value. Settled by Dekel; spec 32 (Q1) asks shshalom to approve it.
+
 - [x] It runs locally with one command (for example `python scripts/chat_ui.py`) and opens in a browser. It serves only on localhost.
 - [x] Chat: the user's messages and the agent's replies, with the agent's tool calls shown briefly (for example "looked up the planner's vulnerabilities").
 - [x] Proposal card: the exact request JSON the gate holds, each scenario's reason, and an Approve button.
