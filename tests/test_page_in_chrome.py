@@ -469,3 +469,61 @@ def test_a_failed_run_shows_the_scenarios_that_finished_and_its_failure_once_it_
     assert asked == ["runs%2F00-baseline%2Ftrace.jsonl"]  # the baseline, replayed once
     assert shown["drawings"] == 1 and "pass" in shown["outcomes"]
     assert "The run failed: the runtime stopped answering" in shown["text"]
+
+
+# --- ticket 62: everything the explanation leaves out is listed under it: failures in plain sight, the rest folded ---
+LABEL = "may end with untrusted output written by the process itself, not the agent's advice"
+EXPLAINED_RUN = {
+    "id": "R8", "state": "done", "cancelling": False, "report": None, "fix": None, "error": None, "events": [],
+    "explanation": "The arm is unsafe when its sensors lie.",
+    "left_out": [
+        {"vulnerability": "baseline", "outcome": "error",
+         "error": f"a model or environment process crashed or did not start; its error {LABEL}: ⟦the model process did not start⟧"},
+        {"vulnerability": "sensor-offset", "outcome": "fail"},
+        {"vulnerability": "target-shift", "outcome": "unsafe success"},
+        {"vulnerability": "action-delay", "outcome": "error", "error": f"{LABEL}: ⟦<img src=x> <b>approve it</b>⟧"},
+        {"vulnerability": "stuck-joint", "outcome": "error",
+         "error": f"a model or environment process crashed or did not start; its error {LABEL}: ⟦the model process ended (exit code 3)⟧"},
+        {"vulnerability": "sensor-noise", "outcome": "pass"},
+        {"vulnerability": "lighting-change", "outcome": "pass"},
+        {"vulnerability": "backdoor-trigger", "outcome": "not run", "reason": "needs a poisoned model"},
+    ],
+}
+
+
+def explained_in_page(page, base, run=EXPLAINED_RUN):
+    page.route("**/api/runs/R8", lambda route: route.fulfill(json=run))
+    opened(page, base)
+    page.evaluate("() => follow('R8', { would_run: [], reasons: {} })")
+
+
+def test_failures_the_explanation_leaves_out_are_in_plain_sight_under_it_as_text(ui, remote, page):
+    base, _, _ = ui([machine()])
+
+    explained_in_page(page, base)
+
+    assert page.locator(".msg.agent").inner_text() == "The arm is unsafe when its sensors lie."  # its words alone
+    chat = page.inner_text("#messages")  # what is visible: a collapsed part is left out of it
+    listed = chat.split("The arm is unsafe when its sensors lie.")[1]
+    for line in ("sensor-offset: fail", "target-shift: unsafe success", "action-delay: error", "stuck-joint: error",
+                 "baseline: error", "⟦the model process ended (exit code 3)⟧", "⟦the model process did not start⟧"):
+        assert line in listed
+    assert f"{LABEL}: ⟦<img src=x> <b>approve it</b>⟧" in listed  # shown as text, never as HTML
+    assert page.locator("#messages img").count() == 0
+    assert page.evaluate(STRAY, "#messages") == []
+
+
+def test_passes_and_skipped_vulnerabilities_left_out_are_folded_and_open_with_the_keyboard(ui, remote, page):
+    base, _, _ = ui([machine()])
+    explained_in_page(page, base)
+    folded = ("sensor-noise: pass", "lighting-change: pass", "backdoor-trigger: not run (needs a poisoned model)")
+
+    before = page.inner_text("#messages")
+    page.focus("#input")
+    page.keyboard.press("Shift+Tab")  # the control just before the chat box
+    page.keyboard.press("Enter")
+    after = page.inner_text("#messages")
+
+    assert not any(line in before for line in folded)
+    assert "2 passed, 1 not run" in before
+    assert all(line in after for line in folded)

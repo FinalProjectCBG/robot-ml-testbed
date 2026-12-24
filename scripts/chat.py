@@ -58,7 +58,14 @@ def main(argv=None, llm=None, read=input, write=print):
                 write(f"The run could not start: {error}")
             else:
                 write(f"Done. Report: {folder / 'report.json'} (render it with scripts/render_report.py {folder})")
-                write(session.explain(report).text)
+                explained = session.explain(report)
+                write(explained.text)
+                if explained.left_out:
+                    write("\nAlso in the report:")
+                for item in explained.left_out:
+                    reason = f" ({item['reason']})" if item.get("reason") else ""
+                    error = f"; {item['error']}" if item.get("error") else ""
+                    write(f"- {item['vulnerability']}: {item['outcome']}{reason}{error}")
             pending = None
             continue
         if not line:

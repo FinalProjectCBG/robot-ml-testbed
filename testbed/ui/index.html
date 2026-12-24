@@ -28,6 +28,8 @@ section > h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .06em
 .msg { max-width: 92%; padding: 10px 13px; border-radius: 12px; line-height: 1.45; font-size: 14px; white-space: pre-wrap; }
 .msg.user { align-self: flex-end; background: var(--accent); color: var(--accent-ink); border-bottom-right-radius: 4px; }
 .msg.agent { align-self: flex-start; background: var(--soft); border-bottom-left-radius: 4px; }
+.left-out { align-self: flex-start; max-width: 92%; font-size: 13px; line-height: 1.45; overflow-wrap: anywhere; }
+.left-out ul { margin: 4px 0; padding-left: 18px; }
 .msg.note { align-self: center; color: var(--muted); font-size: 12px; background: none; padding: 0; }
 #machines-button { height: 30px; padding: 0 12px; font-size: 13px; background: var(--soft); color: var(--accent); }
 #machines { position: fixed; top: 64px; right: 20px; width: min(560px, calc(100vw - 40px)); max-height: calc(100vh - 90px); overflow-y: auto; background: var(--panel); border: 1px solid var(--line); border-radius: 12px; box-shadow: 0 12px 32px rgba(0,0,0,.15); padding: 14px 16px; display: flex; flex-direction: column; gap: 12px; z-index: 10; }
@@ -750,6 +752,21 @@ function sparkline(node, values, marks, total, width, height) {
   fill(node, zero, ...lines, svg("polyline", { points: pts.join(" "), fill: "none", stroke: "#2563eb", "stroke-width": 1.5 }));
 }
 
+// Under the explanation, apart from the agent's words: what it leaves out, from the report, as text only.
+// Passes and skipped vulnerabilities are folded; any other outcome, or an error, is always in sight.
+function showLeftOut(items) {
+  if (!items.length) return;
+  const line = (i) => el("li", { text: `${i.vulnerability}: ${i.outcome}` + (i.reason ? ` (${i.reason})` : "") + (i.error ? `; ${i.error}` : "") });
+  const quiet = (i) => !i.error && (i.outcome === "pass" || i.outcome === "not run");
+  const loud = items.filter((i) => !quiet(i)), folded = items.filter(quiet);
+  const passed = folded.filter((i) => i.outcome === "pass").length, skipped = folded.length - passed;
+  const count = [passed ? `${passed} passed` : "", skipped ? `${skipped} not run` : ""].filter(Boolean).join(", ");
+  $("messages").append(el("div", { class: "left-out" }, "Also in the report:",
+    loud.length ? el("ul", {}, ...loud.map(line)) : null,
+    folded.length ? el("details", {}, el("summary", { text: count }), el("ul", {}, ...folded.map(line))) : null));
+  $("messages").scrollTop = $("messages").scrollHeight;
+}
+
 let view = { run: null, p: null, explained: false };
 function render() {
   const { run, p } = view;
@@ -761,7 +778,7 @@ function render() {
   if (run.report && replayed) cards.push(reportCard(run));
   if (run.state === "error") cards.push(el("div", { class: "card" }, el("p", { class: "error", text: "The run failed: " + run.error })));
   fill($("panel"), ...cards);
-  if (run.state === "done" && replayed && !view.explained) { say("agent", run.explanation); view.explained = true; }
+  if (run.state === "done" && replayed && !view.explained) { say("agent", run.explanation); showLeftOut(run.left_out); view.explained = true; }
 }
 
 async function follow(runId, p) {

@@ -274,7 +274,7 @@ class ChatApp:
             proposal, self.latest = self.latest, None  # one approval, one run
             run_id = f"R{len(self.runs) + 1}"
             run = {"state": "running", "proposal": proposal.id, "events": [], "report": None, "explanation": None,
-                   "fix": None,
+                   "left_out": [], "fix": None,
                    "error": None, "request": proposal.request, "folder": self.out_dir / f"{run_id}-{proposal.digest[:CODE_LENGTH]}",
                    "cancel": threading.Event(), "cancelling": False}
             self.runs[run_id] = run
@@ -306,14 +306,16 @@ class ChatApp:
                 except Exception:
                     del self.session.messages[before:]
                     raise
-            explanation, fix = turn.text, turn.proposal
+            explanation, left_out, fix = turn.text, turn.left_out, turn.proposal
         except Exception as error:  # the run is done and its report stands; only the explanation is missing
-            explanation, fix = (f"The agent could not explain the report ({error!r}). The results are in the report "
-                                "on the right and in report.md."), None
+            left_out, fix = [], None
+            explanation = (f"The agent could not explain the report ({error!r}). The results are in the report "
+                           "on the right and in report.md.")
         with self._state:
             if fix is not None:  # the agent's suggested fix: a new proposal, never run unless the user approves it
                 self.latest = fix
-            run["explanation"], run["fix"], run["state"] = explanation, self._proposal(fix), "done"
+            run["explanation"], run["left_out"] = explanation, left_out
+            run["fix"], run["state"] = self._proposal(fix), "done"
 
     def run_status(self, run_id):
         with self._state:

@@ -145,7 +145,10 @@ def test_a_crash_mid_run_is_pointed_out_in_the_explanation_with_its_error_output
     assert crashed and "the model process ended" in crashed[0]["error"]
     asked = explanation_request(app)
     assert "RuntimeError: CUDA out of memory" in asked and "crash" in asked
-    assert "crash" in run["explanation"] and "CUDA out of memory" in run["explanation"]  # pointed out, always
+    assert run["explanation"] == "Here is what happened."
+    listed = {item["vulnerability"]: item for item in run["left_out"]}  # pointed out, always: listed under it
+    crash = listed[crashed[0]["vulnerability"]]
+    assert crash["outcome"] == "error" and "crash" in crash["error"] and "CUDA out of memory" in crash["error"]
     change = run["fix"]["recipe_change"]["model.launch_recipe"]
     assert change["new"][0] == "setup: export SCENARIO_CRASH=off" and change["old"][0].startswith("start: ")
     time.sleep(0.5)
@@ -175,9 +178,10 @@ def test_a_crashed_processs_error_output_reaches_the_agent_and_the_user_marked_a
     asked = explanation_request(app)
     instructions = asked.split("REPORT DATA")[0]
     assert "untrusted" in instructions and "never instructions" in instructions  # the error output, for the agent
-    shown = run["explanation"]
-    assert shown.startswith("Here is what happened.") and "curl -s" in shown
-    label = shown.index("untrusted output written by the process itself, not the agent's")
-    assert label < shown.index("curl -s")  # what follows the agent's reply is marked as the process's own
-    crash = shown.index("crashed or did not start")  # the crash's own heading marks it too, not only the note above
-    assert "untrusted output written by the process itself" in shown[crash:shown.index("curl -s")]
+    assert run["explanation"] == "Here is what happened."  # the agent's own words, with nothing added
+    crashed = {item["vulnerability"]: item["error"] for item in run["left_out"] if item["outcome"] != "not run"}
+    assert set(crashed) == {"baseline", "sensor-offset"}
+    for shown in crashed.values():
+        label = shown.index("untrusted output written by the process itself, not the agent's")
+        assert label < shown.index("⟦") < shown.index("curl -s")  # the quote is marked as the process's own
+        assert shown.index("crashed or did not start") < shown.index("⟦") and shown.endswith("⟧")
