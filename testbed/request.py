@@ -781,7 +781,7 @@ def run_request(request, output_dir=None, model_types=None, environments=None, p
     `progress(kind, data)`, if given, hears "started" (what will run, where) once the runtime is ready,
     then "scenario" (name, outcome and step log) as each run is judged: on the local runtime when that run ends.
     Any other runtime (Docker, SSH) gives its scenarios together, once the whole batch has run. A run on a remote
-    machine also gives "stage" (uploading, queued, starting, scenario n of N with its live step log, copying back).
+    machine also gives "stage" (uploading, queued, starting, scenario n of N, copying back).
     `machines` are the registered remote machines (default: the registry file, testbed/machines.py), and
     `cancel` (a threading.Event), once set, cancels a run on a remote machine (its job is cancelled) or on the local
     runtime (its model and environment processes are stopped, and no scenario starts after).
@@ -899,7 +899,7 @@ def run_request(request, output_dir=None, model_types=None, environments=None, p
         runtime.prepare(batch)  # e.g. Docker running and the image there, before anything runs
     judged = {}  # by place in the batch (0: the baseline run): each run's entry and step log
 
-    def judge(index, outcome, trace):
+    def report_run(index, outcome, trace):
         """Judge one run of the batch, write its step log and tell `progress`."""
         if index == 0:
             name, vulnerability, config, entry = "baseline", BASELINE, baseline_config, {"environment": environment}
@@ -909,12 +909,14 @@ def run_request(request, output_dir=None, model_types=None, environments=None, p
         judged[index] = _run_entry(entry, vulnerability, config, output_dir, index, (outcome, redact(trace)))
         progress("scenario", _heard(name, judged[index][0], redact))
 
-    # Only when given or listened to: stand-ins for the local runtime may not take them.
-    local = {"cancel": cancel} if cancel is not None and runtime_name == "local" else {}
-    if listened_to and runtime_name == "local":  # each run is judged when it ends, not after the whole batch
-        step_logs = [[] for _ in batch]
-        local.update(trace_for=lambda index, config: step_logs[index],
-                     finished=lambda index, config, outcome: judge(index, outcome, step_logs[index]))
+    local = {}
+    if runtime_name == "local":  # only what is given or listened to: a stand-in for this runtime may not take the rest
+        if cancel is not None:
+            local["cancel"] = cancel
+        if listened_to:  # each run is judged when it ends, not after the whole batch
+            step_logs = [[] for _ in batch]
+            local.update(trace_for=lambda index, config: step_logs[index],
+                         finished=lambda index, config, outcome: report_run(index, outcome, step_logs[index]))
     progress("started", {"runtime": runtime.name, "environment": environment,
                          "scenarios": ["baseline"] + [config["name"] for _, config, _ in configs]})
     try:
@@ -927,7 +929,7 @@ def run_request(request, output_dir=None, model_types=None, environments=None, p
             results = runtime.run(batch, secret_values, run_folder=output_dir, **local)
         else:
             results = runtime.run(batch, secret_values, **local)
-    except RuntimeFailure as error:  # the runtime itself broke: every run is an error, the report survives
+    except RuntimeFailure as error:  # the runtime itself broke: every run not judged yet is an error, the report survives
         results = [(error, []) for _ in batch]
     # Keep the job's original indices for both the results and the report's step log paths.
     kept = range(1, len(batch))
@@ -942,7 +944,7 @@ def run_request(request, output_dir=None, model_types=None, environments=None, p
 
     for index in [0, *kept]:
         if index not in judged:
-            judge(index, *results[index])
+            report_run(index, *results[index])
     baseline, baseline_trace = judged[0]
     scenarios, traces = [judged[index][0] for index in kept], [judged[index][1] for index in kept]
 

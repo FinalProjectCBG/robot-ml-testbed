@@ -57,7 +57,7 @@ Built and reviewed; waiting for the user's review.
   - the remote page test failed: a drawing was shown while the job ran (`assert (1 == 0)` on the drawing count), and later the run never reached the stage line the test waits for;
   - the three API tests failed on `'step_log' not in {... stage ...}`;
   - the local page test failed only on the new progress sentence.
-  - A local run reports its scenarios only when its whole batch has run, so the old page drew nothing during a local run either. The lag the user saw came from remote runs.
+  - A local run then reported its scenarios only when its whole batch had run (fixed since, see the end), so the old page drew nothing during a local run either. The lag the user saw came from remote runs.
   - The cancelled-run and failed-run tests pass on the old page too: it also replayed after the run had ended. They pin the decided behaviour.
   - The copying-back test from the code review was red before its fix.
 - Code review (`code-review`), done:
