@@ -1,6 +1,6 @@
 # Spec #32: A Chat UI a Tester Can Follow at a Glance
 
-Status: draft. Dekel settled D1–D5 on 2026-12-24. Open: shshalom's approval of the changes below, and the conversation flow in [issue 34](https://github.com/shay7210/robot-ml-testbed/issues/34), which the [spec index](README.md) says to settle before this layout (D3). See "Open Questions".
+Status: draft. Dekel settled D1–D5 on 2026-12-24. Open: shshalom's approval of the changes below. The conversation flow that D3 waited for is settled in [spec #34](spec-34-keep-the-agent-on-task.md). See "Open Questions".
 
 **Changes to decisions recorded by shshalom, not yet approved by them:**
 - **D1** loosens decision B04 and ADR 0005 (the command approval card shows the exact wrapped line), and ticket 53 (hide tool lines), which kept that line on purpose.
@@ -66,7 +66,7 @@ Two rules hold everywhere:
 - **Decided:** the chat fills the page until the first proposal, then the right pane opens and stays open. A one-line note in the chat says when a proposal is ready and when a run has ended.
 - **Rejected:** one pane, with the proposal, progress and report as cards in the chat. The replay and the report table need the width. Two panes also keep command approvals and proposals apart (story 24 of `spec-remote-machines.md`).
 - **Cost:** the result is beside the conversation, not in it.
-- **Depends on:** issue 34. If its conversation flow changes where proposals and results belong, this decision is revisited.
+- **Settled with:** [spec #34](spec-34-keep-the-agent-on-task.md) (D6). Its conversation flow keeps proposals and results in the right pane. New run closes the pane until the next proposal.
 
 ### D4: The header
 
@@ -198,5 +198,5 @@ Two local tickets are numbered 53, so they are named here by title.
 ## Open Questions
 
 - **Q1, for shshalom:** do you approve the changes to B04 and ADR 0005 (D1), ticket 37 (D5) and ticket 38 (D4)? D2 and D3 don't depend on the answer.
-- **Q2, for whoever settles issue 34:** does the conversation flow keep the proposal and results in a pane that opens when needed (D3)?
+- **Q2, answered by Dekel on 2026-12-24 in spec #34 (D6):** yes, proposals and results stay in the right pane. New run closes it until the next proposal, and a status line above the chat shows the phase, machine, model and run.
 - **Q3, for shshalom:** should the demo video be recorded again after this is built? It doesn't block the work.
