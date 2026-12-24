@@ -955,27 +955,40 @@ class ChatSession:
         return run_id
 
     def _warn_of_change(self, run_id, report):
-        """Say in the report, before it is written, if this run's model is not the version that ran before in this
-        conversation although nobody confirmed a fix: a remote model may be hashed only inside its job."""
+        """Say in the report, before it is written, if the model that ran is not the version the user approved, or not
+        the one that ran before in this conversation although nobody confirmed a fix: a remote model may be hashed
+        only inside its job, and any file can be replaced after the approval."""
         model = report["model"]
+        if not model.get("sha256"):  # nothing to compare
+            return
         with self.lock:
             confirmed = {one for one, run in self.runs.items() if "fix_of" in run["request"]["metadata"]}
-            if not model.get("sha256") or run_id in confirmed:  # nothing to compare, or simply the fix's hash
-                return
-            now = dict(self.runs[run_id]["version"], sha256=model["sha256"])
+            approved = self.runs[run_id]["version"]
             earlier = self._tested()[:list(self.runs).index(run_id)]
             hashed = [(one, version) for one, version in earlier if self.runs[one]["hashed"]]
             fixes = [(one, version) for one, version in earlier if one in confirmed]  # also one that was never hashed
-        if _fix_of(now, hashed + fixes) is None:
-            return
-        same_file = dict(now, sha256=None, seen=None)  # approved as a version that ran, so its file is one that ran
-        changed = _fix_of(now, [(one, version) for one, version in hashed if _same_version(same_file, version)])
+        now, changed = dict(approved, sha256=model["sha256"]), None
+        if run_id not in confirmed:
+            if (hashed or fixes) and _fix_of(now, hashed + fixes) is None:
+                return
+            same_file = dict(now, sha256=None, seen=None)  # approved as a version that ran, so its file is one that ran
+            changed = _fix_of(now, [(one, version) for one, version in earlier  # one that never ran counts as approved
+                                    if version.get("sha256") and _same_version(same_file, version)])
         if changed is not None:
             before, sha256 = changed["run"], changed["old"]["sha256"]
+            tested = before in dict(hashed)
             model["changed_since"] = {"run": before, "sha256": sha256, "warning": (
                 f"The model changed since {before}, and no fix was confirmed: {before} tested the version with hash "
                 f"{sha256}, and this run, {run_id}, the one with hash {now['sha256']}. Their results are for two "
-                "different versions of the model.")}
+                "different versions of the model." if tested else
+                f"The model changed since {before}, and no fix was confirmed: {before} was approved for the version "
+                f"with hash {sha256} and its report has no hash, and this run, {run_id}, tested the one with hash "
+                f"{now['sha256']}.")}
+        elif approved["sha256"] not in (None, now["sha256"]):
+            model["changed_since"] = {"approval_of": run_id, "sha256": approved["sha256"], "warning": (
+                f"The model changed after {run_id} was approved: the version approved has hash {approved['sha256']}, "
+                f"and this run tested the one with hash {now['sha256']}. Its results are not for the version that was "
+                "approved.")}
 
     def run(self, run_id, progress=None, finish=None):
         """Run an approved run to its end and return its report. `finish(report)` does what must be done before the run

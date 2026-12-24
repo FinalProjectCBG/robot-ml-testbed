@@ -5,9 +5,10 @@ import shutil
 
 from testbed.chat_ui import ChatApp
 
-from test_changed_hash_warning import WARNING
+from test_changed_hash_warning import WARNING, replaced_after_approval, since_approval
 from test_chat_agent import ScriptedLLM
-from test_confirm_a_fix import NEW_HASH, OLD_HASH, RETRAINED, cluster_model, forget_hashes, on_lab_gpu, proposing
+from test_confirm_a_fix import (NEW_HASH, OLD_HASH, RETRAINED, TESTED, cluster_model, forget_hashes, on_lab_gpu, policy_at,
+                                proposing)
 from test_confirm_a_fix_page import run_the_first
 from test_page_in_chrome import (REPORTED_RUN, STRAY, asked, chrome, page, reported_in_page,  # noqa: F401  (two fixtures)
                                  served, sync_api)
@@ -45,3 +46,14 @@ def test_a_change_the_warning_names_is_not_told_a_second_time_as_not_verified(pa
 
     assert "⚠ " + WARNING in shown
     assert "Not verified" not in shown
+
+
+def test_a_file_replaced_after_the_approval_is_a_warning_in_the_status_line_and_the_report(page, tmp_path, monkeypatch):
+    model = shutil.copy(TESTED, tmp_path / "policy.npz")
+    replaced_after_approval(monkeypatch, model, RETRAINED)
+    with served(ChatApp(ScriptedLLM(*proposing(policy_at(model))), out_dir=tmp_path / "runs")) as base:
+        run_the_first(page, base)
+
+        shows(page, f"Phase: Debugging · Machine: this computer · Model: policy.npz (hash {NEW_HASH[:8]}) · Run: R1 · "
+                    f"⚠ The model changed after R1 was approved (hash {OLD_HASH[:8]})")
+        assert page.get_by_text("⚠ " + since_approval("R1", OLD_HASH, NEW_HASH), exact=True).is_visible()

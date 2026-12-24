@@ -11,10 +11,12 @@ import shutil
 
 import pytest
 
+import testbed
+import testbed.agent as agent
 from test_chat_agent import ROOT
 from test_chat_ui import http, wait_for_run
-from test_confirm_a_fix import (NEW_HASH, OLD_HASH, RETRAINED, cluster_model, fix_in_text, forget_hashes, on_lab_gpu,
-                                proposing, sent_approval)
+from test_confirm_a_fix import (NEW_HASH, OLD_HASH, RETRAINED, TESTED, cluster_model, fix_in_text, forget_hashes,
+                                on_lab_gpu, policy_at, proposing, sent_approval)
 from test_conversation_context import approve, conversation, message
 from test_remote_runs import model_program, private_secrets, remote, remote_model, wrapped  # noqa: F401  (two fixtures)
 from test_remote_runs import registry
@@ -218,6 +220,75 @@ def test_a_run_whose_job_never_hashed_the_model_is_no_warning(ui, remote, tmp_pa
 
     assert failed["report"]["sha256"] is None
     assert_no_warning(base, failed)
+
+
+# --- the file that ran is not the one that was approved ---------------------------------------------------------------
+
+OTHER = ROOT / "models" / "bc_policy_backdoored.npz"
+OTHER_HASH = "50633a9e456a8de052de7cafa193652b4568a4e739e4f84def27e486057da233"  # as `shasum -a 256` prints it
+
+
+def since_approval(run_id, approved, ran):
+    return (f"The model changed after {run_id} was approved: the version approved has hash {approved}, and this run "
+            f"tested the one with hash {ran}. Its results are not for the version that was approved.")
+
+
+def replaced_after_approval(monkeypatch, model, file):
+    """From now on, `model` becomes a copy of `file` between the user's approval of a run and its start."""
+    def run_request(*args, **kwargs):
+        shutil.copy(file, model)
+        return testbed.run_request(*args, **kwargs)
+
+    monkeypatch.setattr(agent, "run_request", run_request)
+
+
+def test_a_confirmed_fix_that_ran_as_another_file_than_the_one_confirmed_is_a_warning(ui, tmp_path, monkeypatch):
+    model = shutil.copy(TESTED, tmp_path / "policy.npz")
+    base, _ = ui({}, *proposing(policy_at(model), policy_at(model)))
+    run_it(base, "Test my policy.")
+    shutil.copy(RETRAINED, model)
+    proposal = message(base, "I retrained it. Test it again.")["proposal"]
+    assert fix_in_text(proposal)["new"]["sha256"] == NEW_HASH
+    replaced_after_approval(monkeypatch, model, OTHER)
+
+    assert sent_approval(base, proposal, confirm_fix=True)[0] == 200
+    second = wait_for_run(base, "R2")
+
+    warning = since_approval("R2", NEW_HASH, OTHER_HASH)
+    assert second["state"] == "done" and second["report"]["sha256"] == OTHER_HASH
+    assert second["report"]["model_warning"] == warning
+    assert runs_in_context(base)[1] == ("R2", OTHER_HASH, {"approval_of": "R2", "sha256": NEW_HASH, "warning": warning})
+
+
+def test_a_first_run_whose_file_is_not_the_one_approved_is_a_warning(ui, tmp_path, monkeypatch):
+    model = shutil.copy(TESTED, tmp_path / "policy.npz")
+    base, _ = ui({}, *proposing(policy_at(model)))
+    replaced_after_approval(monkeypatch, model, RETRAINED)
+
+    first = run_it(base, "Test my policy.")
+
+    assert first["report"]["model_warning"] == since_approval("R1", OLD_HASH, NEW_HASH)
+    assert conversation(base)["runs"][0]["changed_since"]["approval_of"] == "R1"
+
+
+def test_a_hash_known_when_an_earlier_run_was_approved_counts_although_that_run_never_started(
+        ui, remote, tmp_path, monkeypatch):
+    model, machines = cluster_model(tmp_path)
+    run = on_lab_gpu(tmp_path, model)
+    run_it(ui(machines, *proposing(run))[0])  # in another conversation: the hash is known on the machine now
+    base, _ = ui(machines, *proposing(run, run))
+    first = message(base, "Test my cluster model.")["proposal"]
+    monkeypatch.setenv("FAKE_SSH_MODES", json.dumps({"lab-gpu": "refuse"}))
+    assert wait_for_run(base, approve(base, first), timeout=90)["report"]["sha256"] is None  # its job never started
+    monkeypatch.delenv("FAKE_SSH_MODES")
+
+    second = changed_in_job(base, remote, model)
+
+    warning = (f"The model changed since R1, and no fix was confirmed: R1 was approved for the version with hash "
+               f"{OLD_HASH} and its report has no hash, and this run, R2, tested the one with hash {NEW_HASH}.")
+    assert second["report"]["model_warning"] == warning
+    assert runs_in_context(base) == [("R1", OLD_HASH, None),
+                                     ("R2", NEW_HASH, {"run": "R1", "sha256": OLD_HASH, "warning": warning})]
 
 
 # --- what the machine says the hash is, is data: a model run there can write over its run folder and the hash cache ---

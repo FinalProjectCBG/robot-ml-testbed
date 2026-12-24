@@ -143,7 +143,7 @@ def summarize(report):
         # and the model's hash as the job took it.
         "remote_files": report.get("remote_files"),
         "sha256": (report.get("model") or {}).get("sha256"), "verified": (report.get("model") or {}).get("verified"),
-        # the model is not the version that ran before in this conversation, and no fix was confirmed
+        # the model is not the version approved, or not the one that ran before in this conversation with no confirmed fix
         "model_warning": ((report.get("model") or {}).get("changed_since") or {}).get("warning"),
     }
 

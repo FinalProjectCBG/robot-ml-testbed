@@ -239,9 +239,10 @@ function drawStatus(where) {
   }
   const run = where.runs[where.runs.length - 1];
   if (run) items.push(["Run: " + run.id]);
-  if (run && run.changed_since) {  // its model is not the version that ran before, and no fix was confirmed
-    const { run: before, sha256 } = run.changed_since;
-    items.push([el("span", { class: "changed", text: `⚠ The model changed since ${before} (hash ${sha256.slice(0, 8)})` })]);
+  if (run && run.changed_since) {  // its model is not the one approved, or that ran before with no fix confirmed
+    const { run: before, approval_of: approved, sha256 } = run.changed_since;
+    const since = approved ? `after ${approved} was approved` : `since ${before}`;
+    items.push([el("span", { class: "changed", text: `⚠ The model changed ${since} (hash ${sha256.slice(0, 8)})` })]);
   }
   fill($("status-line"), ...items.flatMap((item, i) => i ? [" · ", ...item] : item));
 }
