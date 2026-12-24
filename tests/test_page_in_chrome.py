@@ -469,3 +469,214 @@ def test_a_failed_run_shows_the_scenarios_that_finished_and_its_failure_once_it_
     assert asked == ["runs%2F00-baseline%2Ftrace.jsonl"]  # the baseline, replayed once
     assert shown["drawings"] == 1 and "pass" in shown["outcomes"]
     assert "The run failed: the runtime stopped answering" in shown["text"]
+
+
+# --- ticket 59: the chat fills the page until the first proposal; then the right pane opens and stays open ----------
+def test_before_any_proposal_the_chat_fills_the_page_and_the_right_pane_is_not_visible(ui, remote, page):
+    base, _, _ = ui([machine()], say("Which model shall I test?"))
+    opened(page, base)
+    asked(page, "Hello.")  # a turn that brings no proposal
+
+    chat = page.locator("section", has=page.locator("#messages")).bounding_box()
+
+    assert not page.locator("#panel").is_visible()
+    assert not page.get_by_text("Test request and results").is_visible()
+    assert chat["x"] <= 20 and chat["x"] + chat["width"] >= 1260  # the page is 1280 wide
+
+
+def held(step):
+    """A scripted LLM answer that waits until the test sets the event returned with it: the agent is still thinking."""
+    release = threading.Event()
+
+    def answer(messages):
+        assert release.wait(30), "the test never released the agent"
+        return step
+
+    return answer, release
+
+
+def test_when_a_proposal_arrives_the_right_pane_opens_and_the_text_being_typed_is_kept(page, tmp_path):
+    ready, release = held(say("Approve to run."))
+    app = ChatApp(ScriptedLLM(call("propose_request", request=local_request()), ready), out_dir=tmp_path / "runs")
+    with served(app) as base:
+        opened(page, base)
+        page.fill("#input", "Test my policy.")
+        page.press("#input", "Enter")
+        page.wait_for_selector("text=The agent is thinking")
+        page.type("#input", "Also, which robot")  # the next message, half written
+        open_before = page.locator("#panel").is_visible()
+        release.set()
+        page.wait_for_selector("text=Approve to run.")
+
+        assert not open_before
+        assert page.locator("#panel").is_visible()
+        assert "Proposed test request P1" in page.inner_text("#panel")
+        assert page.input_value("#input") == "Also, which robot"
+
+
+# A reply long enough to scroll, whose lines wrap differently once the right pane takes part of the page.
+LONG_REPLY = "\n".join(f"Line {i}. " + "A policy can fail when its joint sensors are wrong. " * 6 for i in range(40))
+
+
+@contextlib.contextmanager
+def proposal_on_its_way(page, tmp_path):
+    """The page with a long chat, while the agent thinks about its first proposal; yields what lets it arrive."""
+    ready, release = held(say("Approve to run."))
+    app = ChatApp(ScriptedLLM(say(LONG_REPLY), say("The second reply. " + LONG_REPLY),
+                              call("propose_request", request=local_request()), ready), out_dir=tmp_path / "runs")
+
+    def arrive():
+        release.set()
+        page.wait_for_selector("text=Approve to run.", state="attached")
+        page.wait_for_selector("#send:not([disabled])")
+
+    with served(app) as base:
+        opened(page, base)
+        asked(page, "What can go wrong?")
+        asked(page, "Tell me more.")
+        page.fill("#input", "Test my policy.")
+        page.press("#input", "Enter")
+        page.wait_for_selector("text=The agent is thinking")
+        yield arrive
+
+
+def test_when_a_proposal_arrives_a_chat_scrolled_to_its_end_still_shows_its_end(page, tmp_path):
+    with proposal_on_its_way(page, tmp_path) as arrive:
+        arrive()
+
+        below = page.evaluate("() => { const m = document.querySelector('#messages');"
+                              " return m.scrollHeight - m.clientHeight - m.scrollTop; }")
+
+    assert below <= 2
+
+
+# How far below the top of the chat the line that starts with `start` is drawn, in the agent's second reply.
+LINE_TOP = """(start) => {
+  const walker = document.createTreeWalker(document.querySelectorAll("#messages .msg.agent")[1], NodeFilter.SHOW_TEXT);
+  while (!walker.nextNode().data.includes(start));
+  const line = document.createRange();
+  line.selectNodeContents(walker.currentNode);
+  return line.getBoundingClientRect().top - document.querySelector("#messages").getBoundingClientRect().top;
+}"""
+
+
+@pytest.mark.parametrize("line", ["Line 0.", "Line 20."])
+def test_when_a_proposal_arrives_a_chat_scrolled_up_still_shows_the_line_the_user_was_reading(page, tmp_path, line):
+    with proposal_on_its_way(page, tmp_path) as arrive:
+        page.evaluate("(top) => { document.querySelector('#messages').scrollTop += top; }", page.evaluate(LINE_TOP, line))
+        before = page.evaluate(LINE_TOP, line)  # at the top of the chat
+        arrive()
+        after = page.evaluate(LINE_TOP, line)
+
+    assert abs(before) <= 2
+    assert abs(after - before) <= 30  # within a line and a half: every line of the chat wraps anew
+
+
+def notes(page, *words):
+    """The one-line notes in the chat that have every one of `words`."""
+    return [text for text in page.locator("#messages .msg.note").all_inner_texts() if all(w in text for w in words)]
+
+
+PROPOSE = (call("propose_request", request=local_request()), say("Approve to run."))
+
+
+def test_the_chat_says_once_that_a_proposal_is_ready(page, tmp_path):
+    with served(ChatApp(ScriptedLLM(*PROPOSE), out_dir=tmp_path / "runs")) as base:
+        opened(page, base)
+        asked(page, "Test my policy.")
+
+        assert notes(page, "P1") == ["Proposal P1 is ready. Nothing runs until you approve it."]
+
+
+def test_after_a_reload_with_a_waiting_proposal_the_right_pane_is_open_and_shows_it(page, tmp_path):
+    with served(ChatApp(ScriptedLLM(*PROPOSE), out_dir=tmp_path / "runs")) as base:
+        opened(page, base)
+        asked(page, "Test my policy.")
+        page.reload()
+        page.wait_for_load_state("networkidle")
+
+        assert page.locator("#panel").is_visible()
+        assert "Proposed test request P1" in page.inner_text("#panel")
+        assert page.get_by_role("button", name="Approve and run").is_enabled()
+        assert notes(page, "P1") == ["Proposal P1 is ready. Nothing runs until you approve it."]
+
+
+def test_the_chat_says_once_that_a_run_has_ended_and_only_when_it_has(page, tmp_path):
+    app, release = local_app(tmp_path)
+    with served(app) as base:
+        approved_in_page(page, base)
+        until(lambda: second_scenario_runs(tmp_path))  # the run is held in its second scenario
+        time.sleep(1.2)  # a few of the page's polls
+        during = notes(page, "R1", "ended")
+        release.write_text("")
+        page.wait_for_selector("text=Explained.", timeout=60000)
+
+        assert during == []
+        assert notes(page, "R1", "ended") == ["Run R1 has ended. Its results are on the right."]
+
+
+def test_the_chat_says_that_a_cancelled_run_has_ended(page, tmp_path):
+    app, release = local_app(tmp_path)
+    page.on("dialog", lambda dialog: dialog.accept())
+    try:
+        with served(app) as base:
+            approved_in_page(page, base)
+            until(lambda: second_scenario_runs(tmp_path))
+            page.locator("button.cancel").click()
+            page.wait_for_selector("text=Explained.", timeout=60000)
+
+            assert notes(page, "R1", "ended") == ["Run R1 has ended: you cancelled it. Its results are on the right."]
+    finally:
+        release.write_text("")
+
+
+def test_the_chat_says_that_a_failed_run_has_ended(page, tmp_path, monkeypatch):
+    import testbed.agent as agent
+
+    def broken(*args, **kwargs):
+        raise RuntimeError("the runtime stopped answering")
+
+    monkeypatch.setattr(agent, "run_request", broken)
+    with served(ChatApp(ScriptedLLM(*PROPOSE), out_dir=tmp_path / "runs")) as base:
+        approved_in_page(page, base)
+        page.wait_for_selector("text=The run failed: the runtime stopped answering")
+
+        assert notes(page, "R1", "ended") == ["Run R1 has ended: it failed. The reason is on the right."]
+
+
+def test_the_right_pane_stays_open_through_the_run_the_report_and_the_next_message(page, tmp_path):
+    app, release = local_app(tmp_path)
+    app.session.llm.script.append(say("You are welcome."))
+    with served(app) as base:
+        approved_in_page(page, base)
+        until(lambda: second_scenario_runs(tmp_path))
+        running = page.locator("#panel").is_visible(), page.inner_text("#panel")
+        release.write_text("")
+        page.wait_for_selector("text=Explained.", timeout=60000)
+        reported = page.locator("#panel").is_visible(), page.inner_text("#panel")
+        asked(page, "Thanks.")  # a turn that brings no proposal
+        after = page.locator("#panel").is_visible(), page.inner_text("#panel")
+
+    assert running[0] and "Running on local" in running[1]
+    assert reported[0] and "Full report (Markdown)" in reported[1]
+    assert after[0] and "Full report (Markdown)" in after[1]
+
+
+def test_a_suggested_fix_after_a_run_has_one_note_in_sight_and_opens_in_the_right_pane(page, tmp_path):
+    app = ChatApp(ScriptedLLM(*PROPOSE, call("propose_request", request=local_request()), say(LONG_REPLY)),
+                  out_dir=tmp_path / "runs")
+    with served(app) as base:
+        approved_in_page(page, base)
+        show = page.get_by_role("button", name="Show proposal P2")
+        show.wait_for(timeout=60000)
+        seen = page.evaluate("""() => {
+          const chat = document.querySelector("#messages").getBoundingClientRect();
+          return document.querySelector("#messages").lastElementChild.getBoundingClientRect().bottom <= chat.bottom;
+        }""")
+        report = page.inner_text("#panel")
+        show.click()
+
+        assert "Full report (Markdown)" in report  # the report stays until the user asks for the proposal
+        assert "Proposed test request P2" in page.inner_text("#panel")
+        assert len(notes(page, "P2")) == 1
+        assert seen  # the note is not left below the end of the long explanation

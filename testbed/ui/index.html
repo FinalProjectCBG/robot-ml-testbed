@@ -22,6 +22,8 @@ header .secrets { margin-left: auto; display: flex; gap: 6px; flex-wrap: wrap; }
 .chip.set { background: var(--pass-bg); color: var(--pass); border-color: transparent; }
 .chip.missing { background: var(--warn-bg); color: var(--warn); border-color: transparent; }
 main { flex: 1; display: grid; grid-template-columns: minmax(340px, 2fr) 3fr; gap: 16px; padding: 16px; min-height: 0; }
+main.chat-only { grid-template-columns: 1fr; }  /* until the first proposal: the chat fills the page */
+main.chat-only > #results { display: none; }
 section { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; display: flex; flex-direction: column; min-height: 0; }
 section > h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); margin: 0; padding: 12px 16px; border-bottom: 1px solid var(--line); }
 #messages { flex: 1; overflow-y: auto; padding: 16px; display: flex; flex-direction: column; gap: 12px; }
@@ -146,7 +148,7 @@ button.cancel { height: 30px; padding: 0 12px; font-size: 13px; margin-top: 8px;
   <button id="machines-button" type="button">Machines</button>
 </header>
 <div id="machines" hidden></div>
-<main>
+<main class="chat-only">
   <section>
     <h2>Chat</h2>
     <div id="messages"></div>
@@ -155,9 +157,9 @@ button.cancel { height: 30px; padding: 0 12px; font-size: 13px; margin-top: 8px;
       <button id="send" type="submit">Send</button>
     </form>
   </section>
-  <section>
+  <section id="results">
     <h2>Test request and results</h2>
-    <div id="panel"><p class="empty">The agent's proposed test request will appear here, with a reason for each scenario. Approve it to run; the progress, the report and the agent's explanation follow.</p></div>
+    <div id="panel"></div>
   </section>
 </main>
 <script>
@@ -201,12 +203,22 @@ function say(kind, text) {
   return node;
 }
 
+// Where the user has scrolled the chat to, as a function that goes back there after the chat has changed: its end if it
+// was at its end, else the same part of the message at its top (a message wraps anew when the right pane opens).
+function chatPlace() {
+  const box = $("messages"), top = () => box.getBoundingClientRect().top;
+  const first = [...box.children].find((node) => node.getBoundingClientRect().bottom > top());
+  if (!first || box.scrollHeight - box.clientHeight - box.scrollTop < 4) return () => { box.scrollTop = box.scrollHeight; };
+  const was = first.getBoundingClientRect(), part = (top() - was.top) / was.height;
+  return () => { const now = first.getBoundingClientRect(); box.scrollTop += now.top + part * now.height - top(); };
+}
+
 async function loadState() {
   const state = await api("GET", "/api/state");
   const badge = el("span", { class: "agent-badge" + (state.agent.scripted ? " scripted" : ""), text: "Agent: " + state.agent.label });
   fill($("secrets"), badge, ...Object.entries(state.secrets).map(([name, status]) =>
     el("span", { class: "chip " + status, text: `${name}: ${status}` })));
-  if (state.proposal) showProposal(state.proposal);
+  if (state.proposal) proposalReady(state.proposal);
   (state.commands || []).forEach((c) => $("messages").append(commandCard(c)));
   showForm(state.form);
 }
@@ -414,6 +426,7 @@ function showForm(f) {
 // the agent's own work and are not drawn; only a failure the user must act on (a machine it could not reach or that
 // needs a login) shows, as a notice line in plain words, once.
 function showTurn(turn) {
+  const goBack = turn.proposal ? chatPlace() : null;
   const notices = new Set((turn.tools || []).map((t) => t.notice).filter(Boolean));
   notices.forEach((notice) => say("note", notice));
   if (turn.reply) say("agent", turn.reply);
@@ -421,13 +434,21 @@ function showTurn(turn) {
     say("note", "The agent ended its turn without a reply.");  // its tool lines are not drawn: say that it ended
   }
   showForm(turn.form);
-  if (turn.proposal) showProposal(turn.proposal);
+  if (turn.proposal) proposalReady(turn.proposal);
   showCommands(turn.commands);
+  if (goBack) goBack();
+}
+
+// A proposal has arrived: one note in the chat, and the proposal in the right pane.
+function proposalReady(p) {
+  say("note", `Proposal ${p.id} is ready. Nothing runs until you approve it.`);
+  showProposal(p);
 }
 
 let current = null;
 function showProposal(p) {
   current = p;
+  document.querySelector("main").classList.remove("chat-only");  // the right pane stays open from the first proposal on
   const s = p.summary;
   const model = typeof s.model === "string" ? s.model : (s.model && s.model.path ? s.model.path.split("/").slice(-1)[0] : JSON.stringify(s.model));
   const runtime = typeof s.runtime === "object" && s.runtime ? `${s.runtime.name} (${s.runtime.variant || "default image"})` : (s.runtime || "docker");
@@ -767,9 +788,15 @@ function render() {
 async function follow(runId, p) {
   live.reset(runId, p.reasons || {});
   view = { run: null, p, explained: false };
+  let ended = false;
   for (;;) {
     const run = await api("GET", `/api/runs/${runId}`);
     view.run = run;
+    if (run.state !== "running" && !ended) {
+      ended = true;
+      say("note", run.state === "error" ? `Run ${runId} has ended: it failed. The reason is on the right.`
+        : `Run ${runId} has ended${run.cancelling ? ": you cancelled it" : ""}. Its results are on the right.`);
+    }
     if (run.state !== "running") live.add(run.events);  // replayed once the run has ended (finished, cancelled or failed)
     render();
     if ((run.state === "done" || run.state === "error") && !live.busy()) {
@@ -777,8 +804,10 @@ async function follow(runId, p) {
       if (run.fix) {  // the agent's suggested fix: a new proposal (old and new recipe lines), run only if approved
         const show = el("button", { type: "button", text: `Show proposal ${run.fix.id}` });
         show.addEventListener("click", () => showProposal(run.fix));
+        const goBack = chatPlace();
         $("messages").append(el("div", { class: "msg note" },
           `The agent suggests a fix as a new proposal, ${run.fix.id}. Nothing runs unless you approve it. `, show));
+        goBack();
       }
       return;
     }
