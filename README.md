@@ -98,7 +98,7 @@ Fake SSH and Slurm commands exercise file transfers, job submission, polling and
 
 Every pull request, and every push to `main`, runs pytest on Python 3.9 and 3.12. Both jobs use local stand-ins for SSH and Slurm and skip checks that need Docker, real remote machines, LIBERO, GPUs, model downloads or API keys. A branch without a pull request gets no checks, so open a draft early.
 
-Once the workflow is on the default branch, choose **Actions → Tests → Run workflow** to include the Docker checks. The Docker job builds the fake server image, compares container reports with local reports and runs a Slurm job over SSH. All of this stays on the GitHub runner.
+Choose **Actions → Tests → Run workflow** to include the Docker checks. The Docker job builds the fake server image, compares container reports with local reports and runs a Slurm job over SSH. All of this stays on the GitHub runner.
 
 ### Pull request descriptions
 

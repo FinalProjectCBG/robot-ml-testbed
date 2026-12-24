@@ -25,13 +25,12 @@ See the [glossary](../GLOSSARY.md) for project terms and the [architecture decis
 
 ### Open tasks
 
-Ten of the thirteen open tasks need grilling. Discuss [#34](https://github.com/shay7210/robot-ml-testbed/issues/34) before #32 and #2 because conversation flow affects both the chat layout and saved sessions.
+Ten of the twelve open tasks need grilling. Discuss [#34](https://github.com/shay7210/robot-ml-testbed/issues/34) before #32 and #2 because conversation flow affects both the chat layout and saved sessions.
 
 | GitHub task | Local briefs and tickets | Needs grilling? | Decision or dependency |
 | --- | --- | --- | --- |
 | [#1 · Drop-in plugins, simulators and chat backends](https://github.com/shay7210/robot-ml-testbed/issues/1) | [49](../.scratch/robot-ml-testbed/issues/49-drop-in-test-plugins-and-simulators.md) · [49 brief](../.scratch/robot-ml-testbed/issues/49-github-fr.md) | Yes | Which plugins can run directly, and which require isolation? Who chooses the chat backend, and what happens when its connection test fails? Coordinate ownership with #2. |
 | [#2 · Teams and saved sessions](https://github.com/shay7210/robot-ml-testbed/issues/2) | [50](../.scratch/robot-ml-testbed/issues/50-multi-team-support.md) | Yes | Will teams share one installation? Decide who can see sessions, manage credentials and approve runs before choosing storage. |
-| [#27 · CI and PR documentation](https://github.com/shay7210/robot-ml-testbed/issues/27) | [51](../.scratch/robot-ml-testbed/issues/51-ci-tests.md) | No | Pytest runs in CI. The [spec](spec-27-pr-documentation.md) settles the documentation check, which is built. The settings on GitHub and one Docker run are left. |
 | [#32 · Simpler chat](https://github.com/shay7210/robot-ml-testbed/issues/32) | [54](../.scratch/robot-ml-testbed/issues/54-simplify-chat-ui.md) | Yes | Issue #58 already hides tool output. Should the exact command stay visible before approval? Decide where proposals and results appear once #34 settles the flow. |
 | [#33 · Machine management](https://github.com/shay7210/robot-ml-testbed/issues/33) | [53](../.scratch/robot-ml-testbed/issues/53-add-machine-in-the-app.md) | Yes | Who can accept a new SSH host key? Can a user save a machine after a failed connection test? Align machine ownership with #2. |
 | [#34 · Conversation flow](https://github.com/shay7210/robot-ml-testbed/issues/34) | [56](../.scratch/robot-ml-testbed/issues/56-keep-the-agent-on-task.md) | Yes | Which phases must the server enforce? Decide when a retry stays in the current conversation and what carries over to a new run. |
@@ -44,7 +43,7 @@ Ten of the thirteen open tasks need grilling. Discuss [#34](https://github.com/s
 | [#63 · VLA vulnerabilities from five papers](https://github.com/shay7210/robot-ml-testbed/issues/63) | Pending design | Yes | Decide what counts as reproducing BadVLA, TRAP, AttackVLA, SilentDrift and DropVLA. Choose the first models, evidence and failure thresholds. |
 
 <details>
-<summary>46 closed tasks</summary>
+<summary>47 closed tasks</summary>
 
 No further grilling is planned for their closed scope. Check the linked tickets for any outstanding lab verification.
 
@@ -74,6 +73,7 @@ No further grilling is planned for their closed scope. Check the linked tickets 
 | [#24 · SSH runtime](https://github.com/shay7210/robot-ml-testbed/issues/24) | [25](../.scratch/robot-ml-testbed/issues/25-ssh-runtime.md) | No |
 | [#25 · Chat agent and approval gate](https://github.com/shay7210/robot-ml-testbed/issues/25) | [36](../.scratch/robot-ml-testbed/issues/36-chat-agent-and-approval-gate.md) | No |
 | [#26 · Report explanation](https://github.com/shay7210/robot-ml-testbed/issues/26) | [37](../.scratch/robot-ml-testbed/issues/37-agent-explains-report.md) | No |
+| [#27 · CI and PR documentation](https://github.com/shay7210/robot-ml-testbed/issues/27) | [51](../.scratch/robot-ml-testbed/issues/51-ci-tests.md) | No |
 | [#31 · First-run README](https://github.com/shay7210/robot-ml-testbed/issues/31) | [52](../.scratch/robot-ml-testbed/issues/52-readme.md) | No |
 | [#38 · LIBERO environment adapter](https://github.com/shay7210/robot-ml-testbed/issues/38) | [26](../.scratch/robot-ml-testbed/issues/26-libero-environment-adapter.md) | No |
 | [#39 · SmolVLA plugin](https://github.com/shay7210/robot-ml-testbed/issues/39) | [27](../.scratch/robot-ml-testbed/issues/27-vla-plugin-smolvla.md) | No |

@@ -1,6 +1,6 @@
 # Spec #27: Every Pull Request Documents Itself
 
-Status: approved by shshalom on 2026-12-24, including the points in "Added while writing". Built with local ticket 51, except the settings on GitHub.
+Status: approved by shshalom on 2026-12-24, including the points in "Added while writing". Built with local ticket 51.
 
 Source: [GitHub issue 27](https://github.com/shay7210/robot-ml-testbed/issues/27) and [local ticket 51](../.scratch/robot-ml-testbed/issues/51-ci-tests.md). This spec covers the part of the issue that isn't built: the documentation check and the repo settings around it. The test workflow is already on `main`. Where this spec and the issue's comments differ, this spec holds.
 

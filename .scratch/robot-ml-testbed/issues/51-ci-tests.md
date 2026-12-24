@@ -6,7 +6,7 @@
 
 **What to build:** The test workflow exists. This ticket adds the `pr-docs` check, the pull request template, the repo rules and settings that go with them, and one run of the manual Docker job.
 
-**Status:** built and reviewed, except the "On GitHub" steps. shshalom approved the spec on 2026-12-24.
+**Status:** done with PR #64. shshalom approved the spec on 2026-12-24.
 
 **Blocked by:** nothing.
 
@@ -47,14 +47,14 @@ Tested by running the script as CI does: an event file and a temporary git repo 
 
 ## On GitHub
 
-These change the shared repo, so each needs shshalom's go-ahead.
+shshalom approved these steps on 2026-12-24.
 
-- [ ] `main` is the default branch. (D1)
-- [ ] PR #61 is closed. (D1)
-- [ ] Merge and squash commits carry the pull request's title and description, and rebase merging is off. (D6)
-- [ ] The `no-docs-needed` label exists. (D4)
-- [ ] The manual Docker job has passed once. (D10)
-- [ ] A real pull request goes red without its records and green after its description is edited, with no new commit.
+- [x] `main` is the default branch. (D1)
+- [x] PR #61 is closed. (D1)
+- [x] Merge and squash commits carry the pull request's title and description, and rebase merging is off. (D6)
+- [x] The `no-docs-needed` label exists. (D4)
+- [x] The manual Docker job has passed once. (D10)
+- [x] A real pull request goes red without its records and green after its description is edited, with no new commit.
 
 ## Dropped
 
