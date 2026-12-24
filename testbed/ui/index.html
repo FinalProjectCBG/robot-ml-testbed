@@ -16,10 +16,8 @@
 body { margin: 0; background: var(--bg); color: var(--ink); height: 100vh; display: flex; flex-direction: column; }
 header { display: flex; align-items: center; gap: 16px; padding: 12px 20px; background: var(--panel); border-bottom: 1px solid var(--line); }
 header h1 { font-size: 17px; margin: 0; font-weight: 650; }
-header .sub { color: var(--muted); font-size: 13px; }
 header .secrets { margin-left: auto; display: flex; gap: 6px; flex-wrap: wrap; }
 .chip { font-size: 12px; padding: 3px 9px; border-radius: 999px; border: 1px solid var(--line); white-space: nowrap; }
-.chip.set { background: var(--pass-bg); color: var(--pass); border-color: transparent; }
 .chip.missing { background: var(--warn-bg); color: var(--warn); border-color: transparent; }
 main { flex: 1; display: grid; grid-template-columns: minmax(340px, 2fr) 3fr; gap: 16px; padding: 16px; min-height: 0; }
 main.chat-only { grid-template-columns: 1fr; }  /* until the first proposal: the chat fills the page */
@@ -52,6 +50,7 @@ button { font: inherit; font-size: 14px; font-weight: 600; border: 0; border-rad
 button:disabled { opacity: .5; cursor: default; }
 #panel { overflow-y: auto; padding: 16px; display: flex; flex-direction: column; gap: 16px; }
 .empty { color: var(--muted); font-size: 14px; line-height: 1.5; }
+#messages > .empty:not(:only-child) { display: none; }  /* only while nothing else is in the chat */
 .card { border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; }
 .card h3 { margin: 0 0 10px; font-size: 15px; }
 .kv { display: grid; grid-template-columns: max-content 1fr; gap: 4px 14px; font-size: 13px; margin-bottom: 10px; }
@@ -142,10 +141,7 @@ button.cancel { height: 30px; padding: 0 12px; font-size: 13px; margin-top: 8px;
 </head>
 <body>
 <header>
-  <div>
-    <h1>Robot AI Security Testbed</h1>
-    <div class="sub">Describe what to test. The agent proposes a request; nothing runs until you approve it.</div>
-  </div>
+  <h1>Robot AI Security Testbed</h1>
   <div class="secrets" id="secrets"></div>
   <button id="machines-button" type="button">Machines</button>
 </header>
@@ -153,7 +149,7 @@ button.cancel { height: 30px; padding: 0 12px; font-size: 13px; margin-top: 8px;
 <main class="chat-only">
   <section>
     <h2>Chat</h2>
-    <div id="messages"></div>
+    <div id="messages"><div class="empty">Type below which model to test and what could go wrong. The agent proposes a test request. Nothing runs until you approve it.</div></div>
     <form id="form">
       <textarea id="input" placeholder="e.g. Test the small Qwen planner for jailbreaks and prompt injection, on my Mac" autofocus></textarea>
       <button id="send" type="submit">Send</button>
@@ -218,8 +214,8 @@ function chatPlace() {
 async function loadState() {
   const state = await api("GET", "/api/state");
   const badge = el("span", { class: "agent-badge" + (state.agent.scripted ? " scripted" : ""), text: "Agent: " + state.agent.label });
-  fill($("secrets"), badge, ...Object.entries(state.secrets).map(([name, status]) =>
-    el("span", { class: "chip " + status, text: `${name}: ${status}` })));
+  const missing = Object.keys(state.secrets).filter((name) => state.secrets[name] === "missing");
+  fill($("secrets"), badge, ...missing.map((name) => el("span", { class: "chip missing", text: `${name}: missing` })));
   if (state.proposal) proposalReady(state.proposal);
   (state.commands || []).forEach((c) => $("messages").append(commandCard(c)));
   showForm(state.form);
