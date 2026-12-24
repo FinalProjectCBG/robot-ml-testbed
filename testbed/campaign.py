@@ -102,7 +102,7 @@ def run_campaign(campaign, output_dir, model_types=None, environments=None):
     if output_dir.exists() and any(output_dir.iterdir()):
         raise ValueError(f"output folder '{output_dir}' is not empty; choose a new one")
     requests = expand_campaign(campaign)
-    model_types = model_types if model_types is not None else load_model_types()
+    model_types = model_types if model_types is not None else load_model_types(skip_broken=True)
     environments = environments if environments is not None else load_environments()
     for number, request in enumerate(requests, 1):  # fail before running anything
         try:

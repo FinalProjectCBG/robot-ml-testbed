@@ -147,7 +147,7 @@ def run(folder):
     try:
         if job.get("model_path"):
             _write_json(folder / "model.json", model_hash(job["model_path"]))
-        load_model_types()  # the model-type plugins' models are registered
+        load_model_types(skip_broken=True)  # the model-type plugins' models are registered
         configs = job["configs"]
         if "environment_needs" in job and not _hear_environment(folder, configs, job["environment_needs"], secrets):
             _stage(folder, {"stage": DONE})  # the simulator did not start, or lacks what is needed: nothing runs

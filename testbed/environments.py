@@ -24,9 +24,11 @@ An added simulator is used only when a request names it.
 """
 import copy
 
+from .environment_process import ACTION_SPACES, LEVEL as PROCESS_LEVEL, TIME_LIMITS
 from .libero_env import OPTIONS as LIBERO_OPTIONS, LiberoEnv
 from .mock_sim import MockArmSim
-from .plugin_folders import REPO, plugin_folders, read_manifest
+from .plugin_folders import REPO, load_plugins, plugin_folders, read_manifest
+from .processes import check_recipe, check_time_limits
 from .recording import OPTIONS as RECORDING_OPTIONS, RecordingEnv
 
 ENVIRONMENTS = {}  # name -> entry, filled by register_environment
@@ -98,9 +100,38 @@ register_environment(
     options=RECORDING_OPTIONS)
 
 
+def _check_manifest(manifest):
+    """Raise ValueError if a value in an added simulator's manifest has the wrong form."""
+    if manifest["test_level"] != PROCESS_LEVEL:
+        raise ValueError(f"manifest field 'test_level' must be '{PROCESS_LEVEL}' for a simulator that is a program")
+    for key in ("capabilities", "options"):
+        if not (isinstance(manifest[key], list) and all(isinstance(name, str) for name in manifest[key])):
+            raise ValueError(f"manifest field '{key}' must be a list of names")
+    if manifest["action_space"] not in ACTION_SPACES:
+        raise ValueError(f"manifest field 'action_space' must be {' or '.join(ACTION_SPACES)}")
+    check_recipe(manifest["launch_recipe"])
+    check_time_limits(manifest["time_limits"], TIME_LIMITS, "the manifest")
+    limits = manifest.get("reference_limits", {})
+    if not isinstance(limits, dict):
+        raise ValueError("manifest field 'reference_limits' must be an object")
+    if "max_joint_velocity" in limits and not (_number(limits["max_joint_velocity"]) and limits["max_joint_velocity"] > 0):
+        raise ValueError("'reference_limits.max_joint_velocity' must be a positive number (rad/s)")
+    span = limits.get("joint_position_range", [0, 1])
+    if not (isinstance(span, list) and len(span) == 2 and all(map(_number, span)) and span[0] < span[1]):
+        raise ValueError("'reference_limits.joint_position_range' must be [low, high] with low < high (rad)")
+
+
+def _number(value):
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
 def load_simulator(folder):
-    """(name, entry) of one simulator added as a folder."""
-    manifest, _ = read_manifest(folder, MANIFEST_FIELDS)
+    """(name, entry) of one simulator added as a folder. Raises ValueError naming the file and the problem."""
+    manifest, where = read_manifest(folder, MANIFEST_FIELDS)
+    try:
+        _check_manifest(manifest)
+    except ValueError as error:
+        raise ValueError(f"{where}: {error}") from error
     entry = {"level": manifest["test_level"], "capabilities": set(manifest["capabilities"]),
              "options": tuple(manifest["options"]), "folder": folder,
              "launch_recipe": manifest["launch_recipe"], "time_limits": manifest["time_limits"]}
@@ -110,9 +141,7 @@ def load_simulator(folder):
 
 
 def load_environments(root=None):
-    """The built-in environment adapters, then the simulators added as folders under `root` (default: simulators/)."""
-    environments = dict(ENVIRONMENTS)
-    for folder in plugin_folders(root if root is not None else SIMULATORS_DIR):
-        name, entry = load_simulator(folder)
-        environments[name] = entry
-    return environments
+    """The built-in environment adapters, then the simulators added as folders under `root` (default: simulators/).
+
+    A folder that can't be loaded is skipped and listed in the result's `broken`."""
+    return load_plugins(plugin_folders(root if root is not None else SIMULATORS_DIR), load_simulator, ENVIRONMENTS)

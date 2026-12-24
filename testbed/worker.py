@@ -16,7 +16,7 @@ def run_batch(configs):
     from .request import load_model_types
     from .runner import run_scenario
 
-    load_model_types()
+    load_model_types(skip_broken=True)  # another plugin may be broken; the one these runs need was checked
     results = []
     for config in configs:
         trace = []

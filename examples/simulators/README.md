@@ -44,6 +44,8 @@ Run these commands in the repo's main folder.
 | `launch_recipe` | `start`: the command that starts it. `setup`: shell lines to run before it |
 | `time_limits` | In seconds: `start_up` until it is ready, `step` for one answer, `scenario` for a whole scenario |
 
+**If something is wrong with a folder,** the testbed skips it and the others still work. Both chats print the problem when they start, and a request that names the simulator is refused with the same message. Copy the folder into place: a link to another place is refused.
+
 ## How the program is started
 
 - **Its own files:** the recipe finds them through the variable `ROBOT_TESTBED_PLUGIN_FOLDER`, which the testbed sets. The current folder is not the plugin's.

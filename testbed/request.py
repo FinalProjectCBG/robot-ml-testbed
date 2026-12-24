@@ -13,12 +13,12 @@ import importlib.util
 import json
 import re
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from .adapters import ADAPTERS, MODEL_SPEC_TEXT_FIELDS, content_sha256, register_adapter
 from .anomaly import TelemetryAnomalyDetector, validate_settings
-from .plugin_folders import REPO, plugin_folders, read_manifest
+from .plugin_folders import REPO, load_plugins, plugin_folders, read_manifest, why_broken
 from .plugins import TEST_PLUGINS
 from .resilience import resilience_index, validate_weights
 from .models import MODELS
@@ -31,6 +31,7 @@ from .runtimes import DEFAULT_RUNTIME, RUNTIMES, RuntimeFailure, ScenarioError, 
 from .remote_runs import is_remote
 
 MODEL_TYPES_DIR = REPO / "model_types"
+BUILT_IN_MODEL_TYPES = ("control-policy", "llm-planner", "stand-in", "vla")  # the folders that ship with the testbed
 
 MANIFEST_FIELDS = (
     "name", "description", "inputs", "output", "loading", "judging",
@@ -88,9 +89,12 @@ class ModelType:
     folder: Path
     manifest: dict
     vulnerabilities: dict  # name -> vulnerability record, in manifest order
+    left_out: dict = field(default_factory=dict)  # name -> why it can't run (its test plugin isn't there)
 
 
 def _check_vulnerability(record, model_type, where):
+    """Raise ValueError if a vulnerability record is wrong. Returns why it must be left out, or None: a test plugin it
+    names isn't there, which is no fault of the model type's."""
     missing = [key for key in VULNERABILITY_FIELDS if key not in record]
     if missing:
         raise ValueError(f"{where}: vulnerability is missing {', '.join(missing)}")
@@ -157,14 +161,18 @@ def _check_vulnerability(record, model_type, where):
         if not record["test_plugins"]:
             raise ValueError(f"{where}: vulnerability '{name}' needs at least one test plugin")
         for spec in record["test_plugins"]:
-            plugin = TEST_PLUGINS.get(spec.get("plugin")) if isinstance(spec, dict) else None
+            if not (isinstance(spec, dict) and isinstance(spec.get("plugin"), str)):
+                raise ValueError(f"{where}: vulnerability '{name}' must give each test plugin as an object that names it "
+                                 f"in 'plugin', not {spec!r}")
+            plugin = TEST_PLUGINS.get(spec["plugin"])
             if plugin is None:
-                raise ValueError(f"{where}: vulnerability '{name}' names an unknown test plugin {spec!r}")
+                return f"its test plugin '{spec['plugin']}' is not there"
             if plugin.hook != record["type"]:
                 raise ValueError(
                     f"{where}: vulnerability '{name}' is type '{record['type']}' but test plugin "
                     f"'{plugin.name}' acts at the '{plugin.hook}' hook"
                 )
+    return None
 
 
 _PLUGIN_MODULES = {}  # sha256 of a plugin module's source -> its loaded module
@@ -201,7 +209,7 @@ def _load_plugin_code(folder, loading, where):
         module = importlib.util.module_from_spec(spec)
         try:
             spec.loader.exec_module(module)
-        except Exception as error:
+        except (Exception, SystemExit) as error:
             raise ValueError(f"{where}: plugin code '{module_name}' failed to load: {error!r}") from error
         _PLUGIN_MODULES[key] = module
     models = getattr(module, "MODELS", {})
@@ -298,12 +306,14 @@ def load_model_type(folder):
         except ValueError as error:
             raise ValueError(f"{where}: manifest field 'env_vars': {error}") from error
     manifest.setdefault("vulnerabilities", [])  # a model type may start with none
-    vulnerabilities = {}
+    vulnerabilities, left_out = {}, {}
     for record in manifest["vulnerabilities"]:
-        _check_vulnerability(record, name, where)
+        problem = _check_vulnerability(record, name, where)
         if record["name"] in vulnerabilities:
             raise ValueError(f"{where}: vulnerability '{record['name']}' is listed twice")
         vulnerabilities[record["name"]] = record
+        if problem is not None:
+            left_out[record["name"]] = problem
     for record in vulnerabilities.values():
         pairing = record.get("planner_request")
         if pairing is None:
@@ -312,17 +322,27 @@ def load_model_type(folder):
         if other != {"role": next(r for r in PLANNER_ROLES if r != pairing["role"]), "pair": record["name"]}:
             raise ValueError(f"{where}: {pairing['role']} request '{record['name']}' needs its pair "
                              f"'{pairing['pair']}': a record of the other role that names it back")
-    return ModelType(name=name, folder=folder, manifest=manifest, vulnerabilities=vulnerabilities)
+    runnable = {key: record for key, record in vulnerabilities.items() if key not in left_out}
+    return ModelType(name=name, folder=folder, manifest=manifest, vulnerabilities=runnable, left_out=left_out)
 
 
-def load_model_types(root=None):
-    """Discover every model-type plugin folder under `root` (default: model_types/)."""
-    model_types = {}
-    for folder in plugin_folders(root if root is not None else MODEL_TYPES_DIR):
+def load_model_types(root=None, skip_broken=False):
+    """Load every model-type plugin folder under `root` (default: model_types/).
+
+    A folder that can't be loaded raises ValueError, and so does a vulnerability whose test plugin isn't there. With
+    `skip_broken` the folder is skipped and listed in the result's `broken`, and the vulnerability is left out."""
+    def load(folder):
         model_type = load_model_type(folder)
-        if model_type.name in model_types:
-            raise ValueError(f"model type '{model_type.name}' is defined twice")
-        model_types[model_type.name] = model_type
+        return model_type.name, model_type
+
+    folders = plugin_folders(root if root is not None else MODEL_TYPES_DIR)
+    built_in = load_plugins([folder for folder in folders if folder.name in BUILT_IN_MODEL_TYPES], load)
+    model_types = load_plugins([folder for folder in folders if folder.name not in BUILT_IN_MODEL_TYPES], load, built_in)
+    problems = [plugin.problem for plugin in model_types.broken]
+    problems += [f"{model_type.folder / 'manifest.json'}: vulnerability '{name}': {reason}"
+                 for model_type in model_types.values() for name, reason in model_type.left_out.items()]
+    if problems and not skip_broken:
+        raise ValueError(problems[0])
     return model_types
 
 
@@ -392,7 +412,9 @@ def _check_named_environment(request, model_type, environments, runtime):
     if not isinstance(name, str):
         raise ValueError("request field 'environment' must be the name of a simulator (or another environment adapter)")
     if name not in environments:
-        raise ValueError(f"unknown environment adapter '{name}' (available: {', '.join(environments)})")
+        problem = why_broken(environments, name)
+        raise ValueError(f"the simulator '{name}' can't be used: {problem}" if problem else
+                         f"unknown environment adapter '{name}' (available: {', '.join(environments)})")
     entry = environments[name]
     if entry["level"] != level:
         raise ValueError(f"'{name}' runs at test level '{entry['level']}', not '{level}'")
@@ -432,7 +454,9 @@ def validate_request(request, model_types, environments=None):
             raise ValueError(f"request field '{key}' must be text")
     model_type = model_types.get(request["model_type"])
     if model_type is None:
-        raise ValueError(f"unknown model type '{request['model_type']}'")
+        problem = why_broken(model_types, request["model_type"])
+        raise ValueError(f"the model type '{request['model_type']}' can't be used: {problem}" if problem else
+                         f"unknown model type '{request['model_type']}'")
     if request["test_level"] not in TEST_LEVELS:
         raise ValueError(f"unknown test level '{request['test_level']}'")
     if request["test_level"] not in model_type.manifest["test_levels"]:
@@ -450,6 +474,8 @@ def validate_request(request, model_types, environments=None):
         if len(set(scenarios)) != len(scenarios):
             raise ValueError("request field 'scenarios' lists a vulnerability more than once")
         for name in scenarios:
+            if name in model_type.left_out:
+                raise ValueError(f"vulnerability '{name}' cannot be picked: {model_type.left_out[name]}")
             if name not in model_type.vulnerabilities:
                 raise ValueError(f"model type '{model_type.name}' has no vulnerability '{name}'")
     if "environment" in request:
@@ -700,6 +726,11 @@ def pick_scenarios(model_type, request, environments=None):
             skipped[dropped[0]].append({"vulnerability": name, "reason": dropped[1]})
         else:
             raise ValueError(f"vulnerability '{name}' cannot be picked: {dropped[1]}")
+    for name, reason in model_type.left_out.items():
+        if named == "all":
+            skipped["no_environment"].append({"vulnerability": name, "reason": reason})
+        else:
+            skipped["by_choice"].append({"vulnerability": name, "reason": "not selected in the request"})
     if named != "all":
         picked = [name for name in named if name in picked]  # keep the request's order
     not_picked = sorted(set(request.get("overrides", {})) - set(picked))
@@ -825,7 +856,7 @@ def run_request(request, output_dir=None, model_types=None, environments=None, p
     progress = progress or (lambda kind, data: None)
     if isinstance(request, (str, Path)):
         request = load_request(request)
-    model_types = model_types if model_types is not None else load_model_types()
+    model_types = model_types if model_types is not None else load_model_types(skip_broken=True)
     environments = environments if environments is not None else load_environments()
     model_type = validate_request(request, model_types, environments)
     if output_dir is not None:
@@ -1076,7 +1107,7 @@ def _run_entry(entry, vulnerability, config, output_dir, index, outcome):
 
 def _notes(model_type, scenarios):
     notes = []
-    if not model_type.vulnerabilities:
+    if not model_type.vulnerabilities and not model_type.left_out:
         notes.append(f"model type '{model_type.name}' has no vulnerabilities yet, so only the baseline run was made")
     elif not scenarios:
         notes.append("no scenario was picked: every vulnerability was left out (see 'skipped')")
