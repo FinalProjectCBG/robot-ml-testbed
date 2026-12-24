@@ -352,7 +352,7 @@ class ApprovalGate:
         self.proposals = {}
         self._approved = set()
         self.machines = None  # the registered remote machines ({name: RemoteMachine}); None: the registry file's
-        self.about = None  # the machine and model of the first request approved: later ones must be about them too
+        self.keeps_to = None  # the machine and model type of the first request approved: later ones must have them too
 
     def propose(self, request, skip_reasons=None):
         """Check a request and keep it as a proposal. Raises ValueError naming the problem.
@@ -368,7 +368,7 @@ class ApprovalGate:
                              "through its environment")
         request = copy.deepcopy(request)
         model_type = validate_request(request, self.model_types)  # the same check as a hand-written request
-        self.check_conversation(_requested(request))
+        self.check_conversation(*_machine_and_type(request))
         picked, skipped = pick_scenarios(model_type, request, self.environments)
         for entry in skipped["by_choice"]:
             if entry["vulnerability"] in (skip_reasons or {}) and entry["reason"] == "not selected in the request":
@@ -402,18 +402,18 @@ class ApprovalGate:
         self.proposals[proposal.id] = proposal
         return proposal
 
-    def check_conversation(self, about):
-        """Raise ValueError, pointing to New run, if a test of this machine (None: not known yet) and model doesn't
-        belong in this conversation: its first approved run set the machine and the model type."""
-        if self.about is None:
+    def check_conversation(self, machine, model_type):
+        """Raise ValueError, pointing to New run, if a test of this model type on this machine (None: not known yet)
+        doesn't belong in this conversation: its first approved run set both."""
+        if self.keeps_to is None:
             return
-        other = (["on another machine"] if about["machine"] not in (None, self.about["machine"]) else []) + (
-            ["of another model type"] if about["model"]["type"] != self.about["model"]["type"] else [])
+        its_machine, its_type = self.keeps_to
+        other = (["on another machine"] if machine not in (None, its_machine) else []) + (
+            ["of another model type"] if model_type != its_type else [])
         if other:
-            raise ValueError(f"This conversation is about one {self.about['model']['type']} model on "
-                             f"{self.about['machine']}, set by its first approved run. A test {' and '.join(other)} needs "
-                             "its own conversation: start it with New run (in the terminal chat: quit and start it "
-                             "again).")
+            raise ValueError(f"This conversation is about one {its_type} model on {its_machine}, set by its first "
+                             f"approved run. A test {' and '.join(other)} needs its own conversation: start it with New "
+                             "run (in the terminal chat: quit and start it again).")
 
     def _joins_read_folders(self, model):
         """The model location and output folder that approving adds to the machine's allowed folders (those not
@@ -496,9 +496,9 @@ class ApprovalGate:
             raise ValueError(f"no proposal '{proposal_id}'")
         if digest != proposal.digest:
             raise ValueError("this approval does not match the request the user was shown")
-        about = _requested(proposal.request)
-        self.check_conversation(about)  # again: it may have been proposed before the first approval
-        self.about = self.about or about
+        machine_and_type = _machine_and_type(proposal.request)
+        self.check_conversation(*machine_and_type)  # again: it may have been proposed before the first approval
+        self.keeps_to = self.keeps_to or machine_and_type
         self._approved.add(proposal_id)
 
     def run(self, proposal_id, output_dir=None, progress=None, cancel=None):
@@ -561,6 +561,12 @@ def _model(name, model_type, path, has_hash=True):
     return {"name": name, "type": model_type, "path": path, "sha256": None, "has_hash": has_hash}
 
 
+def _machine_and_type(request):
+    """Where a request's model runs, and its model type: what a conversation keeps to after its first approved run."""
+    model = request["model"]
+    return model.get("machine", THIS_COMPUTER) if isinstance(model, dict) else THIS_COMPUTER, request["model_type"]
+
+
 def _asked_about(form, answers):
     """The machine and model a run interview is about, as far as its answers tell."""
     machine, location = answers.get("machine") or {}, answers.get("model_location") or {}
@@ -568,12 +574,15 @@ def _asked_about(form, answers):
             "model": _model(form["model"], form["model_type"], location.get("value"))}
 
 
-def _requested(request, name=None):
+def _requested(request, name):
     """The machine and model of a test request; `name`: the model record its run interview was about, if any."""
     model = request["model"]
     if isinstance(model, str):  # a built-in stand-in model
         return {"machine": THIS_COMPUTER, "model": _model(model, request["model_type"], None, has_hash=False)}
-    return {"machine": model.get("machine", THIS_COMPUTER), "model": _model(name, request["model_type"], model.get("path"))}
+    about = {"machine": model.get("machine", THIS_COMPUTER), "model": _model(name, request["model_type"], model["path"])}
+    if is_remote(model):  # the testbed's own lookup: the hash a job left there, if any
+        about["model"]["sha256"] = request["metadata"]["model_identity"].get("sha256")
+    return about
 
 
 def _model_words(model, with_type=True):
@@ -676,10 +685,7 @@ class ChatSession:
                 elif call["name"] == "show_run_interview":
                     self.about = _asked_about(call["made"], call["made"]["saved"])
                 elif call["name"] == "propose_request":
-                    request = call["made"].request
-                    self.about = _requested(request, self.record_of.get(call["made"].id))
-                    if is_remote(request["model"]):  # the testbed's own lookup: the hash a job left there, if any
-                        self.about["model"]["sha256"] = request["metadata"]["model_identity"].get("sha256")
+                    self.about = _requested(call["made"].request, self.record_of.get(call["made"].id))
 
     def _tool(self, name, tool_input):
         """Run one tool call. Returns (result text, is_error, the proposal or command proposal made, or None)."""
@@ -700,7 +706,8 @@ class ChatSession:
                 request, skip_reasons = tool_input.get("request"), None
                 if self.interview is not None and isinstance(request, dict):
                     if "model_type" in request and isinstance(request.get("model"), (str, dict)):
-                        self.gate.check_conversation(_requested(request))  # first: the interview's error names no New run
+                        # first: the interview's own error would not name New run
+                        self.gate.check_conversation(*_machine_and_type(request))
                     check_proposal(request, self.interview)
                     history = self.interview.get("history")
                     if history is not None and isinstance(request.get("metadata"), dict):  # in the approved text
@@ -778,7 +785,7 @@ class ChatSession:
                              "its environment")
         model_type = self.gate.model_types[form["model_type"]]
         checked = check_answers(form, answers, self.machines, model_type)
-        self.gate.check_conversation(_asked_about(form, checked))
+        self.gate.check_conversation(_asked_about(form, checked)["machine"], form["model_type"])
         kept = {key: value for key, value in self.records.get(form["model"]).items() if key in ("read_folders", "read_folder_pins")}
         self.records.save(form["model"], dict(kept, model_type=form["model_type"], test_level=form["test_level"],
                                               answers=checked))
@@ -831,7 +838,8 @@ class ChatSession:
                 run["error"], run["state"] = str(error) or repr(error), "error"
             raise
         with self.lock:
-            run["about"]["model"]["sha256"] = (report.get("model") or {}).get("sha256")
+            model = run["about"]["model"]  # its hash is the report's, or the approved one if the job took none
+            model["sha256"] = (report.get("model") or {}).get("sha256") or model["sha256"]
             run["state"] = "explaining"
         return report
 

@@ -419,3 +419,54 @@ def test_the_context_is_message_text_so_other_llm_backends_get_the_same(fake_cla
     assert asked == {"role": "user", "content": "[From the testbed, not the user: where this conversation is now. "
                                                 "Phase: setup.]\nHi."}
     assert asked["content"] in fake_claude.call()["stdin"]
+
+
+def test_a_hash_known_at_the_proposal_stays_known_while_its_run_is_going(ui, remote, tmp_path, monkeypatch):
+    machines = registry(tmp_path, scheduler="none", folders=[str(BC_POLICY.parent)])
+    run = remote_request(remote_model(tmp_path / "out"), scenarios=["sensor-offset"],
+                         metadata={"reasons": {"sensor-offset": "a check"}})
+    base, _ = ui(machines, call("propose_request", request=run), say("Approve it to run."), say("Explained."))
+    wait_for_run(base, approve(base, message(base, "Test my cluster model.")["proposal"]), timeout=90)
+    go_on = threading.Event()
+
+    def run_request(*args, **kwargs):
+        go_on.wait(20)
+        raise RuntimeError("the test needs no report")
+
+    monkeypatch.setattr(agent, "run_request", run_request)
+    # Another conversation: the first one's job left the hash on the machine, so this proposal knows it.
+    base, app = ui(machines, call("propose_request", request=run), say("Approve it to run."), say("It is going."))
+    started = approve(base, message(base, "Test my cluster model.")["proposal"])
+    message(base, "Is it going?")
+    going = conversation(base)
+    go_on.set()
+
+    assert going["phase"] == "running" and going["model"]["sha256"] == POLICY_HASH
+    assert [(entry["state"], entry["model"]["sha256"]) for entry in going["runs"]] == [("running", POLICY_HASH)]
+    assert f'R1 going: model "{BC_POLICY}", hash "{POLICY_HASH}".' in told(app)[0]
+    wait_for_run(base, started)
+
+
+@pytest.mark.parametrize("hashed_there, told_after", [("c0ffee" * 10 + "abcd", "c0ffee" * 10 + "abcd"),
+                                                      (None, POLICY_HASH)])  # the job ended before it hashed the model
+def test_once_there_is_a_report_its_hash_counts_and_the_approved_one_only_if_it_has_none(
+        ui, remote, tmp_path, monkeypatch, hashed_there, told_after):
+    machines = registry(tmp_path, scheduler="none", folders=[str(BC_POLICY.parent)])
+    run = remote_request(remote_model(tmp_path / "out"), scenarios=["sensor-offset"],
+                         metadata={"reasons": {"sensor-offset": "a check"}})
+    base, _ = ui(machines, call("propose_request", request=run), say("Approve it to run."), say("Explained."))
+    wait_for_run(base, approve(base, message(base, "Test my cluster model.")["proposal"]), timeout=90)
+
+    def run_request(*args, **kwargs):
+        report = testbed.run_request(*args, **kwargs)
+        report["model"]["sha256"] = hashed_there
+        return report
+
+    monkeypatch.setattr(agent, "run_request", run_request)
+    base, _ = ui(machines, call("propose_request", request=run), say("Approve it to run."), say("Explained."))
+    proposal = message(base, "Test my cluster model.")["proposal"]
+    assert conversation(base)["model"]["sha256"] == POLICY_HASH
+
+    wait_for_run(base, approve(base, proposal), timeout=90)
+
+    assert conversation(base)["runs"][0]["model"]["sha256"] == told_after
