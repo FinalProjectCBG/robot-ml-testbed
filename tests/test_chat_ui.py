@@ -4,6 +4,7 @@ The UI is a small web server on localhost (testbed/chat_ui.py) and one page. Tes
 server over HTTP with the scripted fake LLM of the ticket 36 tests; the runs are real
 control-policy runs on the local runtime, which take well under a second.
 """
+import hashlib
 import json
 import threading
 import time
@@ -103,6 +104,22 @@ def test_approving_runs_the_request_and_the_report_view_lists_every_scenario(ui)
     assert [e["kind"] for e in run["events"]][:2] == ["started", "scenario"]  # progress while it ran
     status, log = http("GET", f"{base}/runs/{started['run']}/{report['scenarios'][0]['step_log']}")
     assert status == 200 and log.strip()
+
+
+def test_an_approval_covers_the_exact_request_the_proposal_folds_and_that_request_is_what_runs(ui, monkeypatch):
+    import testbed.agent as agent
+
+    started = []
+    monkeypatch.setattr(agent, "run_request", lambda request, *a, **k: started.append(request) or {})
+    base, llm, app = ui(*PROPOSE)
+    proposal = http("POST", base + "/api/message", {"text": "Test my policy."})[1]["proposal"]
+
+    status, answer = http("POST", base + "/api/approve", {
+        "proposal": proposal["id"], "digest": hashlib.sha256(proposal["text"].encode()).hexdigest()})
+    assert status == 200, answer
+    wait_for_run(base, answer["run"])
+
+    assert started == [json.loads(proposal["text"])]
 
 
 def test_a_wrong_digest_or_an_older_proposal_runs_nothing(ui, monkeypatch):

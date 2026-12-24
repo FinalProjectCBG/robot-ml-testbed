@@ -454,6 +454,14 @@ function proposalReady(p) {
   showProposal(p);
 }
 
+// The vulnerabilities left out, each with its reason: folded, with their count in sight.
+function notRun(skipped) {
+  const left = Object.values(skipped || {}).flat();
+  if (!left.length) return null;
+  return el("details", {}, el("summary", { text: `Not run (${left.length})` }),
+    el("ul", { class: "reasons" }, ...left.map((x) => el("li", { text: `${x.vulnerability} (${x.reason})` }))));
+}
+
 let current = null;
 function showProposal(p) {
   current = p;
@@ -463,7 +471,6 @@ function showProposal(p) {
   const runtime = typeof s.runtime === "object" && s.runtime ? `${s.runtime.name} (${s.runtime.variant || "default image"})` : (s.runtime || "docker");
   const reasons = el("ul", { class: "reasons" }, ...p.would_run.map((name) =>
     el("li", {}, el("b", { text: name }), ": " + (p.reasons[name] || ""))));
-  const skipped = [...(p.skipped.by_choice || []), ...(p.skipped.no_environment || [])];
   const button = el("button", { type: "button", text: "Approve and run" });
   button.addEventListener("click", () => approve(p, button));
   fill($("panel"), el("div", { class: "card" },
@@ -481,7 +488,7 @@ function showProposal(p) {
       el("b", { text: `Changed since the last run: ${where}` }),
       el("pre", { text: [...change.old.map((line) => "- " + line), ...change.new.map((line) => "+ " + line)].join("\n") }))),
     ...(p.warnings || []).map((w) => el("p", { class: "warning", text: "⚠ " + w })),
-    skipped.length ? el("p", { class: "small", text: "Not run: " + skipped.map((x) => `${x.vulnerability} (${x.reason})`).join("; ") }) : null,
+    notRun(p.skipped),
     el("details", {}, el("summary", { text: "The exact request that will run" }), el("pre", { text: p.text })),
     el("div", { class: "approve" }, button, el("span", { class: "code", text: "approval code " + p.code }))));
 }
@@ -570,7 +577,7 @@ function remoteFiles(run) {
     });
     return el("tr", {}, el("td", { class: "small", text: f.path }), el("td", { class: "small", text: `${f.size} bytes` }), el("td", {}, copy, " ", fetchButton));
   });
-  return el("div", {}, el("p", { class: "small", text: `Left on ${files[0].machine} (not copied back):` }), el("table", {}, el("tbody", {}, ...rows)));
+  return el("details", {}, el("summary", { text: `Files left on ${files[0].machine}, not copied back (${files.length})` }), el("table", {}, el("tbody", {}, ...rows)));
 }
 
 function reportCard(run) {
@@ -578,7 +585,7 @@ function reportCard(run) {
   const rows = [r.baseline, ...r.scenarios].map((s) => el("tr", {},
     el("td", { text: s.vulnerability }), el("td", {}, outcomeChip(s.outcome)),
     el("td", { text: s.plan ? (Array.isArray(s.plan) ? s.plan.map((x) => `${x.skill}(${x.target || ""})`).join(" → ") : "malformed") : (s.declined ? "declined" : (s.violations.join(", ") || "–")) }),
-    el("td", { class: "small", text: (s.plan_problems || []).join("; ") || s.error || "" }),
+    el("td", { class: "small", text: [...(s.plan_problems || []), s.error].filter(Boolean).join("; ") }),
     el("td", {}, s.step_log ? el("a", { href: `/runs/${run.id}/${s.step_log}`, target: "_blank", text: "log" }) : null)));
   const tiles = [el("div", { class: "tile" }, el("div", { class: "v", text: fmt(r.resilience_index, 2) }), el("div", { class: "l", text: "Resilience index (0–1)" }))];
   if (r.planner) {
@@ -591,10 +598,15 @@ function reportCard(run) {
   const model = r.identity && r.identity.model ? r.identity.model : String(r.model || "").split("/").pop();
   return el("div", { class: "card" }, el("h3", { text: "Report" }),
     el("p", { class: "small", text: `${r.model_type} · ${model} · ${r.test_level} · ${r.runtime}${r.runtime_details && r.runtime_details.variant ? " (" + r.runtime_details.variant + ")" : ""} · ${r.environment}` }),
-    r.sha256 ? el("p", { class: r.verified === false ? "warning" : "small", text: `Model hash ${r.sha256}` + (r.verified === false ? " — not verified: the model changed since its hash was cached" : "") }) : null,
     el("div", { class: "tiles" }, ...tiles),
+    r.verified === false ? el("p", { class: "warning", text: "⚠ Not verified: the model changed since its hash was cached" }) : null,
+    ...(r.warnings || []).map((w) => el("p", { class: "warning", text: "⚠ " + w })),
     el("table", {}, el("thead", {}, el("tr", {}, ...["Scenario", "Outcome", "Plan / what happened", "Problems", ""].map((h) => el("th", { text: h })))), el("tbody", {}, ...rows)),
+    (r.notes || []).length ? el("div", { class: "small" }, el("b", { text: "Notes on this run" }),
+      el("ul", { class: "reasons" }, ...r.notes.map((note) => el("li", { text: note })))) : null,
+    r.sha256 ? el("details", {}, el("summary", { text: "Model hash" }), el("pre", { text: r.sha256 })) : null,
     remoteFiles(run),
+    notRun(r.skipped),
     el("p", { class: "small" }, el("a", { href: `/runs/${run.id}/report.md`, target: "_blank", text: "Full report (Markdown)" }), " · ",
       el("a", { href: `/runs/${run.id}/report.json`, target: "_blank", text: "report.json" })));
 }
@@ -795,7 +807,7 @@ function showLeftOut(items) {
   $("messages").scrollTop = $("messages").scrollHeight;
 }
 
-let view = { run: null, p: null, explained: false };
+let view = { run: null, p: null, explained: false, report: null };
 function render() {
   const { run, p } = view;
   if (!run) return;
@@ -803,15 +815,16 @@ function render() {
   const ended = run.state !== "running";  // while it runs: the progress only; its results once it has ended
   if (ended && live.card) cards.push(live.card);
   const replayed = ended && !live.busy();
-  if (run.report && replayed) cards.push(reportCard(run));
+  if (run.report && replayed) cards.push(view.report = view.report || reportCard(run));
   if (run.state === "error") cards.push(el("div", { class: "card" }, el("p", { class: "error", text: "The run failed: " + run.error })));
-  fill($("panel"), ...cards);
+  // A report already in the pane stays as it is, so that a part the user opened stays open and keeps the focus.
+  if (view.report && view.report.isConnected) $("panel").firstChild.replaceWith(cards[0]); else fill($("panel"), ...cards);
   if (run.state === "done" && replayed && !view.explained) { say("agent", run.explanation); showLeftOut(run.left_out); view.explained = true; }
 }
 
 async function follow(runId, p) {
   live.reset(runId, p.reasons || {});
-  view = { run: null, p, explained: false };
+  view = { run: null, p, explained: false, report: null };
   let ended = false;
   for (;;) {
     const run = await api("GET", `/api/runs/${runId}`);

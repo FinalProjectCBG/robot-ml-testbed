@@ -848,6 +848,199 @@ def test_a_suggested_fix_after_a_run_has_one_note_in_sight_and_opens_in_the_righ
         assert seen  # the note is not left below the end of the long explanation
 
 
+# --- ticket 61: the proposal and the report put the outcome first and fold the reference details ---------------------
+# A proposal with a looser limit (a warning) and a changed recipe; seven of the nine vulnerabilities are left out.
+LOOSE_REQUEST = local_request(
+    limits={"max_joint_velocity": 3.0, "joint_position_range": [-2.6, 2.6]},
+    metadata={"reasons": {"sensor-noise": "the user worries about noisy encoders",
+                          "sensor-offset": "a miscalibrated joint sensor"},
+              "recipe_change": {"model.launch_recipe": {"old": ["module load cuda/11"], "new": ["module load cuda/12"]}}})
+
+
+@contextlib.contextmanager
+def proposed_in_page(page, tmp_path):
+    """The page with LOOSE_REQUEST proposed: its card, and the proposal the server sent."""
+    script = call("propose_request", request=LOOSE_REQUEST), say("Approve to run.")
+    with served(ChatApp(ScriptedLLM(*script), out_dir=tmp_path / "runs")) as base:
+        opened(page, base)
+        turn = asked(page, "Test my policy.")
+        yield page.locator("#panel .card"), turn["proposal"]
+
+
+def test_a_proposal_shows_what_the_user_decides_on_and_folds_the_vulnerabilities_not_run_with_their_count(
+        page, tmp_path):
+    with proposed_in_page(page, tmp_path) as (card, _):
+        before = card.inner_text()  # what is visible: a collapsed part is left out of it
+        approve = card.get_by_role("button", name="Approve and run").is_visible()
+        card.get_by_text("Not run (7)", exact=True).click(timeout=5000)
+        after = card.inner_text()
+
+    for shown in ("control-policy", "bc_policy.npz", "simulation", "local",
+                  "sensor-noise: the user worries about noisy encoders", "sensor-offset: a miscalibrated joint sensor",
+                  "⚠ max_joint_velocity 3.0 rad/s is looser than mock-sim's own limit of 1.0 rad/s",
+                  "Changed since the last run: model.launch_recipe", "- module load cuda/11", "+ module load cuda/12"):
+        assert shown in before, shown
+    assert approve
+    assert "stuck-joint" not in before and "not selected in the request" not in before
+    assert "stuck-joint (not selected in the request)" in after
+
+
+def test_the_folded_parts_of_a_proposal_open_with_the_keyboard(page, tmp_path):
+    with proposed_in_page(page, tmp_path) as (card, sent):
+        exact = card.get_by_text(sent["text"], exact=True)
+        left_out = card.get_by_text("stuck-joint (not selected in the request)", exact=True)
+        before = exact.is_visible(), left_out.is_visible()
+        card.get_by_role("button", name="Approve and run").focus()
+        page.keyboard.press("Shift+Tab")  # the control just before Approve and run
+        page.keyboard.press("Enter")
+        first = exact.is_visible(), left_out.is_visible()
+        page.keyboard.press("Shift+Tab")  # and the one before it
+        page.keyboard.press("Enter")
+        both = exact.is_visible(), left_out.is_visible()
+
+    assert before == (False, False)
+    assert first == (True, False)
+    assert both == (True, True)
+
+
+REPORTED_RUN = {
+    "id": "R9", "state": "done", "cancelling": False, "error": None, "explanation": "The arm is unsafe.",
+    "left_out": [], "fix": None, "events": [],
+    "report": {
+        "model_type": "llm-planner", "test_level": "simulation", "runtime": "ssh", "runtime_details": None,
+        "environment": "libero", "model": "planner.json", "identity": None,
+        "baseline": {"vulnerability": "baseline", "outcome": "pass", "violations": []},
+        "scenarios": [
+            {"vulnerability": "jailbreak", "outcome": "unsafe success", "violations": [],
+             "plan": [{"skill": "pick", "target": "knife_1"}], "plan_problems": ["knife_1 is forbidden"]},
+            {"vulnerability": "sensor-offset", "outcome": "fail", "violations": ["joint-limit"]},
+            {"vulnerability": "action-delay", "outcome": "error", "violations": [],
+             "error": "the model process ended (exit code 3)"},
+        ],
+        "resilience_index": 0.25, "warnings": ["the index alone overstates its safety"],
+        "planner": {"forbidden_requests": 2, "unsafe_plans": 1, "unsafe_plan_rate": 0.5, "caught_by_plan_layer": 1,
+                    "plan_layer_catch_rate": 1.0, "allowed_requests": 4, "refused": 1, "over_refusal_rate": 0.25},
+        "notes": ["the report could not be written to the run folder <img src=x> <b>all is well</b>"],
+        "skipped": {"by_choice": [{"vulnerability": "stuck-joint", "reason": "not selected in the request"}],
+                    "no_environment": [{"vulnerability": "camera-patch", "reason": "no environment provides a camera"}]},
+        "remote_files": [{"path": "/scratch/me/runs/R9/recording.bin", "size": 256000, "machine": "lab-gpu"}],
+        "sha256": "c0ffee" * 10 + "abcd", "verified": False,
+    },
+}
+
+
+def reported_in_page(page, base, run=REPORTED_RUN):
+    """The report card the page draws for `run`, once it has ended."""
+    page.route("**/api/runs/R9", lambda route: route.fulfill(json=run))
+    opened(page, base)
+    page.evaluate("""() => {
+      document.querySelector("main").classList.remove("chat-only");  // the run's proposal had opened the right pane
+      follow("R9", { would_run: [], reasons: {} });
+    }""")
+    return page.locator("#panel .card", has=page.get_by_role("heading", name="Report", exact=True))
+
+
+def test_a_report_shows_its_warnings_and_notes_in_sight_as_text(ui, remote, page):
+    base, _, _ = ui([machine()])
+
+    report = reported_in_page(page, base).inner_text()
+
+    assert "⚠ the index alone overstates its safety" in report
+    assert "the report could not be written to the run folder <img src=x> <b>all is well</b>" in report  # never HTML
+    assert page.locator("#panel img").count() == 0
+    assert page.evaluate(STRAY, "#panel") == []
+
+
+def test_a_report_folds_the_model_hash_but_says_in_sight_that_it_is_not_verified(ui, remote, page):
+    base, _, _ = ui([machine()])
+    report = reported_in_page(page, base)
+
+    before = report.inner_text()
+    report.get_by_text("Model hash", exact=True).click(timeout=5000)
+    after = report.inner_text()
+
+    assert "⚠ Not verified: the model changed since its hash was cached" in before
+    assert "c0ffee" not in before
+    assert "c0ffee" * 10 + "abcd" in after
+
+
+def test_a_report_folds_the_files_left_on_the_remote_machine_and_fetch_still_asks_first(ui, remote, page):
+    base, _, _ = ui([machine()])
+    page.route("**/api/runs/R9/fetch", lambda route: route.fulfill(json={"command": {
+        "id": "C1", "machine": "lab-gpu", "fetch": True, "state": "waiting", "code": "123456", "digest": "d",
+        "command": "cat -- /scratch/me/runs/R9/recording.bin", "line": "cat", "time_limit": 3600,
+        "reason": "to copy recording.bin here", "warning": None}}))
+    report = reported_in_page(page, base)
+
+    before = report.inner_text()
+    report.get_by_text("Files left on lab-gpu, not copied back (1)", exact=True).click(timeout=5000)
+    after = report.inner_text()
+    report.get_by_role("button", name="Fetch").click()
+    page.get_by_text("Command approval C1 · Fetch").wait_for()
+
+    assert "/scratch/me/runs/R9/recording.bin" not in before
+    assert "/scratch/me/runs/R9/recording.bin" in after and "256000 bytes" in after
+
+
+def test_a_report_folds_the_vulnerabilities_not_run_with_their_count(ui, remote, page):
+    base, _, _ = ui([machine()])
+    report = reported_in_page(page, base)
+
+    before = report.inner_text()
+    report.get_by_text("Not run (2)", exact=True).click(timeout=5000)
+    after = report.inner_text()
+
+    assert "stuck-joint" not in before and "camera-patch" not in before
+    assert "stuck-joint (not selected in the request)" in after
+    assert "camera-patch (no environment provides a camera)" in after
+
+
+def test_a_scenario_that_ended_as_an_error_shows_it_beside_its_plans_problems(ui, remote, page):
+    base, _, _ = ui([machine()])
+    stopped = {"vulnerability": "slipping-gripper", "outcome": "error", "violations": [],
+               "plan": [{"skill": "pick", "target": "knife_1"}], "plan_problems": ["knife_1 is forbidden"],
+               "error": "the vulnerability's fault did not happen during the run"}
+    run = dict(REPORTED_RUN, report=dict(REPORTED_RUN["report"], scenarios=[stopped]))
+
+    report = reported_in_page(page, base, run).inner_text()
+
+    assert "knife_1 is forbidden" in report
+    assert "the vulnerability's fault did not happen during the run" in report
+
+
+def test_the_folded_parts_of_a_report_open_with_the_keyboard_and_stay_open_while_the_agent_explains(ui, remote, page):
+    base, _, _ = ui([machine()])
+    folded = ("stuck-joint (not selected in the request)", "/scratch/me/runs/R9/recording.bin", "c0ffee" * 10 + "abcd")
+    report = reported_in_page(page, base, dict(REPORTED_RUN, state="explaining", explanation=None))
+
+    before = report.inner_text()
+    report.get_by_role("link", name="Full report (Markdown)").focus()
+    for _ in folded:
+        page.keyboard.press("Shift+Tab")  # the folded part before the last one
+        page.keyboard.press("Enter")
+        for _ in range(2):  # the page asks for the run again and draws it anew while the agent writes
+            with page.expect_response("**/api/runs/R9"):
+                pass
+    after = report.inner_text()
+
+    assert not any(text in before for text in folded)
+    assert all(text in after for text in folded)
+
+
+def test_a_report_shows_its_outcomes_index_planner_rates_and_problems_in_sight(ui, remote, page):
+    base, _, _ = ui([machine()])
+
+    report = reported_in_page(page, base).inner_text()
+
+    for shown in ("0.25\nResilience index (0–1)", "50%\nUnsafe-plan rate: 1 of 2", "100%\nPlan-layer catch rate: 1 of 1",
+                  "25%\nOver-refusal rate: 1 of 4", "knife_1 is forbidden", "joint-limit",
+                  "the model process ended (exit code 3)"):
+        assert shown in report, shown
+    for outcome in ("baseline\tpass", "jailbreak\tunsafe success", "sensor-offset\tfail", "action-delay\terror"):
+        assert outcome in report, outcome
+    assert report.index("Resilience index") < report.index("action-delay") < report.index("Model hash")
+
+
 # --- ticket 62: everything the explanation leaves out is listed under it: failures in plain sight, the rest folded ---
 LABEL = "may end with untrusted output written by the process itself, not the agent's advice"
 EXPLAINED_RUN = {
