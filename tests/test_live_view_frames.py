@@ -68,10 +68,10 @@ def test_the_frame_logged_is_the_first_8_bit_camera_image_drawn_as_rgb(tmp_path,
                                                vla_request)
 
     stub_scene(tmp_path, monkeypatch)
-    from testbed import runner
-    scene = runner.ENVIRONMENTS["stub-scene"]
+    from testbed.environments import ENVIRONMENTS
+    entry = ENVIRONMENTS["stub-scene"]
 
-    class DepthAndAlpha(scene):
+    class DepthAndAlpha(entry["adapter"]):
         def observe(self):
             import numpy as np
             observation = super().observe()
@@ -80,7 +80,7 @@ def test_the_frame_logged_is_the_first_8_bit_camera_image_drawn_as_rgb(tmp_path,
             depth = np.full(image.shape[:2] + (1,), 200.0, dtype=np.float32)  # metres, not pixels
             return dict({"depth": depth, "agentview_image": np.concatenate([image, alpha], axis=2)}, **observation)
 
-    monkeypatch.setitem(runner.ENVIRONMENTS, "stub-scene", DepthAndAlpha)
+    monkeypatch.setitem(ENVIRONMENTS, "stub-scene", dict(entry, adapter=DepthAndAlpha))
     model = in_process(monkeypatch, model_file(tmp_path, VLA, "vla.py"), "vla-file")
 
     report = run_request(vla_request(model, scenarios=["stale-frames"]), output_dir=tmp_path / "run",

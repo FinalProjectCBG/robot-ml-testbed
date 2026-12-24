@@ -35,9 +35,9 @@ def check_recipe(recipe):
         raise ValueError(f"'launch_recipe' must be an object with {', '.join(RECIPE_FIELDS)}")
     if not (isinstance(recipe.get("start"), str) and recipe["start"].strip()):
         raise ValueError("'launch_recipe.start' must be the command that starts it")
-    setup = recipe.get("setup", [])
+    setup = recipe.get("setup") or []
     if not (isinstance(setup, list) and all(isinstance(line, str) for line in setup)):
-        raise ValueError("'launch_recipe.setup' must be a list of shell lines (text)")
+        raise ValueError("'launch_recipe.setup' must be a list of shell lines")
     if not isinstance(recipe.get("resources") or {}, dict):
         raise ValueError("'launch_recipe.resources' must be an object, e.g. {\"gpus\": 1}")
 
@@ -51,7 +51,7 @@ def check_time_limits(limits, names, what):
         raise ValueError(f"'time_limits' has unknown fields: {', '.join(sorted(unknown))}")
     for name in names:
         value = limits.get(name)
-        if not (isinstance(value, (int, float)) and not isinstance(value, bool) and value > 0):
+        if not (isinstance(value, (int, float)) and not isinstance(value, bool) and 0 < value <= threading.TIMEOUT_MAX):
             raise ValueError(f"'time_limits.{name}' must be a positive number of seconds; there is no default")
 
 
@@ -64,7 +64,7 @@ class JsonLinesProcess:
     def __init__(self, recipe, start_up_limit, stderr_path, redact=None, env=None):
         """`redact` blanks secret values in each line of standard error before it is kept;
         `env` is its environment variables (default: the testbed's own)."""
-        script = "\n".join([*recipe.get("setup", []), recipe["start"]])
+        script = "\n".join([*(recipe.get("setup") or []), recipe["start"]])
         self.stderr_path = stderr_path
         self._redact = redact or (lambda text: text)
         self._process = subprocess.Popen(
@@ -176,6 +176,7 @@ class RunProcesses:
         self._redact = redact
         self._started = 0
         self._running = {}  # (role, record) -> running process
+        self.environment = None  # what the first environment process to start declared in its hello
         self.stopped = False  # the run was cancelled: no process starts any more
         self._stopping = threading.Lock()  # stop_all and a process just started never miss each other
 
@@ -193,6 +194,8 @@ class RunProcesses:
             self._started += 1
             name = re.sub(r"[^A-Za-z0-9._-]", "-", scenario)
             started = start(spec, folder / f"{self._started:02d}-{name}.stderr.log", self._redact)
+            if role == "environment" and self.environment is None:
+                self.environment = started.declaration()
             with self._stopping:
                 if not self.stopped:
                     self._running[key] = started

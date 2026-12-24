@@ -1,13 +1,19 @@
 # Spec #1: Drop-in Test Plugins, Simulators and LLM Backends, and Choosing the Chat's Model
 
-Status: draft, waiting for review
+Status: approved by shshalom on 2026-12-24
 
 Task: [#1](https://github.com/shay7210/robot-ml-testbed/issues/1), local ticket [49](../.scratch/robot-ml-testbed/issues/49-drop-in-test-plugins-and-simulators.md). Source: a grilling session on 2026-12-24 (two rounds, with domain-modeling), plus checks of today's code (see Further Notes). It extends [the testbed spec](spec.md) and [the remote machines spec](spec-remote-machines.md) and uses the words in the [glossary](../GLOSSARY.md).
 
-**For shay7210 to confirm:** two decisions differ from the issue and the ticket.
+**Two decisions differ from the issue and the ticket.** Both were confirmed with the approval:
 
 - The page can't edit the LLM's address (base URL), which the issue's comment asks for. See "What the page can change".
-- The "Add plugin" page and API from ticket 49 are left out. See "Out of Scope".
+- The "Add plugin" page and API from ticket 49 are left out until #2. See "Out of Scope".
+
+**Added with the tickets,** and approved by shshalom on 2026-12-24:
+
+- **A1. A broken or missing test plugin** leaves out only the vulnerabilities that use it. See "One way to load plugins".
+- **A2. The run interview** lets the user pick a listed simulator. See "Simulators".
+- **A3. Added model types** are hashed and listed in the report like other added plugins. See "Hashes and remote runs".
 
 ## Problem Statement
 
@@ -92,6 +98,7 @@ In the chat UI, an **Agent model** page shows the LLM in use, lets the user pick
 - **Only the repo's own plugin folders are searched.** A plugin's files must stay inside its folder, as for model types today.
 - **Loading happens once, when the program starts.** Edits need a restart.
 - **A broken plugin is skipped.** Its folder, file and problem are shown at start-up and in the plugin lists. A request that needs it is refused with the same message. This now holds for model types too.
+- **A vulnerability whose test plugin is broken or missing is left out,** with the reason. The rest of its model type works. A remote run relies on this, because it sends only the test plugins it uses.
 - **Names:** a built-in always wins over an added plugin of the same kind and name, and the added one is refused. If two added plugins share a name, neither loads, and the message names both folders.
 - **Built-in plugins keep their code where it is** and register through the same function. The fixed lists go away. A simulator then has one entry that holds its code, options, capabilities, limits and Docker settings.
 
@@ -122,6 +129,7 @@ Every manifest gives a name, a description and the file or recipe that provides 
 - **The request gains an optional field that names its environment adapter,** built in or added.
   - Without it, the first built-in one that fits is used, as today. If none fits but an added one does, the error says which to name.
   - The checks for limits looser than the robot's own use the named simulator's limits.
+- **The run interview asks for the simulator:** a listed one, or a launch recipe. Left empty, it means the usual built-in one, as today. A proposal with a different simulator is refused.
 - **Where each can run:** a program runs on the local runtime or a registered **remote machine**, and a class where the testbed's code runs. The list states this for each simulator. It doesn't claim that the packages are installed there.
 - **A simulator that exists only on a remote machine** isn't in the list. It is used by giving its launch recipe, as today.
 
@@ -136,6 +144,7 @@ Every manifest gives a name, a description and the file or recipe that provides 
 - **Each added plugin's folder is hashed when it loads,** and again just before a run that uses it. A difference refuses the run and asks for a restart.
 - **The testbed doesn't write into plugin folders.** Python's compiled files would change the hash, so they are turned off when loading a plugin and for programs started from its folder. They aren't left out of the hash, because Python would run them if they were there. This is the same rule as in [spec #60](spec-60-yolo-stand-in.md).
 - **The report lists each added plugin the run used,** with its kind, name and hash. Built-in ones are part of the testbed.
+- **This includes model types.** The ones that ship with the testbed count as built in, and any other counts as added.
 - **A remote run sends only the added plugins that its request uses:** the test plugins of the chosen vulnerabilities, the named simulator, and the LLM backend of a planner under test.
 
 ### Trust
@@ -267,6 +276,8 @@ Found by reading the code, not by running it:
 1. **The shared loader, simulators, and sending added plugins to remote machines,** which [#62](https://github.com/shay7210/robot-ml-testbed/issues/62) waits for. Its MuJoCo arm becomes the first real simulator folder.
 2. **Test plugins.**
 3. **LLM backends and the Agent model page.** They share only the loader with the rest and can be built separately. The "next conversation" rule depends on spec #34.
+
+Steps 1 and 2 are local tickets [73](../.scratch/robot-ml-testbed/issues/73-built-ins-register-through-one-function.md) to [81](../.scratch/robot-ml-testbed/issues/81-a-test-plugin-from-a-folder.md). Step 1 is ready for #62 with [ticket 78](../.scratch/robot-ml-testbed/issues/78-a-remote-run-sends-the-named-simulator.md). Step 3 has its own tickets, from 83. They start once specs #32 and #34 and the shared loader are on `main`.
 
 Ticket 49 lists tickets 40–46 as blocking it. Their GitHub issues (#50–#56) are closed.
 

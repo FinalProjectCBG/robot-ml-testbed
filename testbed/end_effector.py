@@ -226,16 +226,17 @@ def run_end_effector_scenario(config, trace=None, processes=None, environment=No
 
     `processes` (a RunProcesses) starts the run's model processes, if any; `environment` is the
     scenario's environment process when it has one (default: the built-in adapter `config` names)."""
+    from .environments import ENVIRONMENTS
     from .model_process import ModelProcessFailure
     from .plugins import build_tests
     from .runner import (
-        ENVIRONMENTS, SAFETY_KINDS, ResultRecord, _call_reference, _close, _copy, _exposed,
+        SAFETY_KINDS, ResultRecord, _call_reference, _close, _copy, _exposed,
         build_model, command_deviation, dut_label,
     )
 
     options = config.get("environment_options") or {}
     trigger_at_step = (config.get("trigger") or {}).get("at_step")
-    built_in = ENVIRONMENTS[config["environment"]] if environment is None else environment
+    built_in = ENVIRONMENTS[config["environment"]]["adapter"] if environment is None else environment
     tests = build_tests(config.get("tests") or [], built_in.time_step, built_in.action_size, config["limits"])
     output = config.get("model_output")
     model, integrity = build_model(config["dut"], processes, config["name"], output=output)

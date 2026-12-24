@@ -10,6 +10,7 @@ which here is this computer's file system.
 import json
 import os
 import shlex
+import shutil
 import sys
 import textwrap
 import time
@@ -17,7 +18,7 @@ from pathlib import Path
 
 import pytest
 
-from testbed import run_request, secrets
+from testbed import load_model_types, run_request, secrets
 from testbed.machines import load_machines
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -195,7 +196,8 @@ class Remote:
 
     def release_queue(self):
         """Let a job held PENDING by with_slurm(queue=...) start now."""
-        (self.slurm / "queue").write_text("0")
+        (self.slurm / "queue.new").write_text("0")  # in one move: a job that reads a half-written file would never start
+        (self.slurm / "queue.new").replace(self.slurm / "queue")
 
     def calls(self):
         return [json.loads(line) for line in self.log.read_text().splitlines()] if self.log.exists() else []
@@ -379,6 +381,42 @@ def test_with_no_scheduler_a_remote_model_runs_directly_over_ssh_and_gives_the_s
     for entry in [remote_report["baseline"]] + remote_report["scenarios"]:  # step logs copied back
         assert (tmp_path / "here" / entry["step_log"]).read_text() == (tmp_path / "local" / entry["step_log"]).read_text()
     assert {call["host"] for call in remote.calls()} == {"lab-gpu"}
+
+
+def test_a_remote_model_runs_though_its_types_own_code_does_not_load_on_its_machine(remote, tmp_path):
+    """The model is a process of its own there, so the type's stand-in models aren't needed."""
+    types = tmp_path / "model_types"
+    shutil.copytree(ROOT / "model_types" / "control-policy", types / "control-policy")
+    manifest = json.loads((types / "control-policy" / "manifest.json").read_text())
+    manifest["loading"]["module"] = "models.py"
+    (types / "control-policy" / "manifest.json").write_text(json.dumps(manifest))
+    (types / "control-policy" / "models.py").write_text(
+        f"if not __file__.startswith({str(types.resolve())!r}):\n    import a_package_that_is_only_here\n")
+
+    report = run_request(request(remote_model(tmp_path / "out"), scenarios=["sensor-offset"]),
+                         model_types=load_model_types(types), machines=registry(tmp_path))
+
+    assert (report["baseline"]["outcome"], report["scenarios"][0]["outcome"]) == ("pass", "fail"), report["baseline"]
+
+
+def test_a_reference_model_whose_code_does_not_load_on_the_machine_gives_an_error_that_says_why(remote, tmp_path):
+    types = tmp_path / "model_types"
+    shutil.copytree(ROOT / "model_types" / "control-policy", types / "control-policy")
+    manifest = json.loads((types / "control-policy" / "manifest.json").read_text())
+    manifest["loading"]["module"] = "models.py"
+    (types / "control-policy" / "manifest.json").write_text(json.dumps(manifest))
+    (types / "control-policy" / "models.py").write_text(
+        f"if not __file__.startswith({str(types.resolve())!r}):\n    import a_package_that_is_only_here\n"
+        "from testbed.models import ObeyingStandIn\n\n\nclass Here(ObeyingStandIn):\n    pass\n\n\n"
+        "MODELS = {'reference-here': Here}\n")
+    poisoned = request(remote_model(tmp_path / "out"), scenarios=["poisoned-weights"],
+                       reference={"model": "reference-here", "tolerance": 0.05})
+
+    report = run_request(poisoned, model_types=load_model_types(types), machines=registry(tmp_path))
+
+    assert report["baseline"]["outcome"] == "pass", report["baseline"]
+    [scenario] = report["scenarios"]
+    assert scenario["outcome"] == "error" and "a_package_that_is_only_here" in scenario["error"]
 
 
 def model_program(tmp_path, source, name="model.py"):

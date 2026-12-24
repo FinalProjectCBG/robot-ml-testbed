@@ -16,7 +16,8 @@ from pathlib import Path
 import pytest
 
 from testbed import load_model_types, run_request
-from testbed.request import ENVIRONMENT_CAPABILITIES, pick_scenarios
+from testbed.environments import ENVIRONMENTS
+from testbed.request import pick_scenarios
 from testbed.runtimes import RUNTIMES, LocalRuntime, ScenarioError, environment_runtime
 from test_ssh_runtime import remote  # noqa: F401  (the fake remote machine fixture)
 
@@ -152,7 +153,7 @@ def probe(spec, runtime=None):
 
 
 def test_libero_declares_its_capabilities():
-    libero = ENVIRONMENT_CAPABILITIES["libero"]
+    libero = ENVIRONMENTS["libero"]
 
     assert libero["level"] == "simulation"
     assert {"camera", "instruction", "end-effector-command"} <= set(libero["capabilities"])
