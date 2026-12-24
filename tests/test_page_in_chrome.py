@@ -248,7 +248,7 @@ WRAPPER = Path(__file__).resolve().parent.parent / "testbed" / "model_wrapper.py
 
 # A control policy as a local model process. Each scenario starts its own process; the second one (the first
 # scenario after the baseline) waits at every step until the test writes `release` (at most 25 s, under its step limit).
-# A local run reports its scenarios when the whole batch has run, so the page has nothing but progress until then.
+# A local run reports each scenario when it ends: the page marks it as run, and shows no result until the run has ended.
 HELD_LOCAL = """\
 import os, time
 open({starts!r}, "a").write("x\\n")
@@ -377,6 +377,7 @@ def test_during_a_local_run_the_results_pane_shows_progress_only_then_the_result
         explained = page.locator(".msg.agent", has_text="Explained.").count()
 
     assert "Running on local" in during["text"] and "The results show once the run has ended." in during["text"]
+    assert during["current"] == ["sensor-noise"]  # the baseline has ended, so the scenario marked current is the next
     assert during["drawings"] == 0 and during["outcomes"] == [] and during["reports"] == 0  # progress only
     assert asked_during == []  # nothing is drawn while it runs, so no step log is asked for
     assert sorted(asked) == step_logs(run)  # each scenario replayed once, after the run

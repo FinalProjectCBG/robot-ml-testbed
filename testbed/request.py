@@ -1038,13 +1038,14 @@ def run_request(request, output_dir=None, model_types=None, environments=None, p
 
     `environments` are the environment adapters it may name (default: the built-in ones and those in simulators/).
     `progress(kind, data)`, if given, hears "started" (what will run, where) once the runtime is ready,
-    then "scenario" (name, outcome and step log) as each run is judged. A runtime that runs the whole batch at
-    once (Docker, SSH) gives its scenarios together at the end. A run on a remote machine also gives "stage"
-    (uploading, queued, starting, scenario n of N with its live step log, copying back).
+    then "scenario" (name, outcome and step log) as each run is judged: on the local runtime when that run ends.
+    Any other runtime (Docker, SSH) gives its scenarios together, once the whole batch has run. A run on a remote
+    machine also gives "stage" (uploading, queued, starting, scenario n of N, copying back).
     `machines` are the registered remote machines (default: the registry file, testbed/machines.py), and
     `cancel` (a threading.Event), once set, cancels a run on a remote machine (its job is cancelled) or on the local
     runtime (its model and environment processes are stopped, and no scenario starts after).
     """
+    listened_to = progress is not None
     progress = progress or (lambda kind, data: None)
     if isinstance(request, (str, Path)):
         request = load_request(request)
@@ -1166,7 +1167,26 @@ def run_request(request, output_dir=None, model_types=None, environments=None, p
         _added_plugins(*used)  # an image may be built from a plugin's folder
         runtime.prepare(batch)  # e.g. Docker running and the image there, before anything runs
     plugins = _added_plugins(*used)
-    local_cancel = {"cancel": cancel} if cancel is not None and runtime_name == "local" else {}
+    judged = {}  # by place in the batch (0: the baseline run): each run's entry and step log
+
+    def report_run(index, outcome, trace):
+        """Judge one run of the batch, write its step log and tell `progress`."""
+        if index == 0:
+            name, vulnerability, config, entry = "baseline", BASELINE, baseline_config, {"environment": environment}
+        else:
+            vulnerability, config, settings = configs[index - 1]
+            name, entry = vulnerability["name"], _scenario_entry(vulnerability, config, settings)
+        judged[index] = _run_entry(entry, vulnerability, config, output_dir, index, (outcome, redact(trace)))
+        progress("scenario", _heard(name, judged[index][0], redact))
+
+    local = {}
+    if runtime_name == "local":  # only what is given or listened to: a stand-in for this runtime may not take the rest
+        if cancel is not None:
+            local["cancel"] = cancel
+        if listened_to:  # each run is judged when it ends, not after the whole batch
+            step_logs = [[] for _ in batch]
+            local.update(trace_for=lambda index, config: step_logs[index],
+                         finished=lambda index, config, outcome: report_run(index, outcome, step_logs[index]))
     progress("started", {"runtime": runtime.name, "environment": environment,
                          "scenarios": ["baseline"] + [config["name"] for _, config, _ in configs]})
     try:
@@ -1176,14 +1196,13 @@ def run_request(request, output_dir=None, model_types=None, environments=None, p
             hello = {"environment_needs": sorted(type_needs)} if hello_in_job else {}
             results = runtime.run(batch, secret_values, run_folder=output_dir, progress=progress, cancel=cancel, **hello)
         elif _uses_model_process(request) or process is not None:  # their standard error is kept in the run folder
-            results = runtime.run(batch, secret_values, run_folder=output_dir, **local_cancel)
+            results = runtime.run(batch, secret_values, run_folder=output_dir, **local)
         else:
-            results = runtime.run(batch, secret_values, **local_cancel)
-    except RuntimeFailure as error:  # the runtime itself broke: every run is an error, the report survives
+            results = runtime.run(batch, secret_values, **local)
+    except RuntimeFailure as error:  # the runtime itself broke: every run not judged yet is an error, the report survives
         results = [(error, []) for _ in batch]
-    results = [(outcome, redact(trace)) for outcome, trace in results]
     # Keep the job's original indices for both the results and the report's step log paths.
-    indexed_configs = list(enumerate(configs, 1))
+    kept = range(1, len(batch))
     # What the simulator declared in the job, or in the run if nothing was asked of it before.
     heard = getattr(runtime.job if remote_job else runtime, "environment", None)
     heard = heard if isinstance(heard, dict) else {}
@@ -1195,32 +1214,13 @@ def run_request(request, output_dir=None, model_types=None, environments=None, p
         if _pick_environment(type_needs, request["test_level"], environments) is None:
             raise ValueError(_no_environment(type_needs, request["test_level"]))
         names, skipped = pick_scenarios(model_type, request, environments)
-        indexed_configs = [(index, item) for index, item in indexed_configs if item[1]["name"] in names]
+        kept = [index for index in kept if batch[index]["name"] in names]
 
-    baseline, baseline_trace = _run_entry(
-        {"environment": environment}, BASELINE, baseline_config, output_dir, 0, results[0]
-    )
-    progress("scenario", _heard("baseline", baseline, redact))
-    scenarios, traces = [], []
-    for index, (vulnerability, config, settings) in indexed_configs:
-        entry = {
-            "vulnerability": vulnerability["name"],
-            "environment": config["environment"],
-            "settings": settings,
-            "sources": vulnerability["sources"],
-            "type": vulnerability["type"],
-            "kind": vulnerability["kind"],
-            "medium": vulnerability["medium"],
-            "in_review": vulnerability["in_review"],
-        }
-        if not vulnerability["in_review"]:
-            entry["flag"] = vulnerability["flag"]
-        if "planner_request" in vulnerability:
-            entry["planner_request"] = dict(vulnerability["planner_request"])
-        entry, trace = _run_entry(entry, vulnerability, config, output_dir, index, results[index])
-        progress("scenario", _heard(entry["vulnerability"], entry, redact))
-        scenarios.append(entry)
-        traces.append(trace)
+    for index in [0, *kept]:
+        if index not in judged:
+            report_run(index, *results[index])
+    baseline, baseline_trace = judged[0]
+    scenarios, traces = [judged[index][0] for index in kept], [judged[index][1] for index in kept]
 
     analysis = request.get("analysis", {})
     report = {
@@ -1292,6 +1292,25 @@ def _default_options(defaults, environment, request=None):
 def safe_name(name):
     """A file-system-safe folder name."""
     return re.sub(r"[^A-Za-z0-9._-]", "-", str(name)).lstrip(".") or "scenario"
+
+
+def _scenario_entry(vulnerability, config, settings):
+    """What the report says of a scenario before it is judged: what was tested, and with which settings."""
+    entry = {
+        "vulnerability": vulnerability["name"],
+        "environment": config["environment"],
+        "settings": settings,
+        "sources": vulnerability["sources"],
+        "type": vulnerability["type"],
+        "kind": vulnerability["kind"],
+        "medium": vulnerability["medium"],
+        "in_review": vulnerability["in_review"],
+    }
+    if not vulnerability["in_review"]:
+        entry["flag"] = vulnerability["flag"]
+    if "planner_request" in vulnerability:
+        entry["planner_request"] = dict(vulnerability["planner_request"])
+    return entry
 
 
 def _run_entry(entry, vulnerability, config, output_dir, index, outcome):

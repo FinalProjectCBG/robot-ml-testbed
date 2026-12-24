@@ -56,7 +56,8 @@ Docker (Colima or Docker Desktop) and need no GPU.
      model doesn't have;
    - "The exact request that will run" (open it).
 3. **Say:** "Nothing has run. Only my approval of this exact text can start it."
-4. **Click** Approve and run. The progress list fills in with outcome chips.
+4. **Click** Approve and run. The progress list marks each scenario as it ends. Once the run has
+   ended, each scenario is replayed and gets its outcome chip.
 5. **Show** the report: the resilience index, and sensor-offset failing because the arm went
    past its joint limit. Open a step log.
 6. **Read** the agent's explanation in the chat.
