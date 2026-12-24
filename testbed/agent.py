@@ -331,9 +331,8 @@ def _names(text, name):
 
 def not_named(report, text=""):
     """From the report, each scenario and skipped vulnerability that the explanation `text` (none if it failed) does
-    not name, and every
-    start-up failure and crash (the baseline run's too), named or not. An error is quoted and labelled as untrusted,
-    in one text: nothing can show the quote without its label."""
+    not name, and every start-up failure and crash (the baseline run's too), named or not. An error is quoted and
+    labelled as untrusted, in one text: nothing can show the quote without its label."""
     items = []
     baseline = dict(report.get("baseline") or {}, vulnerability="baseline")
     for entry in ([baseline] if _process_failed(baseline) else []) + list(report.get("scenarios") or []):
