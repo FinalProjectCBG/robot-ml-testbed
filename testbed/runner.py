@@ -3,6 +3,7 @@ import hashlib
 import json
 import math
 import os
+from copy import deepcopy
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -322,7 +323,8 @@ def command_deviation(command, expected):
 
 
 def _copy(observation):
-    return {key: list(value) if isinstance(value, list) else value for key, value in observation.items()}
+    # A model may preprocess nested inputs such as camera arrays in place.
+    return deepcopy(observation)
 
 
 def dut_label(dut):
