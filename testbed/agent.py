@@ -48,6 +48,7 @@ import posixpath
 import re
 import threading
 import unicodedata
+import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -374,13 +375,16 @@ class ApprovalGate:
         self.requester = requester
         self.clock = clock or (lambda: datetime.now(timezone.utc).isoformat(timespec="seconds"))
         self.proposals = {}
+        self.earlier = 0  # how many proposals earlier conversations made: numbers go on, so none is used twice
         self._approved = set()
         self.machines = None  # the registered remote machines ({name: RemoteMachine}); None: the registry file's
         self.keeps_to = None  # the machine and model type of the first request approved: later ones must have them too
 
     def emptied(self):
         """A gate with the same settings and none of the proposals or approvals, for a new conversation."""
-        return ApprovalGate(self.model_types, self.environments, self.requester, self.clock)
+        gate = ApprovalGate(self.model_types, self.environments, self.requester, self.clock)
+        gate.earlier = self.earlier + len(self.proposals)
+        return gate
 
     def propose(self, request, skip_reasons=None, tested=()):
         """Check a request and keep it as a proposal. Raises ValueError naming the problem.
@@ -429,7 +433,7 @@ class ApprovalGate:
             request["metadata"]["fix_of"] = fix_of
         text = json.dumps(request, indent=2)
         proposal = Proposal(
-            id=f"P{len(self.proposals) + 1}", text=text, digest=hashlib.sha256(text.encode()).hexdigest(),
+            id=f"P{self.earlier + len(self.proposals) + 1}", text=text, digest=hashlib.sha256(text.encode()).hexdigest(),
             picked=tuple(picked), skipped=skipped,
             warnings=tuple(w["message"] for w in limit_warnings(request, self.model_types, self.environments))
             + tuple(identity_warnings),
@@ -733,16 +737,19 @@ class ChatSession:
                  reports=None, after=None):
         """`after`: the conversation this one follows (New run). Nothing said or waiting in it comes along; the gate's
         settings do, run numbers go on, and both hold one lock."""
+        self.id = uuid.uuid4().hex  # which conversation this is: never the same again, also after a restart
         self.llm = llm
         self.machines = dict(machines or {})  # registered remote machines: the read-only tools look inside them
         self.records = ModelRecords(model_records)  # each model's saved run interview answers
         self.reports = reports  # the folder of earlier runs' folders (each with its report.json): scenario history
         self.forms = {}  # the run interview forms shown, by id
+        self.earlier_forms = after.earlier_forms + len(after.forms) if after else 0  # their numbers go on too
         self.interview = None  # the answered run interview: proposals must carry its answers exactly
         self.interviews = bool(self.machines) or model_records is not None  # the run interview is offered
         self.tools = TOOLS + machine_tools(self.machines) + command_tool(self.machines) + (
             [INTERVIEW_TOOL] if self.interviews else [])
-        self.commands = CommandApprovals(self.machines)  # proposed shell commands; only the user runs one
+        # proposed shell commands; only the user runs one
+        self.commands = CommandApprovals(self.machines, after.commands.earlier + len(after.commands.proposals) if after else 0)
         self.record_of = {}  # proposal id -> the model record whose run interview it answers
         pins = self.records.read_folder_pins()
         for name, folders in self.records.read_folders().items():  # approved earlier, kept in the model records
@@ -875,7 +882,7 @@ class ChatSession:
             raise ValueError(f"model type '{model_type.name}' does not support test level {test_level!r}")
         if not isinstance(ask, list) or set(ask) - set(INTERVIEW_FIELDS):
             raise ValueError(f"'ask' lists form fields: {', '.join(INTERVIEW_FIELDS)}")
-        form = build_form(f"F{len(self.forms) + 1}", model.strip(), model_type, test_level,
+        form = build_form(f"F{self.earlier_forms + len(self.forms) + 1}", model.strip(), model_type, test_level,
                           self.records.get(model.strip()), self.machines, self.gate.environments, ask)
         self.forms[form["id"]] = form
         return form

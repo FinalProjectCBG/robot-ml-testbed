@@ -21,6 +21,10 @@ a run and is not an approval: the proposal it leads to still needs Approve.
 New run ends the conversation and starts a new one. The page asks first, with what the server says would be lost, and
 the server refuses it while a run goes or is explained, an approved command runs, or the agent answers.
 
+A page names the conversation it shows in every request that acts on it, and one that has ended (New run, or the testbed
+was restarted) is refused: nothing is done, and the page tells the user to reload. A script may leave the name out and
+then acts on the conversation there is now; a browser may not.
+
 The server listens on 127.0.0.1 only, answers only requests whose Host is that address (or
 localhost), refuses requests sent from other sites (their Origin), and takes JSON only, so
 another web page open in the same browser cannot drive it. The page names the secrets that
@@ -150,6 +154,12 @@ class NeedsConfirmation(Exception):
         self.question = question
 
 
+class OtherConversation(Exception):
+    """A request for a conversation that has ended: nothing was done."""
+
+    def __init__(self):
+        super().__init__("this page is on a conversation that has ended. Reload the page to go on in the new one.")
+
 
 class ChatApp:
     """One user's chat in the browser. Agent turns run one at a time."""
@@ -199,26 +209,34 @@ class ChatApp:
                               "state": command.state, "result": command.result, "fetch": command.fetch})
 
     def state(self):
-        with self._state:
-            runs = [{"id": run_id, "state": run["state"]} for run_id, run in self.runs.items()]
         llm = self.session.llm
         agent = {"scripted": bool(getattr(llm, "scripted", False)), "label": getattr(llm, "label", None) or "LLM agent"}
-        return {"requester": self.requester, "agent": agent, "secrets": secret_store.status(self.secret_names),
-                "proposal": self._proposal(self.latest), "runs": runs, "form": self.form,
-                "conversation": self.session.context(),  # where the user is, as the agent is told
-                "commands": [self._command(c) for c in self.session.commands.proposals.values()]}
+        with self._state:  # held to the end: New run can't come in between, so all of it is of one conversation
+            runs = [{"id": run_id, "state": run["state"]} for run_id, run in self.runs.items()]
+            return {"requester": self.requester, "agent": agent, "secrets": secret_store.status(self.secret_names),
+                    "proposal": self._proposal(self.latest), "runs": runs, "form": self.form,
+                    "conversation_id": self.session.id,  # a page names it in every request that acts on the conversation
+                    "conversation": self.session.context(),  # where the user is, as the agent is told
+                    "commands": [self._command(c) for c in self.session.commands.proposals.values()]}
 
-    def message(self, text):
+    def _check_conversation(self, conversation_id):
+        """Raise OtherConversation unless the request is for the conversation there is now (None: it names none). Held
+        together with what the request does, under the lock, so that New run can't come between them."""
+        if conversation_id not in (None, self.session.id):
+            raise OtherConversation()
+
+    def message(self, text, conversation_id=None):
         if not isinstance(text, str) or not text.strip():
             raise ValueError("write a message first")
-        with self._answer_due():
+        with self._answer_due(conversation_id):
             return self._agent_turn(lambda: self.session.send(text.strip()))
 
     @contextmanager
-    def _answer_due(self):
+    def _answer_due(self, conversation_id=None):
         """Held from the user's action to the end of the agent's answer to it. New run waits for it, so that nothing
         meant for one conversation reaches the next."""
         with self._state:
+            self._check_conversation(conversation_id)
             self._answers_due += 1
         try:
             yield
@@ -226,9 +244,10 @@ class ChatApp:
             with self._state:
                 self._answers_due -= 1
 
-    def run_command(self, command_id, digest):
+    def run_command(self, command_id, digest, conversation_id=None):
         """The user's click on Run once: runs the command shown once, then the agent reads its result."""
         with self._state:  # one check at a time: a double click cannot run it twice
+            self._check_conversation(conversation_id)
             proposal = self.session.commands.take(command_id, digest)
         if proposal.fetch is not None:  # the user's own Fetch: the file is saved in the run's folder, not shown
             command_approval.fetch(proposal, self.machines[proposal.machine], proposal.fetch["run_folder"])
@@ -242,10 +261,10 @@ class ChatApp:
                                  "your next message.", "tools": [], "proposal": None, "commands": []}
         return dict(turn, command=self._command(proposal))
 
-    def use_these(self, form_id, answers):
+    def use_these(self, form_id, answers, conversation_id=None):
         """The user's Use these on the run interview form: the answers are saved to the model record, then the agent
         writes the proposal. Nothing runs: the proposal still needs the user's approval."""
-        with self._answer_due():
+        with self._answer_due(conversation_id):
             with self._state:  # one Use these per form: a double click saves once
                 if self.form is None or form_id != self.form["id"]:
                     raise ValueError("this is not the run interview form shown now")
@@ -259,9 +278,10 @@ class ChatApp:
                         "commands": [], "form": None}
             return dict(turn, saved=interview["answers"])
 
-    def reject_command(self, command_id):
+    def reject_command(self, command_id, conversation_id=None):
         """The user's click on Reject: the command never runs; the agent hears so with the next message."""
         with self._state:
+            self._check_conversation(conversation_id)
             proposal = self.session.commands.reject(command_id)
             if proposal.fetch is None:  # the agent's command: it hears that it did not run
                 self.session.command_rejected(proposal)
@@ -287,10 +307,11 @@ class ChatApp:
         return {"reply": turn.text, "tools": tools, "proposal": self._proposal(turn.proposal),
                 "commands": [self._command(c) for c in turn.commands], "form": turn.form}
 
-    def approve(self, proposal_id, digest, confirm_fix=False):
+    def approve(self, proposal_id, digest, confirm_fix=False, conversation_id=None):
         """The user's click on Approve; `confirm_fix`: they also confirmed that a changed model is a fix of the one
         tested before. Starts the run in the background and returns its id."""
         with self._state:  # one check-and-approve at a time: a double click cannot start two runs
+            self._check_conversation(conversation_id)
             if self.latest is None:
                 raise ValueError("there is no proposal to approve")
             if proposal_id != self.latest.id:
@@ -349,11 +370,12 @@ class ChatApp:
                         form=run["form"] if run["form"] is self.form else None,
                         commands=[self._command(c) for c in run["commands"] if c.state == "waiting"])
 
-    def cancel(self, run_id, confirm=False):
+    def cancel(self, run_id, confirm=False, conversation_id=None):
         """The user's Cancel run: only once confirmed (the page asks first), the run's job is cancelled, or, for a
         run on this computer's local runtime, its model and environment processes are stopped. The run ends with
         every scenario not finished as an error saying so."""
         with self._state:
+            self._check_conversation(conversation_id)
             run = self.runs.get(run_id)
             if run is None:
                 raise KeyError(run_id)
@@ -372,11 +394,12 @@ class ChatApp:
             run["cancel"].set()
         return {"cancelling": run_id}
 
-    def new_run(self, confirm=False):
+    def new_run(self, confirm=False, conversation_id=None):
         """The user's New run: ends this conversation and starts a new one, only once confirmed (an empty one needs
         no confirmation). The registered machines, their allowed folders, the model records and the saved reports
         stay."""
         with self._state:
+            self._check_conversation(conversation_id)
             for run_id, run in self.runs.items():
                 if run["state"] in ("running", "explaining"):
                     raise ValueError(f"New run waits for run {run_id}, which is {RUN_WORDS[run['state']]}")
@@ -405,21 +428,22 @@ class ChatApp:
                             "command": waiting[-1] if waiting else None},
                 "copying": [c.id for c in commands if c.state == "running" and c.fetch is not None]}
 
-    def fetch(self, run_id, path):
+    def fetch(self, run_id, path, conversation_id=None):
         """The user's Fetch on a remote file a run left: a command approval for copying it here, shown to the user
         like any other; nothing is copied until they run it once."""
-        with self._state:
+        with self._state:  # held to the end: New run can't come in between and get this card
+            self._check_conversation(conversation_id)
             run = self.runs.get(run_id)
             if run is None:
                 raise KeyError(run_id)
             files = ((run.get("report") or {}).get("remote_files") or [])
             entry = next((f for f in files if f.get("path") == path), None)
-        if entry is None:
-            raise ValueError(f"{path!r} is not a file this run left on a remote machine")
-        name = "".join("_" if _unprintable(char) else char for char in posixpath.basename(entry["path"])) or "file"
-        to = f"fetched/{name}"
-        number = 1
-        with self._state:  # a name another Fetch was given (still copying, or not run yet) is taken too
+            if entry is None:
+                raise ValueError(f"{path!r} is not a file this run left on a remote machine")
+            name = "".join("_" if _unprintable(char) else char for char in posixpath.basename(entry["path"])) or "file"
+            to = f"fetched/{name}"
+            number = 1
+            # a name another Fetch was given (still copying, or not run yet) is taken too
             taken = {p.fetch["to"] for p in self.session.commands.proposals.values()
                      if p.fetch is not None and p.fetch["run_folder"] == str(run["folder"])}
             while to in taken or (Path(run["folder"]) / to).exists():  # an earlier Fetch of a same-named file is kept
@@ -685,36 +709,40 @@ class _Handler(BaseHTTPRequestHandler):
             return self._error(HTTPStatus.BAD_REQUEST, "the body is not JSON")
         path = urlparse(self.path).path
         try:
+            conversation_id = body.get("conversation_id")
+            if conversation_id is None and self.headers.get("Origin"):
+                conversation_id = ""  # a page (only a browser sends an Origin) must name it: "" is no conversation's
             if path == "/api/message":
-                return self._send(HTTPStatus.OK, self.app.message(body.get("text")))
+                return self._send(HTTPStatus.OK, self.app.message(body.get("text"), conversation_id))
             if path == "/api/interview":
-                return self._send(HTTPStatus.OK, self.app.use_these(body.get("form"), body.get("answers")))
+                return self._send(HTTPStatus.OK, self.app.use_these(body.get("form"), body.get("answers"), conversation_id))
             if path == "/api/commands/run":
-                return self._send(HTTPStatus.OK, self.app.run_command(body.get("command"), body.get("digest")))
+                return self._send(HTTPStatus.OK, self.app.run_command(body.get("command"), body.get("digest"),
+                                                                      conversation_id))
             if path == "/api/commands/reject":
-                return self._send(HTTPStatus.OK, self.app.reject_command(body.get("command")))
+                return self._send(HTTPStatus.OK, self.app.reject_command(body.get("command"), conversation_id))
             if path.startswith("/api/runs/") and path.endswith("/fetch"):
                 try:
                     return self._send(HTTPStatus.OK, self.app.fetch(path[len("/api/runs/"):-len("/fetch")],
-                                                                    body.get("path")))
+                                                                    body.get("path"), conversation_id))
                 except KeyError:
                     return self._error(HTTPStatus.NOT_FOUND, "no such run")
             if path.startswith("/api/runs/") and path.endswith("/cancel"):
                 try:
                     return self._send(HTTPStatus.OK, self.app.cancel(path[len("/api/runs/"):-len("/cancel")],
-                                                                     body.get("confirm")))
+                                                                     body.get("confirm"), conversation_id))
                 except KeyError:
                     return self._error(HTTPStatus.NOT_FOUND, "no such run")
                 except NeedsConfirmation as question:
                     return self._error(HTTPStatus.CONFLICT, str(question))
             if path == "/api/new-run":
                 try:
-                    return self._send(HTTPStatus.OK, self.app.new_run(body.get("confirm")))
+                    return self._send(HTTPStatus.OK, self.app.new_run(body.get("confirm"), conversation_id))
                 except NeedsConfirmation as asked:
                     return self._send(HTTPStatus.CONFLICT, {"error": str(asked), "question": asked.question})
             if path == "/api/approve":
                 return self._send(HTTPStatus.OK, {"run": self.app.approve(body.get("proposal"), body.get("digest"),
-                                                                          body.get("confirm_fix"))})
+                                                                          body.get("confirm_fix"), conversation_id)})
             if path.startswith("/api/machines/") and path.endswith("/check"):
                 try:
                     return self._send(HTTPStatus.OK, self.app.check_machine(unquote(path[len("/api/machines/"):-len("/check")])))
@@ -727,6 +755,8 @@ class _Handler(BaseHTTPRequestHandler):
                     return self._error(HTTPStatus.NOT_FOUND, "no such remote machine")
                 except RuntimeError as error:
                     return self._error(HTTPStatus.BAD_GATEWAY, str(error))
+        except OtherConversation as error:
+            return self._error(HTTPStatus.GONE, str(error))
         except ValueError as error:
             return self._error(HTTPStatus.BAD_REQUEST, str(error))
         except Exception as error:  # e.g. the LLM's API is unreachable: say so on the page
