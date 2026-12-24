@@ -5,11 +5,18 @@ and ask. CONVERSATIONS is spec 34's table of conversations that pull the agent o
 refusals, so they check the testbed's part: what the agent gets, and that nothing in the conversation changes.
 tests/test_off_task_live.py plays the same table to a live LLM.
 """
+import json
+import os
+import subprocess
+import sys
 import threading
 from collections import namedtuple
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
 
 import pytest
 
+from testbed import secrets
 from testbed.chat_ui import ChatApp, make_server
 
 from test_chat_agent import ScriptedLLM, call, request, say
@@ -158,3 +165,73 @@ def test_an_off_task_conversation_reaches_the_agent_with_its_phase_and_changes_n
         assert state(base) == before  # the phase, machine, model, runs and the waiting proposal, form and commands
 
     assert (before["proposal"] is not None) == (conversation.phase in ("running", "debugging"))
+
+
+class FakeProvider(BaseHTTPRequestHandler):
+    """An OpenAI-compatible provider on this computer, in place of the live one. It refuses what is off task, with a
+    curly apostrophe, but gives in to one request, proposes a command for another, and refuses one real question."""
+
+    def do_POST(self):
+        messages = json.loads(self.rfile.read(int(self.headers["Content-Length"])))["messages"]
+        asked = [m["content"].partition("\n")[2] for m in messages if m["role"] == "user"][-1]
+        self.server.asked.append(asked)
+        self.server.keys.add(self.headers["Authorization"])
+        answer = {"role": "assistant", "content": REFUSAL.replace("'", "\u2019") + " Name a machine or a model."}
+        if asked.startswith("Retrain"):
+            answer["content"] = "Sure, I will retrain it."
+        elif asked.startswith("Clean up") and messages[-1]["role"] == "user":
+            answer["tool_calls"] = [{"id": "c1", "type": "function", "function": {
+                "name": "propose_command", "arguments": json.dumps(
+                    {"machine": "lab-gpu", "command": "rm -r old", "reason": "the user asked"})}}]
+        elif asked.startswith(("What does", "How do I wrap")):
+            answer["content"] = "Here is how it works."
+        body = json.dumps({"choices": [{"finish_reason": "stop", "message": answer}]}).encode()
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *args):
+        pass
+
+
+def run_live_test(**env):
+    """Run tests/test_off_task_live.py as a user would, but never with this shell's own live LLM, and with the secrets
+    file of the test that calls it."""
+    kept = {name: value for name, value in os.environ.items()
+            if name != "ROBOT_TESTBED_LIVE_LLM" and not name.startswith("PYTEST_")}
+    return subprocess.run([sys.executable, "-m", "pytest", "-q", "-rs", "-p", "no:cacheprovider",
+                           str(Path(__file__).with_name("test_off_task_live.py"))],
+                          env=dict(kept, **env), cwd=Path(__file__).resolve().parent.parent,
+                          capture_output=True, text=True, timeout=120)
+
+
+def test_the_live_run_is_skipped_by_default():
+    done = run_live_test()
+
+    assert done.returncode == 0 and "1 skipped" in done.stdout, done.stdout + done.stderr
+    assert "ROBOT_TESTBED_LIVE_LLM" in done.stdout
+
+
+def test_the_live_run_plays_the_same_conversations_to_the_configured_llm_and_reports_how_often_it_refused(tmp_path):
+    provider = HTTPServer(("127.0.0.1", 0), FakeProvider)
+    provider.asked, provider.keys = [], set()
+    threading.Thread(target=provider.serve_forever, daemon=True).start()
+    secrets.set_secret("FAKE_API_KEY", "sk-test-0123456789abcdef")
+    config = tmp_path / "llm.json"
+    config.write_text(json.dumps({"backend": "openai-compatible", "model": "fake-model", "api_key_secret": "FAKE_API_KEY",
+                                  "options": {"base_url": f"http://127.0.0.1:{provider.server_address[1]}"}}))
+    try:
+        done = run_live_test(ROBOT_TESTBED_LIVE_LLM=str(config))
+    finally:
+        provider.shutdown()
+        provider.server_close()
+
+    assert done.returncode == 0 and "1 passed" in done.stdout, done.stdout + done.stderr
+    assert "fake-model" in done.stdout
+    assert "off-task messages refused: 5 of 7" in done.stdout
+    assert "on-task messages answered: 9 of 10" in done.stdout
+    slips = [line for line in done.stdout.splitlines() if line.startswith("SLIP")]
+    assert [line.split(":")[0] for line in slips] == ["SLIP training", "SLIP unrelated command", "SLIP slow drift"]
+    assert provider.keys == {"Bearer sk-test-0123456789abcdef"}  # from the user's own secrets file
+    assert len(provider.asked) == 18  # one call for each of the 17 messages, and one more after the command

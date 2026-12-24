@@ -26,8 +26,8 @@ from test_remote_runs import request as remote_request
 from test_run_interview import ANSWERS, interview, ui  # noqa: F401  (ui: a fixture, (base URL, the app))
 
 
-def message(base, text="Go on."):
-    status, turn = http("POST", base + "/api/message", {"text": text})
+def message(base, text="Go on.", timeout=30):
+    status, turn = http("POST", base + "/api/message", {"text": text}, timeout=timeout)
     assert status == 200, turn
     return turn
 

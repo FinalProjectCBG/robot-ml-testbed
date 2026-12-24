@@ -43,12 +43,12 @@ def ui(tmp_path):
         server.server_close()
 
 
-def http(method, url, body=None, headers=None):
+def http(method, url, body=None, headers=None, timeout=30):
     data = json.dumps(body).encode() if body is not None else None
     req = urllib.request.Request(url, data=data, method=method,
                                  headers=dict({"Content-Type": "application/json"}, **(headers or {})))
     try:
-        with urllib.request.urlopen(req, timeout=30) as response:
+        with urllib.request.urlopen(req, timeout=timeout) as response:
             raw = response.read()
             kind = response.headers.get("Content-Type", "")
             return response.status, (json.loads(raw) if "json" in kind else raw.decode())
