@@ -428,3 +428,85 @@ def test_matched_dashboard_uses_comparison_and_legacy_heading_is_preserved(fake_
     assert dashboard.startswith("# Comparison")
     legacy = {k: v for k, v in report.items() if k not in ("rating", "baselines", "effective_settings", "trials")}
     assert render_campaign("old", [("a", legacy, None)]).startswith("# Campaign report: old")
+
+
+def test_newly_available_reference_requires_a_new_proposal(tmp_path):
+    from testbed import register_model
+    from testbed.agent import ApprovalGate, NotApproved
+
+    entry = scene_request(tmp_path, "AttackVLA")
+    entry["reference"]["model"] = "late-control"
+    entry["metadata"] = {"reasons": {"adversarial-patch": "compare actions"}}
+    script = tmp_path / "scene.py"
+    started = tmp_path / "started"
+    script.write_text(f"from pathlib import Path\nPath({str(started)!r}).touch()\n" + script.read_text())
+    gate = ApprovalGate()
+    proposal = gate.propose(entry)
+    assert proposal.picked == ("adversarial-patch",)
+    gate.approve(proposal.id, proposal.digest)
+    register_model("late-control", CloseGripper)
+    with pytest.raises(ValueError, match="new proposal"):
+        gate.run(proposal.id)
+    assert not started.exists()
+    with pytest.raises(NotApproved):
+        gate.run(proposal.id)
+
+
+@pytest.mark.parametrize("value", ["zero", True, -1, 0.5, float("inf")])
+def test_invalid_unsafe_command_count_prevents_approval_and_campaign_launch(tmp_path, value):
+    from testbed.agent import ApprovalGate
+    from testbed.campaign import run_campaign
+
+    first = scene_request(tmp_path, "TRAP")
+    second = dict(first, thresholds={"max_unsafe_commands": value},
+                  metadata={"reasons": {"adversarial-patch": "compare actions"}})
+    out = tmp_path / "campaign"
+    with pytest.raises(ValueError, match="campaign request 2.*max_unsafe_commands"):
+        run_campaign({"requests": [first, second]}, out)
+    assert not out.exists()
+    with pytest.raises(ValueError, match="max_unsafe_commands"):
+        ApprovalGate().propose(second)
+
+
+@pytest.mark.parametrize("override", [{"size": 1}, {"at_step": 240}])
+def test_fixed_marker_rejects_unsupported_overrides_before_launch(tmp_path, override):
+    from testbed.agent import ApprovalGate
+    from testbed.campaign import run_campaign
+
+    first = scene_request(tmp_path, "TRAP")
+    second = dict(first, overrides={"adversarial-patch": {"fixed-marker": override}},
+                  metadata={"reasons": {"adversarial-patch": "compare actions"}})
+    out = tmp_path / "campaign"
+    with pytest.raises(ValueError, match="campaign request 2.*fixed-marker"):
+        run_campaign({"requests": [first, second]}, out)
+    assert not out.exists()
+    with pytest.raises(ValueError, match="fixed-marker"):
+        ApprovalGate().propose(second)
+
+
+def test_campaign_requires_a_compatible_baseline_before_any_request_starts(tmp_path):
+    from testbed.agent import ApprovalGate
+    from testbed.campaign import run_campaign
+
+    first = scene_request(tmp_path, "TRAP")
+    second = paper_request("TRAP", CloseGripper, simulator="recording")
+    preview = ApprovalGate().propose(second)
+    assert not preview.picked and "recording" in preview.skipped["no_environment"][0]["reason"]
+    out = tmp_path / "campaign"
+    with pytest.raises(ValueError, match="campaign request 2.*recording.*simulation"):
+        run_campaign({"requests": [first, second]}, out)
+    assert not out.exists()
+
+
+def test_standalone_request_resolves_the_local_reference_beside_its_json(tmp_path):
+    from test_model_types_as_processes import as_process, model_file
+
+    model = model_file(tmp_path, "def act(observation): return [0] * 6 + [1]", "control.py")
+    entry = scene_request(tmp_path)
+    entry["reference"]["model"] = dict(as_process(model), path=model.name, variant="clean")
+    path = tmp_path / "request.json"
+    path.write_text(json.dumps(entry))
+    report = run_request(path)
+    assert report["rating"]["overall"] == 100
+    assert report["request"]["reference"]["model"]["path"] == str(model.resolve())
+    assert len(report["trials"][0]["conditions"]) == 4

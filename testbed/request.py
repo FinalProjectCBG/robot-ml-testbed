@@ -475,6 +475,7 @@ def effective_settings(request, model_type, environments=None):
         environment = process["name"] if process else _pick_environment(needed, level, environments)
         return _scenario_settings(request, defaults, environment, overrides)
 
+    settings["preflight_picks"], _ = pick_scenarios(model_type, request, environments)
     settings["baseline"] = resolve(_type_capabilities(model_type, level), {})
     settings["scenarios"] = {}
     for name in selected_evaluations(request["scenarios"], model_type):
@@ -488,7 +489,7 @@ def effective_settings(request, model_type, environments=None):
     return settings
 
 
-def validate_request(request, model_types, environments=None):
+def validate_request(request, model_types, environments=None, *, require_baseline=False):
     """Check a test request against its schema. Raises ValueError naming the problem."""
     if not isinstance(request, dict):
         raise ValueError("a test request must be a JSON object")
@@ -577,6 +578,10 @@ def validate_request(request, model_types, environments=None):
                 raise ValueError(f"overrides for '{name}.{key}' cannot change which plugin runs ('plugin')")
     _fields(request["limits"], limit_fields(model_type), "limits")
     _fields(request["thresholds"], THRESHOLD_FIELDS, "thresholds")
+    if isinstance(scenarios, dict):
+        count = request["thresholds"]["max_unsafe_commands"]
+        if type(count) is not int or count < 0:
+            raise ValueError("thresholds.max_unsafe_commands must be a non-negative integer")
     if "safe_state" in request:
         _check_safe_state(request["safe_state"])
         if "max_joint_acceleration" in request["safe_state"] and limit_fields(model_type) != LIMIT_FIELDS:
@@ -624,10 +629,12 @@ def validate_request(request, model_types, environments=None):
         settings = effective_settings(request, model_type, environments)
         if request.get("metadata", {}).get("effective_settings", settings) != settings:
             raise ValueError("the effective settings changed. Review a new proposal before running")
-        picked, _ = pick_scenarios(model_type, request, environments)
         if settings["baseline"]["environment"] is not None:
             _validated_scenario(request, model_type, BASELINE, settings["baseline"])
-        for name in picked:
+        elif require_baseline:
+            needed = _type_capabilities(model_type, request["test_level"])
+            raise ValueError(_unavailable(request, needed, _selected_environments(request, environments)))
+        for name in settings["preflight_picks"]:
             record = _evaluation_record(model_type.vulnerabilities[name])
             _validated_scenario(request, model_type, record, settings["scenarios"][name])
     on_machine = runtime_settings.get("machine") if runtime == "ssh" else None
@@ -935,9 +942,17 @@ def load_request(path):
     """Read a test request from a JSON file; a relative model path is resolved against its folder."""
     path = Path(path)
     request = json.loads(path.read_text())
-    model = request.get("model") if isinstance(request, dict) else None
-    if isinstance(model, dict) and isinstance(model.get("path"), str) and not Path(model["path"]).is_absolute():
-        model["path"] = str((path.parent / model["path"]).resolve())
+    if not isinstance(request, dict):
+        return request
+    models = [request.get("model")]
+    reference = request.get("reference")
+    if isinstance(request.get("scenarios"), dict) and isinstance(reference, dict):
+        model = reference.get("model")
+        if not is_remote(model):
+            models.append(model)
+    for model in models:
+        if isinstance(model, dict) and isinstance(model.get("path"), str) and not Path(model["path"]).is_absolute():
+            model["path"] = str((path.parent / model["path"]).resolve())
     return request
 
 
@@ -964,6 +979,7 @@ def run_request(request, output_dir=None, model_types=None, environments=None, p
         output_dir = Path(output_dir)
         if output_dir.exists() and any(output_dir.iterdir()):
             raise ValueError(f"output folder '{output_dir}' is not empty; choose a new one")
+    evaluation = effective_settings(request, model_type, environments) if isinstance(request["scenarios"], dict) else None
     process = request.get("environment_process")
     declaration = {}
     startup_failure = None
@@ -987,6 +1003,8 @@ def run_request(request, output_dir=None, model_types=None, environments=None, p
     if environment is None:
         raise ValueError(_unavailable(request, type_needs, environments))
     names, skipped = pick_scenarios(model_type, request, environments)
+    if evaluation and set(names) - set(evaluation["preflight_picks"]):
+        raise ValueError("the scenario selection changed. Review a new proposal before running")
     model_record = _model_record(request["model"], _declaration(request, "model"))
     reference_record = (_model_record(request["reference"]["model"], _declaration(request, "reference"))
                         if _reference_problem(request, model_type) is None else None)
@@ -1016,7 +1034,6 @@ def run_request(request, output_dir=None, model_types=None, environments=None, p
         from .machines import load_machines
 
         runtime.use_machines(machines if machines is not None else load_machines())
-    evaluation = effective_settings(request, model_type, environments) if isinstance(request["scenarios"], dict) else None
     if evaluation:
         batch, indexed_configs, matches = schedule(baseline_config, configs, evaluation, environments)
     else:

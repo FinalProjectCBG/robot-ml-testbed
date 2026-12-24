@@ -254,6 +254,12 @@ class FixedMarker(TestPlugin):
     hook = "observation"
     channel = "camera"
 
+    @classmethod
+    def validate(cls, spec):
+        extra = set(spec) - {"plugin"}
+        if extra:
+            raise ValueError(f"{cls.name} does not support settings: {', '.join(sorted(extra))}")
+
     def __init__(self, spec, time_step, joint_count, limits):
         super().__init__(spec, time_step, joint_count, limits)
         self.touched_keys = set()
