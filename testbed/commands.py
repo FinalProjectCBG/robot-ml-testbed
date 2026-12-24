@@ -45,6 +45,7 @@ class CommandProposal:
     command: str  # the exact text the agent proposed, shown to the user
     reason: str
     line: str  # the exact line that runs there, also shown: the command inside its remote time limit
+    time_limit: int  # the time limit of that line, in seconds
     digest: str  # sha256 of the machine's name and the line: approving means approving these
     folders: tuple = ()  # the machine's allowed folders when it was proposed
     state: str = "waiting"  # waiting, then running and ran (or failed, if it could not be run); or rejected; or replaced
@@ -142,9 +143,10 @@ class CommandApprovals:
         for older in self.proposals.values():  # only the newest command can run: an approval means the card on screen
             if older.state == "waiting":
                 older.state = "replaced"
-        line = self.machines[machine].limited(command, FETCH_TIMEOUT if fetch is not None else TIMEOUT)
+        time_limit = FETCH_TIMEOUT if fetch is not None else TIMEOUT
+        line = self.machines[machine].limited(command, time_limit)
         proposal = CommandProposal(id=f"C{len(self.proposals) + 1}", machine=machine, command=command, reason=reason,
-                                   line=line, digest=command_digest(machine, line),
+                                   line=line, time_limit=time_limit, digest=command_digest(machine, line),
                                    folders=tuple(self.machines[machine].allowed_folders()), fetch=fetch)
         self.proposals[proposal.id] = proposal
         return proposal

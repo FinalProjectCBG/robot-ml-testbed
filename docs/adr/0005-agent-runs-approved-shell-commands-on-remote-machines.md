@@ -12,4 +12,4 @@ We considered two alternatives:
 
 The cost is more approval cards for the user, and a command they approve can still do anything their account can (for example submit a job the testbed doesn't track). The card states the machine, the exact command and the agent's reason, warns when the command touches anything outside the user's folders, and keeps command output marked as untrusted data with secrets blanked.
 
-An approved command runs inside the same remote time limit as the read-only looks, and the card shows that exact wrapped line, which the approval covers.
+An approved command runs inside the same remote time limit as the read-only looks, and the approval covers that exact wrapped line. The card always shows the agent's exact command and the time limit, and shows the wrapped line behind "Show exactly what runs", before and after the command runs. We first kept the wrapped line always visible, and dropped that because it made every card long while adding only the testbed's own text; the cost is that a user can approve without having opened it.
