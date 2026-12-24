@@ -12,7 +12,9 @@ from pathlib import Path
 
 import pytest
 
+from testbed import secrets
 from testbed.chat_ui import ChatApp, make_server
+from testbed.demo_agent import ScriptedDemoLLM
 from test_chat_agent import ScriptedLLM, call, say
 from test_chat_agent import request as local_request
 from test_chat_ui import http
@@ -635,6 +637,103 @@ def test_a_failed_run_shows_the_scenarios_that_finished_and_its_failure_once_it_
     assert asked == ["runs%2F00-baseline%2Ftrace.jsonl"]  # the baseline, replayed once
     assert shown["drawings"] == 1 and "pass" in shown["outcomes"]
     assert "The run failed: the runtime stopped answering" in shown["text"]
+
+
+# --- ticket 60: the header shows the agent and only the missing secrets; the empty chat says how to start ----------
+def app_naming(tmp_path, *secret_names, llm=None):
+    return ChatApp(llm or ScriptedLLM(), out_dir=tmp_path / "runs", secret_names=list(secret_names))
+
+
+def test_with_every_secret_set_the_header_shows_no_secret(page, tmp_path):
+    secrets.set_secret("MADE_UP_KEY", "made-up-value-1234")
+    secrets.set_secret("OTHER_MADE_UP_KEY", "made-up-value-5678")
+    with served(app_naming(tmp_path, "MADE_UP_KEY", "OTHER_MADE_UP_KEY")) as base:
+        opened(page, base)
+        header = page.inner_text("header")
+
+    assert "Agent: LLM agent" in header  # the state has been drawn
+    assert "MADE_UP_KEY" not in header
+
+
+def test_a_missing_secret_is_the_only_one_the_header_names_and_it_says_missing(page, tmp_path):
+    secrets.set_secret("MADE_UP_KEY", "made-up-value-1234")
+    with served(app_naming(tmp_path, "MADE_UP_KEY", "ABSENT_KEY")) as base:
+        opened(page, base)
+
+        assert page.locator("header").get_by_text("ABSENT_KEY: missing", exact=True).is_visible()
+        assert "MADE_UP_KEY" not in page.inner_text("header")
+
+
+EMPTY_CHAT = ("Type below which model to test and what could go wrong. The agent proposes a test request. "
+              "Nothing runs until you approve it.")
+
+
+def test_the_empty_chat_says_what_to_type_and_that_nothing_runs_without_approval(ui, remote, page):
+    base, _, _ = ui([machine()])
+    opened(page, base)
+
+    assert page.inner_text("#messages").strip() == EMPTY_CHAT
+    assert page.get_by_text(EMPTY_CHAT, exact=True).is_visible()
+
+
+def test_the_empty_chat_text_goes_away_with_the_first_message(page, tmp_path):
+    ready, release = held(say("Which model shall I test?"))
+    with served(ChatApp(ScriptedLLM(ready), out_dir=tmp_path / "runs")) as base:
+        opened(page, base)
+        page.fill("#input", "Hello.")
+        page.press("#input", "Enter")
+        page.wait_for_selector("text=The agent is thinking")
+        while_thinking = page.get_by_text(EMPTY_CHAT, exact=True).is_visible()
+        release.set()
+        page.wait_for_selector("text=Which model shall I test?")
+
+        assert not while_thinking
+        assert not page.get_by_text(EMPTY_CHAT, exact=True).is_visible()
+
+
+def test_after_a_reload_with_a_waiting_proposal_the_empty_chat_text_is_not_beside_its_note(page, tmp_path):
+    with served(ChatApp(ScriptedLLM(*PROPOSE), out_dir=tmp_path / "runs")) as base:
+        http("POST", base + "/api/message", {"text": "Test my policy."})
+        opened(page, base)
+
+        assert notes(page, "P1") == ["Proposal P1 is ready. Nothing runs until you approve it."]
+        assert not page.get_by_text(EMPTY_CHAT, exact=True).is_visible()
+
+
+def test_the_header_keeps_only_the_title_the_agent_badge_and_the_machines_button(ui, remote, page):
+    base, _, _ = ui([machine()])
+    opened(page, base)
+
+    lines = [line.strip() for line in page.inner_text("header").splitlines() if line.strip()]
+
+    assert lines == ["Robot AI Security Testbed", "Agent: LLM agent", "Machines"]
+
+
+def test_the_badge_names_a_scripted_agent_and_marks_it_apart_from_a_live_one(page, tmp_path):
+    live = ScriptedLLM()
+    live.label = "claude-made-up (live LLM)"
+    drawn = {}
+    for name, llm in (("Agent: claude-made-up (live LLM)", live),
+                      ("Agent: Scripted demo agent (not a live LLM)", ScriptedDemoLLM())):
+        with served(app_naming(tmp_path, llm=llm)) as base:
+            opened(page, base)
+            badge = page.locator("header").get_by_text(name, exact=True)
+            assert badge.is_visible(), name
+            drawn[name] = badge.evaluate("(node) => getComputedStyle(node).backgroundColor")
+
+    assert len(set(drawn.values())) == 2, drawn  # the scripted one stands out
+
+
+def test_the_machines_button_in_the_header_opens_the_panel(ui, remote, page):
+    base, _, _ = ui([machine()])
+    opened(page, base)
+    before = page.get_by_text("Remote machines", exact=True).is_visible()
+
+    page.locator("header").get_by_role("button", name="Machines").click()
+    page.get_by_text("ssh host alias: lab-gpu", exact=True).wait_for(timeout=10000)
+
+    assert not before
+    assert page.get_by_text("Remote machines", exact=True).is_visible()
 
 
 # --- ticket 59: the chat fills the page until the first proposal; then the right pane opens and stays open ----------
