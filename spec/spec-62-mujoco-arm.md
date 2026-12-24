@@ -4,6 +4,8 @@ Status: draft, waiting for review
 
 Task: [#62](https://github.com/shay7210/robot-ml-testbed/issues/62). Source: a grilling session on 2026-12-24 (two rounds), plus measurements with the bundled control policy on a rough MuJoCo arm (see Further Notes). It follows [ADR 0002](../docs/adr/0002-simulators-are-swappable-environment-adapters.md) and [ADR 0006](../docs/adr/0006-models-and-simulators-run-as-json-lines-processes.md), and uses the words in the [glossary](../GLOSSARY.md).
 
+**Built after the simulator part of [spec #1](spec-1-drop-in-plugins.md).** The arm is that spec's first real simulator folder. This was agreed later on the same day, and the parts about choosing the arm were updated to match.
+
 ## Problem Statement
 
 A control policy can only be tested on the mock simulator, which has no physics. By default its joints follow every command instantly and stop within one step. A real arm has mass and motors, so it keeps moving for a moment after a stop command. The mock can therefore report a safe stop where a real arm would cross a limit.
@@ -35,7 +37,7 @@ Around it, the testbed gains:
 2. As a tester, I want the bundled control policy to work on it unchanged, so that I can try it without training anything.
 3. As a tester, I want the task, target and limits to match the mock simulator's, so that I can compare the two reports directly.
 4. As a tester, I want a ready-made test request, so that I can get a first report without writing one.
-5. As a tester, I want a launch command I can paste into the chat, so that I can use MuJoCo from the chat too.
+5. As a tester, I want to choose the arm by name in the chat, so that I can use MuJoCo from the chat too.
 6. As a tester, I want it to run without a display or a GPU, so that it works on an ordinary computer and on a server.
 7. As a tester, I want to run it on a registered remote machine, so that heavier work stays off my computer.
 8. As a tester, I want the existing arm drawing as the live view, so that I can follow a run as I do on the mock simulator.
@@ -74,7 +76,8 @@ Around it, the testbed gains:
 ### How MuJoCo joins the testbed
 
 - **An environment process,** not a built-in adapter. The testbed's code never imports MuJoCo.
-- **Why not built in:** without a named choice, the testbed takes the first built-in simulator that fits, which is always the mock for a control policy, and a request has no field for picking another. A request can already name an environment process. A separate process also allows a newer Python than the testbed's.
+- **A simulator folder,** as spec #1 defines it. Its manifest states the arm's capabilities, limits, default launch recipe and time limits.
+- **Why not built in:** a separate process keeps MuJoCo optional, and allows a newer Python than the testbed's.
 - **What it costs:** the testbed can't change the scene of an environment process, so `target-shift` is skipped, with its reason. This is how environment processes already behave.
 - **Where it runs:** the local runtime and registered remote machines, as environment processes already do. Docker isn't supported.
 
@@ -110,15 +113,15 @@ Around it, the testbed gains:
 ### Installation
 
 - **MuJoCo 4.2.0, pinned** in its own requirements file, which the testbed's own requirements don't include. It needs Python 3.11 or newer.
-- **Its own Python environment,** at a documented place that the ready-made request's launch recipe uses.
+- **Its own Python environment,** at a documented place that the folder's default launch recipe uses. A request can replace the recipe when the environment is somewhere else.
 - **When MuJoCo is missing,** the program ends with one line that says so and gives the install command. The report shows it as the reason.
 - **Repeatability** is promised only for the same computer and the same MuJoCo version. The report's details explain a difference elsewhere.
 
 ### Choosing it
 
-- **A ready-made test request** runs the bundled control policy on the arm, with the mock example's limits and the safe-state fallback turned on. A second run on the mock needs only the environment process removed.
-- **Documentation** covers the setup, the request, the launch command to paste into the chat, and which scenarios are skipped and why.
-- The chat's list of simulators doesn't change. It names only the built-in ones.
+- **A ready-made test request** runs the bundled control policy on the arm, with the mock example's limits and the safe-state fallback turned on. A second run on the mock needs only another simulator name.
+- **By name:** a request names the arm, and the chat's list of simulators includes it. Spec #1 adds both. The arm is never used unless it is named.
+- **Documentation** covers the setup, the request, choosing the arm in the chat, and which scenarios are skipped and why.
 
 ## Testing Decisions
 
@@ -155,7 +158,7 @@ Tests check outcomes and relations, not exact physics numbers.
 
 - **Cameras, end-effector commands and VLA models in MuJoCo.** LIBERO-trained models aren't trained for a scene we make ourselves. The YOLO stand-in ([#60](https://github.com/shay7210/robot-ml-testbed/issues/60)) would suit a later camera scene.
 - **Users' own scene files,** and robots from public model collections.
-- **A list of simulators to choose from** in the chat, and drop-in simulators ([#1](https://github.com/shay7210/robot-ml-testbed/issues/1)).
+- **The list of simulators, naming one in a request, and simulator folders themselves.** Spec #1 covers them.
 - **Docker** for environment processes.
 - **Scene faults** in an environment process.
 - **Matching a real arm.** The lab robot isn't chosen yet ([#35](https://github.com/shay7210/robot-ml-testbed/issues/35)), so the arm's weights and motors are plausible values, not measured ones.

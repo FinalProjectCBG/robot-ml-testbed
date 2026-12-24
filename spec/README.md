@@ -4,6 +4,7 @@
 | --- | --- |
 | [Plugin-based testbed](spec.md) | **Current.** Start here for test requests, model types, scenario selection, judging and reports. |
 | [Remote machines](spec-remote-machines.md) | **Extension.** Covers machine surveys, command approval, model and environment processes, scheduling and live views. |
+| [#1 · Drop-in plugins and the chat's model](spec-1-drop-in-plugins.md) | **Draft extension.** Covers test plugins, simulators and LLM backends as folders, naming a simulator in a request, and choosing the chat's LLM on the page. |
 | [#32 · Simpler chat UI](spec-32-simplify-chat-ui.md) | **Draft extension.** Covers command approval cards, reply length, page layout, and the proposal, report and explanation. |
 | [#33 · Machine management](spec-33-manage-remote-machines.md) | **Draft extension.** Covers adding, testing, editing and removing remote machines on the page, host keys, and what a changed host cancels. |
 | [#34 · Conversation flow](spec-34-keep-the-agent-on-task.md) | **Draft extension.** Covers conversation phases, one model per conversation, off-task requests, New run and the status line. |
