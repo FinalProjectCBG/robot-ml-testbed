@@ -295,14 +295,18 @@ class ChatApp:
                     del self.session.messages[before:]
                     raise
             explanation, left_out, fix = turn.text, turn.left_out, turn.proposal
+            form, commands = turn.form, turn.commands
         except Exception as error:  # the run is done and its report stands; only the explanation is missing
-            left_out, fix = [], None
+            left_out, fix, form, commands = [], None, None, []
             explanation = (f"The agent could not explain the report ({error!r}). The results are in the report "
                            "on the right and in report.md.")
         with self._state:
             if fix is not None:  # the agent's suggested fix: a new proposal, never run unless the user approves it
                 self.latest = fix
-            self.session.explained(run_id, explanation=explanation, left_out=left_out, fix=self._proposal(fix))
+            if form is not None:  # e.g. the launch recipe asked again
+                self.form = form
+            self.session.explained(run_id, explanation=explanation, left_out=left_out, fix=self._proposal(fix), form=form,
+                                   commands=commands)
 
     def run_status(self, run_id):
         with self._state:
@@ -310,7 +314,9 @@ class ChatApp:
             if run is None:
                 raise KeyError(run_id)
             shown = {key: value for key, value in run.items() if key not in ("folder", "request", "about", "cancel")}
-            return dict(shown, events=list(run["events"]), id=run_id)
+            return dict(shown, events=list(run["events"]), id=run_id,  # and only the form and commands still waiting:
+                        form=run["form"] if run["form"] is self.form else None,
+                        commands=[self._command(c) for c in run["commands"] if c.state == "waiting"])
 
     def cancel(self, run_id, confirm=False):
         """The user's Cancel run: only once confirmed (the page asks first), the run's job is cancelled, or, for a
