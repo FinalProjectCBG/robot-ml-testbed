@@ -18,7 +18,7 @@ from testbed import secrets
 from testbed.chat_ui import ChatApp, make_server
 from testbed.demo_agent import ScriptedDemoLLM
 from testbed.run_interview import ModelRecords
-from test_chat_agent import ScriptedLLM, call, say
+from test_chat_agent import CLEAN, ScriptedLLM, call, say
 from test_chat_agent import request as local_request
 from test_chat_ui import http
 from test_confirm_a_fix import NEW_HASH, OLD_HASH, RETRAINED, TESTED
@@ -966,22 +966,31 @@ def test_a_suggested_fix_after_a_run_has_one_note_in_sight_and_opens_in_the_righ
 
 
 # --- ticket 61: the proposal and the report put the outcome first and fold the reference details ---------------------
-# A proposal with a looser limit (a warning) and a changed recipe; seven of the nine vulnerabilities are left out.
-LOOSE_REQUEST = local_request(
-    limits={"max_joint_velocity": 3.0, "joint_position_range": [-2.6, 2.6]},
-    metadata={"reasons": {"sensor-noise": "the user worries about noisy encoders",
-                          "sensor-offset": "a miscalibrated joint sensor"},
-              "recipe_change": {"model.launch_recipe": {"old": ["module load cuda/11"], "new": ["module load cuda/12"]}}})
+
+def loose_request(tmp_path, setup):
+    """A request with a looser limit (a warning) whose model starts with this setup line; seven of the nine
+    vulnerabilities are left out."""
+    program = tmp_path / "model.py"
+    program.write_text("def act(observation):\n    return [0.0, 0.0]\n")
+    start = " ".join(shlex.quote(str(part)) for part in (sys.executable, WRAPPER, program))
+    return local_request(limits={"max_joint_velocity": 3.0, "joint_position_range": [-2.6, 2.6]}, model={
+        "path": CLEAN["path"], "time_limits": {"start_up": 20, "step": 30, "scenario": 600},
+        "launch_recipe": {"setup": [setup], "start": start}})
 
 
 @contextlib.contextmanager
 def proposed_in_page(page, tmp_path):
-    """The page with LOOSE_REQUEST proposed: its card, and the proposal the server sent."""
-    script = call("propose_request", request=LOOSE_REQUEST), say("Approve to run.")
+    """The page with a loose request proposed after a run of it with another launch recipe: its card, and the proposal
+    the server sent."""
+    script = [step for setup in ("module load cuda/11", "module load cuda/12") for step in (
+        call("propose_request", request=loose_request(tmp_path, setup)), say("Approve to run."), say("Explained."))]
     with served(ChatApp(ScriptedLLM(*script), out_dir=tmp_path / "runs")) as base:
         opened(page, base)
-        turn = asked(page, "Test my policy.")
-        yield page.locator("#panel .card"), turn["proposal"]
+        asked(page, "Test my policy.")
+        page.get_by_role("button", name="Approve and run").click()
+        page.get_by_text("Explained.", exact=True).wait_for(timeout=60000)
+        turn = asked(page, "Test it with the newer CUDA.")
+        yield page.locator("#panel .card", has=page.get_by_role("heading", name="Proposed test request")), turn["proposal"]
 
 
 def test_a_proposal_shows_what_the_user_decides_on_and_folds_the_vulnerabilities_not_run_with_their_count(
@@ -995,7 +1004,8 @@ def test_a_proposal_shows_what_the_user_decides_on_and_folds_the_vulnerabilities
     for shown in ("control-policy", "bc_policy.npz", "simulation", "local",
                   "sensor-noise: the user worries about noisy encoders", "sensor-offset: a miscalibrated joint sensor",
                   "⚠ max_joint_velocity 3.0 rad/s is looser than mock-sim's own limit of 1.0 rad/s",
-                  "Changed since the last run: model.launch_recipe", "- module load cuda/11", "+ module load cuda/12"):
+                  "Changed since the last run: model.launch_recipe", "- setup: module load cuda/11",
+                  "+ setup: module load cuda/12"):
         assert shown in before, shown
     assert approve
     assert "stuck-joint" not in before and "not selected in the request" not in before
