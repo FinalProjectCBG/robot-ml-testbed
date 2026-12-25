@@ -997,9 +997,10 @@ class ChatSession:
         return run_id
 
     def _warn_of_change(self, run_id, report):
-        """Say in the report, before it is written, if the model that ran is not the version the user approved, or not
-        the one that ran before in this conversation although nobody confirmed a fix: a remote model may be hashed
-        only inside its job, and any file can be replaced after the approval."""
+        """Say in the report, before it is written, if the model that ran is not the version the user approved (also if
+        that other version ran before), or, with no hash known at the approval, is none that ran before in this
+        conversation although nobody confirmed a fix: a remote model may be hashed only inside its job, and any file
+        can be replaced after the approval."""
         model = report["model"]
         if not model.get("sha256"):  # nothing to compare
             return
@@ -1010,9 +1011,8 @@ class ChatSession:
             hashed = [(one, version) for one, version in earlier if self.runs[one]["hashed"]]
             fixes = [(one, version) for one, version in earlier if one in confirmed]  # also one that was never hashed
         now, changed = dict(approved, sha256=model["sha256"]), None
-        if run_id not in confirmed:
-            if (hashed or fixes) and _fix_of(now, hashed + fixes) is None:
-                return
+        ran_before = bool(hashed or fixes) and _fix_of(now, hashed + fixes) is None  # then only the approved hash counts
+        if run_id not in confirmed and not ran_before:
             same_file = dict(now, sha256=None, seen=None)  # approved as a version that ran, so its file is one that ran
             changed = _fix_of(now, [(one, version) for one, version in earlier  # one that never ran counts as approved
                                     if version.get("sha256") and _same_version(same_file, version)])

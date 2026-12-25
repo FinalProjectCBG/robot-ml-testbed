@@ -45,6 +45,11 @@ def changed_in_job(base, remote, model, hash_known=False):
     return wait_for_run(base, approve(base, proposal), timeout=90)
 
 
+def hash_in_text(proposal):
+    """The model's hash in the text that the user approves, None if it was not known."""
+    return json.loads(proposal["text"])["metadata"]["model_identity"]["sha256"]
+
+
 def test_a_changed_hash_that_only_the_job_finds_leaves_the_run_going_and_is_a_warning_in_its_report(
         ui, remote, tmp_path):
     model, machines = model_on_lab_gpu(tmp_path)
@@ -150,8 +155,49 @@ def test_going_back_to_a_version_that_already_ran_is_no_warning(ui, remote, tmp_
     run_it(base)
     assert changed_in_job(base, remote, model)["report"]["model_warning"] == WARNING
 
+    shutil.copy(kept, model)  # the first version is put back before the proposal is made
+    elsewhere, _ = ui(machines, *proposing(run))  # and the job of another conversation hashes it: its hash is known
+    run_it(elsewhere)
     proposal = message(base, "Once more.")["proposal"]
+    assert hash_in_text(proposal) == OLD_HASH and fix_in_text(proposal) is None
+    back = wait_for_run(base, approve(base, proposal), timeout=90)
+
+    assert back["report"]["sha256"] == OLD_HASH
+    assert_no_warning(base, back)
+
+
+def test_a_version_that_already_ran_and_is_put_back_after_the_proposal_is_a_warning(ui, remote, tmp_path):
+    """The user approved the hash in the proposal, and another file ran. Nobody confirmed the second run as a fix."""
+    model, machines = model_on_lab_gpu(tmp_path)
+    kept = shutil.copy2(model, tmp_path / "kept.npz")
+    run = on_lab_gpu(tmp_path, model)
+    base, _ = ui(machines, *proposing(run, run, run))
+    run_it(base)
+    assert changed_in_job(base, remote, model)["report"]["model_warning"] == WARNING
+
+    proposal = message(base, "Once more.")["proposal"]
+    assert hash_in_text(proposal) == NEW_HASH
     shutil.copy(kept, model)  # the first version is put back before the job runs
+    back = wait_for_run(base, approve(base, proposal), timeout=90)
+
+    warning = since_approval("R3", NEW_HASH, OLD_HASH)
+    assert back["report"]["sha256"] == OLD_HASH and back["report"]["model_warning"] == warning
+    assert runs_in_context(base)[2] == ("R3", OLD_HASH, {"approval_of": "R3", "sha256": NEW_HASH, "warning": warning})
+
+
+def test_going_back_to_a_version_that_already_ran_when_the_approval_knew_no_hash_is_no_warning(ui, remote, tmp_path):
+    model, machines = model_on_lab_gpu(tmp_path)
+    run = on_lab_gpu(tmp_path, model)
+    base, _ = ui(machines, *proposing(run, run, run))
+    run_it(base)
+    shutil.copy(RETRAINED, model)
+    assert sent_approval(base, message(base, "I retrained it.")["proposal"], confirm_fix=True)[0] == 200
+    assert wait_for_run(base, "R2", timeout=90)["report"]["sha256"] == NEW_HASH
+    forget_hashes(remote)
+
+    proposal = message(base, "Once more.")["proposal"]
+    assert hash_in_text(proposal) is None and fix_in_text(proposal) is None
+    shutil.copy(TESTED, model)
     back = wait_for_run(base, approve(base, proposal), timeout=90)
 
     assert back["report"]["sha256"] == OLD_HASH
@@ -270,6 +316,40 @@ def test_a_first_run_whose_file_is_not_the_one_approved_is_a_warning(ui, tmp_pat
 
     assert first["report"]["model_warning"] == since_approval("R1", OLD_HASH, NEW_HASH)
     assert conversation(base)["runs"][0]["changed_since"]["approval_of"] == "R1"
+
+
+def test_a_run_of_an_earlier_version_instead_of_the_one_approved_is_a_warning_here(ui, tmp_path, monkeypatch):
+    model = shutil.copy(TESTED, tmp_path / "policy.npz")
+    base, _ = ui({}, *proposing(*[policy_at(model)] * 3))
+    run_it(base, "Test my policy.")
+    shutil.copy(RETRAINED, model)
+    assert sent_approval(base, message(base, "I retrained it.")["proposal"], confirm_fix=True)[0] == 200
+    wait_for_run(base, "R2")
+    replaced_after_approval(monkeypatch, model, TESTED)
+
+    third = run_it(base, "Again.")
+
+    assert third["report"]["sha256"] == OLD_HASH
+    assert third["report"]["model_warning"] == since_approval("R3", NEW_HASH, OLD_HASH)
+    assert conversation(base)["runs"][2]["changed_since"]["approval_of"] == "R3"
+
+
+def test_a_run_of_an_earlier_version_instead_of_the_one_approved_is_a_warning_on_a_machine(ui, remote, tmp_path):
+    model, machines = model_on_lab_gpu(tmp_path)
+    run = on_lab_gpu(tmp_path, model)
+    base, _ = ui(machines, *proposing(run, run, run))
+    run_it(base)
+    shutil.copy(RETRAINED, model)
+    assert sent_approval(base, message(base, "I retrained it.")["proposal"], confirm_fix=True)[0] == 200
+    wait_for_run(base, "R2", timeout=90)
+    proposal = message(base, "Again.")["proposal"]
+    shutil.copy(TESTED, model)
+
+    third = wait_for_run(base, approve(base, proposal), timeout=90)
+
+    assert third["report"]["sha256"] == OLD_HASH
+    assert third["report"]["model_warning"] == since_approval("R3", NEW_HASH, OLD_HASH)
+    assert conversation(base)["runs"][2]["changed_since"]["approval_of"] == "R3"
 
 
 def test_a_hash_known_when_an_earlier_run_was_approved_counts_although_that_run_never_started(

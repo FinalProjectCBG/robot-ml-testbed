@@ -123,7 +123,7 @@ Minor details settled without asking:
 - A run that fails or is cancelled still sets the conversation's model and machine, and still leads to Debugging.
 - After a run, the phase stays Debugging while a follow-up proposal waits, and becomes Running when it is approved. The ticket puts proposing a follow-up under Debugging.
 - A new file at the same path counts as a changed model and needs the confirmation too. Going back to a version that already ran in the conversation doesn't.
-- If only the job finds out that a remote model's hash changed, the run isn't stopped. The report and the status line show the change as a warning.
+- If only the job finds out that a remote model's hash changed, the run isn't stopped. The report and the status line show the change as a warning. They also warn when the model that ran isn't the one whose hash the user approved, even if that other version already ran in the conversation.
 - A model with no hash, such as a built-in stand-in model, shows "no hash". Its name is compared instead.
 - Before the first approval, the model and machine can change freely.
 - The status line shows only what is known, with the first 8 characters of the hash. The full hash is in the report.
