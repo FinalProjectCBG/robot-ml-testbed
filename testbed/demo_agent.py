@@ -14,7 +14,7 @@ user's click on Approve, with the digest of the text shown, starts the run.
 import json
 from pathlib import Path
 
-from .agent import EXPLAIN_MARKER
+from .agent import CONTEXT_MARKER, EXPLAIN_MARKER
 
 ROOT = Path(__file__).resolve().parent.parent
 LABEL = "Scripted demo agent (not a live LLM)"
@@ -43,6 +43,12 @@ REQUEST = {
 }
 
 
+def _without_context(text):
+    """A message to the agent without the conversation context, the first line of each: the script plays the same
+    whatever it says (the word "testbed" in it isn't the user asking for a test)."""
+    return text.partition("\n")[2] if text.startswith(CONTEXT_MARKER) else text
+
+
 def _say(text):
     return {"stop_reason": "end_turn", "content": [{"type": "text", "text": text}]}
 
@@ -64,6 +70,7 @@ class ScriptedDemoLLM:
     def respond(self, system, messages, tools):
         last = messages[-1]["content"]
         if isinstance(last, str):
+            last = _without_context(last)
             if EXPLAIN_MARKER in last:
                 return _say(explain(json.loads(last.split(EXPLAIN_MARKER, 1)[1])))
             if "test" in last.lower():
@@ -201,6 +208,7 @@ class ScriptedRemoteDemoLLM(ScriptedDemoLLM):
         demo, model = self.demo, self.demo["model"]
         last = messages[-1]["content"]
         if isinstance(last, str):
+            last = _without_context(last)
             if EXPLAIN_MARKER in last:
                 return _say(explain_remote(json.loads(last.split(EXPLAIN_MARKER, 1)[1]), demo))
             if "pressed Use these on run interview" in last:

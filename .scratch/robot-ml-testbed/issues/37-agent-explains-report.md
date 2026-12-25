@@ -6,6 +6,8 @@
 
 **Status:** resolved
 
+Changed by ticket 62 (2026-12-24, [spec 32](../../../spec/spec-32-simplify-chat-ui.md), D5): the explanation itself no longer names every scenario and every skipped vulnerability. The agent is asked for what failed, why it matters and what is uncertain, in about five sentences. The guarantee stays in code, but whatever the explanation doesn't name is now in a separate list under it, with its outcome or reason, instead of being added to the text. Failures and crashes in that list are in sight on the page; passes and skipped vulnerabilities are folded. `scripts/chat.py` prints the whole list below the explanation. Settled by Dekel; spec 32 (Q1) asks shshalom to approve it.
+
 - [x] Tested with a scripted fake LLM reading a known report
 - [x] The explanation refers to scenarios and outcomes in the report, including skipped ones
 

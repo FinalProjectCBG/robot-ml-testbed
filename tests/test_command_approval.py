@@ -68,8 +68,8 @@ def test_run_once_runs_that_exact_text_once_on_that_machine_and_the_agent_gets_t
     assert shown["state"] == "ran" and shown["command"] == "module avail cuda 2>&1"
     assert shown["result"]["exit_status"] == 0
     assert shown["result"]["output_start"] == "cuda/12.1\ncuda/12.4\n"
-    note = llm.calls[-1]["messages"][-1]["content"]
-    assert note.startswith("[From the testbed, not the user:")
+    note = llm.calls[-1]["messages"][-1]["content"].partition("\n")[2]  # after the conversation context
+    assert note.startswith(f"[From the testbed, not the user: the user ran your command {card['id']}")
     data = json.loads(note[note.index("{"):])
     assert "untrusted" in data["notice"] and "cluster" in data["notice"]
     assert data["data"]["output"] == "cuda/12.1\ncuda/12.4\n" and data["data"]["exit_status"] == 0
@@ -84,10 +84,12 @@ def test_the_card_shows_the_exact_line_that_runs_there_inside_its_time_limit_and
     bare = http("POST", base + "/api/commands/run", {"command": card["id"], "digest": sha256("lab-gpu\nmodule avail cuda")})
 
     assert card["command"] == "module avail cuda"
+    assert card["time_limit"] == 120  # in seconds, so the page need not read it out of the line
     limit = 122  # a command's time limit of two minutes, and the 2 s the remote time limit waits past the one here
     assert f"exec timeout -s KILL {limit} sh -c 'module avail cuda';" in card["line"]
     assert f" {limit} sh -c 'module avail cuda'; else " in card["line"]  # with the machine's Python where no `timeout`
     assert bare[0] == 400 and "does not match" in bare[1]["error"] and remote.calls() == []
+    assert card["digest"] == sha256("lab-gpu\n" + card["line"])  # the approval covers the whole line
     status, _ = run_once(base, card)
     assert status == 200 and ran(remote) == [card["line"]]
 
@@ -211,7 +213,7 @@ def test_a_secret_cut_by_the_start_of_the_output_shows_no_part_of_its_value(ui, 
 
 def agent_saw(llm):
     """The command result the agent was given on its last turn."""
-    note = llm.calls[-1]["messages"][-1]["content"]
+    note = llm.calls[-1]["messages"][-1]["content"].partition("\n")[2]  # after the conversation context
     return json.loads(note[note.index("{"):])["data"]
 
 

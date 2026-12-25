@@ -86,6 +86,7 @@ from .mock_sim import JOINT_STOP_SPEED
 from .model_wrapper import decode_value
 from .plugin_folders import files_sha256, folder_files
 from .processes import JsonLinesProcess, ProcessFailure, StartupFailure, check_recipe, check_time_limits
+from .remote_read import as_sha256
 from .secrets import Redactor
 
 KIND = "environment-process"
@@ -183,8 +184,7 @@ def _valid_simulator_details(details):
         if field in details and not _detail_text(details[field]):
             return False
     if "scene_sha256" in details:
-        digest = details["scene_sha256"]
-        if not isinstance(digest, str) or not re.fullmatch("[0-9a-fA-F]{64}", digest):
+        if as_sha256(details["scene_sha256"]) is None:
             return False
     if "physics" in details:
         settings = details["physics"]

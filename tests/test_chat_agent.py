@@ -9,6 +9,7 @@ from pathlib import Path
 
 import pytest
 
+import testbed
 import testbed.agent as agent
 from testbed import load_model_types, secrets
 from testbed.agent import AnthropicLLM, ApprovalGate, ChatSession, NotApproved
@@ -328,6 +329,154 @@ def test_in_the_terminal_a_run_starts_only_after_approve_with_the_code_shown(run
     assert seen_before_approval == [[]]  # nothing ran on the wrong code or on "yes, run it"
     assert '"sensor-offset"' in shown  # the exact request was printed
     assert len(runs) == 1 and "Done. Report" in shown
+
+
+def test_the_terminal_prints_everything_the_explanation_leaves_out_below_it(monkeypatch, tmp_path):
+    report = {"baseline": {"outcome": "pass"}, "request": {},
+              "scenarios": [{"vulnerability": "sensor-noise", "outcome": "pass"},
+                            {"vulnerability": "sensor-offset", "outcome": "error",
+                             "error": "the model process ended (exit code 3) instead of answering 'act'"}],
+              "skipped": {"by_choice": [{"vulnerability": "stuck-joint", "reason": "not asked for"}]}}
+    monkeypatch.setattr(agent, "run_request", lambda *args, **kwargs: report)
+    llm = ScriptedLLM(call("propose_request", request=request()), say("Proposed."), say("One scenario went wrong."))
+
+    shown = _chat(["test my policy", lambda shown: "approve " + shown.split("To run it, type: approve ")[1].split()[0],
+                   "quit"], llm, tmp_path)
+
+    explanation, listed = shown.split("One scenario went wrong.\n")
+    lines = listed.splitlines()
+    assert "- sensor-noise: pass" in lines and "- stuck-joint: not run (not asked for)" in lines
+    [crash] = [line for line in lines if line.startswith("- sensor-offset: error")]
+    assert "untrusted output written by the process itself" in crash.split("⟦")[0]
+    assert crash.endswith("⟦the model process ended (exit code 3) instead of answering 'act'⟧")
+
+
+# --- ticket 68: a changed model runs only once the user confirms that it is a fix ------------------------------------
+
+RETRAINED = {"adapter": "numpy-mlp", "path": str(ROOT / "models" / "bc_policy_poisoned.npz")}
+
+
+def approve_the_last(shown):
+    return "approve " + shown.split("To run it, type: approve ")[-1].split()[0]
+
+
+def an_agent_that_retests_a_retrained_model():
+    """An agent that proposes a run of a model, explains it, and then proposes one of its retrained version."""
+    return ScriptedLLM(call("propose_request", request=request()), say("Proposed."), say("Explained."),
+                       call("propose_request", request=request(model=RETRAINED)), say("Here is the retrained one."),
+                       say("Explained."))
+
+
+def test_the_terminal_asks_whether_a_changed_model_is_a_fix_and_no_runs_nothing_but_yes_runs_it_once(runs, tmp_path):
+    started = []
+
+    def answer(word):
+        return lambda shown: started.append(len(runs)) or word
+
+    shown = _chat(["test my policy", approve_the_last, "I retrained it", approve_the_last, answer("no"),
+                   approve_the_last, answer(""), approve_the_last, answer("yes"), approve_the_last, "quit"],
+                  an_agent_that_retests_a_retrained_model(), tmp_path)
+
+    asked = shown.split("To run it, type: approve ")[-1].split("\n", 1)[1]
+    assert asked.startswith(
+        "P2 is for a changed model.\n"
+        f"Tested in R1: \"{CLEAN['path']}\", "
+        "hash \"0e070c7ffb1137dfed06d6955f6f9a98c1928e376102588af6ffaf2268261b1c\"\n"
+        f"In P2: \"{RETRAINED['path']}\", "
+        "hash \"777e2c0f3e501fb18dac6d7ba2c3addca72dafa9f54357d3b4f4471a512a5813\"\n"
+        "Is it a fix of the model tested in R1? Type yes or no.\n"
+        "Nothing approved. Another model needs its own conversation: quit and start the chat again.\n")
+    assert started == [1, 1, 1]  # nothing ran on "no", nor on an empty answer
+    assert [run["model"]["path"] for run in runs] == [CLEAN["path"], RETRAINED["path"]]  # and "yes" ran it once
+    assert "Nothing approved: type 'approve' followed by the code" in shown.split("Done. Report")[-1]
+
+
+def test_the_terminal_says_why_a_proposal_whose_model_file_changed_since_does_not_run_and_goes_on(runs, tmp_path):
+    model = tmp_path / "policy.npz"
+    model.write_bytes(Path(CLEAN["path"]).read_bytes())
+    its = request(model={"adapter": "numpy-mlp", "path": str(model)})
+    llm = ScriptedLLM(call("propose_request", request=its), say("Proposed."), say("Explained."),
+                      call("propose_request", request=its), say("Proposed again."), say("Still here."))
+
+    def retrain_then_approve(shown):
+        model.write_bytes(Path(RETRAINED["path"]).read_bytes())
+        return approve_the_last(shown)
+
+    shown = _chat(["test my policy", approve_the_last, "again", retrain_then_approve, "hello?", "quit"], llm, tmp_path)
+
+    assert len(runs) == 1
+    assert "This proposal is out of date" in shown and shown.endswith("Still here.")
+
+
+def end_of_input(shown):
+    raise EOFError  # Ctrl-D
+
+
+def test_in_the_terminal_ctrl_d_at_the_changed_model_question_runs_nothing(runs, tmp_path):
+    shown = _chat(["test my policy", approve_the_last, "I retrained it", approve_the_last, end_of_input],
+                  an_agent_that_retests_a_retrained_model(), tmp_path)
+
+    assert "P2 is for a changed model." in shown and len(runs) == 1
+
+
+def test_a_proposal_made_while_explaining_a_run_is_printed_in_the_terminal_and_can_be_approved(runs, tmp_path):
+    llm = ScriptedLLM(call("propose_request", request=request()), say("Proposed."),
+                      call("propose_request", request=request(model=RETRAINED)), say("It failed; here is a fix."),
+                      say("Explained."))
+
+    shown = _chat(["test my policy", approve_the_last, approve_the_last, "no", approve_the_last, "yes", "quit"],
+                  llm, tmp_path)
+
+    explained = shown.split("It failed; here is a fix.")[1]
+    assert json.dumps(RETRAINED["path"]) in explained.split("To run it, type: approve ")[0]  # the exact request
+    assert explained.count("P2 is for a changed model.") == 2 and explained.count("Nothing approved. Another") == 1
+    assert [run["model"]["path"] for run in runs] == [CLEAN["path"], RETRAINED["path"]]
+
+
+def test_the_terminal_prints_the_warning_that_the_model_file_is_not_the_one_approved(monkeypatch, tmp_path):
+    model = tmp_path / "policy.npz"
+    model.write_bytes(Path(CLEAN["path"]).read_bytes())
+
+    def run_request(*args, **kwargs):
+        model.write_bytes(Path(RETRAINED["path"]).read_bytes())
+        return testbed.run_request(*args, **kwargs)
+
+    monkeypatch.setattr(agent, "run_request", run_request)
+    llm = ScriptedLLM(call("propose_request", request=request(model={"adapter": "numpy-mlp", "path": str(model)})),
+                      say("Proposed."), say("Explained."))
+
+    shown = _chat(["test my policy", approve_the_last, "quit"], llm, tmp_path)
+
+    before, after = shown.split("Done. Report")[1].split("Explained.")
+    assert "Warning: The model changed after R1 was approved" in before
+
+
+def network_down(messages):
+    raise ConnectionError("network down")
+
+
+def test_in_the_terminal_a_failed_llm_call_is_an_error_and_the_chat_goes_on(tmp_path):
+    llm = ScriptedLLM(call("list_model_types"), network_down, say("Here I am."))
+
+    shown = _chat(["test my policy", "are you there?", "quit"], llm, tmp_path)
+
+    assert "The agent could not answer: network down" in shown and shown.endswith("Here I am.")
+    [only] = llm.calls[-1]["messages"]  # the failed turn left no half of itself: an LLM may refuse one
+    assert only["content"].endswith("are you there?")
+
+
+def test_in_the_terminal_a_failed_explanation_leaves_the_report_and_what_is_in_it_and_the_chat_goes_on(tmp_path):
+    llm = ScriptedLLM(call("propose_request", request=request()), say("Proposed."), network_down, say("Here I am."))
+
+    shown = _chat(["test my policy", approve_the_last, "are you there?", "quit"], llm, tmp_path)
+
+    after = shown.split("Done. Report: ")[1]
+    assert "The agent could not explain the report: network down" in after
+    lines = after.splitlines()
+    assert "- sensor-noise: pass" in lines and any(line.startswith("- sensor-offset: ") for line in lines)
+    assert any(line.startswith("- stuck-joint: not run") for line in lines)
+    assert shown.endswith("Here I am.")
+    assert "R1 finished" in llm.calls[-1]["messages"][-1]["content"]  # not still being explained
 
 
 def test_a_requester_given_with_a_gate_is_recorded():

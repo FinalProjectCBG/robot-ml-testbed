@@ -236,3 +236,17 @@ _Avoid_: external simulator, sim server
 **Run interview**:
 The form the chat agent shows after the user asks for a run, covering only what the model record lacks; the user fills in each field or leaves it to the agent, and the answers are saved to the model record and end up in the proposal.
 _Avoid_: wizard, questionnaire, onboarding
+
+## Conversation
+
+**Conversation**:
+One chat with the agent about one model on one machine: its first approved run, and any re-runs and fixes that follow. New run ends it and starts another.
+_Avoid_: session, thread, chat (for the unit)
+
+**Phase**:
+Where the user is in a **Conversation**: setup, model selection, running or debugging. The testbed works it out from what has happened; it describes and never blocks.
+_Avoid_: stage (that is a run's progress), step, mode
+
+**Fixed model**:
+A changed version of the model already tested in this **Conversation**, which the user has confirmed is a fix of it. It has its own hash, and may have its own path.
+_Avoid_: new model, retrained model (alone)

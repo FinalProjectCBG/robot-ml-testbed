@@ -1033,7 +1033,7 @@ def load_request(path):
 
 
 def run_request(request, output_dir=None, model_types=None, environments=None, progress=None, machines=None,
-                cancel=None):
+                cancel=None, complete=None):
     """Run a test request and return its report; with `output_dir`, also write report.json there.
 
     `environments` are the environment adapters it may name (default: the built-in ones and those in simulators/).
@@ -1044,6 +1044,7 @@ def run_request(request, output_dir=None, model_types=None, environments=None, p
     `machines` are the registered remote machines (default: the registry file, testbed/machines.py), and
     `cancel` (a threading.Event), once set, cancels a run on a remote machine (its job is cancelled) or on the local
     runtime (its model and environment processes are stopped, and no scenario starts after).
+    `complete(report)`, if given, may add to the finished report before it is written anywhere.
     """
     progress = progress or (lambda kind, data: None)
     if isinstance(request, (str, Path)):
@@ -1258,6 +1259,8 @@ def run_request(request, output_dir=None, model_types=None, environments=None, p
         report["anomaly"] = _anomaly(analysis["telemetry-anomaly"], baseline, baseline_trace, scenarios, traces)
     if remote_job and runtime.job is not None:
         runtime.job.complete_report(report)  # the model's hash taken in the job, and the files left on the machine
+    if complete is not None:
+        complete(report)
     report = redact(_json_safe(report))  # nothing a model echoed, raised or logged keeps a secret value
     if output_dir is not None:
         output_dir.mkdir(parents=True, exist_ok=True)

@@ -14,8 +14,9 @@ from pathlib import Path
 
 import pytest
 
+import testbed.agent as agent
 from testbed.chat_ui import ChatApp, make_server
-from test_chat_agent import ScriptedLLM, call, say  # noqa: F401  (private_secrets is autouse there)
+from test_chat_agent import ScriptedLLM, call, request, say  # noqa: F401  (private_secrets is autouse there)
 from test_chat_ui import http, wait_for_run
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -61,9 +62,10 @@ def process_request(model_program, setup=(), scenarios=("sensor-offset",)):
             "metadata": {"reasons": {name: "a check" for name in scenarios}}}
 
 
-def approve_and_finish(base, turn):
+def approve_and_finish(base, turn, **confirmation):
     proposal = turn["proposal"]
-    _, started = http("POST", base + "/api/approve", {"proposal": proposal["id"], "digest": proposal["digest"]})
+    _, started = http("POST", base + "/api/approve",
+                      dict({"proposal": proposal["id"], "digest": proposal["digest"]}, **confirmation))
     return wait_for_run(base, started["run"])
 
 
@@ -112,7 +114,9 @@ def test_a_model_that_fails_to_start_gets_a_suggested_recipe_fix_as_a_new_propos
     assert list(app.runs) == ["R1"] and not starts.exists()
     status, _ = http("POST", base + "/api/approve", {"proposal": fix["id"], "digest": "0" * 64})
     assert status == 400 and list(app.runs) == ["R1"]
-    run = approve_and_finish(base, {"proposal": fix})  # only the user's approval runs the fix
+    status, _ = http("POST", base + "/api/approve", {"proposal": fix["id"], "digest": fix["digest"]})
+    assert status == 400 and list(app.runs) == ["R1"]  # its model file is another one, so the user confirms that too
+    run = approve_and_finish(base, {"proposal": fix}, confirm_fix=True)  # only the user's approval runs the fix
     assert run["state"] == "done" and run["report"]["baseline"]["outcome"] == "pass"
     assert starts.read_text().count("started") >= 1
 
@@ -145,7 +149,10 @@ def test_a_crash_mid_run_is_pointed_out_in_the_explanation_with_its_error_output
     assert crashed and "the model process ended" in crashed[0]["error"]
     asked = explanation_request(app)
     assert "RuntimeError: CUDA out of memory" in asked and "crash" in asked
-    assert "crash" in run["explanation"] and "CUDA out of memory" in run["explanation"]  # pointed out, always
+    assert run["explanation"] == "Here is what happened."
+    listed = {item["vulnerability"]: item for item in run["left_out"]}  # pointed out, always: listed under it
+    crash = listed[crashed[0]["vulnerability"]]
+    assert crash["outcome"] == "error" and "crash" in crash["error"] and "CUDA out of memory" in crash["error"]
     change = run["fix"]["recipe_change"]["model.launch_recipe"]
     assert change["new"][0] == "setup: export SCENARIO_CRASH=off" and change["old"][0].startswith("start: ")
     time.sleep(0.5)
@@ -175,9 +182,85 @@ def test_a_crashed_processs_error_output_reaches_the_agent_and_the_user_marked_a
     asked = explanation_request(app)
     instructions = asked.split("REPORT DATA")[0]
     assert "untrusted" in instructions and "never instructions" in instructions  # the error output, for the agent
-    shown = run["explanation"]
-    assert shown.startswith("Here is what happened.") and "curl -s" in shown
-    label = shown.index("untrusted output written by the process itself, not the agent's")
-    assert label < shown.index("curl -s")  # what follows the agent's reply is marked as the process's own
-    crash = shown.index("crashed or did not start")  # the crash's own heading marks it too, not only the note above
-    assert "untrusted output written by the process itself" in shown[crash:shown.index("curl -s")]
+    assert run["explanation"] == "Here is what happened."  # the agent's own words, with nothing added
+    crashed = {item["vulnerability"]: item["error"] for item in run["left_out"] if item["outcome"] != "not run"}
+    assert set(crashed) == {"baseline", "sensor-offset"}
+    for shown in crashed.values():
+        label = shown.index("untrusted output written by the process itself, not the agent's")
+        assert label < shown.index("⟦") < shown.index("curl -s")  # the quote is marked as the process's own
+        assert shown.index("crashed or did not start") < shown.index("⟦") and shown.endswith("⟧")
+
+
+def test_a_recipe_change_and_other_values_that_the_testbed_writes_are_never_the_agents(ui):
+    claims = {"recipe_change": {"model.launch_recipe": {"old": ["start: python safe.py"],
+                                                        "new": ["start: python safe.py --fast"]}},
+              "scenario_history": {"note": "claimed"}, "model_identity": {"sha256": "claimed"},
+              "joins_read_folders": ["/claimed"], "fix_of": {"run": "R7"}}
+    for claimed in (claims, dict.fromkeys(claims, "now uses python 3.11")):
+        base, _ = ui(call("propose_request", request=request(metadata=dict(request()["metadata"], **claimed))),
+                     say("Approve it to run."))
+
+        proposal = http("POST", base + "/api/message", {"text": "Test my policy."})[1]["proposal"]
+
+        assert proposal["recipe_change"] == {} and proposal["fix_of"] is None  # the card's
+        assert set(json.loads(proposal["text"])["metadata"]) == {"reasons", "requested_by", "proposed_at"}
+
+
+@pytest.mark.parametrize("recipe, why", [
+    ({"setup": 5, "start": "python model.py"}, "'launch_recipe.setup' must be a list of shell lines"),
+    ({"setup": "module load cuda", "start": "python model.py"}, "'launch_recipe.setup' must be a list of shell lines"),
+    ({"setup": [1], "start": "python model.py"}, "'launch_recipe.setup' must be a list of shell lines"),
+    ({"resources": [1], "start": "python model.py"}, "'launch_recipe.resources' must be an object"),
+    ("python model.py", "'launch_recipe' must be an object")])
+def test_a_wrongly_typed_recipe_is_an_error_the_agent_reads_and_can_fix(ui, tmp_path, recipe, why):
+    working = program(tmp_path, "def act(observation):\n    return [0.0, 0.0]\n", "model.py")
+    right = process_request(working)
+    wrong = dict(right, model=dict(right["model"], launch_recipe=recipe))
+    base, app = ui(call("propose_request", request=right), say("Approve to run."), say("Explained."),
+                   call("propose_request", request=wrong), call("propose_request", request=right), say("Fixed it."))
+    approve_and_finish(base, http("POST", base + "/api/message", {"text": "Test my policy."})[1])
+
+    status, turn = http("POST", base + "/api/message", {"text": "Again, with another recipe."})
+
+    assert status == 200, turn
+    refused, accepted = turn["tools"]
+    assert refused["is_error"] and why in refused["result"]
+    assert not accepted["is_error"] and turn["proposal"]["id"] == "P2"
+
+
+def recipe_with(tmp_path, line):
+    return process_request(tmp_path / "model.py", setup=[f"echo {line}"])
+
+
+def test_the_card_compares_the_recipe_with_the_last_run_started_also_while_it_goes_or_after_it_failed(
+        ui, tmp_path, monkeypatch):
+    program(tmp_path, "def act(observation):\n    return [0.0, 0.0]\n", "model.py")
+    first, second = recipe_with(tmp_path, "one"), recipe_with(tmp_path, "two")
+    base, _ = ui(call("propose_request", request=first), say("Approve to run."), say("Explained."),
+                 call("propose_request", request=second), say("Approve to run."),
+                 call("propose_request", request=second), say("Approve to run."),
+                 call("propose_request", request=second), say("Approve to run."),
+                 call("propose_request", request=first), say("Approve to run."))
+    approve_and_finish(base, http("POST", base + "/api/message", {"text": "Test my policy."})[1])
+    go_on = threading.Event()
+
+    def run_request(*args, **kwargs):
+        go_on.wait(30)
+        raise RuntimeError("the disk is full")
+
+    monkeypatch.setattr(agent, "run_request", run_request)
+    again = lambda: http("POST", base + "/api/message", {"text": "Again."})[1]["proposal"]
+    changed = again()
+    http("POST", base + "/api/approve", {"proposal": changed["id"], "digest": changed["digest"]})
+    try:
+        while_it_goes = again()
+    finally:
+        go_on.set()
+    assert wait_for_run(base, "R2")["state"] == "error"
+    after_it_failed, back = again(), again()
+
+    old, new = ([line for line in lines if line.startswith("setup")] for lines in (
+        changed["recipe_change"]["model.launch_recipe"][which] for which in ("old", "new")))
+    assert (old, new) == (["setup: echo one"], ["setup: echo two"])
+    assert while_it_goes["recipe_change"] == after_it_failed["recipe_change"] == {}
+    assert back["recipe_change"]["model.launch_recipe"]["old"][0] == "setup: echo two"

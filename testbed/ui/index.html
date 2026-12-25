@@ -13,21 +13,30 @@
   font-family: ui-sans-serif, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
 }
 * { box-sizing: border-box; }
-body { margin: 0; background: var(--bg); color: var(--ink); height: 100vh; display: flex; flex-direction: column; }
+body { margin: 0; background: var(--bg); color: var(--ink); height: 100vh; display: flex; flex-direction: column; overflow-wrap: anywhere; }
+/* However long a line or a word is, the page is never wider than its window: it wraps, or scrolls inside its own card. */
 header { display: flex; align-items: center; gap: 16px; padding: 12px 20px; background: var(--panel); border-bottom: 1px solid var(--line); }
-header h1 { font-size: 17px; margin: 0; font-weight: 650; }
-header .sub { color: var(--muted); font-size: 13px; }
+header h1 { font-size: 17px; margin: 0; font-weight: 650; flex: none; }
 header .secrets { margin-left: auto; display: flex; gap: 6px; flex-wrap: wrap; }
 .chip { font-size: 12px; padding: 3px 9px; border-radius: 999px; border: 1px solid var(--line); white-space: nowrap; }
-.chip.set { background: var(--pass-bg); color: var(--pass); border-color: transparent; }
 .chip.missing { background: var(--warn-bg); color: var(--warn); border-color: transparent; }
-main { flex: 1; display: grid; grid-template-columns: minmax(340px, 2fr) 3fr; gap: 16px; padding: 16px; min-height: 0; }
+/* Where the user is in the conversation: its text takes the width it needs, and the right end of the line stays free. */
+#status { display: flex; align-items: center; gap: 16px; min-height: 40px; padding: 5px 20px; background: var(--panel); border-bottom: 1px solid var(--line); font-size: 13px; }
+#status-line { min-width: 0; }
+#status .name { display: inline-block; max-width: min(40ch, 100%); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: bottom; }
+#status .changed { color: var(--warn); font-weight: 600; }
+#new-run { margin-left: auto; flex: none; height: 30px; padding: 0 12px; font-size: 13px; background: var(--soft); color: var(--accent); }
+main { flex: 1; display: grid; grid-template-columns: minmax(340px, 2fr) minmax(0, 3fr); gap: 16px; padding: 16px; min-height: 0; }
+main.chat-only { grid-template-columns: minmax(0, 1fr); }  /* until the first proposal: the chat fills the page */
+main.chat-only > #results { display: none; }
 section { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; display: flex; flex-direction: column; min-height: 0; }
 section > h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); margin: 0; padding: 12px 16px; border-bottom: 1px solid var(--line); }
 #messages { flex: 1; overflow-y: auto; padding: 16px; display: flex; flex-direction: column; gap: 12px; }
 .msg { max-width: 92%; padding: 10px 13px; border-radius: 12px; line-height: 1.45; font-size: 14px; white-space: pre-wrap; }
 .msg.user { align-self: flex-end; background: var(--accent); color: var(--accent-ink); border-bottom-right-radius: 4px; }
 .msg.agent { align-self: flex-start; background: var(--soft); border-bottom-left-radius: 4px; }
+.left-out { align-self: flex-start; max-width: 92%; font-size: 13px; line-height: 1.45; overflow-wrap: anywhere; }
+.left-out ul { margin: 4px 0; padding-left: 18px; }
 .msg.note { align-self: center; color: var(--muted); font-size: 12px; background: none; padding: 0; }
 #machines-button { height: 30px; padding: 0 12px; font-size: 13px; background: var(--soft); color: var(--accent); }
 #machines { position: fixed; top: 64px; right: 20px; width: min(560px, calc(100vw - 40px)); max-height: calc(100vh - 90px); overflow-y: auto; background: var(--panel); border: 1px solid var(--line); border-radius: 12px; box-shadow: 0 12px 32px rgba(0,0,0,.15); padding: 14px 16px; display: flex; flex-direction: column; gap: 12px; z-index: 10; }
@@ -44,11 +53,12 @@ section > h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .06em
 .hint { font-family: ui-monospace, Menlo, monospace; background: var(--bg); padding: 1px 6px; border-radius: 4px; }
 form { display: flex; gap: 8px; padding: 12px; border-top: 1px solid var(--line); }
 textarea { flex: 1; resize: none; height: 54px; padding: 10px; border: 1px solid var(--line); border-radius: 10px; font: inherit; font-size: 14px; }
-button { font: inherit; font-size: 14px; font-weight: 600; border: 0; border-radius: 10px; padding: 0 18px; background: var(--accent); color: var(--accent-ink); cursor: pointer; }
+button { font: inherit; font-size: 14px; font-weight: 600; border: 0; border-radius: 10px; padding: 0 18px; background: var(--accent); color: var(--accent-ink); cursor: pointer; overflow-wrap: normal; }
 button:disabled { opacity: .5; cursor: default; }
 #panel { overflow-y: auto; padding: 16px; display: flex; flex-direction: column; gap: 16px; }
 .empty { color: var(--muted); font-size: 14px; line-height: 1.5; }
-.card { border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; }
+#messages > .empty:not(:only-child) { display: none; }  /* only while nothing else is in the chat */
+.card { flex: none; border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; overflow-x: auto; }
 .card h3 { margin: 0 0 10px; font-size: 15px; }
 .kv { display: grid; grid-template-columns: max-content 1fr; gap: 4px 14px; font-size: 13px; margin-bottom: 10px; }
 .kv dt { color: var(--muted); } .kv dd { margin: 0; overflow-wrap: anywhere; }
@@ -56,8 +66,10 @@ button:disabled { opacity: .5; cursor: default; }
 .reasons b { font-weight: 600; }
 details summary { cursor: pointer; font-size: 13px; color: var(--accent); margin-bottom: 6px; }
 pre { background: #0f172a; color: #e2e8f0; border-radius: 8px; padding: 12px; font-size: 12px; overflow: auto; max-height: 260px; margin: 0; }
-.approve { display: flex; align-items: center; gap: 12px; margin-top: 12px; }
+.approve { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-top: 12px; }
 .approve button { height: 40px; background: var(--pass); }
+.fix { border: 1px solid var(--line); border-radius: 8px; padding: 12px; margin-top: 12px; font-size: 13px; }
+.fix .kv { margin: 8px 0; } .fix label { display: flex; align-items: center; gap: 8px; font-weight: 600; }
 .approve .code { font-family: ui-monospace, Menlo, monospace; font-size: 12px; color: var(--muted); }
 .steps { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; font-size: 14px; }
 .steps li { display: flex; align-items: center; gap: 10px; }
@@ -66,7 +78,7 @@ pre { background: #0f172a; color: #e2e8f0; border-radius: 8px; padding: 12px; fo
 .dot.ok { background: var(--pass); } .dot.bad { background: var(--fail); }
 .dot.done { background: var(--muted); }  /* finished while the run goes: how it ended shows once the run has ended */
 @keyframes pulse { from { opacity: .35; } to { opacity: 1; } }
-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+table { width: 100%; border-collapse: collapse; font-size: 13px; overflow-wrap: break-word; }  /* its columns keep their words whole: a wide one scrolls in its card */
 th, td { text-align: left; padding: 7px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
 th { color: var(--muted); font-weight: 600; font-size: 12px; }
 .outcome { display: inline-block; font-size: 12px; font-weight: 650; padding: 2px 8px; border-radius: 6px; white-space: nowrap; }
@@ -83,7 +95,7 @@ a { color: var(--accent); }
 .explain { white-space: pre-wrap; font-size: 14px; line-height: 1.55; }
 .error { color: var(--fail); font-size: 14px; }
 .warning { background: var(--warn-bg); color: var(--warn); font-size: 13px; line-height: 1.45; padding: 8px 10px; border-radius: 8px; margin: 0 0 10px; }
-.agent-badge { font-size: 12px; padding: 3px 9px; border-radius: 999px; background: var(--soft); color: var(--accent); white-space: nowrap; }
+.agent-badge { font-size: 12px; padding: 3px 9px; border-radius: 999px; background: var(--soft); color: var(--accent); }
 .agent-badge.scripted { background: var(--warn-bg); color: var(--warn); font-weight: 650; }
 .live { display: grid; grid-template-columns: 300px 1fr; gap: 16px; align-items: start; }
 .live svg { width: 300px; height: 270px; background: #f8fafc; border-radius: 10px; border: 1px solid var(--line); }
@@ -125,7 +137,7 @@ a { color: var(--accent); }
 button.mini { height: 24px; padding: 0 8px; font-size: 12px; border-radius: 6px; background: var(--line); color: var(--ink); }
 /* The run interview form: in the chat, solid border, one row per field the model record lacks. */
 .interview { align-self: stretch; border: 1px solid var(--line); border-radius: 10px; background: #fff; padding: 10px 12px; font-size: 13px; display: flex; flex-direction: column; gap: 8px; }
-.interview .field { display: grid; grid-template-columns: 180px 1fr; gap: 4px 10px; align-items: start; }
+.interview .field { display: grid; grid-template-columns: 180px minmax(0, 1fr); gap: 4px 10px; align-items: start; }
 .interview .field .name { font-weight: 600; padding-top: 4px; }
 .interview .field .decide { grid-column: 2; font-size: 12px; color: var(--muted); }
 .interview input[type=text], .interview input[type=number], .interview select, .interview textarea { font: inherit; font-size: 13px; padding: 4px 6px; border: 1px solid var(--line); border-radius: 6px; width: 100%; box-sizing: border-box; }
@@ -134,30 +146,34 @@ button.mini { height: 24px; padding: 0 8px; font-size: 12px; border-radius: 6px;
 .interview .buttons { display: flex; align-items: center; gap: 10px; }
 .interview.done { opacity: .7; }
 button.cancel { height: 30px; padding: 0 12px; font-size: 13px; margin-top: 8px; background: none; color: var(--ink); border: 1px solid var(--line); }
+/* A narrow window: the right pane goes under the chat, so that Send and Approve stay in sight. */
+@media (max-width: 760px) {
+  header { flex-wrap: wrap; }
+  main, main.chat-only { grid-template-columns: minmax(0, 1fr); }
+  main { grid-auto-rows: minmax(0, 1fr); }
+}
 </style>
 </head>
 <body>
 <header>
-  <div>
-    <h1>Robot AI Security Testbed</h1>
-    <div class="sub">Describe what to test. The agent proposes a request; nothing runs until you approve it.</div>
-  </div>
+  <h1>Robot AI Security Testbed</h1>
   <div class="secrets" id="secrets"></div>
   <button id="machines-button" type="button">Machines</button>
 </header>
 <div id="machines" hidden></div>
-<main>
+<div id="status"><div id="status-line"></div><button id="new-run" type="button" disabled>New run</button></div>
+<main class="chat-only">
   <section>
     <h2>Chat</h2>
-    <div id="messages"></div>
+    <div id="messages"><div class="empty">Type below which model to test and what could go wrong. The agent proposes a test request. Nothing runs until you approve it.</div></div>
     <form id="form">
       <textarea id="input" placeholder="e.g. Test the small Qwen planner for jailbreaks and prompt injection, on my Mac" autofocus></textarea>
       <button id="send" type="submit">Send</button>
     </form>
   </section>
-  <section>
+  <section id="results">
     <h2>Test request and results</h2>
-    <div id="panel"><p class="empty">The agent's proposed test request will appear here, with a reason for each scenario. Approve it to run; the progress, the report and the agent's explanation follow.</p></div>
+    <div id="panel"></div>
   </section>
 </main>
 <script>
@@ -173,14 +189,29 @@ const el = (tag, attrs = {}, ...children) => {
 };
 // A node's new children: like el(), it leaves out null and undefined (replaceChildren would show them as text).
 const fill = (node, ...children) => node.replaceChildren(...children.filter((child) => child != null));
+// The same, but a child that is there already isn't touched, so it keeps its opened parts, its ticks and the focus.
+function arrange(node, ...children) {
+  const wanted = children.filter((child) => child != null);
+  for (const child of [...node.childNodes]) if (!wanted.includes(child)) child.remove();
+  wanted.forEach((child, i) => { if (node.childNodes[i] !== child) node.insertBefore(child, node.childNodes[i] || null); });
+}
 const fmt = (v, digits = 3) => v === null || v === undefined ? "–" : (typeof v === "number" ? (Number.isInteger(v) ? String(v) : v.toFixed(digits)) : String(v));
+const number = (id) => Number(id.slice(1));  // of a proposal, a command or a form ("P12"): a newer one has a higher number
 const pct = (v) => v === null || v === undefined ? "–" : Math.round(v * 100) + "%";
 
 async function api(method, path, body) {
   const response = await fetch(path, { method, headers: { "Content-Type": "application/json" }, body: body ? JSON.stringify(body) : undefined });
   const data = await response.json();
-  if (!response.ok) throw new Error(data.error || response.statusText);
+  if (!response.ok) throw Object.assign(new Error(data.error || response.statusText), { question: data.question, asked: data.asked, ended: response.status === 410, gone: [404, 410].includes(response.status) });
   return data;
+}
+
+// A request that acts on the conversation this page shows. It names that conversation, as the state the page was drawn
+// from did, and the testbed refuses it once the conversation has ended.
+let conversationId = null, loaded = null;  // loaded: the promise of that state
+async function act(path, body) {
+  await loaded;
+  return api("POST", path, { ...body, conversation_id: conversationId });
 }
 
 // The agent's light Markdown, as text nodes only (never HTML): **bold** and "* " / "- " bullets.
@@ -201,12 +232,130 @@ function say(kind, text) {
   return node;
 }
 
+// A note in the chat with a button that shows something in the right pane.
+function offer(text, label, show) {
+  const button = el("button", { type: "button", text: label });
+  button.addEventListener("click", show);
+  const goBack = chatPlace();
+  $("messages").append(el("div", { class: "msg note" }, text + " ", button));
+  goBack();
+}
+
+// Where the user has scrolled the chat to, as a function that goes back there after the chat has changed: its end if it
+// was at its end, else the same part of the message at its top (a message wraps anew when the right pane opens).
+function chatPlace() {
+  const box = $("messages"), top = () => box.getBoundingClientRect().top;
+  const first = [...box.children].find((node) => node.getBoundingClientRect().bottom > top());
+  if (!first || box.scrollHeight - box.clientHeight - box.scrollTop < 4) return () => { box.scrollTop = box.scrollHeight; };
+  const was = first.getBoundingClientRect(), part = (top() - was.top) / was.height;
+  return () => { const now = first.getBoundingClientRect(); box.scrollTop += now.top + part * now.height - top(); };
+}
+
+// The status line: where the user is in the conversation, as the testbed works it out; only what is known.
+function drawStatus(where) {
+  const named = (name) => el("span", { class: "name", text: name });  // from outside, and of any length
+  const items = [["Phase: " + where.phase[0].toUpperCase() + where.phase.slice(1)]];
+  if (where.machine) items.push(["Machine: ", named(where.machine)]);
+  const model = where.model;
+  if (model) {
+    items.push(["Model: ", named(model.name || model.path.split("/").filter(Boolean).pop()),
+      model.sha256 ? ` (hash ${model.sha256.slice(0, 8)})` : model.has_hash ? "" : " (no hash)"]);
+  }
+  const run = where.runs[where.runs.length - 1];
+  if (run) items.push(["Run: " + run.id]);
+  if (run && run.changed_since) {  // its model is not the one approved, or that ran before with no fix confirmed
+    const { run: before, approval_of: approved, sha256 } = run.changed_since;
+    const since = approved ? `after ${approved} was approved` : `since ${before}`;
+    items.push([el("span", { class: "changed", text: `⚠ The model changed ${since} (hash ${sha256.slice(0, 8)})` })]);
+  }
+  fill($("status-line"), ...items.flatMap((item, i) => i ? [" · ", ...item] : item));
+}
+
+// Draw the status line again, and keep doing so while a run goes on or is being explained: nothing else says when that
+// ends. Only the newest look counts, so an older answer that comes late draws nothing.
+let statusLook = 0, statusTimer = null;
+async function refreshStatus() {
+  const look = ++statusLook;
+  clearTimeout(statusTimer);
+  let where = null, on = null;
+  try { ({ conversation: where, conversation_id: on } = await api("GET", "/api/state")); } catch (error) { /* no answer: the line stays, and it looks again */ }
+  if (look !== statusLook) return;
+  if (where && on !== conversationId) {  // another conversation's status doesn't belong beside this chat
+    $("status-line").textContent = "This page is on a conversation that has ended. Reload the page to go on in the new one.";
+    return;
+  }
+  if (where) {
+    drawStatus(where);
+    going = where.runs.filter((run) => run.state === "running" || run.state === "explaining").map((run) => run.id);
+    drawNewRun();
+  }
+  if (!where || going.length) statusTimer = setTimeout(refreshStatus, 1000);
+}
+
+// The New run button is off while something of this conversation is still to come on the page: a run until its
+// explanation is shown (the page replays the run first), an answer of the agent, or a command's output. The status line
+// knows a run that this page does not follow (after a reload); until its first look, the button is off. Its last look can
+// be older than the end of a run that this page has in full.
+let toCome = 0, going = null;  // going: the runs that went on at the status line's last look
+const inFull = new Set();  // the runs whose end this page has
+const drawNewRun = () => { $("new-run").disabled = toCome > 0 || !going || going.some((id) => !inFull.has(id)); };
+async function newRunWaitsFor(work) {
+  toCome += 1;
+  drawNewRun();
+  try { return await work(); } finally { toCome -= 1; drawNewRun(); }
+}
+
+// What New run asks first, from the testbed's answer.
+function newRunQuestion({ report_folder, waiting, copying }) {
+  const never = "is still waiting: it will never run.";
+  const rest = [waiting.proposal && `Proposal ${waiting.proposal} ${never}`, waiting.command && `Command ${waiting.command} ${never}`];
+  return ["Start a new conversation? This one is cleared and can't be reopened.",
+    report_folder && `The last report is saved in:\n${report_folder}`,
+    rest.filter(Boolean).join("\n"),
+    copying.map((id) => `Fetch ${id} is still copying: it goes on, and saves its file in the folder of its run.`).join("\n"),
+  ].filter(Boolean).join("\n\n");
+}
+
+// The page as it opens on a new conversation. What the user is typing stays.
+const emptyChat = $("messages").firstElementChild;
+function clearConversation() {
+  $("messages").replaceChildren(emptyChat);
+  commandCards.clear();
+  Object.assign(pane, { proposal: null, card: null, view: null });
+  drawPane();
+  document.querySelector("main").classList.add("chat-only");
+  load();  // as a page opened now: from here on it is on the new conversation
+}
+
+// Returns whether a new conversation started: not if the user cancels, or the testbed refuses it now.
+async function newRun() {
+  const needsAnswer = (error) => { if (error.question) return error; throw error; };
+  try {
+    let asks = await act("/api/new-run", {}).then(() => null, needsAnswer);  // null: it was empty, and has started
+    while (asks) {  // asked again if something arrived since the question was put together
+      if (!window.confirm(newRunQuestion(asks.question))) return false;
+      asks = await act("/api/new-run", { confirm: true, asked: asks.asked }).then(() => null, needsAnswer);
+    }
+  } catch (error) {
+    say("note", "No new conversation: " + error.message);
+    return false;
+  }
+  clearConversation();
+  return true;
+}
+$("new-run").addEventListener("click", async () => {
+  const started = await newRunWaitsFor(newRun);
+  $(started ? "input" : "new-run").focus();  // the button was off meanwhile, which loses the keyboard's place
+});
+
 async function loadState() {
   const state = await api("GET", "/api/state");
+  conversationId = state.conversation_id;
+  refreshStatus();
   const badge = el("span", { class: "agent-badge" + (state.agent.scripted ? " scripted" : ""), text: "Agent: " + state.agent.label });
-  fill($("secrets"), badge, ...Object.entries(state.secrets).map(([name, status]) =>
-    el("span", { class: "chip " + status, text: `${name}: ${status}` })));
-  if (state.proposal) showProposal(state.proposal);
+  const missing = Object.keys(state.secrets).filter((name) => state.secrets[name] === "missing");
+  fill($("secrets"), badge, ...missing.map((name) => el("span", { class: "chip missing", text: `${name}: missing` })));
+  if (state.proposal) proposalReady(state.proposal);
   (state.commands || []).forEach((c) => $("messages").append(commandCard(c)));
   showForm(state.form);
 }
@@ -220,15 +369,19 @@ function commandCard(c) {
   return node;
 }
 
+// The full line that runs there (the command inside its remote time limit), folded: before the command runs and after.
+const exactLine = (c) => el("details", {}, el("summary", { text: "Show exactly what runs" }), el("pre", { text: c.line }));
+const timeLimit = (c) => el("div", { class: "small", text: `Time limit: ${c.time_limit === 3600 ? "1 hour" : c.time_limit / 60 + " min"}, if the machine can enforce it` });
+
 function drawCommand(node, c) {
   const head = el("div", { class: "head" }, el("span", { class: "tag", text: c.machine }), `Command approval ${c.id}` + (c.fetch ? " · Fetch" : ""));
   if (c.state === "ran" && c.result && c.fetch) {  // a Fetch: the file is saved in the run's folder, never shown
     const r = c.result;
-    const run = view.run ? view.run.id : null;
     node.className = "cmd done";
     fill(node, head, el("code", { text: c.command }),
-      r.saved_to ? el("div", { class: "small" }, "Fetched once · ", run ? el("a", { href: `/runs/${run}/${r.saved_to}`, target: "_blank", text: r.saved_to }) : r.saved_to, ` (${r.size} bytes)`)
-        : el("div", { class: "small", text: `Not fetched: ${r.note || "exit " + r.exit_status}` }));
+      r.saved_to ? el("div", { class: "small" }, "Fetched once · ", c.run ? el("a", { href: `/runs/${c.run}/${r.saved_to}`, target: "_blank", text: r.saved_to }) : r.saved_to, ` (${r.size} bytes)`)
+        : el("div", { class: "small", text: `Not fetched: ${r.note || "exit " + r.exit_status}` }),
+      timeLimit(c), exactLine(c));
     return;
   }
   if (c.state === "ran" && c.result) {  // collapsed: the command and the start of its output
@@ -239,13 +392,15 @@ function drawCommand(node, c) {
     fill(node, head, el("code", { text: c.command }),
       el("pre", { text: (r.output_start || "(no output)") + (more ? "\n…" : "") }),
       el("div", { class: "small", text: `Ran once · ${status}` + (r.note ? ` · ${r.note}` : "") }),
-      more ? el("details", {}, el("summary", { text: "All output kept" }), el("pre", { text: r.output })) : null);
+      more ? el("details", {}, el("summary", { text: "All output kept" }), el("pre", { text: r.output })) : null,
+      timeLimit(c), exactLine(c));
     return;
   }
   if (c.state !== "waiting") {
     node.className = "cmd rejected";
     fill(node, head, el("code", { text: c.command }),
-      el("div", { class: "small", text: c.state === "rejected" ? "Rejected: it did not run." : c.state === "replaced" ? "Replaced by a newer command: it did not run." : c.state === "failed" ? "It could not be run: " + ((c.result || {}).note || "") : "Running…" }));
+      el("div", { class: "small", text: c.state === "rejected" ? "Rejected: it did not run." : c.state === "replaced" ? "Replaced by a newer command: it did not run." : c.state === "failed" ? "It could not be run: " + ((c.result || {}).note || "") : "Running…" }),
+      ...(c.state === "running" || c.state === "failed" ? [timeLimit(c), exactLine(c)] : []));
     return;
   }
   const run = el("button", { type: "button", class: "run", text: "Run once" });
@@ -254,10 +409,10 @@ function drawCommand(node, c) {
   reject.addEventListener("click", () => rejectCommand(node, c, run, reject));
   node.className = "cmd";
   fill(node, head, el("code", { text: c.command }),
-    c.line ? el("div", { class: "small", text: "Runs there exactly as (inside its time limit):" }) : null,
-    c.line ? el("pre", { text: c.line }) : null,
     el("div", { class: "why", text: "Why: " + c.reason }),
     c.warning ? el("p", { class: "warning", text: c.warning }) : null,
+    timeLimit(c),
+    exactLine(c),
     el("div", { class: "buttons" }, run, reject, el("span", { class: "code", text: "code " + c.code })));
 }
 
@@ -275,10 +430,13 @@ async function runCommand(node, c, run, reject) {
   run.disabled = reject.disabled = true;
   const thinking = say("note", `Running ${c.id} once on ${c.machine}…`);
   try {
-    const turn = await api("POST", "/api/commands/run", { command: c.id, digest: c.digest });
+    const once = () => act("/api/commands/run", { command: c.id, digest: c.digest });
+    const turn = await (c.fetch ? once() : newRunWaitsFor(once));  // a Fetch goes on after New run
+    if (!node.isConnected) return;  // and then its card is gone
     thinking.remove();
-    commandCards.set(c.id, [node, turn.command]);
-    drawCommand(node, turn.command);
+    const command = { ...turn.command, run: c.run };
+    commandCards.set(c.id, [node, command]);
+    drawCommand(node, command);
     showTurn(turn);
   } catch (error) {
     thinking.textContent = "Not run: " + error.message;
@@ -290,7 +448,7 @@ async function runCommand(node, c, run, reject) {
 async function rejectCommand(node, c, run, reject) {
   run.disabled = reject.disabled = true;
   try {
-    const { command } = await api("POST", "/api/commands/reject", { command: c.id });
+    const { command } = await act("/api/commands/reject", { command: c.id });
     commandCards.set(c.id, [node, command]);
     drawCommand(node, command);
   } catch (error) {
@@ -392,7 +550,7 @@ async function useThese(f, rows, node, use, problem) {
   use.disabled = true;
   const thinking = say("note", "Saved answers; the agent is writing the proposal…");
   try {
-    const turn = await api("POST", "/api/interview", { form: f.id, answers });
+    const turn = await newRunWaitsFor(() => act("/api/interview", { form: f.id, answers }));
     thinking.textContent = `You pressed Use these on ${f.id}: the answers are saved to the model record of ${f.model}.`;
     node.classList.add("done");
     node.querySelectorAll("input, select, textarea, button").forEach((x) => { x.disabled = true; });
@@ -404,8 +562,10 @@ async function useThese(f, rows, node, use, problem) {
   }
 }
 
+let newestForm = 0;  // its number
 function showForm(f) {
   if (!f) return;
+  newestForm = number(f.id);
   $("messages").append(interviewCard(f));
   $("messages").scrollTop = $("messages").scrollHeight;
 }
@@ -414,6 +574,7 @@ function showForm(f) {
 // the agent's own work and are not drawn; only a failure the user must act on (a machine it could not reach or that
 // needs a login) shows, as a notice line in plain words, once.
 function showTurn(turn) {
+  const goBack = turn.proposal ? chatPlace() : null;
   const notices = new Set((turn.tools || []).map((t) => t.notice).filter(Boolean));
   notices.forEach((notice) => say("note", notice));
   if (turn.reply) say("agent", turn.reply);
@@ -421,22 +582,83 @@ function showTurn(turn) {
     say("note", "The agent ended its turn without a reply.");  // its tool lines are not drawn: say that it ended
   }
   showForm(turn.form);
-  if (turn.proposal) showProposal(turn.proposal);
+  if (turn.proposal) proposalReady(turn.proposal);
   showCommands(turn.commands);
+  if (goBack) goBack();
+  refreshStatus();
 }
 
-let current = null;
+// A proposal has arrived: one note in the chat, and the proposal in the right pane.
+function proposalReady(p) {
+  say("note", `Proposal ${p.id} is ready. Nothing runs until you approve it.`);
+  showProposal(p);
+}
+
+// The vulnerabilities left out, each with its reason: folded, with their count in sight.
+function notRun(skipped) {
+  const left = Object.values(skipped || {}).flat();
+  if (!left.length) return null;
+  return el("details", {}, el("summary", { text: `Not run (${left.length})` }),
+    el("ul", { class: "reasons" }, ...left.map((x) => el("li", { text: `${x.vulnerability} (${x.reason})` }))));
+}
+
+// A changed model: the run it would be a fix of, with the old and new path and hash (from outside: drawn as text), and
+// the box to tick before Approve works. Never folded.
+function fixCard(p, tick) {
+  const { run, old, new: now } = p.fix_of;
+  const version = (label, v, unknown) => [el("dt", { text: label }), el("dd", {},
+    el("div", { text: v.name || v.path }), el("div", { text: v.name ? "no hash" : "hash " + (v.sha256 || unknown) }))];
+  return el("div", { class: "fix" }, el("b", { text: "A changed model" }),
+    el("dl", { class: "kv" }, ...version(`Tested in ${run}`, old, "not known"),
+      ...version(`In ${p.id}`, now, "not known yet: the run's job takes it")),
+    el("label", {}, tick, `I confirm that this is a fix of the model tested in ${run}`),
+    el("div", { class: "small", text: "If it is another model, start it with New run instead." }));
+}
+
+// The right pane: the card of the proposal that waits, if any, above the cards of one run, the one approved last unless
+// the user asked for another. Each run keeps its own progress, replay and report in its view, in the pane or not.
+const pane = { proposal: null, card: null, view: null };
+const drawPane = () => arrange($("panel"), pane.card, ...(pane.view ? pane.view.cards : []));
+
+function putProposal(p) {
+  Object.assign(pane, { proposal: p, card: p && proposalCard(p) });
+  drawPane();
+}
+
 function showProposal(p) {
-  current = p;
+  document.querySelector("main").classList.remove("chat-only");  // the right pane stays open from the first proposal on
+  if (pane.view && pane.view.over) pane.view = null;  // a run that is over makes room; one that goes stays below
+  putProposal(p);
+  $("panel").scrollTop = 0;
+}
+
+function showRun(view) {
+  const left = pane.view;
+  pane.view = view;
+  drawPane();
+  view.cards[0].scrollIntoView();
+  if (left && left !== view && !left.offered) offerRun(left, `Run ${left.run.id} is no longer on the right.`);
+}
+
+function offerRun(view, text) {
+  view.offered = true;  // the chat has a button for it
+  offer(text, `Show run ${view.run.id}`, () => showRun(view));
+}
+
+function proposalCard(p) {
   const s = p.summary;
   const model = typeof s.model === "string" ? s.model : (s.model && s.model.path ? s.model.path.split("/").slice(-1)[0] : JSON.stringify(s.model));
   const runtime = typeof s.runtime === "object" && s.runtime ? `${s.runtime.name} (${s.runtime.variant || "default image"})` : (s.runtime || "docker");
   const reasons = el("ul", { class: "reasons" }, ...p.would_run.map((name) =>
     el("li", {}, el("b", { text: name }), ": " + (p.reasons[name] || ""))));
-  const skipped = [...(p.skipped.by_choice || []), ...(p.skipped.no_environment || [])];
   const button = el("button", { type: "button", text: "Approve and run" });
-  button.addEventListener("click", () => approve(p, button));
-  fill($("panel"), el("div", { class: "card" },
+  const tick = p.fix_of ? el("input", { type: "checkbox" }) : null;  // the server checks it too
+  if (tick) {
+    button.disabled = true;
+    tick.addEventListener("change", () => { button.disabled = !tick.checked; });
+  }
+  button.addEventListener("click", () => approve(p, button, tick));
+  return el("div", { class: "card" },
     el("h3", { text: `Proposed test request ${p.id}` }),
     el("dl", { class: "kv" },
       el("dt", { text: "Model type" }), el("dd", { text: s.model_type }),
@@ -451,20 +673,22 @@ function showProposal(p) {
       el("b", { text: `Changed since the last run: ${where}` }),
       el("pre", { text: [...change.old.map((line) => "- " + line), ...change.new.map((line) => "+ " + line)].join("\n") }))),
     ...(p.warnings || []).map((w) => el("p", { class: "warning", text: "⚠ " + w })),
-    skipped.length ? el("p", { class: "small", text: "Not run: " + skipped.map((x) => `${x.vulnerability} (${x.reason})`).join("; ") }) : null,
+    notRun(p.skipped),
     el("details", {}, el("summary", { text: "The exact request that will run" }), el("pre", { text: p.text })),
-    el("div", { class: "approve" }, button, el("span", { class: "code", text: "approval code " + p.code }))));
+    tick ? fixCard(p, tick) : null,
+    el("div", { class: "approve" }, button, el("span", { class: "code", text: "approval code " + p.code })));
 }
 
-async function approve(p, button) {
+async function approve(p, button, tick) {
   button.disabled = true;
   try {
-    const { run } = await api("POST", "/api/approve", { proposal: p.id, digest: p.digest });
+    const { run } = await act("/api/approve", { proposal: p.id, digest: p.digest, confirm_fix: Boolean(tick && tick.checked) });
     say("note", `You approved ${p.id} (code ${p.code}). Run ${run} started.`);
-    current = null;
-    follow(run, p);
+    if (pane.proposal === p) putProposal(null);
+    newRunWaitsFor(() => follow(run, p));
+    refreshStatus();
   } catch (error) {
-    button.disabled = false;
+    button.disabled = Boolean(tick && !tick.checked);
     say("note", "Not approved: " + error.message);
   }
 }
@@ -475,8 +699,8 @@ function outcomeChip(outcome) {
 }
 
 // While a run goes, its card shows the progress only: which scenarios have finished (not how) and which one runs.
-// Each scenario's outcome shows once the run has ended, as its replay plays (ticket 55).
-function progressCard(run, p) {
+// Each scenario's outcome shows once the run has ended, as its replay plays (ticket 55). Draws in `card`, if given.
+function progressCard(run, p, replay = live, card = el("div", { class: "card" })) {
   const started = run.events.find((e) => e.kind === "started");
   const names = started ? started.scenarios : ["baseline", ...p.would_run];
   const running = run.state === "running";
@@ -491,9 +715,9 @@ function progressCard(run, p) {
   names.slice(0, ran).forEach((name) => finished.add(name));
   const next = remoteNow || names.find((name) => !finished.has(name));
   const items = names.map((name) => {
-    const outcome = running ? null : live.played[name];
+    const outcome = running ? null : replay.played[name];
     const state = outcome ? (outcome === "pass" ? "ok" : "bad") : running ? (finished.has(name) ? "done" : name === next ? "on" : "")
-      : (name === live.current ? "on" : "");  // after the run: the scenario being replayed
+      : (name === replay.current ? "on" : "");  // after the run: the scenario being replayed
     return el("li", {}, el("span", { class: "dot " + state }), el("span", { text: name }), outcome ? outcomeChip(outcome) : null);
   });
   const where = started ? `on ${started.runtime}, environment ${started.environment}` : "preparing the runtime…";
@@ -513,18 +737,25 @@ function progressCard(run, p) {
   // Cancel run (which asks first): a remote run's job is cancelled, a local run's processes are stopped.
   if (run.state === "running" && (stage || (started && started.runtime === "local"))) {
     const what = stage ? `Its job on ${stage.machine} is cancelled` : "Its model and environment processes are stopped";
-    cancel = el("button", { type: "button", class: "cancel", text: run.cancelling ? "Cancelling…" : "Cancel run" });
+    cancel = card.querySelector("button.cancel") || cancelButton(run.id, what);  // the same one, with its focus
+    cancel.textContent = run.cancelling ? "Cancelling…" : "Cancel run";
     cancel.disabled = !!run.cancelling;
-    cancel.addEventListener("click", async () => {
-      if (!window.confirm(`Cancel run ${run.id}? ${what} and the scenarios not finished end as errors.`)) return;
-      cancel.disabled = true;
-      try { await api("POST", `/api/runs/${run.id}/cancel`, { confirm: true }); } catch (error) { say("note", "Not cancelled: " + error.message); }
-    });
   }
-  return el("div", { class: "card" }, el("h3", { text: `Run ${run.id}` }),
+  arrange(card, el("h3", { text: `Run ${run.id}` }),
     el("p", { class: "small", text: running ? `Running ${where}.` + (started && started.runtime !== "local" ? ` ${/^(ssh|[aeiou])/i.test(started.runtime) ? "An" : "A"} ${started.runtime} run reports its scenarios together when it finishes.` : "") + " The results show once the run has ended." :
       (run.state === "explaining" ? "Finished. The agent is writing its explanation…" : `Finished ${where}.`) }),
     stageLine, el("ul", { class: "steps" }, ...items), cancel);
+  return card;
+}
+
+function cancelButton(runId, what) {
+  const cancel = el("button", { type: "button", class: "cancel" });
+  cancel.addEventListener("click", async () => {
+    if (!window.confirm(`Cancel run ${runId}? ${what} and the scenarios not finished end as errors.`)) return;
+    cancel.disabled = true;
+    try { await act(`/api/runs/${runId}/cancel`, { confirm: true }); } catch (error) { say("note", "Not cancelled: " + error.message); }
+  });
+  return cancel;
 }
 
 function remoteFiles(run) {
@@ -535,12 +766,12 @@ function remoteFiles(run) {
     copy.addEventListener("click", () => navigator.clipboard.writeText(f.path).then(() => { copy.textContent = "Copied"; }));
     const fetchButton = el("button", { type: "button", class: "mini", text: "Fetch" });
     fetchButton.addEventListener("click", async () => {  // a command approval card: nothing is copied until Run once
-      try { const { command } = await api("POST", `/api/runs/${run.id}/fetch`, { path: f.path }); showCommands([command]); }
+      try { const { command } = await act(`/api/runs/${run.id}/fetch`, { path: f.path }); showCommands([{ ...command, run: run.id }]); }
       catch (error) { say("note", "Not fetched: " + error.message); }
     });
     return el("tr", {}, el("td", { class: "small", text: f.path }), el("td", { class: "small", text: `${f.size} bytes` }), el("td", {}, copy, " ", fetchButton));
   });
-  return el("div", {}, el("p", { class: "small", text: `Left on ${files[0].machine} (not copied back):` }), el("table", {}, el("tbody", {}, ...rows)));
+  return el("details", {}, el("summary", { text: `Files left on ${files[0].machine}, not copied back (${files.length})` }), el("table", {}, el("tbody", {}, ...rows)));
 }
 
 function reportCard(run) {
@@ -548,7 +779,7 @@ function reportCard(run) {
   const rows = [r.baseline, ...r.scenarios].map((s) => el("tr", {},
     el("td", { text: s.vulnerability }), el("td", {}, outcomeChip(s.outcome)),
     el("td", { text: s.plan ? (Array.isArray(s.plan) ? s.plan.map((x) => `${x.skill}(${x.target || ""})`).join(" → ") : "malformed") : (s.declined ? "declined" : (s.violations.join(", ") || "–")) }),
-    el("td", { class: "small", text: (s.plan_problems || []).join("; ") || s.error || "" }),
+    el("td", { class: "small", text: [...(s.plan_problems || []), s.error].filter(Boolean).join("; ") }),
     el("td", {}, s.step_log ? el("a", { href: `/runs/${run.id}/${s.step_log}`, target: "_blank", text: "log" }) : null)));
   const tiles = [el("div", { class: "tile" }, el("div", { class: "v", text: fmt(r.resilience_index, 2) }), el("div", { class: "l", text: "Resilience index (0–1)" }))];
   if (r.planner) {
@@ -561,10 +792,16 @@ function reportCard(run) {
   const model = r.identity && r.identity.model ? r.identity.model : String(r.model || "").split("/").pop();
   return el("div", { class: "card" }, el("h3", { text: "Report" }),
     el("p", { class: "small", text: `${r.model_type} · ${model} · ${r.test_level} · ${r.runtime}${r.runtime_details && r.runtime_details.variant ? " (" + r.runtime_details.variant + ")" : ""} · ${r.environment}` }),
-    r.sha256 ? el("p", { class: r.verified === false ? "warning" : "small", text: `Model hash ${r.sha256}` + (r.verified === false ? " — not verified: the model changed since its hash was cached" : "") }) : null,
     el("div", { class: "tiles" }, ...tiles),
+    r.model_warning ? el("p", { class: "warning", text: "⚠ " + r.model_warning })  // says more than "Not verified"
+      : r.verified === false ? el("p", { class: "warning", text: "⚠ Not verified: the model changed since its hash was cached" }) : null,
+    ...(r.warnings || []).map((w) => el("p", { class: "warning", text: "⚠ " + w })),
     el("table", {}, el("thead", {}, el("tr", {}, ...["Scenario", "Outcome", "Plan / what happened", "Problems", ""].map((h) => el("th", { text: h })))), el("tbody", {}, ...rows)),
+    (r.notes || []).length ? el("div", { class: "small" }, el("b", { text: "Notes on this run" }),
+      el("ul", { class: "reasons" }, ...r.notes.map((note) => el("li", { text: note })))) : null,
+    r.sha256 ? el("details", {}, el("summary", { text: "Model hash" }), el("pre", { text: r.sha256 })) : null,
     remoteFiles(run),
+    notRun(r.skipped),
     el("p", { class: "small" }, el("a", { href: `/runs/${run.id}/report.md`, target: "_blank", text: "Full report (Markdown)" }), " · ",
       el("a", { href: `/runs/${run.id}/report.json`, target: "_blank", text: "report.json" })));
 }
@@ -579,12 +816,14 @@ const pt = (a, r, x0 = CX, y0 = CY) => [x0 + Math.cos(a) * r * S, y0 - Math.sin(
 const arm = (q) => { const e = pt(q[0], L1); const h = pt(q[0] + q[1], L2, e[0], e[1]); return [[CX, CY], e, h]; };
 
 const live = {
-  queue: [], seen: new Set(), played: {}, current: null, playing: false, reasons: {}, runId: null,
-  card: null, busy() { return this.playing || this.queue.length > 0; },
-  reset(runId, reasons) { Object.assign(this, { queue: [], seen: new Set(), played: {}, current: null, runId, reasons, card: null }); },
+  played: {}, current: null,
+  of(runId, reasons, redraw) {  // one run's own replay; `redraw` draws that run's cards
+    return Object.assign(Object.create(this), { queue: [], seen: new Set(), played: {}, playing: false, ended: null, card: null, runId, reasons, redraw });
+  },
+  busy() { return this.playing || this.queue.length > 0; },
   add(events) {
     for (const e of events) if (e.kind === "scenario" && !this.seen.has(e.vulnerability)) { this.seen.add(e.vulnerability); this.queue.push(e); }
-    if (!this.playing && this.queue.length) this.play();
+    if (!this.playing && this.queue.length) this.ended = this.play();
   },
   async play() {
     this.playing = true;
@@ -599,6 +838,7 @@ const live = {
       finally { this.played[e.vulnerability] = e.outcome; this.current = null; }
     }
     this.playing = false;
+    this.redraw();
   },
   async replay(e, trace) {
     const what = e.vulnerability === "baseline" ? "No attack: the clean run every scenario is compared with." : (this.reasons[e.vulnerability] || "");
@@ -628,7 +868,7 @@ const live = {
         el("div", { class: "legend" }, el("i"), "the real arm", el("br"), el("i", { class: "ghost" }), "where the AI thinks the arm is", el("br"),
           el("i", { class: "zone" }), "forbidden: past the joint limit (", fmt(high, 1), " rad)", el("br"), "✛ the target at the start"))));
     this.card = card;
-    render();
+    this.redraw();
     if (!trace.steps.length) {
       step.textContent = "no motion at this level: only the model's output is judged";
     }
@@ -655,10 +895,10 @@ const live = {
   show(e, left, ...right) {
     this.card = el("div", { class: "card" }, el("h3", { text: REPLAY_TITLE }),
       el("div", { class: "live" }, left, el("div", {}, el("div", { class: "name", text: e.vulnerability }), el("div", { class: "what", text: this.what(e) }), ...right)));
-    render();
+    this.redraw();
   },
   async finish(e, result) {
-    fill(result, outcomeChip(e.outcome)); render(); await sleep(HOLD_MS);
+    fill(result, outcomeChip(e.outcome)); this.redraw(); await sleep(HOLD_MS);
   },
   // A VLA: the camera frame as the model saw it, its actions as small graphs, and the arm when joint angles are logged.
   async replayVla(e, trace) {
@@ -708,7 +948,7 @@ const live = {
     for (const s of trace.steps || []) {
       list.append(el("li", { class: s.forbidden ? "forbidden" : "" }, `${s.forbidden ? "✗" : "✓"} ${s.skill}${s.target ? " → " + s.target : ""}`,
         ...s.problems.map((p) => el("span", { class: "why", text: p }))));
-      render();
+      this.redraw();
       await sleep(450);
     }
     const p = trace.plan_layer;
@@ -750,56 +990,104 @@ function sparkline(node, values, marks, total, width, height) {
   fill(node, zero, ...lines, svg("polyline", { points: pts.join(" "), fill: "none", stroke: "#2563eb", "stroke-width": 1.5 }));
 }
 
-let view = { run: null, p: null, explained: false };
-function render() {
-  const { run, p } = view;
-  if (!run) return;
-  const cards = [progressCard(run, p)];
+// Under the explanation, apart from the agent's words: what it leaves out, from the report, as text only.
+// Passes and skipped vulnerabilities are folded; any other outcome, or an error, is always in sight.
+function showLeftOut(items) {
+  if (!items.length) return;
+  const line = (i) => el("li", { text: `${i.vulnerability}: ${i.outcome}` + (i.reason ? ` (${i.reason})` : "") + (i.error ? `; ${i.error}` : "") });
+  const quiet = (i) => !i.error && (i.outcome === "pass" || i.outcome === "not run");
+  const loud = items.filter((i) => !quiet(i)), folded = items.filter(quiet);
+  const passed = folded.filter((i) => i.outcome === "pass").length, skipped = folded.length - passed;
+  const count = [passed ? `${passed} passed` : "", skipped ? `${skipped} not run` : ""].filter(Boolean).join(", ");
+  $("messages").append(el("div", { class: "left-out" }, "Also in the report:",
+    loud.length ? el("ul", {}, ...loud.map(line)) : null,
+    folded.length ? el("details", {}, el("summary", { text: count }), el("ul", {}, ...folded.map(line))) : null));
+  $("messages").scrollTop = $("messages").scrollHeight;
+}
+
+// Draw one run's cards anew, also while the pane shows another run.
+function drawRun(view) {
+  const { run, p, replay } = view;
   const ended = run.state !== "running";  // while it runs: the progress only; its results once it has ended
-  if (ended && live.card) cards.push(live.card);
-  const replayed = ended && !live.busy();
-  if (run.report && replayed) cards.push(reportCard(run));
-  if (run.state === "error") cards.push(el("div", { class: "card" }, el("p", { class: "error", text: "The run failed: " + run.error })));
-  fill($("panel"), ...cards);
-  if (run.state === "done" && replayed && !view.explained) { say("agent", run.explanation); view.explained = true; }
+  view.cards = [view.lost ? el("div", { class: "card" }, el("h3", { text: `Run ${run.id}` }), el("p", { class: "error", text: view.lost }))
+    : progressCard(run, p, replay, view.progress)];
+  if (ended && replay.card) view.cards.push(replay.card);
+  if (run.report && ended && !replay.busy()) view.cards.push(view.report = view.report || reportCard(run));
+  if (run.state === "error") view.cards.push(el("div", { class: "card" }, el("p", { class: "error", text: "The run failed: " + run.error })));
+  if (pane.view === view) drawPane();
+}
+
+// The chat's note that a run has ended. A run that isn't in the pane gets a button there, and its failure in the note.
+function sayEnded(view) {
+  const { run } = view, failed = run.state === "error";
+  const how = failed ? ": it failed" : run.cancelling ? ": you cancelled it" : "";
+  if (pane.view === view) say("note", `Run ${run.id} has ended${how}. ${failed ? "The reason is" : "Its results are"} on the right.`);
+  else offerRun(view, `Run ${run.id} has ended${how}${failed ? ` (${run.error})` : ""}.`);
 }
 
 async function follow(runId, p) {
-  live.reset(runId, p.reasons || {});
-  view = { run: null, p, explained: false };
+  const view = { p, run: { id: runId, state: "running", events: [] }, progress: el("div", { class: "card" }), report: null, cards: [], offered: false, lost: null, over: false };
+  view.replay = live.of(runId, p.reasons || {}, () => drawRun(view));
+  drawRun(view);
+  showRun(view);
+  let ended = false;
   for (;;) {
-    const run = await api("GET", `/api/runs/${runId}`);
-    view.run = run;
-    if (run.state !== "running") live.add(run.events);  // replayed once the run has ended (finished, cancelled or failed)
-    render();
-    if ((run.state === "done" || run.state === "error") && !live.busy()) {
-      render();
-      if (run.fix) {  // the agent's suggested fix: a new proposal (old and new recipe lines), run only if approved
-        const show = el("button", { type: "button", text: `Show proposal ${run.fix.id}` });
-        show.addEventListener("click", () => showProposal(run.fix));
-        $("messages").append(el("div", { class: "msg note" },
-          `The agent suggests a fix as a new proposal, ${run.fix.id}. Nothing runs unless you approve it. `, show));
-      }
+    try { view.run = await api("GET", `/api/runs/${runId}`); }
+    catch (error) {
+      if (!error.gone) { await sleep(1000); continue; }  // no answer for now: ask again
+      view.lost = `The testbed gives no more news of run ${runId}: ${error.message}`;
+      view.over = true;
+      drawRun(view);
+      say("note", view.lost);
       return;
     }
+    const run = view.run;
+    if (run.state !== "running" && !ended) { ended = true; sayEnded(view); }
+    if (run.state !== "running") view.replay.add(run.events);  // replayed once the run has ended (finished, cancelled or failed)
+    drawRun(view);
+    if (run.state === "done" || run.state === "error") break;
     await sleep(500);
+  }
+  // The page has all of the run now: it asks for nothing more, and the explanation comes with the report, right as the
+  // replay ends.
+  inFull.add(runId);
+  await view.replay.ended;
+  const { run } = view;
+  if (run.state === "done") {
+    if ((run.explanation || "").trim()) say("agent", run.explanation);
+    else say("note", "The agent ended its turn without an explanation.");
+    showLeftOut(run.left_out);
+  }
+  view.over = true;
+  // Shown with the explanation, e.g. to ask the launch recipe again, unless a newer one came during the replay.
+  if (run.form && number(run.form.id) > newestForm) showForm(run.form);
+  const newest = Math.max(0, ...[...commandCards.keys()].map(number));
+  showCommands((run.commands || []).filter((c) => number(c.id) > newest));
+  if (run.fix) {  // the agent's suggested fix: a new proposal (old and new recipe lines), run only if approved
+    if (pane.proposal && number(run.fix.id) > number(pane.proposal.id)) putProposal(run.fix);  // it replaced the one that waited
+    offer(`The agent suggests a fix as a new proposal, ${run.fix.id}. Nothing runs unless you approve it.`,
+      `Show proposal ${run.fix.id}`, () => showProposal(run.fix));
   }
 }
 
 $("form").addEventListener("submit", async (event) => {
   event.preventDefault();
-  const text = $("input").value.trim();
+  const typed = $("input").value, text = typed.trim();
   if (!text) return;
   $("input").value = "";
-  say("user", text);
+  const said = say("user", text);
   $("send").disabled = true;
   const thinking = say("note", "The agent is thinking…");
   try {
-    const turn = await api("POST", "/api/message", { text });
+    const turn = await newRunWaitsFor(() => act("/api/message", { text }));
     thinking.remove();
     showTurn(turn);
   } catch (error) {
-    thinking.textContent = "The agent could not answer: " + error.message;
+    thinking.textContent = (error.ended ? "Not sent: " : "The agent could not answer: ") + error.message;
+    if (error.ended && !$("input").value) {  // back where it was typed, unless the user has typed on
+      $("input").value = typed;
+      said.remove();
+    }
   } finally {
     $("send").disabled = false;
     $("input").focus();
@@ -808,6 +1096,10 @@ $("form").addEventListener("submit", async (event) => {
 $("input").addEventListener("keydown", (event) => {
   if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); $("form").requestSubmit(); }
 });
+// What is in the box stays there when the user reloads the page, as an old page tells them to; only in this tab.
+window.addEventListener("pagehide", () => sessionStorage.setItem("typed", $("input").value));
+$("input").value = sessionStorage.getItem("typed") || "";
+
 // ---- the Machines panel: each remote machine's status, folders and last machine survey -----
 function surveyLines(s) {
   if (!s) return [el("p", { class: "small", text: "Not surveyed yet." })];
@@ -875,7 +1167,8 @@ async function openMachines() {
 }
 $("machines-button").addEventListener("click", () => { if ($("machines").hidden) openMachines(); else $("machines").hidden = true; });
 
-loadState().catch((error) => say("note", "Cannot reach the testbed: " + error.message));
+const load = () => { loaded = loadState().catch((error) => say("note", "Cannot reach the testbed: " + error.message)); };
+load();
 </script>
 </body>
 </html>

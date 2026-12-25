@@ -38,6 +38,8 @@ def check_recipe(recipe):
     setup = recipe.get("setup") or []
     if not (isinstance(setup, list) and all(isinstance(line, str) for line in setup)):
         raise ValueError("'launch_recipe.setup' must be a list of shell lines")
+    if not isinstance(recipe.get("resources") or {}, dict):
+        raise ValueError("'launch_recipe.resources' must be an object, e.g. {\"gpus\": 1}")
 
 
 def check_time_limits(limits, names, what):

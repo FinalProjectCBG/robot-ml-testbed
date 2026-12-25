@@ -49,7 +49,8 @@ def record(item, status, saw, shots):
 @pytest.fixture(scope="session")
 def browser():
     with sync_playwright() as p:
-        chrome = p.chromium.launch(channel="chrome", headless=True)  # the Google Chrome already installed
+        chrome = p.chromium.launch(channel="chrome", headless=True,  # the Google Chrome already installed
+                                   args=["--disable-updater-scheduler"])  # see tests/test_page_in_chrome.py
         yield chrome
         chrome.close()
 
@@ -214,7 +215,8 @@ def test_43_command_card(serve, page_for, remote, tmp_path):
     text = card.inner_text()
     shots = [shot(page, "43-1-command-card-waiting.png"), shot(page, "43-1b-command-card-closeup.png", ".cmd")]
     assert "lab-gpu" in text and f"ls -la {discover}" in text and "Why: to see which model files" in text
-    assert "Runs there exactly as (inside its time limit):" in text
+    assert "Time limit:" in text
+    card.locator("summary", has_text="Show exactly what runs").click()  # the full line is folded
     line = card.locator("pre").inner_text()
     assert f"ls -la {discover}" in line and line != f"ls -la {discover}"
     assert card.locator("button.run").inner_text() == "Run once" and card.locator("button.reject").inner_text() == "Reject"

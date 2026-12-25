@@ -30,3 +30,5 @@ Each conversation is for one main run. Starting a new run means starting a new c
 Local ticket: `.scratch/robot-ml-testbed/issues/56-keep-the-agent-on-task.md`
 
 GitHub issue: https://github.com/shay7210/robot-ml-testbed/issues/34
+
+Design: [spec 34](../../../spec/spec-34-keep-the-agent-on-task.md). Built in tickets [64](64-the-agent-knows-where-the-user-is.md), [65](65-status-line-above-the-chat.md), [66](66-off-task-requests-get-one-sentence.md), [67](67-one-model-type-on-one-machine.md), [68](68-a-changed-model-needs-the-users-word.md), [69](69-a-changed-hash-found-by-the-job-is-a-warning.md), [70](70-new-run-starts-a-new-conversation.md), [71](71-an-old-conversation-cannot-act-on-the-new-one.md) and [72](72-documents-match-the-conversation-flow.md).

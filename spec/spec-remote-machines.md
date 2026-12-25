@@ -238,11 +238,26 @@ The user fills in any field or leaves it to the agent, which gives a short reaso
 - **Use these:** it saves the answers to the model record, after which the agent writes the proposal.
 - **Scenario choice:** it uses only earlier reports with the same model hash: failures first, then vulnerabilities never run, then narrow passes. Clear passes are listed as skipped with the reason.
 
-**Chat UI:**
-- **New card kinds:** a command approval card (small, tagged with the machine, Run once and Reject), quiet tool-call lines, and the run interview form card.
+**Chat UI** (as [spec 32](spec-32-simplify-chat-ui.md) simplified it and [spec 34](spec-34-keep-the-agent-on-task.md) extended it): the page shows what the user needs in order to act or to know the outcome. The rest is folded, one click away, and opens with the keyboard too. A warning, an error or a changed recipe is never folded.
+- **Layout:** the chat fills the page until the first proposal. Then the right pane opens and stays open until New run or a reload. It holds the proposal, then the run's progress, then the replay and the report. After a reload it opens again if a proposal is waiting. A one-line note in the chat says when a proposal is ready and when a run has ended.
+  - **A proposal during a run:** its card stays above the run's cards, also after the run has ended, and keeps what the user opened or ticked. It goes when it is approved or a newer proposal replaces it. A proposal that arrives after the run and its explanation takes the place of the run's cards.
+  - **Two runs at once:** each keeps its own progress, replay, report and explanation. The pane shows the run approved last. A run gets a note in the chat with a button that shows it in the pane again when another run takes its place there, unless the chat has a button for it already, and when it ends while it isn't in the pane. A run that is over and explained gets none when a proposal takes the place of its cards.
+  - **Window width:** a long line or word wraps, or scrolls inside its own card; the page is never wider than the window. In a narrow window the pane goes under the chat.
+- **Header:** the title, a badge that names the agent (and marks a scripted one), the Machines button, and any secret that is missing. A secret that is set isn't shown.
+- **Status line:** above the chat: the phase, machine, model with the first 8 characters of its hash, and latest run. It shows only what is known, and shows the same after a reload. A stand-in model says "no hash". If only the run finds that the model's hash changed, a ⚠ warning says since which run, or that it changed after the run was approved.
+- **New run:** a button at the right end of the status line. It ends the conversation and starts another, for example for another model type or machine.
+  - **The question:** it shows the folder of the last report, says that the conversation is cleared and can't be reopened, and names a proposal or command that is still waiting and a Fetch that is still copying. If something else has arrived by the time the user confirms, it asks again. An empty conversation is cleared without asking.
+  - **Refused:** while a run is going or being explained, while an approved command runs, and while the agent answers. The button is off for the same time, and after a run until the page shows the explanation, or the run's failure. With two runs it waits for both.
+  - **What stays:** the machines, their allowed folders, the model records and the saved reports.
+  - **An old page:** a page left open on a conversation that has ended can't act on the new one. Every request from it that acts on a conversation is refused, and it says to reload.
+- **Chat:** while it is empty, it says what to type and that nothing runs until the user approves it. The agent is told to keep a reply to three short sentences and not to repeat a card; the page never cuts a reply. The agent's tool calls aren't shown (ticket 53).
+- **Command approval card:** small and in the chat, tagged with the machine. It shows the agent's exact command, its reason, any ⚠ line, the time limit, Run once and Reject. The full line that runs on the machine, with its time limit around the command, is behind "Show exactly what runs", before the command runs and after. A Fetch card has the same layout.
+- **Run interview form card:** in the chat.
 - **Machines panel:** opened from the header.
-- **Progress card:** it gains stages, the Slurm job number and wait, and Cancel run with confirmation.
-- **Report view:** it lists remote files with Copy path and Fetch, and Fetch goes through a command approval.
+- **Proposal card:** the model, test level, runtime, scenarios with their reasons, warnings, recipe changes, and Approve and run. The exact request and the "Not run" list, with its count, are folded. For a changed model, the card also shows the run it would be a fix of, with the old and new path and hash, and Approve and run stays off until the user ticks that it is a fix. The terminal chat asks the same as a yes or no question.
+- **Progress card:** it gains stages, the Slurm job number and wait, and Cancel run with confirmation. If the testbed doesn't answer for a moment, the page asks again; if the testbed no longer has the run or the conversation has ended, the card says so.
+- **Report card:** the resilience index, any planner rates, the outcomes with their problems, warnings, notes, and a warning when the model isn't verified, when its hash isn't the one the user approved, or when it changed since an earlier run and no fix was confirmed. The model hash, the files left on the remote machine and the "Not run" list, with its count, are folded. Each remote file has Copy path and Fetch, and Fetch goes through a command approval.
+- **Explanation:** in the chat, once the results are shown. The agent is asked for about five sentences: what failed, why it matters and what is uncertain. Under them, "Also in the report" lists every scenario and skipped vulnerability the agent didn't name, a baseline run that did not pass if the agent didn't name it, and every crash or start-up failure. Passes and skipped vulnerabilities in that list are folded; everything else in it is in sight.
 - **Live views:** the existing trace endpoint widens into one live-view endpoint whose shape is chosen by the model-type plugin's declared live view (arm, VLA frame and actions, plan list, or timeline). The page asks it only once the run has ended, once per scenario, for the replay (ticket 55).
 
 ## Testing Decisions
@@ -270,7 +285,7 @@ The fake remote machine extends today's fake `ssh` (first on PATH, running the c
 
 **Real cluster:** an optional test runs a small model on a real remote machine. It is skipped unless an environment variable names a registered remote machine, so the suite never needs a cluster or credentials.
 
-**The page's drawing:** the cards, the form and the live views are checked by hand in the browser preview, as in ticket 39. Since tickets 43 and 55, headless Chrome page tests (`tests/test_page_in_chrome.py`) also check what only the page's script decides: that a run in progress shows its progress only, and that its results and replay come once, after it.
+**The page's drawing:** the cards, the form and the live views are checked by hand in the browser preview, as in ticket 39. Since tickets 43 and 55, headless Chrome page tests (`tests/test_page_in_chrome.py`) also check what only the page's script decides: that a run in progress shows its progress only, and that its results and replay come once, after it. Since spec 32 they also check the page's layout, what is folded and what is in sight, and that every folded part opens with the keyboard.
 
 **Full development cycle for each ticket:** tests first, then the implementation, the full suite, a code review, fixes, an updated ticket file and a commit.
 
