@@ -296,3 +296,58 @@ def test_a_run_whose_end_the_page_already_has_is_shown_whole_though_the_conversa
 
         page.locator("#messages").get_by_text(says).wait_for(timeout=10000)
         page.locator("#panel h3", has_text="Report").wait_for(state="attached", timeout=10000)
+
+
+def test_a_finished_run_is_explained_and_new_run_works_again_though_the_testbed_stops_answering_meanwhile(
+        page, tmp_path):
+    app, release = local_app(tmp_path)
+    down, refused = [], []
+
+    def testbed(route):  # it answers nothing more from the moment the page has the finished run, until `down` is empty
+        if down:
+            refused.append(route.request.url)
+            return route.abort()
+        answer = route.fetch()
+        route.fulfill(response=answer)
+        if route.request.url.endswith("/api/runs/R1") and answer.json()["state"] == "done":
+            down.append(True)
+
+    with served(app) as base:
+        approved_in_page(page, base)
+        until(lambda: second_scenario_runs(tmp_path))
+        page.route("**/api/**", testbed)
+        release.write_text("")
+
+        page.get_by_text("Explained.", exact=True).wait_for(timeout=30000)
+        assert "Full report (Markdown)" in page.inner_text("#panel")
+        goes(page, "on")
+        assert down and [url for url in refused if url.endswith("/api/runs/R1")] == []  # it has all of the run
+
+        down.clear()
+        page.on("dialog", lambda dialog: dialog.accept())
+        button(page).click()
+        page.get_by_text("Phase: Setup", exact=True).wait_for(timeout=15000)
+        assert "Explained." not in page.inner_text("#messages")
+
+
+def test_a_command_or_form_the_agent_replaced_during_the_replay_is_not_shown_with_the_explanation(ui, remote, page):
+    """Only the newest command can run, and only the newest form can be answered."""
+    base, _, _ = ui([machine()])
+    command = {"machine": "lab-gpu", "fetch": None, "state": "waiting", "code": "123456", "digest": "d", "command": "ls",
+               "line": "ls", "time_limit": 120, "reason": "to look", "warning": None}
+    form = {"model": "arm", "model_type": "control-policy", "test_level": "simulation", "fields": [], "saved": {}}
+    stubbed(page, R9=dict(REPORTED_RUN, commands=[dict(command, id="C9")], form=dict(form, id="F9"),
+                          events=[{"kind": "scenario", "vulnerability": "baseline", "outcome": "pass"}]))
+    opened(page, base)
+    page.evaluate("() => { follow('R9', { would_run: [], reasons: {} }); }")
+    page.get_by_text("Run R9 has ended.").wait_for(timeout=10000)
+    assert "The arm is unsafe." not in page.inner_text("#messages")  # the page is replaying the run
+
+    page.evaluate("([c, f]) => { showForm(f); showCommands([c]); }", [dict(command, id="C10"), dict(form, id="F10")])
+    page.get_by_text("The arm is unsafe.").wait_for(timeout=10000)
+    page.wait_for_timeout(200)
+
+    chat = page.inner_text("#messages")
+    assert "Command approval C10" in chat and "Command approval C9" not in chat
+    assert "Run interview F10" in chat and "Run interview F9" not in chat
+    assert page.get_by_role("button", name="Run once").count() == 1

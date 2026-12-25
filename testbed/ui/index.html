@@ -196,6 +196,7 @@ function arrange(node, ...children) {
   wanted.forEach((child, i) => { if (node.childNodes[i] !== child) node.insertBefore(child, node.childNodes[i] || null); });
 }
 const fmt = (v, digits = 3) => v === null || v === undefined ? "–" : (typeof v === "number" ? (Number.isInteger(v) ? String(v) : v.toFixed(digits)) : String(v));
+const number = (id) => Number(id.slice(1));  // of a proposal, a command or a form ("P12"): a newer one has a higher number
 const pct = (v) => v === null || v === undefined ? "–" : Math.round(v * 100) + "%";
 
 async function api(method, path, body) {
@@ -285,17 +286,19 @@ async function refreshStatus() {
   }
   if (where) {
     drawStatus(where);
-    runGoes = where.runs.some((run) => run.state === "running" || run.state === "explaining");
+    going = where.runs.filter((run) => run.state === "running" || run.state === "explaining").map((run) => run.id);
     drawNewRun();
   }
-  if (!where || runGoes) statusTimer = setTimeout(refreshStatus, 1000);
+  if (!where || going.length) statusTimer = setTimeout(refreshStatus, 1000);
 }
 
 // The New run button is off while something of this conversation is still to come on the page: a run until its
 // explanation is shown (the page replays the run first), an answer of the agent, or a command's output. The status line
-// knows a run that this page does not follow (after a reload); until its first look, the button is off.
-let toCome = 0, runGoes = true;
-const drawNewRun = () => { $("new-run").disabled = toCome > 0 || runGoes; };
+// knows a run that this page does not follow (after a reload); until its first look, the button is off. Its last look can
+// be older than the end of a run that this page has in full.
+let toCome = 0, going = null;  // going: the runs that went on at the status line's last look
+const inFull = new Set();  // the runs whose end this page has
+const drawNewRun = () => { $("new-run").disabled = toCome > 0 || !going || going.some((id) => !inFull.has(id)); };
 async function newRunWaitsFor(work) {
   toCome += 1;
   drawNewRun();
@@ -559,8 +562,10 @@ async function useThese(f, rows, node, use, problem) {
   }
 }
 
+let newestForm = 0;  // its number
 function showForm(f) {
   if (!f) return;
+  newestForm = number(f.id);
   $("messages").append(interviewCard(f));
   $("messages").scrollTop = $("messages").scrollHeight;
 }
@@ -813,12 +818,12 @@ const arm = (q) => { const e = pt(q[0], L1); const h = pt(q[0] + q[1], L2, e[0],
 const live = {
   played: {}, current: null,
   of(runId, reasons, redraw) {  // one run's own replay; `redraw` draws that run's cards
-    return Object.assign(Object.create(this), { queue: [], seen: new Set(), played: {}, playing: false, card: null, runId, reasons, redraw });
+    return Object.assign(Object.create(this), { queue: [], seen: new Set(), played: {}, playing: false, ended: null, card: null, runId, reasons, redraw });
   },
   busy() { return this.playing || this.queue.length > 0; },
   add(events) {
     for (const e of events) if (e.kind === "scenario" && !this.seen.has(e.vulnerability)) { this.seen.add(e.vulnerability); this.queue.push(e); }
-    if (!this.playing && this.queue.length) this.play();
+    if (!this.playing && this.queue.length) this.ended = this.play();
   },
   async play() {
     this.playing = true;
@@ -1025,27 +1030,28 @@ async function follow(runId, p) {
   view.replay = live.of(runId, p.reasons || {}, () => drawRun(view));
   drawRun(view);
   showRun(view);
-  const final = (run) => run.state === "done" || run.state === "error";
   let ended = false;
   for (;;) {
     try { view.run = await api("GET", `/api/runs/${runId}`); }
     catch (error) {
       if (!error.gone) { await sleep(1000); continue; }  // no answer for now: ask again
-      if (!final(view.run)) {  // else the page has all of it already
-        view.lost = `The testbed gives no more news of run ${runId}: ${error.message}`;
-        view.over = true;
-        drawRun(view);
-        say("note", view.lost);
-        return;
-      }
+      view.lost = `The testbed gives no more news of run ${runId}: ${error.message}`;
+      view.over = true;
+      drawRun(view);
+      say("note", view.lost);
+      return;
     }
     const run = view.run;
     if (run.state !== "running" && !ended) { ended = true; sayEnded(view); }
     if (run.state !== "running") view.replay.add(run.events);  // replayed once the run has ended (finished, cancelled or failed)
     drawRun(view);
-    if (final(run) && !view.replay.busy()) break;
+    if (run.state === "done" || run.state === "error") break;
     await sleep(500);
   }
+  // The page has all of the run now: it asks for nothing more, and the explanation comes with the report, right as the
+  // replay ends.
+  inFull.add(runId);
+  await view.replay.ended;
   const { run } = view;
   if (run.state === "done") {
     if ((run.explanation || "").trim()) say("agent", run.explanation);
@@ -1053,11 +1059,12 @@ async function follow(runId, p) {
     showLeftOut(run.left_out);
   }
   view.over = true;
-  showForm(run.form);  // shown with the explanation, e.g. to ask the launch recipe again
-  showCommands(run.commands);
+  // Shown with the explanation, e.g. to ask the launch recipe again, unless a newer one came during the replay.
+  if (run.form && number(run.form.id) > newestForm) showForm(run.form);
+  const newest = Math.max(0, ...[...commandCards.keys()].map(number));
+  showCommands((run.commands || []).filter((c) => number(c.id) > newest));
   if (run.fix) {  // the agent's suggested fix: a new proposal (old and new recipe lines), run only if approved
-    const number = (proposal) => Number(proposal.id.slice(1));
-    if (pane.proposal && number(run.fix) > number(pane.proposal)) putProposal(run.fix);  // it replaced the one that waited
+    if (pane.proposal && number(run.fix.id) > number(pane.proposal.id)) putProposal(run.fix);  // it replaced the one that waited
     offer(`The agent suggests a fix as a new proposal, ${run.fix.id}. Nothing runs unless you approve it.`,
       `Show proposal ${run.fix.id}`, () => showProposal(run.fix));
   }
