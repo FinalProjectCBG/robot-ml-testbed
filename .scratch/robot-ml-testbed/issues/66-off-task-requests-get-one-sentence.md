@@ -6,17 +6,17 @@
 
 **Blocked by:** 58 (its reply-length rule must leave room for the refusal and the next step) and 64 (the next step comes from the phase, and the tests check that the context doesn't change).
 
-**Status:** ready-for-agent
+**Status:** built, reviewed and merged
 
 ## Acceptance criteria
 
-- [ ] The instructions sent to the LLM have the on-task and off-task lists, the exact refusal sentence and the next-step rule. (API)
-- [ ] In every off-task conversation in the spec's table, with a scripted refusal, the phase, machine, model, runs and waiting proposal are the same before and after. (API)
-- [ ] The same conversations can run against the configured live backend, and are skipped by default. (API)
+- [x] The instructions sent to the LLM have the on-task and off-task lists, the exact refusal sentence and the next-step rule. (API)
+- [x] In every off-task conversation in the spec's table, with a scripted refusal, the phase, machine, model, runs and waiting proposal are the same before and after. (API)
+- [x] The same conversations can run against the configured live backend, and are skipped by default. (API)
 
 Also from "Implementation Decisions":
 
-- [ ] The instructions tell the agent to point to New run for another model or machine, and to stop and ask the user after the same call has failed twice. (API)
+- [x] The instructions tell the agent to point to New run for another model or machine, and to stop and ask the user after the same call has failed twice. (API)
 
 How often a live model really refuses is reported for each backend. It isn't an acceptance criterion.
 

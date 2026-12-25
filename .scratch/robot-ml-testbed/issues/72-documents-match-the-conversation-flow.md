@@ -9,14 +9,14 @@
 
 **Blocked by:** 63 (this extends its page walk and its Chat UI section), 64, 65, 66, 67, 68, 69, 70 and 71.
 
-**Status:** ready-for-agent
+**Status:** built, reviewed and merged
 
 ## Acceptance criteria
 
-- [ ] ADR 0007 has the spec's text for "A conversation is about one model, and its phases guide without blocking".
-- [ ] The Chat UI section of the remote machines spec describes the status line, New run and the fix confirmation as built.
-- [ ] Every step of the demo script can still be followed on the built page, including going from one path to the next without restarting the testbed.
-- [ ] Ticket 56 points to spec 34 and its tickets.
-- [ ] The page test that walks a whole conversation also checks the status line at each phase, a confirmed fix, and New run. (Chrome)
+- [x] ADR 0007 has the spec's text for "A conversation is about one model, and its phases guide without blocking".
+- [x] The Chat UI section of the remote machines spec describes the status line, New run and the fix confirmation as built.
+- [x] Every step of the demo script can still be followed on the built page, including going from one path to the next without restarting the testbed.
+- [x] Ticket 56 points to spec 34 and its tickets.
+- [x] The page test that walks a whole conversation also checks the status line at each phase, a confirmed fix, and New run. (Chrome)
 
 GitHub issue: https://github.com/shay7210/robot-ml-testbed/issues/34

@@ -6,14 +6,14 @@
 
 **Blocked by:** 65 (the warning shows in the status line) and 68 (a change the user confirmed as a fix isn't a warning).
 
-**Status:** ready-for-agent
+**Status:** built, reviewed and merged
 
 ## Acceptance criteria
 
-- [ ] When only the job finds a changed hash, the run finishes and the change shows as a warning. (API)
+- [x] When only the job finds a changed hash, the run finishes and the change shows as a warning. (API)
 
 Also from "Assumptions":
 
-- [ ] The report and the status line both show that warning without a click. (Chrome)
+- [x] The report and the status line both show that warning without a click. (Chrome)
 
 GitHub issue: https://github.com/shay7210/robot-ml-testbed/issues/34

@@ -6,13 +6,13 @@
 
 **Blocked by:** 59 (both change the empty chat and the page's frame).
 
-**Status:** ready-for-agent
+**Status:** built, reviewed and merged
 
 ## Acceptance criteria
 
-- [ ] With every secret set, the header shows no secret. With one missing, it shows that name as missing. (Chrome)
-- [ ] The badge names the agent, and marks a scripted one. The Machines button opens the panel. (Chrome)
-- [ ] The empty chat says what to type and that nothing runs without the user's approval. (Chrome)
-- [ ] No secret value reaches the page, as today. (API)
+- [x] With every secret set, the header shows no secret. With one missing, it shows that name as missing. (Chrome)
+- [x] The badge names the agent, and marks a scripted one. The Machines button opens the panel. (Chrome)
+- [x] The empty chat says what to type and that nothing runs without the user's approval. (Chrome)
+- [x] No secret value reaches the page, as today. (API)
 
 GitHub issue: https://github.com/shay7210/robot-ml-testbed/issues/32

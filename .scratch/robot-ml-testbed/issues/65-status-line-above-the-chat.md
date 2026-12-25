@@ -6,15 +6,15 @@
 
 **Blocked by:** 64 (the line shows what the testbed works out there).
 
-**Status:** ready-for-agent
+**Status:** built, reviewed and merged
 
 ## Acceptance criteria
 
-- [ ] The line shows the phase, machine, model with short hash, and run, and changes as they change. (Chrome)
-- [ ] After a reload, the line shows the same values. (Chrome)
+- [x] The line shows the phase, machine, model with short hash, and run, and changes as they change. (Chrome)
+- [x] After a reload, the line shows the same values. (Chrome)
 
 Also from "Assumptions":
 
-- [ ] The line leaves out what isn't known yet, and says "no hash" for a model that has none. (Chrome)
+- [x] The line leaves out what isn't known yet, and says "no hash" for a model that has none. (Chrome)
 
 GitHub issue: https://github.com/shay7210/robot-ml-testbed/issues/34

@@ -10,21 +10,21 @@
 
 **Blocked by:** 61 (the confirmation goes on the proposal card it rebuilds, and is never folded) and 67 (it adds the check on follow-up proposals that this one extends).
 
-**Status:** ready-for-agent
+**Status:** built, reviewed and merged
 
 ## Acceptance criteria
 
-- [ ] A proposal with a new model path, or a known new hash at the same path, names the earlier run and both paths and hashes in the approved text. (API)
-- [ ] Approving it without the confirmation runs nothing. With the confirmation, it runs once. (API)
-- [ ] The card shows old and new path and hash, and Approve is off until the confirmation is ticked. (Chrome)
-- [ ] After a run and its confirmed fix, the state lists both runs, each with its own model hash. (API)
-- [ ] The terminal chat asks for the confirmation, and "no" runs nothing. (Terminal chat tests)
+- [x] A proposal with a new model path, or a known new hash at the same path, names the earlier run and both paths and hashes in the approved text. (API)
+- [x] Approving it without the confirmation runs nothing. With the confirmation, it runs once. (API)
+- [x] The card shows old and new path and hash, and Approve is off until the confirmation is ticked. (Chrome)
+- [x] After a run and its confirmed fix, the state lists both runs, each with its own model hash. (API)
+- [x] The terminal chat asks for the confirmation, and "no" runs nothing. (Terminal chat tests)
 
 Also from "Implementation Decisions", "Assumptions" and the decisions above:
 
-- [ ] When the testbed knows that the file at the same path changed but not its new hash, the confirmation is needed too. (API)
-- [ ] When the new model's hash isn't known yet, the card says so. (Chrome)
-- [ ] Going back to a version that already ran in the conversation needs no confirmation. A model with no hash is compared by its name. (API)
-- [ ] Only the testbed writes which run a proposal is a fix of: whatever the agent puts there is replaced. (API)
+- [x] When the testbed knows that the file at the same path changed but not its new hash, the confirmation is needed too. (API)
+- [x] When the new model's hash isn't known yet, the card says so. (Chrome)
+- [x] Going back to a version that already ran in the conversation needs no confirmation. A model with no hash is compared by its name. (API)
+- [x] Only the testbed writes which run a proposal is a fix of: whatever the agent puts there is replaced. (API)
 
 GitHub issue: https://github.com/shay7210/robot-ml-testbed/issues/34

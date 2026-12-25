@@ -6,11 +6,11 @@
 
 **Blocked by:** 59 (the page tests share the chat's layout).
 
-**Status:** ready-for-agent
+**Status:** built, reviewed and merged
 
 ## Acceptance criteria
 
-- [ ] The standing instructions sent to the LLM contain the reply-length rule and its exception for direct questions. (API)
-- [ ] A long reply is shown whole. (Chrome)
+- [x] The standing instructions sent to the LLM contain the reply-length rule and its exception for direct questions. (API)
+- [x] A long reply is shown whole. (Chrome)
 
 GitHub issue: https://github.com/shay7210/robot-ml-testbed/issues/32

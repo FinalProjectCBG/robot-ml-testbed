@@ -6,13 +6,13 @@
 
 **Blocked by:** 59 (the cards are drawn in the pane it changes).
 
-**Status:** ready-for-agent
+**Status:** built, reviewed and merged
 
 ## Acceptance criteria
 
-- [ ] A proposal shows its model, test level, runtime, scenarios with their reasons, warnings, recipe changes, and Approve and run without a click. The exact request and the "Not run" list, with its count, are collapsed. (Chrome)
-- [ ] The report shows outcomes, the resilience index, any planner rates, problems, warnings, notes and "not verified" without a click. The model hash, remote files and "Not run" list are collapsed. (Chrome)
-- [ ] Every collapsed part of both cards opens with the keyboard. (Chrome)
-- [ ] The approval still covers the same exact request. (API)
+- [x] A proposal shows its model, test level, runtime, scenarios with their reasons, warnings, recipe changes, and Approve and run without a click. The exact request and the "Not run" list, with its count, are collapsed. (Chrome)
+- [x] The report shows outcomes, the resilience index, any planner rates, problems, warnings, notes and "not verified" without a click. The model hash, remote files and "Not run" list are collapsed. (Chrome)
+- [x] Every collapsed part of both cards opens with the keyboard. (Chrome)
+- [x] The approval still covers the same exact request. (API)
 
 GitHub issue: https://github.com/shay7210/robot-ml-testbed/issues/32

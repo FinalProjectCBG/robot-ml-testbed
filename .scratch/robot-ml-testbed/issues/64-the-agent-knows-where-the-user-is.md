@@ -9,20 +9,20 @@
 
 **Blocked by:** None (can start immediately).
 
-**Status:** ready-for-agent
+**Status:** built, reviewed and merged
 
 ## Acceptance criteria
 
-- [ ] Each event in the phase table gives the phase it names, and a reply that claims another phase changes nothing. (API)
-- [ ] Every message that reaches the LLM carries the current phase, and the machine, model and runs once known. (API)
-- [ ] The context reaches the LLM as message text, so it is the same whichever backend is configured. (API)
-- [ ] In every phase, each tool the agent has today still works. (API)
-- [ ] A path that contains line breaks or text posing as the testbed reaches the agent as one quoted value. (API)
+- [x] Each event in the phase table gives the phase it names, and a reply that claims another phase changes nothing. (API)
+- [x] Every message that reaches the LLM carries the current phase, and the machine, model and runs once known. (API)
+- [x] The context reaches the LLM as message text, so it is the same whichever backend is configured. (API)
+- [x] In every phase, each tool the agent has today still works. (API)
+- [x] A path that contains line breaks or text posing as the testbed reaches the agent as one quoted value. (API)
 
 Also from "Assumptions", "Further Notes" and "Proposed Glossary and ADR Changes":
 
-- [ ] After a run, the phase stays Debugging while a follow-up proposal waits, and becomes Running when it is approved. (API)
-- [ ] The scripted demo agents still play their whole conversation with the context added to each message. (API)
-- [ ] The glossary has the new section "Conversation", with the terms conversation, phase and fixed model as the spec words them.
+- [x] After a run, the phase stays Debugging while a follow-up proposal waits, and becomes Running when it is approved. (API)
+- [x] The scripted demo agents still play their whole conversation with the context added to each message. (API)
+- [x] The glossary has the new section "Conversation", with the terms conversation, phase and fixed model as the spec words them.
 
 GitHub issue: https://github.com/shay7210/robot-ml-testbed/issues/34

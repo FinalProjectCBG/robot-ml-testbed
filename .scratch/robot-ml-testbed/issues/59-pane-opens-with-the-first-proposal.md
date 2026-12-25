@@ -6,14 +6,14 @@
 
 **Blocked by:** None (can start immediately).
 
-**Status:** ready-for-agent
+**Status:** built, reviewed and merged
 
 ## Acceptance criteria
 
-- [ ] Before any proposal, the right pane isn't visible and the chat fills the page. (Chrome)
-- [ ] When a proposal arrives, the pane opens, and the text being typed and the scroll position are kept. (Chrome)
-- [ ] The pane stays open through the run, the report and the next message. (Chrome)
-- [ ] After a reload with a waiting proposal, the pane is open and shows it. (Chrome)
-- [ ] The chat shows one note when a proposal is ready and one when a run has ended, including a failed or cancelled run. (Chrome)
+- [x] Before any proposal, the right pane isn't visible and the chat fills the page. (Chrome)
+- [x] When a proposal arrives, the pane opens, and the text being typed and the scroll position are kept. (Chrome)
+- [x] The pane stays open through the run, the report and the next message. (Chrome)
+- [x] After a reload with a waiting proposal, the pane is open and shows it. (Chrome)
+- [x] The chat shows one note when a proposal is ready and one when a run has ended, including a failed or cancelled run. (Chrome)
 
 GitHub issue: https://github.com/shay7210/robot-ml-testbed/issues/32

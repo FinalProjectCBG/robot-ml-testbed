@@ -6,15 +6,15 @@
 
 **Blocked by:** None (can start immediately).
 
-**Status:** ready-for-agent
+**Status:** built, reviewed and merged
 
 ## Acceptance criteria
 
-- [ ] The instructions for the explanation ask for failures, meaning and uncertainty, and no longer ask the agent to name every item. They still ask it to point out a crash and propose a fix. (API)
-- [ ] Every scenario and skipped vulnerability the explanation doesn't name is in the separate list with its outcome or reason, and none is added to the text. (API)
-- [ ] In that list, a fail, an unsafe success, an error, a crash and a start-up failure are visible without a click. Passes and skipped vulnerabilities are collapsed. (Chrome)
-- [ ] Error output in the list is quoted and labelled as untrusted. (API)
-- [ ] The terminal chat prints the whole list below the explanation. (Terminal chat tests)
-- [ ] The collapsed part opens with the keyboard. (Chrome)
+- [x] The instructions for the explanation ask for failures, meaning and uncertainty, and no longer ask the agent to name every item. They still ask it to point out a crash and propose a fix. (API)
+- [x] Every scenario and skipped vulnerability the explanation doesn't name is in the separate list with its outcome or reason, and none is added to the text. (API)
+- [x] In that list, a fail, an unsafe success, an error, a crash and a start-up failure are visible without a click. Passes and skipped vulnerabilities are collapsed. (Chrome)
+- [x] Error output in the list is quoted and labelled as untrusted. (API)
+- [x] The terminal chat prints the whole list below the explanation. (Terminal chat tests)
+- [x] The collapsed part opens with the keyboard. (Chrome)
 
 GitHub issue: https://github.com/shay7210/robot-ml-testbed/issues/32

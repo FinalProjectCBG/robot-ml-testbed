@@ -6,14 +6,14 @@
 
 **Blocked by:** 57, 58, 59, 60, 61 and 62.
 
-**Status:** ready-for-agent
+**Status:** built, reviewed and merged
 
 ## Acceptance criteria
 
-- [ ] The Chat UI section of the remote machines spec matches the built page.
-- [ ] Every step of the demo script can be followed on the built page.
-- [ ] Tickets 37, 38, 43 and the "hide the tool lines" ticket 53 each have a "Changed by" note for the decision that spec 32 changed.
-- [ ] One page test walks a whole conversation (command, proposal, run, report, explanation) and opens every collapsed part with the keyboard. (Chrome)
+- [x] The Chat UI section of the remote machines spec matches the built page.
+- [x] Every step of the demo script can be followed on the built page.
+- [x] Tickets 37, 38, 43 and the "hide the tool lines" ticket 53 each have a "Changed by" note for the decision that spec 32 changed.
+- [x] One page test walks a whole conversation (command, proposal, run, report, explanation) and opens every collapsed part with the keyboard. (Chrome)
 
 Not in this ticket: recording the demo video again. That is an open question for shshalom in the spec (Q3).
 
