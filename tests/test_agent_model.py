@@ -426,3 +426,14 @@ def factory(settings, api_key):
         assert status == 200 and not reply["ok"] and reply["warning"]
         assert http("PUT", base + MODEL, choice)[0] == 200
     assert [line for line in log.read_text().splitlines() if line != "created"] == ["Please reply with the word OK."]
+
+
+@pytest.mark.parametrize("field,maximum", [("max_tokens", 1_000_000), ("timeout", 3600)])
+def test_a_saved_limit_accepts_the_maximum_and_refuses_one_more(private, field, maximum):
+    secrets.set_secret("MY_KEY", KEY)
+    local_config(private, "http://127.0.0.1:1/v1")
+    with website(private) as base:
+        status, state = http("PUT", base + MODEL, {"config": LOCAL, field: maximum})
+        assert status == 200 and state["next"][field] == maximum
+        assert http("PUT", base + MODEL, {"config": LOCAL, field: maximum + 1})[0] == 400
+        assert http("GET", base + MODEL)[1]["next"][field] == maximum
