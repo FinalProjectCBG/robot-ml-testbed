@@ -437,3 +437,23 @@ def test_a_saved_limit_accepts_the_maximum_and_refuses_one_more(private, field, 
         assert status == 200 and state["next"][field] == maximum
         assert http("PUT", base + MODEL, {"config": LOCAL, field: maximum + 1})[0] == 400
         assert http("GET", base + MODEL)[1]["next"][field] == maximum
+
+
+def test_settings_show_the_effective_defaults_when_model_is_omitted(private):
+    program = private / "cli"
+    program.write_text("#!/bin/sh\nexit 1\n")
+    program.chmod(0o700)
+    (private / "agent-llm.cli.json").write_text(json.dumps({
+        "backend": "claude-cli", "options": {"executable": str(program)}}))
+    (private / "agent-llm.api.json").write_text(json.dumps({
+        "backend": "anthropic", "api_key_secret": "TEST_KEY"}))
+    cli = "private:agent-llm.cli.json"
+    with website(private) as base:
+        listing = http("GET", base + MODEL + "/backends")[1]
+        defaults = {row["config"]: row.get("model") for row in listing["configurations"]}
+        assert defaults["private:agent-llm.api.json"] == "claude-opus-5-5"
+        assert defaults[cli] == "haiku"
+        status, state = http("PUT", base + MODEL, {"config": cli})
+        assert status == 200 and state["next"]["model"] == "haiku"
+        assert http("POST", base + "/api/new-run", {})[0] == 200
+        assert http("GET", base + MODEL)[1]["current"]["model"] == "haiku"

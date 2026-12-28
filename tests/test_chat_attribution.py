@@ -1,6 +1,7 @@
 """The approved chat's identity, through the local HTTP API and the resulting reports."""
 import json
 import shlex
+import shutil
 import sys
 import threading
 from contextlib import contextmanager
@@ -10,6 +11,7 @@ from types import SimpleNamespace
 from testbed import secrets
 from testbed.agent import load_llm
 from testbed.chat_ui import ChatApp, make_server
+from test_agent_model import DEMO, MODEL, private, website  # noqa: F401
 from test_chat_agent import ScriptedLLM, call, private_secrets, request, say  # noqa: F401
 from test_chat_ui import http, wait_for_run
 from test_claude_cli import result
@@ -94,6 +96,28 @@ def test_the_report_names_distinct_provider_models_through_approval_and_excludes
     assert "Chat agent" in markdown
     for name in ("agent-llm.lab.json", "openai-compatible", "chosen", "provider/first", "fallback:v2"):
         assert name in markdown
+
+
+def test_approval_records_the_selected_model_id_even_with_a_different_next_agent(tmp_path, private):
+    model = "team/research@v2"
+    replies = [{"model": model, "choices": [tool_call("propose_request", {"request": request()})]},
+               {"model": model, "choices": [text("Approve.")]}, {"choices": [text("Explained.")]}]
+    with provider(tmp_path, replies) as config:
+        shutil.copy(config, private)
+        choice = {"config": "private:" + config.name, "model": model}
+        with website(private) as base:
+            assert http("PUT", base + MODEL, choice)[0] == 200
+            assert http("POST", base + "/api/new-run", {})[0] == 200
+            proposal = http("POST", base + "/api/message", {"text": "Test my policy."})[1]["proposal"]
+            status, state = http("PUT", base + MODEL, {"config": DEMO})
+            assert status == 200 and state["current"]["model"] == model and state["next"]["config"] == DEMO
+            approval = {"proposal": proposal["id"], "digest": proposal["digest"]}
+            status, started = http("POST", base + "/api/approve", approval)
+            assert status == 200 and wait_for_run(base, started["run"])["state"] == "done"
+            report = json.loads(http("GET", f"{base}/runs/{started['run']}/report.json")[1])
+
+    assert report["chat_agent"] == {"config": config.name, "backend": "openai-compatible",
+                                    "model": model, "responding_models": [model]}
 
 
 def test_private_paths_urls_secrets_and_markup_in_model_ids_never_become_attribution(tmp_path):

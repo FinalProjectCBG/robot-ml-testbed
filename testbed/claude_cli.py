@@ -155,10 +155,13 @@ def _short(text):
     return text if len(text) <= MAX_ERROR_TEXT else text[:MAX_ERROR_TEXT] + "..."
 
 
+DEFAULT_MODEL = "haiku"
+
+
 class ClaudeCliLLM:
     """Claude through the local `claude` CLI (print mode), on the user's own login; no API key."""
 
-    def __init__(self, model="haiku", timeout=180, executable="claude", log=None):
+    def __init__(self, model=DEFAULT_MODEL, timeout=180, executable="claude", log=None):
         self.model, self.timeout, self.executable = model, timeout, executable
         self.log = log  # called with one line per CLI call (its number and time; never the text)
         self.label = f"{model} via the claude CLI (live LLM)"
@@ -223,4 +226,4 @@ def claude_cli_backend(settings, api_key):
         raise ValueError(f"claude-cli options: timeout must be a positive number of seconds, not {timeout!r}")
     if not isinstance(executable, str) or not executable:
         raise ValueError(f"claude-cli options: executable must name the CLI, not {executable!r}")
-    return ClaudeCliLLM(model=settings.get("model", "haiku"), timeout=timeout, executable=executable)
+    return ClaudeCliLLM(model=settings.get("model", DEFAULT_MODEL), timeout=timeout, executable=executable)

@@ -788,9 +788,18 @@ class AgentTurn:
     left_out: list = field(default_factory=list)  # after a run: what the explanation leaves out, from the report
 
 
-def _identifier(value, redact):
+def valid_model_id(value):
+    """The same public model names are safe for the selector and report."""
+    return (isinstance(value, str) and len(value) <= 200 and ".." not in value and ":/" not in value
+            and re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.:@+-]*(?:/[A-Za-z0-9_][A-Za-z0-9_.:@+-]*)*", value) is not None)
+
+
+def _identifier(value, redact, *, model=False):
     """A short public name. Allow namespaced models but never paths, URLs or echoed credentials."""
-    if not isinstance(value, str) or not re.fullmatch(r"[\w+-][\w.:+ /-]{0,255}", value):
+    if model:
+        if not valid_model_id(value):
+            return None
+    elif not isinstance(value, str) or not re.fullmatch(r"[\w+-][\w.:+ /-]{0,255}", value):
         return None
     if any(part in value for part in ("..", "//", ":/")) or redact.text(value) != value or secret_store.named_in(value):
         return None
@@ -1200,7 +1209,7 @@ class ChatSession:
             if self.chat_agent:
                 names = response.get("models")
                 for name in names if isinstance(names, list) else [response.get("model")]:
-                    model = _identifier(name, self.llm.chat_redactor)
+                    model = _identifier(name, self.llm.chat_redactor, model=True)
                     if model:
                         models.append(model)
             content = response["content"]
@@ -1229,6 +1238,7 @@ class ChatSession:
 
 
 ANTHROPIC_URL = "https://api.anthropic.com"
+ANTHROPIC_MODEL = "claude-opus-5-5"
 
 
 class AnthropicLLM:
@@ -1238,7 +1248,7 @@ class AnthropicLLM:
     falls back to whatever credentials happen to be on the machine. The model never sees the key.
     """
 
-    def __init__(self, client=None, model="claude-opus-5-5", effort="medium", max_tokens=16000, api_key=None):
+    def __init__(self, client=None, model=ANTHROPIC_MODEL, effort="medium", max_tokens=16000, api_key=None):
         if client is None:
             if not api_key:
                 raise ValueError("AnthropicLLM needs an api_key (use load_llm, which reads it from the secrets file)")
@@ -1282,7 +1292,7 @@ LLM_SETTINGS = ("note", "backend", "model", "effort", "max_tokens", "api_key_sec
 
 
 def _anthropic_backend(settings, api_key):
-    return AnthropicLLM(model=settings.get("model", "claude-opus-5-5"), effort=settings.get("effort", "medium"),
+    return AnthropicLLM(model=settings.get("model", ANTHROPIC_MODEL), effort=settings.get("effort", "medium"),
                         max_tokens=settings.get("max_tokens", 16000), api_key=api_key)
 
 
@@ -1373,7 +1383,7 @@ def load_llm(config=None, *, config_name=None):
     redact = llm.chat_redactor = secret_store.Redactor({key_name: api_key} if api_key else {})
     llm.chat_agent = ChatAgent(_identifier(Path(config_name or path).name, redact) or "withheld",
                                _identifier(settings["backend"], redact) or "withheld",
-                               _identifier(settings.get("model", getattr(llm, "model", None)), redact))
+                               _identifier(settings.get("model", getattr(llm, "model", None)), redact, model=True))
     return llm
 
 

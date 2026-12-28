@@ -10,6 +10,7 @@ from tempfile import NamedTemporaryFile
 from urllib.parse import urlsplit
 
 from . import agent, secrets
+from .claude_cli import DEFAULT_MODEL as CLI_MODEL
 from .demo_agent import load_remote_demo
 from .local_llm import DTYPES, REPO
 
@@ -51,8 +52,6 @@ class Unconfigured:
         raise ValueError(f"{self.problem} Or open Agent model and choose another configuration for New run.")
 
 
-# Model identifiers may include a provider prefix or a tag, but never a path or a CLI flag.
-MODEL = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.:@+-]*(?:/[A-Za-z0-9_][A-Za-z0-9_.:@+-]*)*")
 EDITABLE = {"model", "effort", "max_tokens", "timeout"}
 
 
@@ -65,7 +64,7 @@ def _validate(settings, fields):
     if supplied - set(fields):
         raise ValueError("This backend does not support those settings.")
     model = settings.get("model")
-    if "model" in settings and (not isinstance(model, str) or len(model) > 200 or not MODEL.fullmatch(model)):
+    if "model" in settings and not agent.valid_model_id(model):
         raise ValueError("Enter a valid model name.")
     if "effort" in settings and settings["effort"] not in ("low", "medium", "high", "xhigh", "max"):
         raise ValueError("Choose a supported effort.")
@@ -142,7 +141,8 @@ def _describe(name, settings):
         "scripted-demo": "Local scripted demo",
         "scripted-remote-demo": "Local scripted remote demo",
     }.get(backend, "See the backend configuration")
-    return {"config": name, "backend": backend, "model": settings.get("model"), "destination": destination,
+    default_model = {"anthropic": agent.ANTHROPIC_MODEL, "claude-cli": CLI_MODEL}.get(backend)
+    return {"config": name, "backend": backend, "model": settings.get("model", default_model), "destination": destination,
             "effort": settings.get("effort"), "max_tokens": settings.get("max_tokens"), "timeout": options.get("timeout"),
             "demo": backend in ("scripted-demo", "scripted-remote-demo"), "key": key, "key_status": status,
             "problem": _requirements(settings, key, status)}
