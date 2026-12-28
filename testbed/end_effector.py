@@ -221,12 +221,11 @@ def _run_plan(environment, model, tests, monitor, config, trace, fallback_enable
     return run
 
 
-def run_end_effector_scenario(config, trace=None, processes=None, environment=None):
+def run_end_effector_scenario(config, trace=None, processes=None, environment=None, adapter=None):
     """Run one validated scenario on an end-effector environment; returns a ResultRecord.
 
     `processes` (a RunProcesses) starts the run's model processes, if any; `environment` is the
-    scenario's environment process when it has one (default: the built-in adapter `config` names)."""
-    from .environments import ENVIRONMENTS
+    scenario's environment process when it has one, otherwise `adapter` is the environment class."""
     from .model_process import ModelProcessFailure
     from .plugins import build_tests
     from .runner import (
@@ -236,8 +235,8 @@ def run_end_effector_scenario(config, trace=None, processes=None, environment=No
 
     options = config.get("environment_options") or {}
     trigger_at_step = (config.get("trigger") or {}).get("at_step")
-    built_in = ENVIRONMENTS[config["environment"]]["adapter"] if environment is None else environment
-    tests = build_tests(config.get("tests") or [], built_in.time_step, built_in.action_size, config["limits"])
+    source = adapter if environment is None else environment
+    tests = build_tests(config.get("tests") or [], source.time_step, source.action_size, config["limits"])
     output = config.get("model_output")
     model, integrity = build_model(config["dut"], processes, config["name"], output=output)
     if integrity == "mismatch":
@@ -255,7 +254,7 @@ def run_end_effector_scenario(config, trace=None, processes=None, environment=No
             if reference_integrity == "mismatch":
                 raise ValueError("reference model file does not match reference.dut.sha256")
         if environment is None:
-            environment = built_in(trigger_at_step=trigger_at_step, **options)
+            environment = adapter(trigger_at_step=trigger_at_step, **options)
     except Exception:
         _close(model)
         if reference:

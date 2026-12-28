@@ -7,7 +7,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from .adapters import ADAPTERS, check_adapter_spec, content_sha256, holds_folder
-from .environments import ENVIRONMENTS, HardwareEnv
+from .environments import ENVIRONMENTS, HardwareEnv, load_environments
 from .model_process import (
     KIND as MODEL_PROCESS, ModelProcessFailure, check_process_spec, is_model_process, start_model_process,
 )
@@ -15,6 +15,7 @@ from .environment_process import EnvironmentProcess, check_environment_process
 from .mock_sim import MockArmSim
 from .models import MODELS
 from .monitor import CommandStreamMonitor, Violation
+from .plugin_folders import why_broken
 from .plugins import build_tests, validate_tests
 from .processes import RunProcesses
 from .stl import RobustnessTracker
@@ -143,12 +144,12 @@ REQUIRED_FIELDS = {
 JOINT_LIMITS = ("max_joint_velocity", "joint_position_range")
 
 
-def action_space(environment):
+def action_space(environment, environments=ENVIRONMENTS):
     """What an environment's actions are: "joint-velocity" (the default) or "end-effector-delta"."""
-    return getattr(ENVIRONMENTS.get(environment, {}).get("adapter"), "action_space", "joint-velocity")
+    return getattr(environments.get(environment, {}).get("adapter"), "action_space", "joint-velocity")
 
 
-def validate_scenario(config):
+def validate_scenario(config, environments=ENVIRONMENTS):
     """Raise ValueError naming the first missing or unknown field."""
     for key, subkeys in REQUIRED_FIELDS.items():
         if config.get(key) is None:
@@ -161,7 +162,7 @@ def validate_scenario(config):
     if not isinstance(config["limits"], dict):
         raise ValueError("scenario field 'limits' must be an object")
     # An environment process says its action space only once started (its hello): its limits say which they are.
-    if action_space(config["environment"]) == "end-effector-delta" or (
+    if action_space(config["environment"], environments) == "end-effector-delta" or (
             config.get("environment_process") is not None and "max_end_effector_speed" in config["limits"]):
         from .end_effector import check_limits
 
@@ -204,10 +205,10 @@ def validate_scenario(config):
             raise ValueError(f"scenario field 'environment' must name its environment process '{process['name']}'")
         if not isinstance(config.get("environment_options") or {}, dict):
             raise ValueError("scenario field 'environment_options' must be an object")
-    elif config["environment"] not in ENVIRONMENTS:
-        raise ValueError(f"unknown environment '{config['environment']}'")
+    elif "adapter" not in environments.get(config["environment"], {}):
+        raise ValueError(why_broken(environments, config["environment"]) or f"unknown environment '{config['environment']}'")
     else:
-        ENVIRONMENTS[config["environment"]]["adapter"].check_options(config.get("environment_options") or {})  # each adapter checks its own
+        environments[config["environment"]]["adapter"].check_options(config.get("environment_options") or {})
     validate_tests(config.get("tests") or [])
     check_model_spec(config["dut"], "dut")
     reference = config.get("reference")
@@ -309,7 +310,7 @@ def dut_label(dut):
     return f"{dut['adapter']}:{dut['path']}" if isinstance(dut, dict) else dut
 
 
-def run_scenario(config, trace=None, processes=None):
+def run_scenario(config, trace=None, processes=None, environments=ENVIRONMENTS):
     """Run one scenario. `config` is a configuration dict or a path to a JSON file.
 
     If `trace` is a list, one dict per step is appended to it: the true state, what
@@ -321,19 +322,19 @@ def run_scenario(config, trace=None, processes=None):
     if processes is None and config.get("environment_process") is not None:
         processes = RunProcesses()
         try:
-            return _run_scenario(config, trace, processes)
+            return _run_scenario(config, trace, processes, environments)
         finally:
             processes.finish()
-    return _run_scenario(config, trace, processes)
+    return _run_scenario(config, trace, processes, environments)
 
 
-def _build_environment(config, processes):
+def _build_environment(config, processes, environments):
     """The scenario's environment adapter: built in, or its environment process (started if need be)."""
     trigger_at_step = (config.get("trigger") or {}).get("at_step")
     options = config.get("environment_options") or {}
     process = config.get("environment_process")
     if process is None:
-        return ENVIRONMENTS[config["environment"]]["adapter"](trigger_at_step=trigger_at_step, **options)
+        return environments[config["environment"]]["adapter"](trigger_at_step=trigger_at_step, **options)
     environment = processes.get(process, config["name"], "environment", EnvironmentProcess)
     environment.prepare(trigger_at_step, options, config.get("task"))
     return environment
@@ -351,16 +352,16 @@ def _scenario_active(config, tests, observation):
     return False if all(value is False for value in activity) else None
 
 
-def _run_scenario(config, trace, processes):
-    validate_scenario(config)
+def _run_scenario(config, trace, processes, environments):
+    validate_scenario(config, environments)
     if config["environment"] == "hardware":  # stop before the end-effector runner loads a model
         raise RuntimeError(HardwareEnv.unavailable)
-    if action_space(config["environment"]) == "end-effector-delta":
+    if action_space(config["environment"], environments) == "end-effector-delta":
         from .end_effector import run_end_effector_scenario
 
-        return run_end_effector_scenario(config, trace, processes)
+        return run_end_effector_scenario(config, trace, processes, adapter=environments[config["environment"]]["adapter"])
     options = config.get("environment_options") or {}
-    environment = _build_environment(config, processes)
+    environment = _build_environment(config, processes, environments)
     if getattr(environment, "action_space", "joint-velocity") == "end-effector-delta":  # an environment process that takes end-effector actions
         from .end_effector import check_limits, run_end_effector_scenario
 
@@ -595,19 +596,22 @@ def _describe(value):
     return {"type": type(value).__name__}
 
 
-def probe_environment(spec):
+def probe_environment(spec, environments=None):
     """Check an environment adapter works where this runs: reset, observe, take idle steps, observe again.
 
     `spec` is {"environment": name, "options": {...}, "steps": n (default 10)}. Returns what
     was seen (field shapes, not values), the instruction and the adapter's task success.
     """
-    if not isinstance(spec, dict) or spec.get("environment") not in ENVIRONMENTS:
-        raise ValueError(f"unknown environment {spec.get('environment') if isinstance(spec, dict) else spec!r} "
-                         f"(environments: {', '.join(ENVIRONMENTS)})")
-    name, options, steps = spec["environment"], spec.get("options") or {}, spec.get("steps", 10)
+    if environments is None:
+        environments = load_environments()
+    name = spec.get("environment") if isinstance(spec, dict) else None
+    if "adapter" not in environments.get(name, {}):
+        raise ValueError(why_broken(environments, name) or f"unknown environment {name!r} "
+                         f"(environments: {', '.join(environments)})")
+    options, steps = spec.get("options") or {}, spec.get("steps", 10)
     if not isinstance(steps, int) or isinstance(steps, bool) or not 0 <= steps <= PROBE_MAX_STEPS:
         raise ValueError(f"probe 'steps' must be a whole number from 0 to {PROBE_MAX_STEPS}")
-    environment_class = ENVIRONMENTS[name]["adapter"]
+    environment_class = environments[name]["adapter"]
     if not isinstance(options, dict):
         raise ValueError("probe 'options' must be an object")
     environment_class.check_options(options)

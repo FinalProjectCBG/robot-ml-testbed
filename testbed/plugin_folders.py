@@ -66,6 +66,20 @@ def _has_manifest(folder):
     return True
 
 
+def load_plugin_root(root, load, built_in=()):
+    """Discover additions under one trusted repo folder. Workers can omit unused plugin roots."""
+    root = Path(root)
+    try:
+        if root.is_symlink():
+            raise ValueError(f"a symbolic link cannot be the repository's {root.name} folder")
+        folders = plugin_folders(root) if root.exists() else []
+    except (OSError, ValueError) as error:
+        plugins = load_plugins([], load, built_in)
+        plugins.broken.append(BrokenPlugin(root, root.name, f"{root}: {error}", error))
+        return plugins
+    return load_plugins(folders, load, built_in)
+
+
 def load_plugins(folders, load, built_in=()):
     """The `built_in` plugins of one kind, and those that `load(folder)` gives for each folder as (name, plugin).
 
@@ -214,3 +228,44 @@ def read_manifest(folder, fields):
     if not (isinstance(manifest["name"], str) and manifest["name"].strip()):
         raise ValueError(f"{where}: manifest field 'name' must be text")
     return manifest, where
+
+
+RUNTIME_SECTIONS = {"docker": ("image", "dockerfile", "network", "timeout", "gpus", "variants")}
+
+
+def check_runtime_section(folder, section, where):
+    """The manifest's optional `runtime` section: settings for a model run or a simulator probe."""
+    if not isinstance(section, dict):
+        raise ValueError(f"{where}: manifest field 'runtime' must be an object")
+    for name, settings in section.items():
+        if name not in RUNTIME_SECTIONS:
+            raise ValueError(f"{where}: manifest field 'runtime' names unknown runtime '{name}'")
+        if not isinstance(settings, dict) or set(settings) - set(RUNTIME_SECTIONS[name]):
+            raise ValueError(f"{where}: 'runtime.{name}' may set only {', '.join(RUNTIME_SECTIONS[name])}")
+        _check_runtime_settings(folder, name, settings, where)
+        variants = settings.get("variants", {})
+        if not isinstance(variants, dict):
+            raise ValueError(f"{where}: 'runtime.{name}.variants' must map variant names to settings")
+        for variant, overrides in variants.items():
+            allowed = set(RUNTIME_SECTIONS[name]) - {"variants"}
+            if not isinstance(overrides, dict) or set(overrides) - allowed:
+                raise ValueError(f"{where}: 'runtime.{name}.variants.{variant}' may set only {', '.join(sorted(allowed))}")
+            _check_runtime_settings(folder, f"{name}.variants.{variant}", overrides, where)
+
+
+def _check_runtime_settings(folder, name, settings, where):
+    """One runtime's settings (or one image variant's): image, dockerfile, flags and timeout."""
+    if "image" in settings and not (isinstance(settings["image"], str) and settings["image"]):
+        raise ValueError(f"{where}: 'runtime.{name}.image' must be an image name")
+    for flag in ("network", "gpus"):
+        if flag in settings and not isinstance(settings[flag], bool):
+            raise ValueError(f"{where}: 'runtime.{name}.{flag}' must be true or false")
+    timeout = settings.get("timeout", 1)
+    if not (isinstance(timeout, (int, float)) and not isinstance(timeout, bool) and timeout > 0):
+        raise ValueError(f"{where}: 'runtime.{name}.timeout' must be a positive number of seconds")
+    if "dockerfile" in settings:
+        path = (folder / str(settings["dockerfile"])).resolve()
+        if folder.resolve() not in path.parents:
+            raise ValueError(f"{where}: 'runtime.{name}.dockerfile' must be inside the plugin folder")
+        if not path.is_file():
+            raise ValueError(f"{where}: 'runtime.{name}.dockerfile' not found: {settings['dockerfile']}")

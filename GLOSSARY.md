@@ -171,7 +171,7 @@ Where a whole scenario run executes: local, Docker or SSH.
 _Avoid_: host, backend, environment (for the machine)
 
 **Capability**:
-Something an environment adapter provides and a model type needs, such as a camera image, joint-command input or a skill executor.
+Something an environment adapter provides and a model type or test plugin needs, such as a camera image, joint-command input or the ability to move a target.
 _Avoid_: feature, requirement (for the thing provided)
 
 **Simulator details**:

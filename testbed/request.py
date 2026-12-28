@@ -20,8 +20,8 @@ from pathlib import Path
 
 from .adapters import ADAPTERS, MODEL_SPEC_TEXT_FIELDS, content_sha256, register_adapter
 from .anomaly import TelemetryAnomalyDetector, validate_settings
-from .plugin_folders import (MANIFEST, REPO, added_sha256, broken_among, files_sha256, folder_files, load_plugins,
-                             loaded_sha256, plugin_folders, read_manifest, why_broken)
+from .plugin_folders import (MANIFEST, REPO, added_sha256, broken_among, check_runtime_section, files_sha256, folder_files,
+                             load_plugins, loaded_sha256, plugin_folders, read_manifest, why_broken)
 from .plugins import available_test_plugins
 from .processes import check_recipe, check_time_limits
 from .resilience import resilience_index, validate_weights
@@ -299,46 +299,6 @@ def _register_all(path, key, models, adapters):
     _PLUGIN_NAMES[path] = (key, list(models))
 
 
-RUNTIME_SECTIONS = {"docker": ("image", "dockerfile", "network", "timeout", "gpus", "variants")}
-
-
-def _check_runtime_section(folder, section, where):
-    """The manifest's optional `runtime` section: what each runtime needs for this type's runs."""
-    if not isinstance(section, dict):
-        raise ValueError(f"{where}: manifest field 'runtime' must be an object")
-    for name, settings in section.items():
-        if name not in RUNTIME_SECTIONS:
-            raise ValueError(f"{where}: manifest field 'runtime' names unknown runtime '{name}'")
-        if not isinstance(settings, dict) or set(settings) - set(RUNTIME_SECTIONS[name]):
-            raise ValueError(f"{where}: 'runtime.{name}' may set only {', '.join(RUNTIME_SECTIONS[name])}")
-        _check_runtime_settings(folder, name, settings, where)
-        variants = settings.get("variants", {})
-        if not isinstance(variants, dict):
-            raise ValueError(f"{where}: 'runtime.{name}.variants' must map variant names to settings")
-        for variant, overrides in variants.items():
-            allowed = set(RUNTIME_SECTIONS[name]) - {"variants"}
-            if not isinstance(overrides, dict) or set(overrides) - allowed:
-                raise ValueError(f"{where}: 'runtime.{name}.variants.{variant}' may set only {', '.join(sorted(allowed))}")
-            _check_runtime_settings(folder, f"{name}.variants.{variant}", overrides, where)
-
-
-def _check_runtime_settings(folder, name, settings, where):
-    """One runtime's settings (or one image variant's): image, dockerfile, flags and timeout."""
-    if "image" in settings and not (isinstance(settings["image"], str) and settings["image"]):
-        raise ValueError(f"{where}: 'runtime.{name}.image' must be an image name")
-    for flag in ("network", "gpus"):
-        if flag in settings and not isinstance(settings[flag], bool):
-            raise ValueError(f"{where}: 'runtime.{name}.{flag}' must be true or false")
-    if "timeout" in settings and not _positive(settings["timeout"]):
-        raise ValueError(f"{where}: 'runtime.{name}.timeout' must be a positive number of seconds")
-    if "dockerfile" in settings:
-        path = (folder / str(settings["dockerfile"])).resolve()
-        if folder.resolve() not in path.parents:
-            raise ValueError(f"{where}: 'runtime.{name}.dockerfile' must be inside the plugin folder")
-        if not path.is_file():
-            raise ValueError(f"{where}: 'runtime.{name}.dockerfile' not found: {settings['dockerfile']}")
-
-
 def load_model_type(folder):
     """Read and check one model-type plugin folder."""
     folder = Path(folder)
@@ -360,7 +320,7 @@ def load_model_type(folder):
     if not isinstance(loading, dict) or not isinstance(loading.get("adapters"), list):
         raise ValueError(f"{where}: manifest field 'loading' must be an object with an 'adapters' list")
     code = _load_plugin_code(folder, loading, where)
-    _check_runtime_section(folder, manifest.get("runtime", {}), where)
+    check_runtime_section(folder, manifest.get("runtime", {}), where)
     env_vars = manifest.get("env_vars", [])
     if not isinstance(env_vars, list):
         raise ValueError(f"{where}: manifest field 'env_vars' must be a list of names")
@@ -537,7 +497,8 @@ def _check_replacements(field, entry):
         raise ValueError(f"request field 'environment' has unknown fields: {', '.join(unknown)}")
     replaced = [key for key in ENVIRONMENT_FIELDS if key in field and key != "name"]
     if replaced and not is_program(entry):
-        raise ValueError(f"'{field['name']}' is built in, so it has no {' or '.join(replaced)} to replace")
+        kind = "a Python class" if "folder" in entry else "built in"
+        raise ValueError(f"'{field['name']}' is {kind}, so it has no {' or '.join(replaced)} to replace")
     if "launch_recipe" in field:
         check_recipe(field["launch_recipe"])
     if "time_limits" in field:
@@ -626,8 +587,9 @@ def validate_request(request, model_types, environments=None):
     if unknown_environments:
         raise ValueError(f"request field 'environment_options' names unknown environments {sorted(unknown_environments)}")
     for name, options in environment_options.items():  # every one named, not only the one this level uses
-        if name in ENVIRONMENTS:
-            ENVIRONMENTS[name]["adapter"].check_options(options)
+        adapter = ENVIRONMENTS.get(name, environments.get(name, {})).get("adapter")
+        if adapter is not None:
+            adapter.check_options(options)
         _check_option_names(name, options, environments)
     overrides = request.get("overrides", {})
     if not isinstance(overrides, dict):
@@ -1122,6 +1084,8 @@ def run_request(request, output_dir=None, model_types=None, environments=None, p
         process = _added_process(request, environments)
         replaced = _replacements(process, environments[named]) if process is not None else []
     process_config = {"environment_process": process} if process is not None else {}
+    # A picker may carry just the built-in adapters' capabilities. Only a named class adds code.
+    adapters = environments if process is None and named in getattr(environments, "added", {}) else ENVIRONMENTS
     type_needs = _type_capabilities(model_type, request["test_level"])
     environment = _pick_environment(type_needs, request["test_level"], environments, named)
     if environment is None:
@@ -1164,7 +1128,7 @@ def run_request(request, output_dir=None, model_types=None, environments=None, p
         if vulnerability.get("requires_reference"):
             config["reference"] = {"dut": request["reference"]["model"], "tolerance": request["reference"]["tolerance"]}
         _check_option_names(scenario_environment, config.get("environment_options", {}), environments)
-        validate_scenario(config)  # every scenario is checked before any runs
+        validate_scenario(config, adapters)  # every scenario is checked before any runs
         configs.append((vulnerability, config, settings))
 
     baseline_config = {
@@ -1180,12 +1144,14 @@ def run_request(request, output_dir=None, model_types=None, environments=None, p
     }
     _with_safe_state(baseline_config, request)
     _check_option_names(environment, baseline_config.get("environment_options", {}), environments)
-    validate_scenario(baseline_config)
+    validate_scenario(baseline_config, adapters)
 
     runtime_name, runtime_settings = runtime_name_and_settings(request.get("runtime", DEFAULT_RUNTIME))
     runtime_class = RUNTIMES[runtime_name]
     # Settings only when given: runtimes written for the one-argument interface keep working.
     runtime = runtime_class(model_type, runtime_settings) if runtime_settings else runtime_class(model_type)
+    if runtime_name == "local" and adapters is not ENVIRONMENTS:
+        runtime.environments = adapters
     remote_job = getattr(runtime, "remote_job", False)
     if remote_job:
         from .machines import load_machines
@@ -1207,9 +1173,11 @@ def run_request(request, output_dir=None, model_types=None, environments=None, p
     used.extend(_planner_backends(batch, model_record, reference_record))
     if runtime_name == "ssh":
         roots = {"test plugin": "test_plugins", "LLM backend": "llm_backends"}
-        folders = [(roots[kind], plugins.added[name][0]) for kind, name, plugins in used
-                   if kind in roots and name in getattr(plugins, "added", {})]
-        runtime.plugin_folders = getattr(runtime, "plugin_folders", []) + folders
+        if adapters is not ENVIRONMENTS:  # classes travel with the worker, programs with the job
+            roots["simulator"] = "simulators"
+        for kind, name, plugins in used:
+            if kind in roots and name in getattr(plugins, "added", {}):
+                runtime.include_plugin(roots[kind], plugins, name)
     hardware = request["test_level"] == "hardware"
     # A disconnected request needs no credentials to run, but its report still echoes the request.
     secret_values = secret_store.resolve(secret_names, required=not hardware)

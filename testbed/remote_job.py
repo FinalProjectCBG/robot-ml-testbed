@@ -144,6 +144,7 @@ def _has_environment_process(job):
 
 def run(folder):
     """The job: hash the model, then run every scenario, writing step logs and results as they come."""
+    from .environments import load_environments
     from .processes import ProcessFailure
     from .request import load_model_types, why_model_missing
     from .runtimes import LocalRuntime
@@ -164,6 +165,7 @@ def run(folder):
         configs = job["configs"]
         indices = range(len(configs))
         declaration, runtime = None, LocalRuntime(None)
+        runtime.environments = load_environments()
         if "environment_needs" in job:
             declaration, indices = _hear_environment(folder, configs, job["environment_needs"], secrets)
             configs = [configs[i] for i in indices]

@@ -265,3 +265,17 @@ def test_a_fault_missing_a_dependency_on_the_worker_names_it_in_the_report(flick
     assert report["baseline"]["outcome"] == "pass"
     [scenario] = report["scenarios"]
     assert "my-lights/flicker.py" in scenario["error"] and "missing_camera_library" in scenario["error"]
+
+
+def test_linked_fault_root_cannot_load_code_from_outside_the_repo(flicker, with_policy, tmp_path):
+    marker = tmp_path / "imported"
+    with (flicker / "flicker.py").open("a") as code:
+        code.write(f"\nfrom pathlib import Path\nPath({str(marker)!r}).touch()\n")
+    root = flicker.parent
+    outside = root.rename(tmp_path / "outside")
+    root.symlink_to(outside, target_is_directory=True)
+
+    report = run_request(request())
+    assert not marker.exists()
+    assert [entry["vulnerability"] for entry in report["scenarios"]] == ["sensor-offset"]
+    assert report["skipped"]["no_environment"][0]["vulnerability"] == "brightness-flicker"
