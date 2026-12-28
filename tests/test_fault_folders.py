@@ -424,12 +424,13 @@ def test_a_models_invalid_command_that_a_fault_delivers_later_counts_against_the
     assert {violation["kind"] for violation in scenario["violations"]} == {"non-finite"}
 
 
-def test_a_fault_that_crashes_is_an_error_also_after_the_model_gave_an_invalid_command(bad_gear, recording):
-    bad_gear("self.calls = getattr(self, 'calls', 0) + 1; return command if self.calls < 5 else {}['gear']")
+@pytest.mark.parametrize("then, problem", [("{}['gear']", "KeyError('gear')"), ("None", "gave a NoneType as the command")])
+def test_a_fault_that_fails_is_an_error_also_after_the_model_gave_an_invalid_command(bad_gear, recording, then, problem):
+    bad_gear(f"self.calls = getattr(self, 'calls', 0) + 1; return command if self.calls < 5 else {then}")
 
     [scenario] = run_request(on_a_gripper(recording, OnceNotFinite))["scenarios"]
 
-    assert scenario["outcome"] == "error" and "KeyError('gear')" in scenario["error"].replace("\\'", "'"), scenario
+    assert scenario["outcome"] == "error" and problem in scenario["error"].replace("\\'", "'"), scenario
 
 
 class TooShort(CameraVLA):
