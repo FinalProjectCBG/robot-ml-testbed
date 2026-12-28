@@ -18,7 +18,7 @@ import random
 import runpy
 from functools import lru_cache
 
-from .plugin_folders import REPO, load_plugin_root, read_manifest, why_broken
+from .plugin_folders import REPO, check_methods, load_plugin_root, read_manifest, why_broken
 
 TEST_PLUGINS_DIR = REPO / "test_plugins"
 
@@ -111,9 +111,7 @@ def _load_fault(folder):
             raise ValueError(f"{where}: '{key}' differs from {path.name}'s {plugin.__name__}")
     if set(needs) != set(plugin.required_capabilities):
         raise ValueError(f"{where}: 'required_capabilities' differs from {path.name}'s {plugin.__name__}")
-    for method in ("validate", "before_step", "perceive", "on_command", "realized"):
-        if not callable(getattr(plugin, method, None)):
-            raise ValueError(f"{path}: class {plugin.__name__} needs a '{method}' method")
+    check_methods(path, plugin, ("validate", "before_step", "perceive", "on_command", "realized"))
     for method in (hooks[plugin.hook], "realized"):
         if getattr(plugin, method) is getattr(TestPlugin, method):
             raise ValueError(f"{path}: class {plugin.__name__} must implement '{method}'")

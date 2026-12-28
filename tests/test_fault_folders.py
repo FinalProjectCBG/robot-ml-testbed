@@ -119,6 +119,23 @@ def test_a_fault_with_a_noncallable_method_leaves_other_vulnerabilities_runnable
     assert skipped["reason"] in str(refusal.value)
 
 
+@pytest.mark.parametrize("method", ["realized", "validate", "before_step", "perceive", "on_command"])
+def test_async_fault_hooks_cannot_turn_an_unapplied_fault_into_a_pass(flicker, with_policy, method):
+    with (flicker / "flicker.py").open("a") as code:
+        if method == "validate":
+            code.write("\n    @classmethod\n")
+        code.write(f"    async def {method}(self, *args):\n        return False\n")
+
+    report = run_request(request(model=PERCEPTION))
+    assert report["baseline"]["outcome"] == "pass"
+    assert [item["vulnerability"] for item in report["scenarios"]] == ["sensor-offset"]
+    [skipped] = report["skipped"]["no_environment"]
+    assert skipped["vulnerability"] == "brightness-flicker"
+    assert method in skipped["reason"] and "synchronous" in skipped["reason"]
+    with pytest.raises(ValueError, match=f"my-lights/flicker.py.*{method}"):
+        run_request(request(["brightness-flicker"], model=PERCEPTION))
+
+
 @pytest.mark.parametrize("hook,method", [("observation", "perceive"), ("instruction", "perceive"),
                                          ("scene", "before_step"), ("execution", "on_command"),
                                          ("observation", "realized")])

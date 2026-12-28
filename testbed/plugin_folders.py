@@ -8,6 +8,7 @@ The report of a run lists the added plugins it used, each with the hash of its f
 compiled files too, since Python would run those. So neither the testbed nor the programs it starts write any there.
 """
 import hashlib
+import inspect
 import json
 import os
 import sys
@@ -49,6 +50,16 @@ def why_broken(plugins, name):
         if name in (plugin.name, plugin.folder.name):
             return plugin.problem
     return None
+
+
+def check_methods(path, cls, methods):
+    """Runner hooks must finish on the calling thread. A coroutine can look like a successful check."""
+    for name in methods:
+        method = getattr(cls, name, None)
+        if not callable(method):
+            raise ValueError(f"{path}: class {cls.__name__} needs a '{name}' method")
+        if inspect.iscoroutinefunction(method) or inspect.isasyncgenfunction(method):
+            raise ValueError(f"{path}: class {cls.__name__} method '{name}' must be synchronous")
 
 
 def plugin_folders(root):
