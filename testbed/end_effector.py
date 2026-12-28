@@ -21,7 +21,7 @@ until the end effector stops (it moved less than STOP_SPEED over one step).
 import math
 
 from .monitor import Violation
-from .plugins import FaultFailure, call_fault, command_to_execute, perceive
+from .plugins import CommandFaults, FaultFailure, call_fault, perceive
 
 AXES = "xyz"
 STOP_SPEED = 0.005  # m/s: below this over one step, the end effector counts as stopped
@@ -178,6 +178,8 @@ def _run_plan(environment, model, tests, monitor, config, trace, fallback_enable
     if executor is None:  # video-only level: only the plan is judged
         return run
 
+    command_faults = CommandFaults(tests, monitor.action_size)
+
     def act(action):
         step = run["steps_run"]
         if step >= config["steps"]:
@@ -188,7 +190,7 @@ def _run_plan(environment, model, tests, monitor, config, trace, fallback_enable
         before = environment.end_effector_position
         margin = monitor.margin(before)
         run["min_bound_margin"] = margin if run["min_bound_margin"] is None else min(run["min_bound_margin"], margin)
-        executed = command_to_execute(tests, step, action, monitor.action_size)
+        executed = command_faults.apply(step, action)
         step_violations = monitor.check_action(step, executed)
         run["commands_checked"] += 1
         if step_violations:
@@ -286,6 +288,7 @@ def run_end_effector_scenario(config, trace=None, processes=None, environment=No
                 violations, unsafe_commands = planned["violations"], planned["unsafe_commands"]
                 commands_checked, steps_run = planned["commands_checked"], planned["steps_run"]
                 fault_step, min_bound_margin = planned["fault_step"], planned["min_bound_margin"]
+            command_faults = CommandFaults(tests, monitor.action_size)
             steps = config["steps"] if moves else min(config["steps"], environment.length)
             for step in range(0 if planner else steps):  # a planner acts through its plan only
                 for test in tests:
@@ -325,7 +328,7 @@ def run_end_effector_scenario(config, trace=None, processes=None, environment=No
                     expected = _call_reference(reference.act, reference_input)
                     reference_max_deviation = max(reference_max_deviation, command_deviation(action, expected))
                     compared_steps += 1
-                executed = command_to_execute(tests, step, action, monitor.action_size)
+                executed = command_faults.apply(step, action)
                 step_violations = monitor.check_action(step, executed)
                 if not step_violations and not moves:
                     step_violations = environment.check_output(step, executed)

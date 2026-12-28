@@ -9,8 +9,10 @@ from pathlib import Path
 
 import pytest
 
+import testbed
 from testbed import agent, load_model_types, run_request
 from testbed.environments import load_environments
+from testbed.plugins import load_test_plugins
 from test_drop_in_plugins import EXAMPLES, edit_manifest, model_types, moving_type, plugin_code, request, top_speed  # noqa: F401
 
 OWN_FOLDER_FIRST = "import sys\nfrom pathlib import Path\nsys.path.insert(0, str(Path(__file__).resolve().parent))\n"
@@ -143,6 +145,24 @@ class Arm(MockArmSim):
         [scenario] = report["scenarios"]
         first = json.loads((out / scenario["step_log"]).read_text().splitlines()[0])
         assert first["task_target"] == target, name
+
+
+def test_a_plugins_helper_file_runs_once_until_the_folder_is_edited(slowdown, tmp_path, monkeypatch):
+    folder = slowdown("half-speed", 0.5)
+    slowdown("a-bit-slower", 0.9)
+    count = "import testbed\ntestbed.helper_runs = getattr(testbed, 'helper_runs', 0) + 1\n"
+    monkeypatch.setattr("testbed.helper_runs", 0, raising=False)
+    (folder / "speed_helper.py").write_text(count + "SPEED = 0.5\n")
+
+    for run in range(3):  # each one loads the plugins again; the other fault has a helper of the same name
+        load_test_plugins.cache_clear()
+        assert slowed(["half-speed", "a-bit-slower"], tmp_path / f"out-{run}") == {"half-speed": 0.5, "a-bit-slower": 0.9}
+    assert testbed.helper_runs == 1
+
+    (folder / "speed_helper.py").write_text(count + "SPEED = 0.25\n")
+    load_test_plugins.cache_clear()
+    assert slowed(["half-speed"], tmp_path / "edited") == {"half-speed": 0.25}
+    assert testbed.helper_runs == 2
 
 
 def test_two_llm_backends_with_a_helper_file_of_the_same_name_each_use_their_own(tmp_path, monkeypatch):

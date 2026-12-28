@@ -16,7 +16,7 @@ from .mock_sim import MockArmSim
 from .models import MODELS
 from .monitor import CommandStreamMonitor, Violation
 from .plugin_folders import why_broken
-from .plugins import FaultFailure, build_tests, call_fault, command_to_execute, perceive, validate_tests
+from .plugins import CommandFaults, FaultFailure, build_tests, call_fault, perceive, validate_tests
 from .processes import RunProcesses
 from .stl import RobustnessTracker
 
@@ -384,6 +384,7 @@ def _run_scenario(config, trace, processes, environments):
         config.get("tests") or [], environment.time_step, environment.joint_count, config["limits"]
     )
     goal = (config.get("task") or {}).get("goal")
+    command_faults = CommandFaults(tests, environment.joint_count)
     record_target = isinstance(environment, MockArmSim) and (
         "target" in options or any(test.hook == "scene" for test in tests)
     )
@@ -468,7 +469,7 @@ def _run_scenario(config, trace, processes, environments):
                     )
                     compared_steps += 1
                 # Action and timing faults change what is executed.
-                executed = command_to_execute(tests, step, command, len(true_positions))
+                executed = command_faults.apply(step, command)
                 step_violations = monitor.check(step, true_positions, executed, true_velocities)
                 robustness.command(executed, len(true_positions))
                 commands_checked += 1

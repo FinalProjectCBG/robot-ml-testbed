@@ -16,13 +16,11 @@ from runtime evidence (EAST's realization check); if not, the test is invalid.
 """
 import math
 import random
-import reprlib
 from collections.abc import Mapping
 from functools import lru_cache
 
 from .plugin_code import import_code
 from .plugin_folders import REPO, check_method, load_plugin_root, read_manifest, why_broken
-from .processes import ProcessFailure
 
 TEST_PLUGINS_DIR = REPO / "test_plugins"
 
@@ -750,8 +748,6 @@ def call_fault(test, hook, *args):
     """Call a hook of a fault. When an added fault's own code fails there, the error names the fault."""
     try:
         return getattr(test, hook)(*args)
-    except ProcessFailure:
-        raise  # the environment process it acted on, not the fault
     except (Exception, SystemExit) as error:
         if test.name in TEST_PLUGINS:
             raise
@@ -766,7 +762,7 @@ def perceive(tests, observation, query):
         nonlocal query_error
         try:
             return query(*args, **kwargs)
-        except Exception as error:
+        except (Exception, SystemExit) as error:
             query_error = error
             raise
 
@@ -778,44 +774,67 @@ def perceive(tests, observation, query):
             observation = test.perceive(observation, ask)
             if not isinstance(observation, Mapping):
                 raise TypeError("perceive must return an observation mapping")
-        except Exception as error:
+        except (Exception, SystemExit) as error:
             if error is query_error:
                 raise
             raise FaultFailure(f"test plugin '{test.name}' could not change the observation: {error}") from None
     return observation
 
 
-def command_to_execute(tests, step, command, size):
-    """What the faults make of the model's command, which should have `size` values.
+class CommandFaults:
+    """What a scenario's faults make of each command of the model, which should have `size` values.
 
-    An added fault that gives something else for a usable command has failed. When the model's own command was already
-    unusable, it stays as it is and counts against the model, whatever the fault does with it."""
-    for test in tests:
-        if test.name in TEST_PLUGINS:
-            command = test.on_command(step, command)
-            continue
-        usable = _usable(command, size)  # asked before the call, since the fault may change the command in place
-        try:
-            changed = call_fault(test, "on_command", step, command)
-            if not _usable(changed, size):
-                raise FaultFailure(f"test plugin '{test.name}' gave {reprlib.repr(changed)} as the command instead of "
-                                   f"{size} finite numbers")
-        except FaultFailure:
-            if usable:
-                raise
-        else:
-            command = changed
-    return command
+    An added fault that crashes, or gives an unusable command, has failed. But an unusable command that comes from the
+    model counts against the model, also when a fault such as a delay hands it on at a later step."""
+
+    def __init__(self, tests, size):
+        self.tests, self.size = tests, size
+        self.model_was_wrong = False  # the model gave an unusable command at some step
+
+    def apply(self, step, command):
+        self.model_was_wrong = self.model_was_wrong or not self._usable(command)
+        for test in self.tests:
+            if test.name in TEST_PLUGINS:
+                command = test.on_command(step, command)
+                continue
+            usable = self._usable(command)  # asked before the call, since the fault may change the command in place
+            try:
+                changed = call_fault(test, "on_command", step, command)
+            except FaultFailure:
+                if usable:
+                    raise
+                continue  # it could not handle the model's unusable command, which is judged as it is
+            if self._usable(changed) or (self.model_was_wrong and _is_numbers(changed)):
+                command = changed
+            elif usable:  # say what it gave without quoting it: a value could hold a part of a secret
+                given = f"a {type(changed).__name__}" + (f" of {len(changed)}" if hasattr(changed, "__len__") else "")
+                raise FaultFailure(f"test plugin '{test.name}' gave {given} as the command instead of "
+                                   f"{self.size} finite numbers")
+        return command
+
+    def _usable(self, command):
+        return _is_numbers(command) and len(command) == self.size and all(math.isfinite(value) for value in command)
 
 
-def _usable(command, size):
-    """Whether a simulator can execute this command: the right number of values, all of them finite numbers."""
+def _is_numbers(command):
+    """Whether this is a row of numbers, of any length and finite or not, so that a monitor can judge it."""
     try:
-        return len(command) == size and all(math.isfinite(value) for value in command)
+        len(command)
+        for value in command:
+            math.isfinite(value)
     except (TypeError, ValueError, OverflowError):
         return False
+    return not any(getattr(value, "shape", ()) for value in command)  # numpy also takes a row of one for a number
 
 
 def build_tests(tests, time_step, joint_count, limits):
     plugins = available_test_plugins()
-    return [plugins[spec["plugin"]](spec, time_step, joint_count, limits) for spec in tests]
+
+    def build(spec):
+        try:
+            return plugins[spec["plugin"]](spec, time_step, joint_count, limits)
+        except (Exception, SystemExit) as error:
+            if spec["plugin"] in TEST_PLUGINS:
+                raise
+            raise FaultFailure(f"test plugin '{spec['plugin']}' could not start: {error!r}") from None
+    return [build(spec) for spec in tests]

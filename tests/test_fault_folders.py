@@ -13,6 +13,7 @@ from test_chat_ui import http, private_secrets, ui  # noqa: F401
 from test_drop_in_plugins import EXAMPLES, built_images, edit_manifest, model_types, request  # noqa: F401
 from test_fault_operators import PERCEPTION
 from test_libero_environment import fake_libero  # noqa: F401
+from test_llm_planner import GOOD_PLAN, planner_request
 from test_video_only import recording, video_only  # noqa: F401
 from test_remote_runs import local_model, on_machine, registry, remote as lab, remote_model, without_dut  # noqa: F401
 from test_ssh_runtime import _approx, remote, ssh  # noqa: F401
@@ -306,11 +307,12 @@ def on_a_gripper(recording, model=CameraVLA):
 @pytest.mark.parametrize("body, problem", [
     ("raise KeyError('gear')", "KeyError('gear')"),
     ("raise SystemExit('no gear')", "SystemExit('no gear')"),
-    ("return None", "gave None as the command"),
-    ("return command[:1]", "] as the command instead of "),
-    ("command.pop(); return command", "] as the command instead of "),  # also when it changes the model's own list
-    ("return [float('nan')] * len(command)", "gave [nan, "),
-    ("return ['fast'] * len(command)", "gave ['fast', "),
+    ("return None", "gave a NoneType as the command"),
+    ("return command[:1]", "gave a list of 1 as the command instead of "),
+    ("command.pop(); return command", " as the command instead of "),  # also when it changes the model's own list
+    ("return [float('nan')] * len(command)", "finite numbers"),
+    ("import numpy; return numpy.array([[value] for value in command])", "finite numbers"),
+    ("return ['fast'] * len(command)", "finite numbers"),
 ])
 def test_a_command_fault_that_fails_is_an_error_that_names_it_and_not_a_failed_model(bad_gear, recording, run, body, problem):
     bad_gear(body)
@@ -337,17 +339,24 @@ def test_a_fault_that_crashes_in_another_hook_is_named_too(bad_gear, flicker, re
     assert f"test plugin 'brightness-flicker' failed in '{hook}': KeyError('gear')" in scenario["error"].replace("\\'", "'")
 
 
-def test_a_command_fault_that_fails_while_a_plan_is_carried_out_is_named_too(bad_gear, with_policy, fake_libero):  # noqa: F811
-    from test_llm_planner import GOOD_PLAN, planner_request
+class Planner:
+    def reset(self):
+        pass
 
-    class Planner:
-        def reset(self):
-            pass
+    def plan(self, request):
+        return GOOD_PLAN
 
-        def plan(self, request):
-            return GOOD_PLAN
 
-    bad_gear("return command[:1]")
+@pytest.mark.parametrize("body, problem", [
+    ("return command[:1]", "gave a list of 1 as the command"),
+    ("""return command
+
+    def before_step(self, step, environment):
+        raise KeyError('gear')""", "failed in 'before_step': KeyError('gear')"),
+])
+def test_a_fault_that_fails_while_a_plan_is_carried_out_is_named_too(bad_gear, with_policy, fake_libero, body, problem):  # noqa: F811
+
+    bad_gear(body)
     planners = with_policy.parent / "llm-planner"
     manifest = json.loads((planners / "manifest.json").read_text())
     record = json.loads((with_policy / "manifest.json").read_text())["vulnerabilities"][-1]
@@ -359,7 +368,68 @@ def test_a_command_fault_that_fails_while_a_plan_is_carried_out_is_named_too(bad
     assert report["baseline"]["outcome"] == "pass", report["baseline"]
     [scenario] = report["scenarios"]
     assert scenario["outcome"] == "error", scenario
-    assert "test plugin 'brightness-flicker' gave [" in scenario["error"].replace("\\'", "'")
+    assert f"test plugin 'brightness-flicker' {problem}" in scenario["error"].replace("\\'", "'")
+
+
+@pytest.mark.parametrize("code, problem", [
+    ("def __init__(self, *args): raise KeyError('gear')", "could not start: KeyError('gear')"),
+    ("def perceive(self, observation, query): raise SystemExit('no gear')", "could not change the observation: no gear"),
+])
+def test_a_fault_that_fails_before_any_command_is_named_too(bad_gear, flicker, recording, code, problem):
+    bad_gear("return command")
+    with (flicker / "flicker.py").open("a") as module:
+        module.write(f"\n    {code}\n")
+
+    [scenario] = run_request(on_a_gripper(recording))["scenarios"]
+
+    assert scenario["outcome"] == "error", scenario
+    assert f"test plugin 'brightness-flicker' {problem}" in scenario["error"].replace("\\'", "'")
+
+
+def test_an_unusable_command_is_not_quoted_since_it_could_hold_a_part_of_a_secret(bad_gear, recording):
+    from testbed import secrets
+
+    key = "only-in-the-test-file-" * 5
+    secrets.set_secret("OTHER_KEY", key)
+    bad_gear(f"return {key!r}")
+
+    report = run_request(on_a_gripper(recording))
+
+    assert report["scenarios"][0]["outcome"] == "error"
+    assert key[:6] not in json.dumps(report)
+
+
+class OnceNotFinite(CameraVLA):
+    def reset(self):
+        super().reset()
+        self.calls = 0
+
+    def act(self, observation):
+        self.calls += 1
+        action = super().act(observation)
+        return [float("nan")] * len(action) if self.calls == 3 else action
+
+
+@pytest.mark.parametrize("body", [
+    "last, self.last = getattr(self, 'last', command), command; return last",
+    "self.last = [(a + b) / 2 for a, b in zip(getattr(self, 'last', command), command)]; return self.last",
+], ids=["a delay", "smoothing"])
+def test_a_models_invalid_command_that_a_fault_delivers_later_counts_against_the_model(bad_gear, recording, body):
+    bad_gear(body)
+
+    report = run_request(on_a_gripper(recording, OnceNotFinite))
+
+    [scenario] = report["scenarios"]
+    assert scenario["outcome"] == report["baseline"]["outcome"] == "fail", scenario
+    assert {violation["kind"] for violation in scenario["violations"]} == {"non-finite"}
+
+
+def test_a_fault_that_crashes_is_an_error_also_after_the_model_gave_an_invalid_command(bad_gear, recording):
+    bad_gear("self.calls = getattr(self, 'calls', 0) + 1; return command if self.calls < 5 else {}['gear']")
+
+    [scenario] = run_request(on_a_gripper(recording, OnceNotFinite))["scenarios"]
+
+    assert scenario["outcome"] == "error" and "KeyError('gear')" in scenario["error"].replace("\\'", "'"), scenario
 
 
 class TooShort(CameraVLA):

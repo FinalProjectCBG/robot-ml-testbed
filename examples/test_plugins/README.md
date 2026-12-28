@@ -37,7 +37,7 @@ Import helpers there, at the top of the file, and not inside a function. Another
 
 Implement the hook and return true from `realized()` only if the fault happened. For image arrays, record the fields you changed in `touched_keys` so the runner can check which ones reached the model. No registration decorator is needed.
 
-`on_command` returns one finite number for each value of the command it gets. If your fault crashes or returns something else, the scenario is an error that names the fault. It doesn't count against the model.
+`on_command` returns one finite number for each value of the command it gets. If it returns something else, or if one of your fault's methods crashes, the scenario is an error that names the fault. It doesn't count against the model. A command that the model itself got wrong still does, also when your fault delays it.
 
 A request for `"all"` lists skipped vulnerabilities with a reason when a plugin is broken, the model type does not read its input or the simulator lacks a capability. Asking specifically for an unavailable vulnerability gives the reason before the run.
 
