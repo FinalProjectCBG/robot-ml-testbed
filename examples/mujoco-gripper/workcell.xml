@@ -1,0 +1,68 @@
+<mujoco model="Gripper over a landing target">
+ <option timestep="0.001" integrator="implicitfast" iterations="50" cone="elliptic" impratio="15"/>
+ <visual>
+  <headlight ambient=".30 .32 .36" diffuse=".36 .35 .34" specular=".25 .25 .25"/>
+  <global offwidth="960" offheight="960"/>
+  <quality shadowsize="2048" offsamples="4"/>
+  <map znear=".005" zfar="12"/>
+ </visual>
+ <default>
+  <geom condim="4" friction="2.0 .005 .001" solref=".004 1" solimp=".98 .99 .001"/>
+  <default class="trim"><geom type="box" contype="0" conaffinity="0"/></default>
+ </default>
+ <asset>
+  <material name="alloy" rgba=".83 .88 .96 1" specular=".72" shininess=".6"/>
+  <material name="ink" rgba=".075 .118 .19 1" specular=".54" shininess=".55"/>
+  <material name="blue" rgba=".025 .34 .94 1" specular=".45" shininess=".52"/>
+  <material name="ring" rgba=".06 .95 .65 1" emission=".18"/>
+  <material name="copper" rgba="1 .25 .018 1" specular=".28"/>
+  <material name="rubber" rgba=".05 .054 .09 1" specular=".18"/>
+  <texture name="floor" type="2d" builtin="checker" rgb1=".145 .192 .255" rgb2=".158 .204 .27" mark="edge" markrgb=".21 .28 .36" width="512" height="512"/>
+  <material name="floor" texture="floor" texrepeat="7 7" texuniform="true" specular=".1"/>
+ </asset>
+ <worldbody>
+  <camera name="bench" pos=".624 .107 1.22" xyaxes="-.169 .986 0 -.424 -.073 .903" fovy="37"/>
+  <light pos=".47 -.4 1.56" dir="-.6 .35 -.8" diffuse=".60 .64 .68" specular=".52 .52 .52" castshadow="true"/>
+  <light pos="-.3 .4 1.36" dir=".3 -.4 -.56" diffuse=".27 .30 .39" castshadow="false"/>
+  <geom name="floor" type="plane" pos="0 0 .79" size="0 0 .04" material="floor"/>
+  <geom class="trim" type="cylinder" size=".109 .0002" pos="0 0 .79025" material="ink"/>
+  <geom class="trim" type="cylinder" size=".103 .0002" pos="0 0 .79055" material="ring"/>
+  <geom class="trim" type="cylinder" size=".093 .0002" pos="0 0 .79095" material="ink"/>
+  <geom class="trim" type="cylinder" size=".054 .0002" pos="0 0 .79125" material="ring"/>
+  <geom class="trim" type="cylinder" size=".050 .0002" pos="0 0 .79155" material="ink"/>
+  <geom class="trim" size=".004 .12 .0002" material="ring" pos="0 0 .79195"/>
+  <geom class="trim" size=".12 .004 .0002" material="ring" pos="0 0 .79195"/>
+  <body name="cue" mocap="true" pos="0 0 -1">
+    <geom class="trim" type="cylinder" size=".024 .002" material="alloy"/>
+    <geom class="trim" type="cylinder" size=".022 .003" rgba=".02 .19 1 1"/>
+  </body>
+  <body name="palm" mocap="true" pos="0 0 1">
+    <geom class="trim" type="cylinder" size=".036 .095" pos="0 0 .20" material="alloy"/>
+    <geom class="trim" type="cylinder" size=".042 .018" pos="0 0 .136" material="ink"/>
+    <geom class="trim" type="cylinder" size=".042 .006" pos="0 0 .143" material="blue"/>
+    <geom class="trim" size=".033 .106 .024" pos="0 0 .099" material="ink"/>
+    <geom class="trim" size=".035 .100 .018" pos="0 0 .103" material="alloy"/>
+    <geom class="trim" size=".002 .030 .008" pos=".035 0 .103" material="ink"/>
+    <geom class="trim" size=".002 .022 .003" pos=".037 0 .103" material="ring"/>
+    <geom class="trim" size=".018 .095 .006" pos="0 0 .074" material="blue"/>
+  </body>
+  <body name="left" mocap="true" pos="0 -.03 1">
+    <geom class="trim" size=".022 .015 .054" pos="0 -.021 .019" material="alloy"/>
+    <geom class="trim" size=".023 .013 .017" pos="0 -.02 .049" material="blue"/>
+    <geom name="leftpad" type="box" size=".022 .005 .032" pos="0 -.005 0" material="rubber"/>
+    <geom class="trim" type="cylinder" size=".008 .002" pos=".023 -.02 .049" euler="0 90 0" material="ink"/>
+  </body>
+  <body name="right" mocap="true" pos="0 .03 1">
+    <geom class="trim" size=".022 .015 .054" pos="0 .021 .019" material="alloy"/>
+    <geom class="trim" size=".023 .013 .017" pos="0 .02 .049" material="blue"/>
+    <geom name="rightpad" type="box" size=".022 .005 .032" pos="0 .005 0" material="rubber"/>
+    <geom class="trim" type="cylinder" size=".008 .002" pos=".023 .02 .049" euler="0 90 0" material="ink"/>
+  </body>
+  <body name="block" pos="0 0 1">
+    <freejoint/>
+    <geom name="cube" type="box" size=".032 .032 .032" material="copper" mass=".080"/>
+    <geom class="trim" pos=".032 0 .012" size=".0006 .026 .003" rgba="1 .82 .34 1" mass="0"/>
+    <geom class="trim" pos="0 0 .032" size=".021 .021 .0004" rgba="1 .68 .13 1" mass="0"/>
+  </body>
+ </worldbody>
+</mujoco>

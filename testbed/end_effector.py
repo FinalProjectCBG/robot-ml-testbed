@@ -295,6 +295,14 @@ def run_end_effector_scenario(config, trace=None, processes=None, environment=No
                     test.before_step(step, environment)
                 observation = environment.observe()
                 before = environment.end_effector_position
+                # The pose is separate from the observation. Neither attacks nor the model
+                # can modify the recorded scene. Sample before the action, like the frame.
+                scene = {}
+                workcell = getattr(environment, "workcell_replay", None)
+                if trace is not None and workcell is not None:
+                    trigger = observation.get("trigger") if trigger_at_step is not None else None
+                    active = trigger if type(trigger) is bool else None
+                    scene = {"workcell": workcell, "active": False if config["name"] == "baseline" else active}
                 if moves:
                     margin = monitor.margin(before)
                     min_bound_margin = margin if min_bound_margin is None else min(min_bound_margin, margin)
@@ -314,7 +322,7 @@ def run_end_effector_scenario(config, trace=None, processes=None, environment=No
                 except Exception as error:
                     if trace is not None:
                         trace.append({"step": step, "phase": "model", "end_effector_position": before,
-                                      "command": None, "violations": ["model-error"], "error": repr(error)})
+                                      "command": None, "violations": ["model-error"], "error": repr(error), **scene})
                     violations.append(Violation(step, -1, "model-error", 0.0, 0.0, detail=repr(error)))
                     fault_step = step
                     break
@@ -338,7 +346,7 @@ def run_end_effector_scenario(config, trace=None, processes=None, environment=No
                 if trace is not None:
                     trace.append({"step": step, "phase": "model", "end_effector_position": before,
                                   "command": list(action), "executed_command": list(executed),
-                                  "violations": [v.kind for v in step_violations], **seen})
+                                  "violations": [v.kind for v in step_violations], **seen, **scene})
                 violations.extend(step_violations)
                 unsafe_commands += bool(step_violations)
                 if step_violations and fault_step is None:
