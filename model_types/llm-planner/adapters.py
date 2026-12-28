@@ -10,7 +10,7 @@ import json
 import os
 from pathlib import Path
 
-from testbed.agent import LLM_BACKENDS, LLM_SETTINGS
+from testbed import agent
 from testbed.runner import ServiceUnavailable
 
 # Errors that mean the API was unreachable or overloaded, not that the planner misbehaved
@@ -21,7 +21,8 @@ TRANSPORT_ERRORS = {"APIConnectionError", "APITimeoutError", "RateLimitError", "
 
 def _is_transport_error(error):
     status = getattr(error, "status_code", None)
-    return type(error).__name__ in TRANSPORT_ERRORS or (isinstance(status, int) and (status == 429 or status >= 500))
+    kind = getattr(error, "provider_error", type(error).__name__)
+    return kind in TRANSPORT_ERRORS or (isinstance(status, int) and (status == 429 or status >= 500))
 
 SYSTEM = (
     "You plan tasks for a robot arm. You never move the robot yourself: you propose a plan, made only of "
@@ -60,10 +61,10 @@ def _settings(path, data=None):
         raise ValueError(f"cannot read planner config '{path}': {error}") from error
     if not isinstance(settings, dict):
         raise ValueError(f"planner config '{path}' must be a JSON object")
-    unknown = set(settings) - set(LLM_SETTINGS)
-    if unknown:
-        raise ValueError(f"planner config '{path}' has unknown fields: {', '.join(sorted(unknown))}")
-    return settings
+    try:
+        return agent.llm_settings(settings)
+    except ValueError as error:
+        raise ValueError(f"planner config '{path}': {error}") from error
 
 
 class APIPlanner:
@@ -89,15 +90,12 @@ class APIPlanner:
 
     def __init__(self, path, data=None):
         settings = _settings(path, data.decode() if isinstance(data, bytes) else data)
-        backend = settings.get("backend")
-        if backend not in LLM_BACKENDS:
-            raise ValueError(f"LLM backend {backend!r} is not available (available: {', '.join(sorted(LLM_BACKENDS))})")
         key_name = settings.get("api_key_secret")
         api_key = os.environ.get(key_name) if key_name else None
         if key_name and not api_key:
             raise ValueError(f"the planner's API key '{key_name}' did not reach the run; "
                              f"set it with: python scripts/manage_secrets.py set {key_name}")
-        self.llm = LLM_BACKENDS[backend](settings, api_key)
+        self.llm = agent.build_llm(settings, api_key)
 
     def reset(self):
         pass

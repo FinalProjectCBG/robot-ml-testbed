@@ -170,12 +170,13 @@ A red check lists everything that is missing. Edit the description and it runs a
 - **Model type** — Copy [the stand-in plugin](model_types/stand-in/) into a new folder under `model_types/`. Adapt its manifest, model code and vulnerabilities.
 - **Test plugin** — Implement the fault in [plugins.py](testbed/plugins.py) and register it there with `register_test_plugin`. Reference it in the model type's manifest.
 - **Simulator** — Copy [the grid-world example](examples/simulators/grid-world/) into a new folder under `simulators/` and name it in the `environment` field of a test request. [The guide](examples/simulators/README.md) explains its manifest. The chat can't offer added simulators yet. To use a simulator without adding it, describe it in the request's `environment_process`, as [this example](simulators/mock_sim_process.py) does.
+- **LLM backend** — [Copy the fixed-replies example](examples/llm_backends/README.md) into `llm_backends/` and try it in chat or as the planner under test. The demo works offline.
 
 A broken plugin folder is skipped and the others still work. Both chats print what is wrong with it when they start. If a model type names a test plugin that isn't there, only the vulnerabilities that use it are left out, and the report gives the reason.
 
 The report lists the added plugins that a run used, each with a hash of its folder. After you change a plugin, restart the testbed: a run on a plugin that changed since it was loaded is refused.
 
-**Plugin code is trusted and not sandboxed.** It can change how a model is judged, and read the secrets that a run is given. Review a plugin as carefully as any other code before you copy it in. [The decision](docs/adr/0008-plugins-are-trusted-code-loaded-only-from-the-repos-folders.md) explains why.
+**Plugin code is trusted and not sandboxed.** It can change how a model is judged, and read the secrets that a run is given. An LLM backend runs code at startup and receives the API key named in its configuration when selected. Review a plugin as carefully as any other code before you copy it in. [The decision](docs/adr/0008-plugins-are-trusted-code-loaded-only-from-the-repos-folders.md) explains why.
 
 [Drop-in test plugins](https://github.com/shay7210/robot-ml-testbed/issues/1) are planned.
 

@@ -232,6 +232,8 @@ class SSHRuntime(Runtime):
         files += [(p, Path("docker") / r) for p, r in _files(DEFAULT_DOCKERFILE.parent)]
         own = self.model_type.folder.resolve()
         files += [(p, Path("model_types") / own.name / r) for p, r in _files(own)]
+        for root, folder in getattr(self, "plugin_folders", ()):
+            files += [(p, Path(root) / folder.name / r) for p, r in _files(folder)]
         return files
 
     def _dockerfile_in_bundle(self):
