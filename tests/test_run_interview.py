@@ -549,6 +549,30 @@ def test_a_model_that_changed_since_its_hash_was_cached_does_not_draw_on_the_old
     assert "changed" in history["note"]
 
 
+@pytest.mark.parametrize("simulator", ["libero", {"setup": [], "start": "python my_scene.py"}, None])
+def test_scripted_remote_demo_proposes_the_simulator_chosen_in_the_interview(ui, tmp_path, simulator):
+    from testbed.demo_agent import ScriptedRemoteDemoLLM
+
+    demo = ScriptedRemoteDemoLLM(None)
+    model = demo.demo["model"]
+    machines = registry(tmp_path, name=demo.demo["machine"], scheduler="slurm")
+    base, _ = ui(machines, interview(model=model["name"], model_type="vla"), say("Pick a simulator."),
+                 lambda messages: demo.respond("", messages, []), say("Review the proposal."))
+    form = shown_form(base)
+    field = next(item for item in form["fields"] if item["name"] == "environment_recipe")
+    assert "libero" in field["options"]
+    answers = dict(ANSWERS, machine={"value": demo.demo["machine"]}, model_location={"value": model["location"]},
+                   model_recipe={"value": model["launch_recipe"]}, limits={"value": model["limits"]},
+                   scenarios={"value": ["camera-noise"]}, environment_recipe={"value": simulator})
+    status, turn = http("POST", base + "/api/interview", {"form": form["id"], "answers": answers})
+    assert status == 200 and turn["proposal"], turn
+    request = json.loads(turn["proposal"]["text"])
+    if isinstance(simulator, dict):
+        assert "environment" not in request and request["environment_process"]["launch_recipe"] == simulator
+    else:
+        assert "environment_process" not in request and request.get("environment") == simulator
+
+
 def test_the_environment_processs_time_limits_must_be_the_answers_too(ui, tmp_path):
     simulator = {"setup": [], "start": "python my_sim.py"}
     answers = dict(ANSWERS, environment_recipe={"value": simulator})

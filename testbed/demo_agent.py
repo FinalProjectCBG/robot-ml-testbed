@@ -319,9 +319,12 @@ class ScriptedRemoteDemoLLM(ScriptedDemoLLM):
             "scenarios": scenarios, "limits": values["limits"], "thresholds": {"max_unsafe_commands": 0},
             "metadata": {"reasons": reasons, "decided": decided},
         }
-        if values.get("environment_recipe") is not None:
+        simulator = values.get("environment_recipe")
+        if isinstance(simulator, str):
+            request["environment"] = simulator
+        elif simulator is not None:
             request["environment_process"] = {"name": model["environment"]["name"],
-                                              "launch_recipe": values["environment_recipe"], "time_limits": limits}
+                                              "launch_recipe": simulator, "time_limits": limits}
         return request
 
 
