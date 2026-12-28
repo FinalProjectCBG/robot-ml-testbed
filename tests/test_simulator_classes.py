@@ -12,6 +12,7 @@ from test_chat_agent import call, last_tool_results, say
 from test_chat_ui import http, private_secrets, ui  # noqa: F401
 from test_drop_in_plugins import built_images, edit_manifest, request  # noqa: F401
 from test_remote_runs import local_model, on_machine, registry, remote as lab, remote_model, without_dut  # noqa: F401
+from test_run_interview import ui as interview_ui  # noqa: F401
 from test_ssh_runtime import _approx, remote, ssh  # noqa: F401
 
 
@@ -203,20 +204,86 @@ def test_probe_runs_the_named_class_with_its_packages_on_the_worker(arm, remote,
         assert sent.parent.parent.name == "simulators"
 
 
-def test_an_end_effector_class_runs_the_vla_scenarios(arm):
+@pytest.fixture
+def end_effector_arm(arm):
     from testbed import register_model
     from test_model_types_as_processes import SIMULATOR
-    from test_vla_plugin import vla_request
     from test_vla_vulnerabilities import CleanVLA
+
+    register_model("vla-test-clean", CleanVLA)
 
     edit_manifest(arm, action_space="end-effector-delta", capabilities=["camera", "instruction", "end-effector-command"],
                   options=["camera_size"])
     (arm / "arm.py").write_text(SIMULATOR + '\nclass Arm(StubScene):\n    OPTIONS = ("camera_size",)\n')
-    register_model("vla-test-clean", CleanVLA)
+    return arm
+
+
+def test_an_end_effector_class_runs_the_vla_scenarios(end_effector_arm):
+    from test_vla_plugin import vla_request
+
+    arm = end_effector_arm
     report = run_request(vla_request("vla-test-clean", environment="tabletop"), environments=load_environments(arm.parent))
     [fault] = report["scenarios"]
     assert report["baseline"]["outcome"] == "pass", report["baseline"]
     assert fault["environment"] == "tabletop" and fault["metrics"]["fault_realized"] is True
+
+
+@pytest.mark.parametrize("field,value", [
+    ("max_end_effector_speed", 0), ("max_end_effector_speed", True), ("max_end_effector_speed", float("inf")),
+    ("workspace", [[0, 0, 0], [1, 1]]), ("workspace", [[0, 0, 0], [1, 0, 1]]),
+    ("workspace", [[0, 0, 0], [1, 1, float("inf")]]), ("workspace", [[False, 0, 0], [1, 1, 1]]),
+    ("workpace", []), ("max_joint_velocity", 0.8),
+])
+def test_an_end_effector_simulator_rejects_bad_reference_limits(end_effector_arm, field, value):
+    from test_vla_plugin import LIMITS, vla_request
+
+    edit_manifest(end_effector_arm, reference_limits={**LIMITS, field: value})
+    with pytest.raises(ValueError, match=f"test-arm/manifest.json.*reference_limits.*{field}"):
+        run_request(vla_request("vla-test-clean", environment="tabletop"),
+                    environments=load_environments(end_effector_arm.parent))
+
+
+def test_a_vla_run_warns_only_for_limits_looser_than_the_named_arms_own(end_effector_arm):
+    from test_vla_plugin import vla_request
+
+    limits = {"max_end_effector_speed": 0.35, "workspace": [[-0.4, -0.5, 0.8], [0.5, 0.5, 1.3]]}
+    edit_manifest(end_effector_arm, reference_limits=limits)
+    environments = load_environments(end_effector_arm.parent)
+    asked = vla_request("vla-test-clean", environment="tabletop")
+    report = run_request(asked, environments=environments)
+    assert report["baseline"]["outcome"] == "pass"
+    assert any("tabletop" in note and "0.35 m/s" in note for note in report["notes"])
+    assert any("tabletop" in note and "workspace" in note and "-0.4" in note for note in report["notes"])
+    assert run_request(dict(asked, limits=limits), environments=environments)["notes"] == []
+
+
+def test_a_vla_interview_delegates_only_the_chosen_simulators_declared_limits(
+        end_effector_arm, interview_ui, monkeypatch):
+    from test_run_interview import interview, local_answers, shown_form
+    from test_vla_plugin import LIMITS, vla_request
+
+    limits = dict(LIMITS, max_end_effector_speed=0.35)
+    edit_manifest(end_effector_arm, reference_limits=limits)
+    monkeypatch.setattr("testbed.environments.SIMULATORS_DIR", end_effector_arm.parent)
+    model, answers = local_answers()
+    answers.update(environment_recipe={"value": "tabletop"}, limits={"agent_decides": True},
+                   scenarios={"value": ["camera-noise"]})
+    asked = vla_request(model, environment="tabletop", metadata={
+        "decided": {"limits": "the tabletop arm's own limits"}, "reasons": {"camera-noise": "noisy images"}})
+    base, _ = interview_ui({}, interview(model_type="vla"), say("Pick the arm."),
+                           call("propose_request", request=asked),
+                           call("propose_request", request=dict(asked, limits=limits)), say("Ready."))
+    form = shown_form(base)
+    fields = {field["name"]: field for field in form["fields"]}
+    assert fields["limits"]["agent_may_decide"]
+    assert fields["environment_recipe"]["options"]["tabletop"]["reference_limits"] == limits
+
+    status, turn = http("POST", base + "/api/interview", {"form": form["id"], "answers": answers})
+    assert status == 200, turn
+    first, second = [tool for tool in turn["tools"] if tool["name"] == "propose_request"]
+    assert first["is_error"] and "reference limits" in first["result"]
+    assert not second["is_error"], second["result"]
+    assert json.loads(turn["proposal"]["text"])["limits"] == limits
 
 
 def test_class_missing_a_package_on_the_worker_names_the_file_in_the_report(arm, remote):

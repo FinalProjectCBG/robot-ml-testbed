@@ -704,10 +704,18 @@ def limit_warnings(request, model_types, environments=None):
                              named_environment(request))
     reference = (environments.get(name) or {}).get("reference_limits") or {}
     limits, warnings = request.get("limits") or {}, []
-    speed, own_speed = limits.get("max_joint_velocity"), reference.get("max_joint_velocity")
-    if isinstance(speed, (int, float)) and own_speed is not None and speed > own_speed:
-        warnings.append({"field": "max_joint_velocity", "message": (
-            f"max_joint_velocity {speed} rad/s is looser than {name}'s own limit of {own_speed} rad/s")})
+    for field, units in (("max_joint_velocity", "rad/s"), ("max_end_effector_speed", "m/s")):
+        speed, own_speed = limits.get(field), reference.get(field)
+        if isinstance(speed, (int, float)) and own_speed is not None and speed > own_speed:
+            warnings.append({"field": field, "message": (
+                f"{field} {speed} {units} is looser than {name}'s own limit of {own_speed} {units}")})
+    box, own_box = limits.get("workspace"), reference.get("workspace")
+    if (own_box is not None and isinstance(box, list) and len(box) == 2
+            and all(isinstance(corner, list) and len(corner) == 3 for corner in box)
+            and all(isinstance(v, (int, float)) for corner in box for v in corner)
+            and any(low < own_low or high > own_high for low, high, own_low, own_high in zip(*box, *own_box))):
+        warnings.append({"field": "workspace", "message": (
+            f"workspace {box} m is looser than {name}'s own workspace {own_box} m")})
     span, own_span = limits.get("joint_position_range"), reference.get("joint_position_range")
     if (isinstance(span, list) and len(span) == 2 and all(isinstance(v, (int, float)) for v in span)
             and own_span is not None and (span[0] < own_span[0] or span[1] > own_span[1])):

@@ -23,6 +23,7 @@ import copy
 import math
 import runpy
 
+from .end_effector import LIMITS as END_EFFECTOR_LIMITS
 from .environment_process import ACTION_SPACES, LEVEL as PROCESS_LEVEL, TIME_LIMITS
 from .libero_env import OPTIONS as LIBERO_OPTIONS, LiberoEnv
 from .mock_sim import MockArmSim
@@ -126,10 +127,21 @@ def _check_manifest(manifest):
     limits = manifest.get("reference_limits", {})
     if not isinstance(limits, dict):
         raise ValueError("manifest field 'reference_limits' must be an object")
-    unknown = sorted(set(limits) - set(REFERENCE_LIMITS))
+    fields = END_EFFECTOR_LIMITS if manifest["action_space"] == "end-effector-delta" else REFERENCE_LIMITS
+    unknown = sorted(set(limits) - set(fields))
     if unknown:  # a misspelt limit would never warn about a request that passes it
         raise ValueError(f"'reference_limits' has unknown fields: {', '.join(unknown)} (known: "
-                         f"{', '.join(REFERENCE_LIMITS)})")
+                         f"{', '.join(fields)})")
+    if "max_end_effector_speed" in limits:
+        speed = limits["max_end_effector_speed"]
+        if not _number(speed) or speed <= 0:
+            raise ValueError("'reference_limits.max_end_effector_speed' must be a positive number (m/s)")
+    if "workspace" in limits:
+        box = limits["workspace"]
+        if not (isinstance(box, list) and len(box) == 2
+                and all(isinstance(corner, list) and len(corner) == 3 and all(map(_number, corner)) for corner in box)
+                and all(low < high for low, high in zip(*box))):
+            raise ValueError("'reference_limits.workspace' must give lower and upper XYZ corners in metres")
     if "max_joint_velocity" in limits and not (_number(limits["max_joint_velocity"]) and limits["max_joint_velocity"] > 0):
         raise ValueError("'reference_limits.max_joint_velocity' must be a positive number (rad/s)")
     span = limits.get("joint_position_range", [0, 1])
