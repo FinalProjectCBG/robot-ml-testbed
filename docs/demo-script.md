@@ -83,9 +83,9 @@ New run.
      a camera this model doesn't have;
    - "The exact request that will run" (open it).
 3. **Say:** "Nothing has run. Only my approval of this exact text can start it."
-4. **Click** Approve and run. While the run goes, the right pane shows its progress only. A
-   note in the chat says when it has ended. Then each scenario is replayed, and the progress
-   list fills in with outcome chips.
+4. **Click** Approve and run. While the run goes, the right pane shows its progress only: the
+   list marks each scenario as it ends. A note in the chat says when the run has ended. Then
+   each scenario is replayed, and the progress list fills in with outcome chips.
 5. **Show** the report: the resilience index, and sensor-offset failing because the arm went
    past its joint limit. Open a step log. "Model hash" and "Not run" are folded below the table.
 6. **Read** the agent's explanation in the chat: what failed, why it matters and what is
