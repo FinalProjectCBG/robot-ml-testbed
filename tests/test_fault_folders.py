@@ -3,6 +3,7 @@ import re
 import json
 import shutil
 
+import numpy
 import pytest
 
 from testbed import run_request
@@ -447,6 +448,79 @@ def test_a_models_own_malformed_command_still_counts_against_the_model_when_a_fa
     [scenario] = report["scenarios"]
     assert scenario["outcome"] == "fail", scenario
     assert {violation["kind"] for violation in scenario["violations"]} == {"malformed"}
+
+
+class NeverFinite:
+    def reset(self):
+        pass
+
+    def act(self, observation):
+        return [float("nan")] * len(observation["joint_positions"])
+
+
+@pytest.mark.parametrize("body", [
+    "command[:] = [0.0] * len(command)",  # and no `return`
+    "command[:] = [0.0] * len(command); raise KeyError('gear')",
+])
+def test_a_fault_that_fails_cannot_repair_the_models_invalid_command_on_the_way(bad_gear, body):
+    bad_gear(body)
+    register_model("never-finite", NeverFinite)
+
+    report = run_request(on_joints(None, "never-finite"))
+
+    [scenario] = report["scenarios"]
+    assert scenario["outcome"] == report["baseline"]["outcome"] == "fail", scenario
+    assert {violation["kind"] for violation in scenario["violations"]} == {"non-finite"}
+
+
+class RowsOfOne:
+    """Its command is an array with a row for each joint, which the monitor and the arm take."""
+    def reset(self):
+        pass
+
+    def act(self, observation):
+        return 0.8 * (numpy.array([[1.0], [-0.5]]) - numpy.array(observation["joint_positions"], dtype=float).reshape(-1, 1))
+
+
+@pytest.fixture
+def rows_of_one(bad_gear):
+    def run(body):
+        bad_gear(body)
+        register_model("rows-of-one", RowsOfOne)
+        report = run_request(on_joints(None, "rows-of-one"))
+        assert report["baseline"]["outcome"] == "pass", report["baseline"]
+        return report["scenarios"][0]
+    return run
+
+
+@pytest.mark.filterwarnings("ignore:Conversion of an array:DeprecationWarning")
+def test_a_command_fault_works_on_a_model_that_gives_a_row_for_each_joint(rows_of_one):
+    scenario = rows_of_one("return 100 * command")
+
+    assert scenario["outcome"] == "fail", scenario
+    assert "velocity" in {violation["kind"] for violation in scenario["violations"]}
+
+
+@pytest.mark.filterwarnings("ignore:Conversion of an array:DeprecationWarning")
+def test_a_command_fault_that_fails_on_a_row_for_each_joint_is_an_error(rows_of_one):
+    scenario = rows_of_one("return None")
+
+    assert scenario["outcome"] == "error" and "gave a NoneType as the command" in scenario["error"], scenario
+
+
+def test_a_simulator_that_stops_while_a_fault_uses_it_is_not_the_faults_failure(bad_gear, flicker, recording):
+    bad_gear("return command")
+    with (flicker / "flicker.py").open("a") as code:
+        code.write("""
+    def before_step(self, step, environment):
+        from testbed.processes import ProcessFailure
+        raise ProcessFailure("the simulator stopped")  # as a simulator with its own process does
+""")
+
+    [scenario] = run_request(on_a_gripper(recording))["scenarios"]
+
+    assert scenario["outcome"] == "error" and "the simulator stopped" in scenario["error"], scenario
+    assert "brightness-flicker" not in scenario["error"]
 
 
 @pytest.mark.parametrize("failure", ["RuntimeError", "SystemExit"])

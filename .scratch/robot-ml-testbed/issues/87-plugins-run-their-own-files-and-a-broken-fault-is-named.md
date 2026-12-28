@@ -13,9 +13,10 @@
 **Request** means the seam "test request in, report out".
 
 - [x] Two faults, two simulator classes, two LLM backends, and a model type and a fault, each with a helper file of the same name, each use their own. (Request; for LLM backends, a chat)
+- [x] That holds wherever a plugin puts its folder in Python's path. Only a plugin that would still run another one's file is refused. (Request)
 - [x] A plugin's helper file runs once, and again only after its folder was edited. (Request)
 - [x] A fault that crashes, or turns a usable command into an unusable one, gives an error that names it, for joint commands, end-effector commands and a plan. (Request)
-- [x] A model's own invalid command still counts against the model, also when a fault delays or smooths it. (Request)
+- [x] A model's own invalid command still counts against the model, also when a fault delays or smooths it, or fails on it. (Request)
 - [x] The three guides say how to add a second file to a plugin.
 
 GitHub issue: https://github.com/FinalProjectCBG/robot-ml-testbed/issues/68

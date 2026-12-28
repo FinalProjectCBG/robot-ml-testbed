@@ -38,7 +38,7 @@ def python_path(monkeypatch):
     """What the plugins put in Python's path and modules is gone after the test."""
     monkeypatch.setattr(sys, "path", list(sys.path))
     yield
-    for name in ("speed_helper", "scene", "words"):
+    for name in ("speed_helper", "gears", "gears.speed_helper", "slow_arm", "slow_arm.speed_helper", "scene", "words"):
         sys.modules.pop(name, None)
 
 
@@ -107,6 +107,47 @@ class Gear:
 """)
 
     assert slowed(["half-speed"], tmp_path / "out") == {"half-speed": 0.5}
+
+
+@pytest.mark.parametrize("own_folder", ["append(", "insert(0, "])
+@pytest.mark.parametrize("helper", ["speed_helper.py", "gears/speed_helper.py"])
+def test_each_fault_uses_its_own_helper_wherever_its_folder_is_in_the_path(slowdown, tmp_path, own_folder, helper):
+    for name, factor in (("a-bit-slower", 0.9), ("half-speed", 0.5)):
+        folder = slowdown(name, factor)
+        code = (folder / "slowdown.py").read_text().replace("path.insert(0, ", f"path.{own_folder}")
+        if helper.startswith("gears"):
+            (folder / "gears").mkdir()
+            (folder / "speed_helper.py").rename(folder / helper)
+            code = code.replace("import speed_helper", "from gears import speed_helper")
+        (folder / "slowdown.py").write_text(code)
+    if helper.startswith("gears"):  # the first one's folder is a regular package, which Python prefers
+        (tmp_path / "test_plugins" / "a-bit-slower" / "gears" / "__init__.py").write_text("")
+
+    assert slowed(["a-bit-slower", "half-speed"], tmp_path / "out") == {"a-bit-slower": 0.9, "half-speed": 0.5}
+
+
+def test_faults_with_the_same_helper_file_are_not_refused(slowdown, tmp_path):
+    for name in ("a-bit-slower", "half-speed"):
+        code = slowdown(name, 0.5) / "slowdown.py"
+        code.write_text(code.read_text().replace("path.insert(0, ", "path.append("))
+
+    assert slowed(["a-bit-slower", "half-speed"], tmp_path / "out") == {"a-bit-slower": 0.5, "half-speed": 0.5}
+
+
+def test_a_helper_imported_through_the_name_of_the_plugins_folder_is_the_plugins_own(slowdown, plugin_code, tmp_path):  # noqa: F811
+    types = slowdown("slow_arm", 0.5).parent.parent / "model_types"
+    shutil.copytree(EXAMPLES.parent / "model_types" / "stand-in", types / "slow_arm")
+    moving_type(types, "slow_arm", 0.7)
+    for code in (types / "slow_arm" / "models.py", tmp_path / "test_plugins" / "slow_arm" / "slowdown.py"):
+        helper = "import speed_helper\n"
+        assert helper in code.read_text()
+        code.write_text(OWN_FOLDER_FIRST.replace(".parent))", ".parent.parent))")
+                        + code.read_text().replace(helper, "from slow_arm " + helper))
+
+    assert slowed(["slow_arm"], tmp_path / "out") == {"slow_arm": 0.5}
+    assert top_speed(load_model_types(types), "slow_arm") == 0.7
+    (types / "slow_arm" / "speed_helper.py").write_text("SPEED = 0.6\n")
+    assert top_speed(load_model_types(types), "slow_arm") == 0.6
 
 
 HELPER = OWN_FOLDER_FIRST + "import scene\nTARGET = scene.TARGET\n"

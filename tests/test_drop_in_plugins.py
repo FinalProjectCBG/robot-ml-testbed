@@ -1260,10 +1260,20 @@ def test_two_model_types_whose_main_files_are_the_same_each_run_their_own_code(t
     assert (top_speed(loaded, "slow-type"), top_speed(loaded, "zippy-type")) == (0.5, 0.75)
 
 
+def test_a_model_type_with_its_folder_last_in_the_path_runs_its_own_file(tmp_path, plugin_code):
+    root = model_types(tmp_path, "slow-type", "zippy-type")
+    moving_type(root, "slow-type", 0.45)
+    moving_type(root, "zippy-type", 0.75, find=LAST_IN_THE_PATH)
+
+    loaded = load_model_types(root)
+
+    assert (top_speed(loaded, "slow-type"), top_speed(loaded, "zippy-type")) == (0.45, 0.75)
+
+
 def test_a_model_type_that_would_run_another_ones_file_is_refused(tmp_path, plugin_code):
     root = model_types(tmp_path, "slow-type", "zippy-type")
     moving_type(root, "slow-type", 0.4)  # code that no other test loaded, so it is imported here
-    moving_type(root, "zippy-type", 0.75, find=LAST_IN_THE_PATH)
+    moving_type(root, "zippy-type", 0.75, find="pass")  # it never puts its own folder in the path
 
     problems = {plugin.name: plugin.problem for plugin in load_model_types(root, skip_broken=True).broken}
 

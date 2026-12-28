@@ -14,6 +14,7 @@ A plugin can act at three points of each step, through these hooks:
 After the run, ``realized()`` says whether the fault actually happened, checked
 from runtime evidence (EAST's realization check); if not, the test is invalid.
 """
+import copy
 import math
 import random
 from collections.abc import Mapping
@@ -21,6 +22,7 @@ from functools import lru_cache
 
 from .plugin_code import import_code
 from .plugin_folders import REPO, check_method, load_plugin_root, read_manifest, why_broken
+from .processes import ProcessFailure
 
 TEST_PLUGINS_DIR = REPO / "test_plugins"
 
@@ -745,11 +747,13 @@ class FaultFailure(RuntimeError):
 
 
 def call_fault(test, hook, *args):
-    """Call a hook of a fault. When an added fault's own code fails there, the error names the fault."""
+    """Call a hook of a fault. When an added fault's own code fails there, the error names the fault.
+
+    A process that stopped while the fault used it, such as the simulator's, is not the fault's failure."""
     try:
         return getattr(test, hook)(*args)
     except (Exception, SystemExit) as error:
-        if test.name in TEST_PLUGINS:
+        if test.name in TEST_PLUGINS or isinstance(error, ProcessFailure):
             raise
         raise FaultFailure(f"test plugin '{test.name}' failed in '{hook}': {error!r}") from None
 
@@ -797,14 +801,15 @@ class CommandFaults:
             if test.name in TEST_PLUGINS:
                 command = test.on_command(step, command)
                 continue
-            usable = self._usable(command)  # asked before the call, since the fault may change the command in place
-            try:
-                changed = call_fault(test, "on_command", step, command)
+            usable = self._usable(command)
+            try:  # the fault gets a copy: what it does to that before it fails is not what the model asked for
+                changed = call_fault(test, "on_command", step, copy.deepcopy(command))
             except FaultFailure:
                 if usable:
                     raise
                 continue  # it could not handle the model's unusable command, which is judged as it is
-            if self._usable(changed) or (self.model_was_wrong and _is_numbers(changed)):
+            in_rows = _has_rows(changed) and not _has_rows(command)
+            if not in_rows and (self._usable(changed) or (self.model_was_wrong and _is_numbers(changed))):
                 command = changed
             elif usable:  # say what it gave without quoting it: a value could hold a part of a secret
                 given = f"a {type(changed).__name__}" + (f" of {len(changed)}" if hasattr(changed, "__len__") else "")
@@ -824,7 +829,12 @@ def _is_numbers(command):
             math.isfinite(value)
     except (TypeError, ValueError, OverflowError):
         return False
-    return not any(getattr(value, "shape", ()) for value in command)  # numpy also takes a row of one for a number
+    return True
+
+
+def _has_rows(command):
+    """Whether numpy rows stand where numbers should: a row of one passes for a number, to a monitor as well."""
+    return hasattr(command, "__iter__") and any(getattr(value, "shape", ()) for value in command)
 
 
 def build_tests(tests, time_step, joint_count, limits):

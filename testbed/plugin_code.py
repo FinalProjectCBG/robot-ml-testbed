@@ -33,8 +33,8 @@ def note_folder(folder, files):
         before, _FOLDERS[inside] = _FOLDERS.get(inside, files), files
         if before != files:
             _HELPERS.pop(inside, None)
-            for name, file in _modules_from_plugins(_names({**before, **files})).items():
-                if inside in file.parents:
+            for name, file in _modules_from_plugins(_names(inside, {**before, **files})).items():
+                if _within(inside, file):
                     del sys.modules[name]
         return before != files
 
@@ -50,32 +50,58 @@ def import_code(folder, path, where):
     shown = path.relative_to(inside).as_posix()
     with _LOCK:
         note_folder(folder, files)
-        own = _names(files)
+        own = _names(inside, files)
         for name, file in _modules_from_plugins(own).items():
-            if inside not in file.parents:
+            if not _within(inside, file):
                 del sys.modules[name]
         sys.modules.update(_HELPERS.get(inside, {}))
         importlib.invalidate_caches()
         name = f"testbed_plugin_{hashlib.sha256(str(path).encode()).hexdigest()[:16]}"
         spec = importlib.util.spec_from_file_location(name, path)
         module = sys.modules[name] = importlib.util.module_from_spec(spec)  # dataclasses look their module up there
+        finder = _OtherPluginsLast(inside, own)
+        paths = importlib.machinery.PathFinder
+        sys.meta_path.insert(sys.meta_path.index(paths) if paths in sys.meta_path else len(sys.meta_path), finder)
         try:
             spec.loader.exec_module(module)
         except (Exception, SystemExit) as error:
             del sys.modules[name]
             raise ValueError(f"{where}: plugin code '{shown}' failed to load: {error!r}") from error
+        finally:
+            sys.meta_path.remove(finder)
         imported = _modules_from_plugins(own)
         for name, file in imported.items():
-            if inside not in file.parents:
-                raise ValueError(f"{where}: plugin code '{shown}' would run another plugin's code: its '{name}' "
-                                 f"came from {file}. Put the plugin's own folder first in sys.path")
+            if not _within(inside, file):
+                raise ValueError(f"{where}: plugin code '{shown}' would run another plugin's code: its '{name}' came "
+                                 f"from {file}. Put the plugin's own folder first in sys.path, or rename its own file")
         _HELPERS[inside] = {name: sys.modules[name] for name in imported}
         return module, [file.relative_to(inside).as_posix() for file in imported.values()]
 
 
-def _names(files):
-    """The names under which Python could import these files of a folder, or the folders they are in."""
-    return {part.partition(".")[0] for name in files for part in name.split("/")}
+class _OtherPluginsLast:
+    """Finds a plugin's modules, while its code is loaded, as if no other plugin's folder were in Python's path.
+
+    What it doesn't find, Python looks for as usual. It goes into `sys.meta_path`, and leaves other threads alone."""
+
+    def __init__(self, inside, names):
+        self.names, self.thread = names, threading.get_ident()
+        self.others = [folder for folder in _FOLDERS if folder != inside]
+
+    def find_spec(self, name, path=None, target=None):
+        if path is not None or name not in self.names or threading.get_ident() != self.thread:
+            return None
+        entries = [entry for entry in sys.path
+                   if not any(_within(other, Path(entry).resolve()) for other in self.others)]
+        return importlib.machinery.PathFinder.find_spec(name, entries, target)
+
+
+def _within(folder, file):
+    return file == folder or folder in file.parents
+
+
+def _names(inside, files):
+    """The names under which Python could import these files of a folder, the folders they are in, or the folder."""
+    return {inside.name} | {part.partition(".")[0] for name in files for part in name.split("/")}
 
 
 def _modules_from_plugins(names):
@@ -84,6 +110,8 @@ def _modules_from_plugins(names):
     for name, module in list(sys.modules.items()):
         if name.partition(".")[0] in names:
             file = getattr(module, "__file__", None) or next(iter(getattr(module, "__path__", ())), None)
-            if file is not None and not _FOLDERS.keys().isdisjoint(Path(file).resolve().parents):
-                found[name] = Path(file).resolve()
+            if file is not None:
+                file = Path(file).resolve()
+                if any(_within(folder, file) for folder in _FOLDERS):
+                    found[name] = file
     return found
