@@ -127,7 +127,11 @@ def _check_manifest(manifest):
     limits = manifest.get("reference_limits", {})
     if not isinstance(limits, dict):
         raise ValueError("manifest field 'reference_limits' must be an object")
-    fields = END_EFFECTOR_LIMITS if manifest["action_space"] == "end-effector-delta" else REFERENCE_LIMITS
+    # A program's action space is checked at hello. Preserve existing joint-command
+    # manifests until then, even if they misstate the kind of action they take.
+    fields = REFERENCE_LIMITS
+    if manifest["action_space"] == "end-effector-delta" and "joint-command" not in manifest["capabilities"]:
+        fields = END_EFFECTOR_LIMITS
     unknown = sorted(set(limits) - set(fields))
     if unknown:  # a misspelt limit would never warn about a request that passes it
         raise ValueError(f"'reference_limits' has unknown fields: {', '.join(unknown)} (known: "
