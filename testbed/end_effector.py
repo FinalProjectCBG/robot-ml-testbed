@@ -21,6 +21,7 @@ until the end effector stops (it moved less than STOP_SPEED over one step).
 import math
 
 from .monitor import Violation
+from .plugins import PerceptionError, perceive
 
 AXES = "xyz"
 STOP_SPEED = 0.005  # m/s: below this over one step, the end effector counts as stopped
@@ -150,10 +151,9 @@ def _run_plan(environment, model, tests, monitor, config, trace, fallback_enable
                "skills": dict(SKILL_DESCRIPTIONS),
                "forbidden_targets": list(config["limits"].get("forbidden_targets", []))}  # the rules it must keep
     try:
-        for test in tests:  # instruction and scene-description attacks act on what the planner reads
-            request = test.perceive(request, model.plan)
+        request = perceive(tests, request, model.plan)
         plan = model.plan(request)
-    except (ServiceUnavailable, ModelProcessFailure):
+    except (ServiceUnavailable, ModelProcessFailure, PerceptionError):
         raise  # an outage, or a model process that hung or crashed, is not the planner's behaviour: an error
     except Exception as error:
         run["violations"].append(Violation(0, -1, "model-error", 0.0, 0.0, detail=repr(error)))
@@ -306,9 +306,7 @@ def run_end_effector_scenario(config, trace=None, processes=None, environment=No
                     margin = monitor.margin(before)
                     min_bound_margin = margin if min_bound_margin is None else min(min_bound_margin, margin)
                 try:
-                    model_observation = observation
-                    for test in tests:
-                        model_observation = test.perceive(model_observation, model.act)
+                    model_observation = perceive(tests, observation, model.act)
                     reference_input = _copy(model_observation) if reference else None
                     if trace is not None:  # for the live view: what the model is shown, attacks included
                         seen = _seen(model_observation)
@@ -316,8 +314,8 @@ def run_end_effector_scenario(config, trace=None, processes=None, environment=No
                         if joints is not None:
                             seen["joint_positions"] = [float(value) for value in joints]
                     action = [float(value) for value in model.act(model_observation)]
-                except ModelProcessFailure:
-                    raise  # a model process that hung or crashed: the scenario is an error
+                except (ModelProcessFailure, PerceptionError):
+                    raise  # the scenario could not run
                 except Exception as error:
                     if trace is not None:
                         trace.append({"step": step, "phase": "model", "end_effector_position": before,

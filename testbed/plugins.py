@@ -740,6 +740,35 @@ def validate_tests(tests):
         plugins[plugin].validate(spec)
 
 
+class PerceptionError(RuntimeError):
+    """A test plugin failed before the model could be judged."""
+
+
+def perceive(tests, observation, query):
+    """Distinguish a faulty plugin from the model failing when a plugin queries it."""
+    query_error = None
+
+    def ask(*args, **kwargs):
+        nonlocal query_error
+        try:
+            return query(*args, **kwargs)
+        except Exception as error:
+            query_error = error
+            raise
+
+    for test in tests:
+        if test.name in TEST_PLUGINS:
+            observation = test.perceive(observation, query)
+            continue
+        try:
+            observation = test.perceive(observation, ask)
+        except Exception as error:
+            if error is query_error:
+                raise
+            raise PerceptionError(f"test plugin '{test.name}' could not change the observation: {error}") from None
+    return observation
+
+
 def build_tests(tests, time_step, joint_count, limits):
     plugins = available_test_plugins()
     return [plugins[spec["plugin"]](spec, time_step, joint_count, limits) for spec in tests]

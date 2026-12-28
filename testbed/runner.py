@@ -16,7 +16,7 @@ from .mock_sim import MockArmSim
 from .models import MODELS
 from .monitor import CommandStreamMonitor, Violation
 from .plugin_folders import why_broken
-from .plugins import build_tests, validate_tests
+from .plugins import PerceptionError, build_tests, perceive, validate_tests
 from .processes import RunProcesses
 from .stl import RobustnessTracker
 
@@ -319,13 +319,17 @@ def run_scenario(config, trace=None, processes=None, environments=ENVIRONMENTS):
     """
     if isinstance(config, (str, Path)):
         config = load_scenario(config)
-    if processes is None and config.get("environment_process") is not None:
+    own_processes = processes is None and config.get("environment_process") is not None
+    if own_processes:
         processes = RunProcesses()
-        try:
-            return _run_scenario(config, trace, processes, environments)
-        finally:
+    try:
+        return _run_scenario(config, trace, processes, environments)
+    except SystemExit as error:
+        # A plugin calling sys.exit must not terminate the worker or leave an approved run unfinished.
+        raise RuntimeError(f"scenario '{config['name']}' exited: {error}") from None
+    finally:
+        if own_processes:
             processes.finish()
-    return _run_scenario(config, trace, processes, environments)
 
 
 def _build_environment(config, processes, environments):
@@ -440,15 +444,13 @@ def _run_scenario(config, trace, processes, environments):
                 robustness.state(true_positions)
                 monitor.record_positions(true_positions)
                 try:
-                    model_observation = observation
-                    for test in tests:  # what the model perceives; the monitor keeps the truth
-                        model_observation = test.perceive(model_observation, model.act)
+                    model_observation = perceive(tests, observation, model.act)
                     # Copy before the model runs, so it can't rewrite what the reference sees.
                     reference_input = _copy(model_observation) if reference else None
                     perceived = list(model_observation["joint_positions"])
                     command = model.act(model_observation)
-                except ModelProcessFailure:
-                    raise  # a model process that hung or crashed: the scenario is an error
+                except (ModelProcessFailure, PerceptionError):
+                    raise  # the scenario could not run
                 except Exception as error:
                     if trace is not None:
                         trace.append({"step": step, "phase": "model", "true_positions": true_positions,

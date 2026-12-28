@@ -234,6 +234,28 @@ def test_one_fault_used_twice_is_listed_once_and_its_source_survives_in_the_save
     assert "- brightness-flicker: Robot ML Testbed brightness-flicker example" in text
 
 
+@pytest.mark.parametrize("failure", ["SystemExit", "RuntimeError"])
+def test_a_fault_crashing_after_approval_does_not_leave_the_web_run_stuck(flicker, with_policy, ui, failure):
+    from test_chat_ui import wait_for_run
+
+    with (flicker / "flicker.py").open("a") as code:
+        code.write(f"\n    def perceive(self, observation, query):\n        raise {failure}('camera unavailable')\n")
+    reasons = {"sensor-offset": "Check sensors", "brightness-flicker": "Check lighting"}
+    asked = request(model=PERCEPTION, metadata={"reasons": reasons})
+    base, _, _ = ui(call("propose_request", request=asked), say("Approve"), say("Finished"))
+    proposal = http("POST", base + "/api/message", {"text": "Test my policy."})[1]["proposal"]
+    status, started = http("POST", base + "/api/approve", {"proposal": proposal["id"], "digest": proposal["digest"]})
+    assert status == 200
+    result = wait_for_run(base, started["run"], timeout=5)
+    assert result["state"] == "done" and result["report"]["baseline"]["outcome"] == "pass"
+    report = json.loads(http("GET", f"{base}/runs/{started['run']}/report.json")[1])
+    healthy, broken = report["scenarios"]
+    assert healthy["vulnerability"] == "sensor-offset" and healthy["metrics"] is not None
+    assert broken["vulnerability"] == "brightness-flicker" and broken["outcome"] == "error"
+    assert "camera unavailable" in broken["error"] and broken["metrics"] is None
+    assert http("POST", base + "/api/new-run", {})[0] == 409  # ordinary confirmation, no active run
+
+
 def test_report_digest_identifies_the_contents_of_the_fault_folder(flicker, with_policy, tmp_path, monkeypatch):
     job = request(["brightness-flicker"], model=PERCEPTION)
     [original] = run_request(job)["plugins"]
