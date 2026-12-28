@@ -1,9 +1,11 @@
 """Ticket 84. Exercise reviewed LLM backend folders through chat and planner runs."""
 import json
 import shutil
+import site
 import subprocess
 import sys
 import threading
+import venv
 from pathlib import Path
 
 import pytest
@@ -230,9 +232,14 @@ def test_planner_checks_the_selected_backend_before_starting(example, monkeypatc
 def test_ssh_sends_only_the_planner_backend_with_its_original_folder(
         example, fake_libero, remote, tmp_path, monkeypatch):  # noqa: F811
     home, calls = remote
-    python = tmp_path / "remote-python"
-    python.write_text(f'#!/bin/sh\nPYTHONPATH="$PYTHONPATH:{fake_libero}" exec "{sys.executable}" "$@"\n')
-    python.chmod(0o755)
+    # The plugin worker starts Python with -I, so install the fake LIBERO in its own
+    # temporary environment alongside the test dependencies instead of using PYTHONPATH.
+    env = tmp_path / "remote-python"
+    venv.create(env, with_pip=False)
+    python = env / "bin" / "python"
+    packages = subprocess.check_output([python, "-I", "-c", "import sysconfig; print(sysconfig.get_path('purelib'))"],
+                                       text=True).strip()
+    (Path(packages) / "test-dependencies.pth").write_text("\n".join([str(fake_libero), *site.getsitepackages()]))
     keyed_backend(example.parent, "private-chat-backend-84")
     other_backend(example.parent, "never-used")
     discover(example.parent, monkeypatch)
