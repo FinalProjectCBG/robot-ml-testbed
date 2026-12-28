@@ -408,6 +408,30 @@ def test_missing_package_and_invalid_local_config_block_switches_before_loading(
             assert status == 400 and reason in error["error"], error
 
 
+def test_broken_backend_diagnostic_survives_listing_and_saved_or_explicit_startup(private, tmp_path, monkeypatch):
+    from test_llm_backends import discover, other_backend
+
+    secrets.set_secret("OTHER_KEY", KEY)
+    module = other_backend(tmp_path, "provider-folder", name="bad-provider")
+    module.write_text(f"raise ImportError('missing provider library {KEY}')")
+    discover(tmp_path, monkeypatch)
+    config = private / "agent-llm.local.json"
+    config.write_text(json.dumps({"backend": "bad-provider", "note": "private note"}))
+    with website(private) as base:
+        listing = http("GET", base + MODEL + "/backends")[1]
+        problem = next(row for row in listing["configurations"] if row["config"] == LOCAL)["problem"]
+        status, response = http("PUT", base + MODEL, {"config": LOCAL})
+        assert status == 400 and problem == response["error"]
+    (private / "agent-selection.json").write_text(json.dumps({"config": LOCAL}))
+    for args in ([], ["--llm-config", str(config)]):
+        status, message = terminal(*args)
+        assert status == 1 and problem in message and "--llm-config" in message
+        assert all(word not in message for word in (KEY, "private note"))
+    assert "bad-provider" in problem and "provider-folder/backend.py" in problem
+    assert "missing provider library" in problem
+    assert all(word not in json.dumps(listing) for word in (KEY, "private note"))
+
+
 def test_mismatched_local_weights_cannot_replace_the_saved_agent(private, monkeypatch):
     import hashlib
     import sys

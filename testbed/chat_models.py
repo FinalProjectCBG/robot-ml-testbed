@@ -208,6 +208,8 @@ class AgentModels:
             if not isinstance(data, dict):
                 raise ValueError()
             settings = agent.llm_settings(data)
+        except agent.BrokenBackend:
+            raise
         except (OSError, ValueError, TypeError):
             raise ValueError("Invalid or unreadable agent configuration. Check the file and backend.") from None
         if secrets.named_in([settings, selection]):

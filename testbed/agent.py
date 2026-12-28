@@ -1339,6 +1339,10 @@ def describe_llm_backends():
             for name, backend in LLM_BACKENDS.items()]
 
 
+class BrokenBackend(ValueError):
+    """A public, redacted plugin diagnostic that can be shown even for private configurations."""
+
+
 def llm_settings(config=None):
     """Read an LLM config (a dict, or a JSON file) without resolving its API key."""
     settings = config if isinstance(config, dict) else json.loads(Path(config or DEFAULT_LLM_CONFIG).read_text())
@@ -1351,7 +1355,8 @@ def llm_settings(config=None):
     if not isinstance(backend, str) or backend not in LLM_BACKENDS:
         problem = why_broken(LLM_BACKENDS, backend)
         if problem:
-            raise ValueError(problem)
+            redact = secret_store.Redactor(secret_store.read_all())
+            raise BrokenBackend(redact.text(f"LLM backend '{backend}': {problem}"))
         raise ValueError(f"LLM backend {backend!r} is not available (available: {', '.join(sorted(LLM_BACKENDS))})")
     key = settings.get("api_key_secret")
     if key is not None:
