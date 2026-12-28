@@ -27,7 +27,7 @@ from .end_effector import LIMITS as END_EFFECTOR_LIMITS
 from .environment_process import ACTION_SPACES, LEVEL as PROCESS_LEVEL, TIME_LIMITS
 from .libero_env import OPTIONS as LIBERO_OPTIONS, LiberoEnv
 from .mock_sim import MockArmSim
-from .plugin_folders import REPO, check_runtime_section, load_plugin_root, read_manifest
+from .plugin_folders import REPO, check_methods, check_runtime_section, load_plugin_root, read_manifest
 from .processes import check_recipe, check_time_limits
 from .recording import OPTIONS as RECORDING_OPTIONS, RecordingEnv
 
@@ -177,9 +177,7 @@ def _load_class(folder, manifest, where):
     capabilities = {"target-motion": "set_target", "lighting-control": "scale_lighting",
                     "patch-placement": "place_patch", "skill-executor": "skill_executor"}
     methods.extend(method for key, method in capabilities.items() if key in manifest["capabilities"])
-    for method in methods:
-        if not callable(getattr(adapter, method, None)):
-            raise ValueError(f"{path}: class {adapter.__name__} needs a '{method}' method")
+    check_methods(path, adapter, methods)
     return adapter
 
 

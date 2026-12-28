@@ -102,6 +102,17 @@ def test_a_class_missing_a_method_for_its_action_or_capabilities_is_broken(arm, 
         run_request(request(["target-shift"], environment="tabletop"), environments=load_environments(arm.parent))
 
 
+@pytest.mark.parametrize("method", ["check_options", "task_success", "is_stopped", "set_target"])
+def test_async_simulator_hooks_are_rejected_without_disabling_other_simulators(arm, method):
+    with (arm / "arm.py").open("a") as code:
+        code.write(f"    async def {method}(self, *args):\n        return False\n")
+    environments = load_environments(arm.parent)
+    with pytest.raises(ValueError, match=f"test-arm/arm.py.*Arm.*{method}.*synchronous"):
+        run_request(request(["target-shift"], environment="tabletop"), environments=environments)
+    [scenario] = run_request(request(["target-shift"]), environments=environments)["scenarios"]
+    assert scenario["environment"] == "mock-sim" and scenario["outcome"] == "pass"
+
+
 @pytest.mark.parametrize("error", ["ImportError", "SystemExit"])
 def test_class_import_failure_isolated_and_names_the_file(arm, error):
     (arm / "arm.py").write_text(f"raise {error}('missing package')\n")
