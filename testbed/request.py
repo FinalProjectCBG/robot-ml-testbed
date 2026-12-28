@@ -763,6 +763,14 @@ def _pick_environment(needed, test_level, environments, named=None):
     return None
 
 
+def preview_environment(request, model_type, environments):
+    """The proposed baseline environment, before starting any user-supplied program."""
+    if "environment_process" in request:
+        return request["environment_process"]["name"]
+    level = request["test_level"]
+    return _pick_environment(_type_capabilities(model_type, level), level, environments, named_environment(request))
+
+
 def _added_process(request, environments):
     """The environment process that the simulator the request names runs as; None for a built-in one."""
     field = _environment_field(request)

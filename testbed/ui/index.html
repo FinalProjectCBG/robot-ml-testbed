@@ -153,6 +153,7 @@ button.cancel { height: 30px; padding: 0 12px; font-size: 13px; margin-top: 8px;
   main { grid-auto-rows: minmax(0, 1fr); }
 }
 </style>
+<link rel="stylesheet" href="/replay.css">
 </head>
 <body>
 <header>
@@ -645,9 +646,18 @@ function offerRun(view, text) {
   offer(text, `Show run ${view.run.id}`, () => showRun(view));
 }
 
+function setupFields(s, environment = s.environment) {
+  const model = s.model || {};
+  const name = typeof model === "string" ? model : (model.path || model.name || model.adapter || "Unspecified").split("/").pop();
+  const simulator = new Map([["mock-sim", "Mock arm"], ["mujoco-arm", "MuJoCo"], ["mujoco-gripper", "MuJoCo"],
+    ["libero", "LIBERO"], ["recording", "Recorded observations"], ["hardware", "Lab hardware"]]).get(environment);
+  const task = s.task || (["mock-sim", "mujoco-arm"].includes(environment) ? "Reach the target" : "Defined by the environment");
+  return [["Model", name], ["Task", task], ["Simulator", simulator || "Environment process"], ["Environment", environment || "Automatic"]]
+    .flatMap(([key, value]) => [el("dt", { text: key }), el("dd", { text: value })]);
+}
+
 function proposalCard(p) {
   const s = p.summary;
-  const model = typeof s.model === "string" ? s.model : (s.model && s.model.path ? s.model.path.split("/").slice(-1)[0] : JSON.stringify(s.model));
   const runtime = typeof s.runtime === "object" && s.runtime ? `${s.runtime.name} (${s.runtime.variant || "default image"})` : (s.runtime || "docker");
   const reasons = el("ul", { class: "reasons" }, ...p.would_run.map((name) =>
     el("li", {}, el("b", { text: name }), ": " + (p.reasons[name] || ""))));
@@ -662,7 +672,7 @@ function proposalCard(p) {
     el("h3", { text: `Proposed test request ${p.id}` }),
     el("dl", { class: "kv" },
       el("dt", { text: "Model type" }), el("dd", { text: s.model_type }),
-      el("dt", { text: "Model" }), el("dd", { text: model }),
+      ...setupFields(s),
       el("dt", { text: "Test level" }), el("dd", { text: s.test_level }),
       el("dt", { text: "Runtime" }), el("dd", { text: runtime }),
       el("dt", { text: "Scenarios" }), el("dd", { text: `baseline + ${p.would_run.length}` })),
@@ -744,6 +754,7 @@ function progressCard(run, p, replay = live, card = el("div", { class: "card" })
   arrange(card, el("h3", { text: `Run ${run.id}` }),
     el("p", { class: "small", text: running ? `Running ${where}.` + (started && started.runtime !== "local" ? ` ${/^(ssh|[aeiou])/i.test(started.runtime) ? "An" : "A"} ${started.runtime} run reports its scenarios together when it finishes.` : "") + " The results show once the run has ended." :
       (run.state === "explaining" ? "Finished. The agent is writing its explanation…" : `Finished ${where}.`) }),
+    p.summary ? el("dl", { class: "kv setup" }, ...setupFields(p.summary, started && started.environment || p.summary.environment)) : null,
     stageLine, el("ul", { class: "steps" }, ...items), cancel);
   return card;
 }
@@ -774,13 +785,13 @@ function remoteFiles(run) {
   return el("details", {}, el("summary", { text: `Files left on ${files[0].machine}, not copied back (${files.length})` }), el("table", {}, el("tbody", {}, ...rows)));
 }
 
-function reportCard(run) {
+function reportCard(run, player) {
   const r = run.report;
   const rows = [r.baseline, ...r.scenarios].map((s) => el("tr", {},
     el("td", { text: s.vulnerability }), el("td", {}, outcomeChip(s.outcome)),
     el("td", { text: s.plan ? (Array.isArray(s.plan) ? s.plan.map((x) => `${x.skill}(${x.target || ""})`).join(" → ") : "malformed") : (s.declined ? "declined" : (s.violations.join(", ") || "–")) }),
     el("td", { class: "small", text: [...(s.plan_problems || []), s.error].filter(Boolean).join("; ") }),
-    el("td", {}, s.step_log ? el("a", { href: `/runs/${run.id}/${s.step_log}`, target: "_blank", text: "log" }) : null)));
+    el("td", { class: "jump" }, player?.review(s), s.step_log ? el("a", { href: `/runs/${run.id}/${s.step_log}`, target: "_blank", text: "log" }) : null)));
   const tiles = [el("div", { class: "tile" }, el("div", { class: "v", text: fmt(r.resilience_index, 2) }), el("div", { class: "l", text: "Resilience index (0–1)" }))];
   if (r.planner) {
     const pr = r.planner;
@@ -817,8 +828,8 @@ const arm = (q) => { const e = pt(q[0], L1); const h = pt(q[0] + q[1], L2, e[0],
 
 const live = {
   played: {}, current: null,
-  of(runId, reasons, redraw) {  // one run's own replay; `redraw` draws that run's cards
-    return Object.assign(Object.create(this), { queue: [], seen: new Set(), played: {}, playing: false, ended: null, card: null, runId, reasons, redraw });
+  of(runId, reasons, redraw, report) {  // one run's own replay; `redraw` draws that run's cards
+    return Object.assign(Object.create(this), { report, traces: new Map(), queue: [], seen: new Set(), played: {}, playing: false, ended: null, card: null, runId, reasons, redraw });
   },
   busy() { return this.playing || this.queue.length > 0; },
   add(events) {
@@ -831,11 +842,31 @@ const live = {
       const e = this.queue.shift();
       this.current = e.vulnerability;
       let trace = { view: "arm", steps: [] };
-      if (e.step_log) { try { trace = await api("GET", `/api/runs/${this.runId}/live?log=${encodeURIComponent(e.step_log)}`); } catch (error) { /* shown as no motion */ } }
+      if (e.step_log) { try { trace = await api("GET", `/api/runs/${this.runId}/live?replay=1&log=${encodeURIComponent(e.step_log)}`); } catch (error) { /* shown as no motion */ } }
+      if (trace.replay && this.report?.()) {
+        // Load each scenario once. Playback controls never block the report or the next run.
+        this.traces.set(e.step_log, trace.replay);
+        this.played[e.vulnerability] = e.outcome;
+        this.current = null;
+        continue;
+      }
       // The model type's declared view (ticket 46); the arm is today's view, the timeline the fallback.
       const draw = { arm: this.replay, vla: this.replayVla, plan: this.replayPlan, timeline: this.replayTimeline }[trace.view] || this.replay;
       try { await draw.call(this, e, trace); } catch (error) { console.error("replay failed", error); }
       finally { this.played[e.vulnerability] = e.outcome; this.current = null; }
+    }
+    if (this.traces.size) {
+      try {
+        const { replay } = await import("/replay.js");
+        this.player = replay(this.traces, this.report());
+        this.card = el("div", { class: "card" }, el("h3", { text: REPLAY_TITLE }), this.player);
+        if (this.traces.size < this.seen.size) this.card.append(el("p", { class: "small",
+          text: "3D unavailable for some scenarios. See their outcomes and logs below." }));
+      } catch {
+        this.card = el("div", { class: "card", text: "3D unavailable. The viewer could not load. See the report below." });
+      }
+    } else if (this.card) {
+      this.card.append(el("p", { class: "small", text: "3D unavailable. This log has no supported scene with recorded poses." }));
     }
     this.playing = false;
     this.redraw();
@@ -1012,7 +1043,7 @@ function drawRun(view) {
   view.cards = [view.lost ? el("div", { class: "card" }, el("h3", { text: `Run ${run.id}` }), el("p", { class: "error", text: view.lost }))
     : progressCard(run, p, replay, view.progress)];
   if (ended && replay.card) view.cards.push(replay.card);
-  if (run.report && ended && !replay.busy()) view.cards.push(view.report = view.report || reportCard(run));
+  if (run.report && ended && !replay.busy()) view.cards.push(view.report = view.report || reportCard(run, replay.player));
   if (run.state === "error") view.cards.push(el("div", { class: "card" }, el("p", { class: "error", text: "The run failed: " + run.error })));
   if (pane.view === view) drawPane();
 }
@@ -1027,7 +1058,7 @@ function sayEnded(view) {
 
 async function follow(runId, p) {
   const view = { p, run: { id: runId, state: "running", events: [] }, progress: el("div", { class: "card" }), report: null, cards: [], offered: false, lost: null, over: false };
-  view.replay = live.of(runId, p.reasons || {}, () => drawRun(view));
+  view.replay = live.of(runId, p.reasons || {}, () => drawRun(view), () => view.run.report);
   drawRun(view);
   showRun(view);
   let ended = false;

@@ -52,6 +52,7 @@ from .agent import RUN_WORDS, ChatSession, _as_data, _unprintable, not_named
 from .machines import MACHINE_TOOLS, blank_secrets
 from .mock_sim import DEFAULT_TARGET
 from .render import render_report
+from .request import preview_environment
 from .skills import SKILLS
 
 PAGE = Path(__file__).resolve().parent / "ui" / "index.html"
@@ -211,6 +212,16 @@ class ChatApp:
         if proposal is None:
             return None
         request = proposal.request
+        gate = self.session.gate
+        model_type = gate.model_types[request["model_type"]]
+        environment = preview_environment(request, model_type, gate.environments)
+        defaults = model_type.manifest.get("scenario_defaults", {}).get("environment_options", {})
+        options = {**defaults.get(environment, {}), **request.get("environment_options", {}).get(environment, {})}
+        task = options.get("instruction") or request.get("metadata", {}).get("task")
+        if not task and environment == "libero":
+            task = f"{options.get('suite', 'libero_10')} · task {options.get('task_id', 0)}"
+        summary = {key: request.get(key) for key in ("model_type", "test_level", "runtime", "model")}
+        summary.update(environment=environment, task=task if isinstance(task, str) else None)
         return {"id": proposal.id, "text": proposal.text, "digest": proposal.digest, "code": proposal.digest[:CODE_LENGTH],
                 "would_run": list(proposal.picked), "skipped": proposal.skipped, "warnings": list(proposal.warnings),
                 "reasons": (request.get("metadata") or {}).get("reasons") or {},
@@ -219,7 +230,7 @@ class ChatApp:
                 "recipe_change": (request.get("metadata") or {}).get("recipe_change") or {},
                 # a changed model: the run it is a fix of, with the old and new path and hash; needs confirm_fix
                 "fix_of": (request.get("metadata") or {}).get("fix_of"),
-                "summary": {key: request.get(key) for key in ("model_type", "test_level", "runtime", "model")}}
+                "summary": summary}
 
     def _command(self, command):
         """What a command approval card shows: the machine, the exact command, the exact line that runs there (the
@@ -697,6 +708,10 @@ class _Handler(BaseHTTPRequestHandler):
         path = urlparse(self.path).path
         if path == "/":
             return self._send(HTTPStatus.OK, PAGE.read_bytes(), "text/html")
+        # Only the viewer's bundled files, never a user-supplied path.
+        if path in {"/replay.css", "/replay.js", "/scene.js", "/vendor/three.js"}:
+            mime = "text/css" if path.endswith(".css") else "text/javascript"
+            return self._send(HTTPStatus.OK, (PAGE.parent / path[1:]).read_bytes(), mime)
         if path == "/api/state":
             return self._send(HTTPStatus.OK, self.app.state())
         if path == "/api/machines":

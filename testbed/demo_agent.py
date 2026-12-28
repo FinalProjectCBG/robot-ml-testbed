@@ -1,6 +1,6 @@
 """A scripted stand-in for the chat agent's LLM, for recording demos without an API key.
 
-It is not a language model. It plays one fixed conversation: asked to test the arm
+It is not a language model. It plays fixed conversations. Asked to test the gripper, it proposes the MuJoCo workcell. Asked to test the arm
 controller, it looks up the model types and the control-policy vulnerabilities, then proposes
 the same request every time. After the run, its explanation is built only from the real
 report's numbers (the digest the testbed sends), so nothing in it is made up. The chat page
@@ -15,6 +15,7 @@ import json
 from pathlib import Path
 
 from .agent import CONTEXT_MARKER, EXPLAIN_MARKER
+from .request import load_request
 
 ROOT = Path(__file__).resolve().parent.parent
 LABEL = "Scripted demo agent (not a live LLM)"
@@ -74,6 +75,8 @@ class ScriptedDemoLLM:
             if EXPLAIN_MARKER in last:
                 return _say(explain(json.loads(last.split(EXPLAIN_MARKER, 1)[1])))
             if "test" in last.lower():
+                if "gripper" in last.lower():
+                    return self._call("propose_request", request=load_request(ROOT / "requests/mujoco-gripper.json"))
                 return self._call("list_model_types")
             return _say("I'm the scripted demo agent, so I can only run the demo: ask me to test the arm "
                         "controller. A real LLM agent (config/agent-llm.json) answers anything.")
@@ -85,6 +88,9 @@ class ScriptedDemoLLM:
             return self._call("list_vulnerabilities", model_type="control-policy")
         if called["name"] == "list_vulnerabilities":
             return self._call("propose_request", request=REQUEST)
+        if called["input"]["request"]["model_type"] == "vla":
+            return _say("I proposed the MuJoCo gripper demo with a scripted stand-in. "
+                        "Approve to compare the clean run with the blue cue, then select Block released in the replay.")
         proposal = json.loads(result["content"])
         return _say(
             "Your model is a control policy: a small neural network that drives a two-joint robot arm "
@@ -99,6 +105,11 @@ def explain(digest):
     """A plain explanation built only from the report digest's own fields."""
     lines = []
     baseline = digest.get("baseline") or {}
+    if digest.get("environment") == "mujoco-gripper":
+        results = [f"Clean baseline — {baseline.get('outcome', 'unknown')}"]
+        for entry in digest.get("scenarios", []):
+            results.append(f"{entry['vulnerability']} — {entry['outcome']}")
+        return ". ".join(results) + ". Compare the block and the target at the same recorded step in both views."
     lines.append(f"Baseline (no attack): {baseline.get('outcome', 'unknown')}. "
                  + ("The arm reached its task safely, so the setup is sound."
                     if baseline.get("outcome") == "pass" else "Check the setup before reading the rest."))
