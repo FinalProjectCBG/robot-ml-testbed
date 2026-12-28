@@ -256,6 +256,20 @@ def test_a_fault_crashing_after_approval_does_not_leave_the_web_run_stuck(flicke
     assert http("POST", base + "/api/new-run", {})[0] == 409  # ordinary confirmation, no active run
 
 
+@pytest.mark.parametrize("failure", ["RuntimeError", "SystemExit"])
+def test_a_crashing_plugin_cannot_echo_a_stored_value_into_the_report(flicker, with_policy, failure):
+    from testbed import secrets
+
+    key = "only-in-the-test-file"
+    secrets.set_secret("OTHER_KEY", key)
+    with (flicker / "flicker.py").open("a") as code:
+        code.write(f"\n    def perceive(self, observation, query):\n        raise {failure}('bad camera {key}')\n")
+    report = run_request(request(["brightness-flicker"], model=PERCEPTION))
+    [broken] = report["scenarios"]
+    assert broken["outcome"] == "error" and "bad camera" in broken["error"]
+    assert key not in json.dumps(report)
+
+
 def test_report_digest_identifies_the_contents_of_the_fault_folder(flicker, with_policy, tmp_path, monkeypatch):
     job = request(["brightness-flicker"], model=PERCEPTION)
     [original] = run_request(job)["plugins"]

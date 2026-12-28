@@ -1346,6 +1346,8 @@ def _run_entry(entry, vulnerability, config, output_dir, index, outcome):
     record, trace = outcome
     if isinstance(record, BaseException):
         error = str(record) if isinstance(record, (ScenarioError, RuntimeFailure, ModelProcessFailure)) else repr(record)
+        # A plugin diagnostic can quote a stored credential outside this request's declared keys.
+        error = secret_store.Redactor(secret_store.read_all()).text(error)
         entry.update(outcome="error", passed=False, error=error, judging=None, metrics=None, violations=[])
     else:
         result = dataclasses.asdict(record)
