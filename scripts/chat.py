@@ -2,8 +2,8 @@
 
     python scripts/chat.py [--out runs/chat] [--requester NAME] [--llm-config FILE]
 
-Which LLM the agent uses, and which secret holds its API key, is set in
-config/agent-llm.json (or --llm-config). The key itself is never in the repository: set
+The browser's Agent model dialog saves a choice for both chats. An explicit --llm-config
+takes precedence. Without either, the default is config/agent-llm.json. The key itself is never in the repository: set
 your own with `python scripts/manage_secrets.py set ANTHROPIC_API_KEY` (or the name the
 config gives). The agent can only propose. When it does, the
 exact request is printed with an approval code; type `approve <code>` to run it. The code
@@ -18,7 +18,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from testbed.agent import ChatSession, NotApproved, fix_question, load_llm, not_named  # noqa: E402
+from testbed.chat_models import AgentModels  # noqa: E402
+from testbed.agent import ChatSession, NotApproved, fix_question, not_named  # noqa: E402
 
 CODE_LENGTH = 8
 
@@ -53,11 +54,11 @@ def main(argv=None, llm=None, read=input, write=print):
     parser = argparse.ArgumentParser(description="Chat with the testbed's agent; approve its test requests.")
     parser.add_argument("--out", default="runs/chat", help="folder for each approved run's report")
     parser.add_argument("--requester", default=None, help="your name, recorded in the request's metadata")
-    parser.add_argument("--llm-config", default=None, help="LLM config file (default: config/agent-llm.json)")
+    parser.add_argument("--llm-config", default=None, help="override the saved Agent model choice for this session")
     args = parser.parse_args(argv)
     if llm is None:
         try:
-            llm = load_llm(args.llm_config)
+            llm, _ = AgentModels(args.llm_config).start()
         except (ValueError, OSError, ImportError) as error:
             write(f"Cannot start the agent's LLM: {error}")
             return 1

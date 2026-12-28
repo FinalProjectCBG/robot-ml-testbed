@@ -50,6 +50,7 @@ from urllib.parse import parse_qs, unquote, urlparse
 from . import secrets as secret_store
 from . import commands as command_approval
 from .agent import RUN_WORDS, ChatSession, _as_data, _unprintable, not_named
+from .chat_models import AgentModels
 from .machines import MACHINE_TOOLS, blank_secrets
 from .mock_sim import DEFAULT_TARGET
 from .render import render_report
@@ -60,7 +61,7 @@ from .skills import SKILLS
 PAGE = Path(__file__).resolve().parent / "ui" / "index.html"
 # Serve only these bundled assets. Requests cannot choose a filesystem path.
 UI_ASSETS = {
-    "/testbed.css": "text/css", "/arm.webp": "image/webp", "/replay.css": "text/css",
+    "/agent-model.js": "text/javascript", "/testbed.css": "text/css", "/arm.webp": "image/webp", "/replay.css": "text/css",
     "/replay.js": "text/javascript", "/scene.js": "text/javascript", "/vendor/three.js": "text/javascript",
 }
 CODE_LENGTH = 8
@@ -204,11 +205,15 @@ class OtherConversation(Exception):
 class ChatApp:
     """One user's chat in the browser. Agent turns run one at a time."""
 
-    def __init__(self, llm, out_dir, requester=None, secret_names=(), gate=None, machines=None, model_records=None):
+    def __init__(self, llm, out_dir, requester=None, secret_names=(), gate=None, machines=None, model_records=None,
+                 llm_config=None):
+        self.models = AgentModels(llm_config) if llm is None else None
+        if self.models:
+            llm, secret_names = self.models.start(website=True)
         self.machines = dict(machines or {})  # registered remote machines, {name: RemoteMachine}
-        self._conversation = partial(ChatSession, llm, requester=requester, machines=self.machines,
+        self._conversation = partial(ChatSession, requester=requester, machines=self.machines,
                                      model_records=model_records, reports=out_dir)  # each run's folder has its report
-        self.session = self._conversation(gate=gate)
+        self.session = self._conversation(llm, gate=gate)
         self.out_dir = Path(out_dir)
         self.requester = requester
         self.secret_names = list(secret_names)
@@ -262,9 +267,10 @@ class ChatApp:
                               "state": command.state, "result": command.result, "fetch": command.fetch})
 
     def state(self):
-        llm = self.session.llm
-        agent = {"scripted": bool(getattr(llm, "scripted", False)), "label": getattr(llm, "label", None) or "LLM agent"}
         with self._state:  # held to the end: New run can't come in between, so all of it is of one conversation
+            llm = self.session.llm
+            agent = {"scripted": bool(getattr(llm, "scripted", False)), "label": getattr(llm, "label", None) or "LLM agent",
+                     "configurable": self.models is not None}
             runs = [{"id": run_id, "state": run["state"]} for run_id, run in self.runs.items()]
             return {"requester": self.requester, "agent": agent, "secrets": secret_store.status(self.secret_names),
                     "proposal": self._proposal(self.latest), "runs": runs, "form": self.form,
@@ -477,7 +483,9 @@ class ChatApp:
             if said and not (confirm is True and asked == now):
                 raise NeedsConfirmation("start a new conversation? This one is cleared and cannot be reopened; send "
                                         "confirm: true to start it, with the asked value of this answer", question, now)
-            self.session = self._conversation(after=self.session)
+            llm, names = self.models.start(website=True) if self.models else (self.session.llm, self.secret_names)
+            self.session = self._conversation(llm, after=self.session)
+            self.secret_names = names
             self.latest = self.form = None
         return {"conversation": self.session.context()}
 
@@ -827,6 +835,10 @@ class _Handler(BaseHTTPRequestHandler):
             return self._send(HTTPStatus.OK, (PAGE.parent / path[1:]).read_bytes(), UI_ASSETS[path])
         if path == "/api/state":
             return self._send(HTTPStatus.OK, self.app.state())
+        if self.app.models and path == "/api/agent-llm":
+            return self._send(HTTPStatus.OK, self.app.models.state())
+        if self.app.models and path == "/api/agent-llm/backends":
+            return self._send(HTTPStatus.OK, self.app.models.catalog())
         if path == "/api/machines":
             return self._send(HTTPStatus.OK, self.app.machines_panel())
         if path.startswith("/api/runs/") and path.endswith("/live"):
@@ -855,6 +867,9 @@ class _Handler(BaseHTTPRequestHandler):
             return self._send(HTTPStatus.OK, file.read_bytes(), "text/plain")
         return self._error(HTTPStatus.NOT_FOUND, "not found")
 
+    def do_PUT(self):
+        self.do_POST()
+
     def do_POST(self):
         if not self._allowed():
             return self._error(HTTPStatus.FORBIDDEN, "this page only answers its own address")
@@ -868,6 +883,13 @@ class _Handler(BaseHTTPRequestHandler):
             return self._error(HTTPStatus.BAD_REQUEST, "the body must be a JSON object")
         path = urlparse(self.path).path
         try:
+            if self.command == "PUT":
+                if self.app.models and path == "/api/agent-llm":
+                    with self.app._state:
+                        return self._send(HTTPStatus.OK, self.app.models.choose(body))
+                return self._error(HTTPStatus.NOT_FOUND, "not found")
+            if self.app.models and path == "/api/agent-llm/test":
+                return self._send(HTTPStatus.OK, self.app.models.test_connection(body))
             conversation_id = body.get("conversation_id")
             if conversation_id is None and self.headers.get("Origin"):
                 conversation_id = ""  # a page (only a browser sends an Origin) must name it: "" is no conversation's
