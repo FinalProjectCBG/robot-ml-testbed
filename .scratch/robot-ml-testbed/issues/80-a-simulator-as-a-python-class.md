@@ -19,4 +19,4 @@
 - [ ] On a remote machine it is sent and hashed like a program. (Request)
 - [ ] Its Docker settings are used for its environment probe, and a run in Docker still uses the model type's image. (Request, with Docker's command checked as in the existing tests)
 
-GitHub issue: https://github.com/shay7210/robot-ml-testbed/issues/1
+GitHub issue: https://github.com/FinalProjectCBG/robot-ml-testbed/issues/68

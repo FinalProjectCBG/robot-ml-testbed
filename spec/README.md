@@ -4,7 +4,7 @@
 | --- | --- |
 | [Plugin-based testbed](spec.md) | **Current.** Start here for test requests, model types, scenario selection, judging and reports. |
 | [Remote machines](spec-remote-machines.md) | **Extension.** Covers machine surveys, command approval, model and environment processes, scheduling and live views. |
-| [#1 · Drop-in plugins and the chat's model](spec-1-drop-in-plugins.md) | **Approved extension.** Covers test plugins, simulators and LLM backends as folders, naming a simulator in a request, and choosing the chat's LLM on the page. |
+| [#1 and #68 · Drop-in plugins and the chat's model](spec-1-drop-in-plugins.md) | **Approved extension.** Covers test plugins, simulators and LLM backends as folders, naming a simulator in a request, and choosing the chat's LLM on the page. |
 | [#27 · Pull request documentation](spec-27-pr-documentation.md) | **Extension.** Covers the pull request template, the `pr-docs` check and the repo settings for merging. |
 | [#32 · Simpler chat UI](spec-32-simplify-chat-ui.md) | **Extension.** Covers command approval cards, reply length, page layout, and the proposal, report and explanation. |
 | [#33 · Machine management](spec-33-manage-remote-machines.md) | **Draft extension.** Covers adding, testing, editing and removing remote machines on the page, host keys, and what a changed host cancels. |
@@ -17,6 +17,14 @@
 | [Original testbed design](spec-v1.md) | **Superseded.** Preserves the design behind local tickets 01–16. |
 
 See the [glossary](../GLOSSARY.md) for project terms and the [architecture decisions](../docs/adr/) for the reasoning behind the design.
+
+## Plugin work after #1
+
+[GitHub task #68](https://github.com/FinalProjectCBG/robot-ml-testbed/issues/68) continues the [approved plugin design](spec-1-drop-in-plugins.md). No further design discussion is needed for this scope. Installing or approving plugins through the website is a separate task, [#72](https://github.com/FinalProjectCBG/robot-ml-testbed/issues/72).
+
+- [79 · Choose a simulator in chat](../.scratch/robot-ml-testbed/issues/79-the-proposal-shows-the-simulators-recipe.md), [80 · Simulator classes](../.scratch/robot-ml-testbed/issues/80-a-simulator-as-a-python-class.md) and [83 · MuJoCo arm](../.scratch/robot-ml-testbed/issues/83-mujoco-simulator-folder.md)
+- [81 · Add a fault as a folder](../.scratch/robot-ml-testbed/issues/81-a-test-plugin-from-a-folder.md)
+- [84 · Load an LLM backend](../.scratch/robot-ml-testbed/issues/84-llm-backends-as-folders.md), [85 · Choose the agent model](../.scratch/robot-ml-testbed/issues/85-choose-the-agent-model.md) and [86 · Record the chat model](../.scratch/robot-ml-testbed/issues/86-record-the-chat-model.md)
 
 ## Task triage
 

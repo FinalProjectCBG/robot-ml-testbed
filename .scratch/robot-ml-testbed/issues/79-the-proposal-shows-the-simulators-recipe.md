@@ -20,4 +20,4 @@
 - [ ] With a named simulator that states its limits, the user may leave the limits to the agent. (API)
 - [ ] If a program isn't what its manifest says, the agent hears of it as a simulator that didn't start, and can suggest a fix to its launch recipe. (API)
 
-GitHub issue: https://github.com/shay7210/robot-ml-testbed/issues/1
+GitHub issue: https://github.com/FinalProjectCBG/robot-ml-testbed/issues/68

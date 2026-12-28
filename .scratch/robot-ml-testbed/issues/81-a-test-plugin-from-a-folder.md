@@ -23,4 +23,4 @@
 - [ ] The glossary's "test plugin" says it can be added as a folder.
 - [ ] The pull request check counts the test plugins and LLM backends folders as code.
 
-GitHub issue: https://github.com/shay7210/robot-ml-testbed/issues/1
+GitHub issue: https://github.com/FinalProjectCBG/robot-ml-testbed/issues/68
