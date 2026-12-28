@@ -142,6 +142,14 @@ def _has_environment_process(job):
                                              for config in configs)
 
 
+class _JobTerminated(BaseException):
+    """Unwind every scenario and plugin handler, including those that isolate a plugin's SystemExit."""
+
+
+def _terminate(number, frame):
+    raise _JobTerminated(number)
+
+
 def run(folder):
     """The job: hash the model, then run every scenario, writing step logs and results as they come."""
     from .environments import load_environments
@@ -153,7 +161,7 @@ def run(folder):
     folder = Path(folder)
     # Cancelled without a scheduler (SIGTERM to the job's process group): stop the way an error does, so the
     # model and environment processes, each in a session of its own, are stopped too.
-    signal.signal(signal.SIGTERM, lambda number, frame: sys.exit(128 + number))
+    signal.signal(signal.SIGTERM, _terminate)
     job = _read_json(folder / "job.json")
     secrets = {name: os.environ[name] for name in job.get("secret_names", []) if name in os.environ}
     redact = Redactor(secrets)
@@ -382,7 +390,10 @@ def cancel(folder):
 def main(argv=None):
     command, folder = (argv or sys.argv[1:])[:2]
     if command == "run":
-        run(folder)
+        try:
+            run(folder)
+        except _JobTerminated as signal_exit:
+            raise SystemExit(128 + signal_exit.args[0]) from None
         return
     order = json.load(sys.stdin) if command in ("submit", "poll", "collect", "report") else {}
     if command == "submit":
