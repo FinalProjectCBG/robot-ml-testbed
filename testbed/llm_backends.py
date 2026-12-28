@@ -87,7 +87,7 @@ def load_backend(folder):
         raise ValueError(f"{where}: module {module!r} must name a Python file inside the plugin folder")
     try:
         namespace = runpy.run_path(str(path))
-    except Exception as error:
+    except (Exception, SystemExit) as error:
         raise ValueError(f"{path}: could not load backend: {error!r}") from error
     for key in ("settings", "requires_key"):
         value = namespace.get(key.upper())

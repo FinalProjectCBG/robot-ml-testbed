@@ -66,6 +66,7 @@ def test_chat_names_each_broken_backend_and_keeps_its_other_providers(example, m
     other_backend(repo, "wrong-factory").write_text("SETTINGS = ['model', 'options.reply']\nREQUIRES_KEY = False\n"
                                                      "def factory(settings): pass\n")
     other_backend(repo, "crash").write_text("raise RuntimeError('bad import')")
+    other_backend(repo, "exit").write_text("raise SystemExit('unsupported interpreter')")
     other_backend(repo, "built-in", name="SCRIPTED-DEMO")
     other_backend(repo, "conflict-1", name="same")
     other_backend(repo, "conflict-2", name="Same")
@@ -81,16 +82,35 @@ def test_chat_names_each_broken_backend_and_keeps_its_other_providers(example, m
                           "bad-setting": "api_key", "bad-description": "description", "missing-code": "gone.py",
                           "wrong-factory": "factory", "crash": "bad import", "built-in": "built-in",
                           "conflict-1": "conflict-2", "conflict-2": "conflict-1", "escape": "inside",
-                          "escape-link": "outside"}.items():
+                          "escape-link": "outside", "exit": "unsupported interpreter"}.items():
         assert folder in problems, problems
         assert folder in problems[folder] and cause in problems[folder]
     assert "backend.py" in problems["crash"]
+    assert "backend.py" in problems["exit"]
     assert session.send("Hello").text == "Hello from the offline demo."
     assert agent.load_llm({"backend": "scripted-demo"}).respond
     for name in ("wrong-fields", "wrong-key", "crash", "escape", "wrong-factory"):
         with pytest.raises(ValueError) as problem:
             agent.load_llm({"backend": name})
         assert problems[name] in str(problem.value)
+
+
+def test_a_broken_import_cannot_disclose_a_stored_secret_to_chat_or_another_provider(example, monkeypatch):
+    from test_agent_model import terminal
+    from test_openai_compat import FakeProvider, OpenAICompatibleLLM, text, tool_call
+
+    key = "fixture-private-value"
+    secrets.set_secret("OTHER_KEY", key)
+    other_backend(example.parent, "bad-import").write_text(f"raise RuntimeError('invalid header {key}')")
+    discover(example.parent, monkeypatch)
+    fake = FakeProvider(tool_call("list_model_types", {}), text("Listed."))
+    app = ChatApp(OpenAICompatibleLLM("http://localhost", "demo", opener=fake), out_dir=example.parent / "runs")
+    reply = app.message("List the plugins")
+    status, startup = terminal("--llm-config", str(example))
+    assert status == 0
+    for output in (startup, json.dumps(reply), json.dumps(fake.requests[1]["body"])):
+        assert "bad-import" in output and "backend.py" in output and "invalid header" in output
+        assert key not in output
 
 
 def test_chat_can_choose_from_public_descriptions_without_reading_settings_or_keys(example, monkeypatch):

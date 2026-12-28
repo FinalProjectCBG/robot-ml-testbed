@@ -14,6 +14,7 @@ import sys
 from pathlib import Path
 from typing import NamedTuple
 
+from . import secrets
 from .adapters import content_sha256
 
 REPO = Path(__file__).resolve().parent.parent
@@ -103,6 +104,8 @@ def load_plugins(folders, load, built_in=()):
             name, plugin = load(folder)
         except Exception as error:  # whatever is wrong with one plugin must not stop the others
             problem = str(error) if str(folder) in str(error) else f"{folder / MANIFEST}: {error!r}"
+            # The same diagnostic goes to startup, API clients and the agent's next prompt.
+            problem = secrets.Redactor(secrets.read_all()).text(problem)
             plugins.broken.append(BrokenPlugin(folder, _name(folder, folder.name), problem, error))
         else:
             plugins[name] = plugin
