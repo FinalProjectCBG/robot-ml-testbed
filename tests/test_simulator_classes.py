@@ -45,6 +45,24 @@ def test_named_class_runs_baseline_and_moves_the_target_on_the_fault_step(arm, t
     assert [json.loads(steps[i])["task_target"] for i in (39, 40)] == [[1., -0.5], [-1., 1.]]
 
 
+@pytest.mark.parametrize("options", [{"tabletop": {"target": [1., -0.5]}}, {}])
+def test_an_exiting_option_validator_rejects_the_request_without_leaking_a_key(arm, options):
+    from testbed import secrets
+
+    key = "fixture-validator-value"
+    secrets.set_secret("OTHER_KEY", key)
+    with (arm / "arm.py").open("a") as code:
+        code.write(f"""
+    @staticmethod
+    def check_options(options):
+        raise SystemExit("target missing {key}")
+""")
+    asked = request(["target-shift"], environment="tabletop", environment_options=options)
+    with pytest.raises(ValueError, match="tabletop.*target missing") as error:
+        run_request(asked, environments=load_environments(arm.parent))
+    assert key not in str(error.value)
+
+
 def test_target_shift_needs_declared_target_motion_even_when_a_class_has_a_setter(arm):
     edit_manifest(arm, capabilities=["joint-state", "joint-command"])
     environments = load_environments(arm.parent)

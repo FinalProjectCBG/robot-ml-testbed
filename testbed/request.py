@@ -26,7 +26,7 @@ from .plugins import available_test_plugins
 from .processes import check_recipe, check_time_limits
 from .resilience import resilience_index, validate_weights
 from .models import MODELS
-from .environments import ENVIRONMENTS, HardwareEnv, is_program, load_environments
+from .environments import ENVIRONMENTS, HardwareEnv, check_environment_options, is_program, load_environments
 from .environment_process import (LEVEL as PROCESS_LEVEL, TIME_LIMITS, check_environment_process,
                                   environment_declaration, simulator_details)
 from .model_process import KIND as MODEL_PROCESS, ModelProcessFailure, StartupFailure, is_model_process
@@ -599,7 +599,7 @@ def validate_request(request, model_types, environments=None):
     for name, options in environment_options.items():  # every one named, not only the one this level uses
         adapter = ENVIRONMENTS.get(name, environments.get(name, {})).get("adapter")
         if adapter is not None:
-            adapter.check_options(options)
+            check_environment_options(name, adapter, options)
         _check_option_names(name, options, environments)
     overrides = request.get("overrides", {})
     if not isinstance(overrides, dict):

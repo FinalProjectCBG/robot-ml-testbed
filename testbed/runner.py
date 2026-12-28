@@ -7,7 +7,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from .adapters import ADAPTERS, check_adapter_spec, content_sha256, holds_folder
-from .environments import ENVIRONMENTS, HardwareEnv, load_environments
+from .environments import ENVIRONMENTS, HardwareEnv, check_environment_options, load_environments
 from .model_process import (
     KIND as MODEL_PROCESS, ModelProcessFailure, check_process_spec, is_model_process, start_model_process,
 )
@@ -208,7 +208,8 @@ def validate_scenario(config, environments=ENVIRONMENTS):
     elif "adapter" not in environments.get(config["environment"], {}):
         raise ValueError(why_broken(environments, config["environment"]) or f"unknown environment '{config['environment']}'")
     else:
-        environments[config["environment"]]["adapter"].check_options(config.get("environment_options") or {})
+        name = config["environment"]
+        check_environment_options(name, environments[name]["adapter"], config.get("environment_options") or {})
     validate_tests(config.get("tests") or [])
     check_model_spec(config["dut"], "dut")
     reference = config.get("reference")
@@ -616,7 +617,7 @@ def probe_environment(spec, environments=None):
     environment_class = environments[name]["adapter"]
     if not isinstance(options, dict):
         raise ValueError("probe 'options' must be an object")
-    environment_class.check_options(options)
+    check_environment_options(name, environment_class, options)
     environment = environment_class(**options)
     try:
         environment.reset()

@@ -23,6 +23,7 @@ import copy
 import math
 import runpy
 
+from . import secrets
 from .end_effector import LIMITS as END_EFFECTOR_LIMITS
 from .environment_process import ACTION_SPACES, LEVEL as PROCESS_LEVEL, TIME_LIMITS
 from .libero_env import OPTIONS as LIBERO_OPTIONS, LiberoEnv
@@ -40,6 +41,15 @@ REFERENCE_LIMITS = ("max_joint_velocity", "joint_position_range")
 def is_program(entry):
     """Whether this environment adapter is a program that the testbed starts, not a class it loads."""
     return "launch_recipe" in entry
+
+
+def check_environment_options(name, adapter, options):
+    """Keep a validator calling sys.exit from terminating the testbed before the run."""
+    try:
+        adapter.check_options(options)
+    except SystemExit as error:
+        reason = secrets.Redactor(secrets.read_all()).text(str(error))
+        raise ValueError(f"environment '{name}' could not validate its options: {reason}") from None
 
 
 def register_environment(name, adapter, level, capabilities, options=(), reference_limits=None, docker=None):
