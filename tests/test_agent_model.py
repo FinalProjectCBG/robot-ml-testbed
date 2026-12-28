@@ -161,6 +161,24 @@ def test_switch_refuses_paths_unlisted_fields_missing_requirements_and_invalid_v
     assert not provider.received and not (private / "agent-selection.json").exists()
 
 
+def test_only_supported_overrides_can_be_saved_or_sent_to_a_provider(private, provider):
+    secrets.set_secret("MY_KEY", KEY)
+    local_config(private, provider.url)
+    forbidden = {"executable": "other-program", "arguments": ["--version"], "path": "/tmp/other",
+                 "base_url": provider.url + "/other", "api_key_secret": "OTHER", "options": {},
+                 "backend": "scripted-demo"}
+    with website(private) as base:
+        assert http("PUT", base + MODEL, {"config": DEMO})[0] == 200
+        for method, path in [("PUT", MODEL), ("POST", MODEL + "/test")]:
+            for field, value in forbidden.items():
+                status, error = http(method, base + path, {"config": LOCAL, field: value})
+                assert status == 400 and "Only the configuration" in error["error"], (field, error)
+        assert http("GET", base + MODEL)[1]["next"]["config"] == DEMO
+    assert not provider.received
+    with website(private) as base:
+        assert http("GET", base + MODEL)[1]["current"]["config"] == DEMO
+
+
 def test_connection_test_sends_one_fixed_sentence_without_history_and_a_failure_only_warns(private, provider):
     secrets.set_secret("MY_KEY", KEY)
     local_config(private, provider.url)
