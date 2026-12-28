@@ -41,7 +41,8 @@ from pathlib import Path
 
 from . import secrets as secret_store
 from .runner import dut_label
-from .remote_runs import POLL_INTERVAL, MachineJob, sbatch_options
+from .plugin_folders import folder_files
+from .remote_runs import CODE_CHECK, POLL_INTERVAL, MachineJob, code_digest, sbatch_options
 from .runtimes import (
     DEFAULT_DOCKERFILE, DEFAULT_TIMEOUT, REPO, DockerRuntime, Runtime, RuntimeFailure, check_named_models, parse_probe,
     parse_results,
@@ -223,15 +224,20 @@ class SSHRuntime(Runtime):
     # --- what is sent -------------------------------------------------------------
 
     def _code_files(self):
-        """The testbed package, docker/ and the request's own model-type plugin, as (local path, path in the bundle).
+        """The testbed package, docker/, the request's model type and selected plugin folders.
 
-        Only the request's plugin is sent, wherever it lives, so the remote worker never loads
-        two plugins with the same type or model names.
+        Keep each selected folder's own name and every file its hash covers, including any bytecode.
         """
         files = [(p, Path("testbed") / r) for p, r in _files(REPO / "testbed")]
         files += [(p, Path("docker") / r) for p, r in _files(DEFAULT_DOCKERFILE.parent)]
         own = self.model_type.folder.resolve()
         files += [(p, Path("model_types") / own.name / r) for p, r in _files(own)]
+        for root, folder in getattr(self, "plugin_folders", ()):
+            for path in sorted(folder_files(folder)):
+                if (folder / path).is_symlink():  # remote_runs.CODE_CHECK accepts ordinary files only
+                    raise ValueError(f"{folder / path}: a symbolic link cannot be sent as plugin code over SSH. "
+                                     "Replace it with a regular file and restart the testbed")
+                files.append((folder / path, Path(root) / folder.name / path))
         return files
 
     def _dockerfile_in_bundle(self):
@@ -301,13 +307,17 @@ class SSHRuntime(Runtime):
         with open(bundle, "rb") as handle:
             self._call(ssh, script, "upload", stdin=handle)
 
-    def run_script(self, code_id):
+    def run_script(self, code_id, digest=None):
         """The remote command that runs one batch (configurations and secrets arrive on stdin)."""
         code = f"\"$root/code/{code_id}\""
+        worker = "-m testbed.worker"
+        if digest:  # check cached plugin code before Python can import it, also inside Docker
+            location = code if self.docker is None else "/testbed"
+            worker = f"-I -c {shlex.quote(CODE_CHECK)} {location} {digest} worker"
         if self.docker is None:
             return (
                 f"root={REMOTE_ROOT}; cd \"$root\" && PYTHONPATH={code} PYTHONDONTWRITEBYTECODE=1 "
-                f"exec {shlex.quote(self.python)} -m testbed.worker"
+                f"exec {shlex.quote(self.python)} {worker}"
             )
         if self.docker.image is not None:
             image = shlex.quote(self.docker.image)
@@ -324,7 +334,7 @@ class SSHRuntime(Runtime):
             f"root={REMOTE_ROOT}; cd \"$root\" && {{ {get_image}; }} && exec docker run --rm -i {network}"
             f"--mount \"type=bind,source=$root/code/{code_id},target=/testbed,readonly\" "
             "--mount \"type=bind,source=$root/models,target=/work/models,readonly\" "
-            f"-w /work -e PYTHONPATH=/testbed {image} python -m testbed.worker"
+            f"-w /work -e PYTHONPATH=/testbed {image} python {worker}"
         )
 
     def _code_id(self, code_files):
@@ -354,6 +364,7 @@ class SSHRuntime(Runtime):
         identity = secrets.pop(self.identity_secret, None) if self.identity_secret else None  # for ssh only
         code_files = self._code_files()
         code_id = _hash_files(code_files)[:16]
+        digest = code_digest(code_files) if getattr(self, "plugin_folders", ()) else None
         remote_configs, models = self._model_files(configs)
         with tempfile.TemporaryDirectory(prefix="robot-testbed-ssh-") as folder:  # private: mode 0700
             key_file = self._key_file(identity, folder) if identity is not None else None
@@ -365,4 +376,4 @@ class SSHRuntime(Runtime):
                 self._upload(ssh, code_id, code_files, models, missing, folder)
             payload = {"configs": remote_configs} if payload is None else dict(payload)
             batch = json.dumps(dict(payload, env=secrets)).encode()
-            return self._call(ssh, self.run_script(code_id), "remote run", input=batch)
+            return self._call(ssh, self.run_script(code_id, digest), "remote run", input=batch)

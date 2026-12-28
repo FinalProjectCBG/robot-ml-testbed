@@ -1,0 +1,267 @@
+"""Ticket 81. A fault added as a folder, exercised through requests and reports."""
+import re
+import json
+import shutil
+
+import pytest
+
+from testbed import run_request
+from testbed.render import render_report
+from testbed.runner import register_model
+from test_chat_agent import call, last_tool_results, say
+from test_chat_ui import http, private_secrets, ui  # noqa: F401
+from test_drop_in_plugins import EXAMPLES, built_images, edit_manifest, model_types, request  # noqa: F401
+from test_fault_operators import PERCEPTION
+from test_libero_environment import fake_libero  # noqa: F401
+from test_video_only import recording, video_only  # noqa: F401
+from test_remote_runs import local_model, on_machine, registry, remote as lab, remote_model, without_dut  # noqa: F401
+from test_ssh_runtime import _approx, remote, ssh  # noqa: F401
+from test_vla_plugin import vla_request
+from test_vla_vulnerabilities import CleanVLA
+
+
+@pytest.fixture
+def flicker(tmp_path, monkeypatch):
+    """Follow the example guide in a temporary repo, with a folder name distinct from the fault's."""
+    folder = tmp_path / "test_plugins" / "my-lights"
+    shutil.copytree(EXAMPLES / "test_plugins" / "brightness-flicker", folder)
+    types = model_types(tmp_path)
+    record = json.loads((folder / "vulnerability.json").read_text())
+    edit_manifest(types / "vla", vulnerabilities=[record])
+    monkeypatch.setattr("testbed.request.MODEL_TYPES_DIR", types)
+    monkeypatch.setattr("testbed.plugins.TEST_PLUGINS_DIR", folder.parent, raising=False)
+    return folder
+
+
+class CameraVLA(CleanVLA):
+    input_keys = ["agentview_image", "robot0_eye_in_hand_image"]
+
+
+def test_flicker_changes_every_other_camera_image_seen_by_a_vla(flicker, recording, tmp_path):
+    register_model("vla-test-camera", CameraVLA)
+    request = video_only(vla_request("vla-test-camera", scenarios=["brightness-flicker"]), recording)
+    out = tmp_path / "report"
+    report = run_request(request, output_dir=out)
+
+    def frames(entry):
+        assert entry["outcome"] == "pass", entry
+        return [json.loads(line)["camera_frame"] for line in (out / entry["step_log"]).read_text().splitlines()]
+
+    clean = frames(report["baseline"])
+    seen = frames(report["scenarios"][0])
+    assert len(clean) == len(seen) > 3
+    assert seen[1::2] == clean[1::2]
+    assert all(changed != original for changed, original in zip(seen[::2], clean[::2]))
+
+
+@pytest.fixture
+def with_policy(flicker, tmp_path):
+    """Use the very same plugin in a second type, where the mock arm's camera is a flat grayscale list."""
+    folder = tmp_path / "model_types" / "control-policy"
+    record = json.loads((flicker / "vulnerability.json").read_text())
+    built_in = json.loads((folder / "manifest.json").read_text())["vulnerabilities"][0]
+    edit_manifest(folder, inputs=["joint-state", "camera"],
+                  vulnerabilities=[built_in, dict(record, model_type="control-policy")])
+    return folder
+
+
+def test_a_second_model_type_can_use_the_same_fault(with_policy):
+    report = run_request(request(["brightness-flicker"], model=PERCEPTION))
+    [scenario] = report["scenarios"]
+    assert scenario["outcome"] == "pass", scenario
+    assert scenario["metrics"]["tests"] == ["brightness-flicker"]
+
+
+@pytest.mark.parametrize("field,value", [
+    ("hook", "scene"),
+    ("channel", "instruction"),
+    ("required_capabilities", ["lighting-control"]),
+    ("source", "Another fault"),
+    ("class", "TestPlugin"),
+    ("module", "../elsewhere.py"),
+    ("description", []),
+    ("required_capabilities", "camera"),
+])
+def test_invalid_fault_manifest_leaves_out_only_its_own_vulnerability(flicker, with_policy, field, value):
+    edit_manifest(flicker, **{field: value})
+
+    report = run_request(request())
+    assert [scenario["vulnerability"] for scenario in report["scenarios"]] == ["sensor-offset"]
+    [skipped] = report["skipped"]["no_environment"]
+    assert skipped["vulnerability"] == "brightness-flicker"
+    assert "my-lights/manifest.json" in skipped["reason"] and field in skipped["reason"]
+    with pytest.raises(ValueError) as refusal:
+        run_request(request(["brightness-flicker"]))
+    assert skipped["reason"] in str(refusal.value)
+
+
+@pytest.mark.parametrize("code", ["raise ImportError('camera library missing')", "raise SystemExit('bad import')"])
+def test_a_fault_that_fails_to_import_names_its_code_and_does_not_stop_other_runs(flicker, with_policy, code):
+    (flicker / "flicker.py").write_text(code)
+    report = run_request(request())
+    assert report["baseline"]["outcome"] == "pass"
+    [skipped] = report["skipped"]["no_environment"]
+    assert "my-lights/flicker.py" in skipped["reason"] and code[6:] in skipped["reason"]
+
+
+def test_a_broken_fault_appears_in_the_chats_list_of_skipped_plugins(flicker, ui):
+    edit_manifest(flicker, hook="scene")
+    base, llm, _ = ui(call("list_model_types"), say("The example needs attention."))
+
+    status, _ = http("POST", base + "/api/message", {"text": "What can you test?"})
+
+    assert status == 200
+    [broken] = json.loads(last_tool_results(llm)[0]["content"])["skipped_plugins"]
+    assert broken["name"] == "brightness-flicker"
+    assert "my-lights/manifest.json" in broken["problem"] and "hook" in broken["problem"]
+
+
+@pytest.mark.parametrize("reads_camera", [True, False])
+def test_the_picker_checks_the_faults_capabilities_and_input(flicker, with_policy, reads_camera):
+    if reads_camera:
+        edit_manifest(flicker, required_capabilities=["camera", "lighting-control"])
+        code = flicker / "flicker.py"
+        code.write_text(code.read_text().replace('{"camera"}', '{"lighting-control", "camera"}'))
+        reason = "'mock-sim' does not provide 'lighting-control'"
+    else:
+        edit_manifest(with_policy, inputs=["joint-state"])
+        reason = "targets the 'camera' input, which this model type does not read"
+
+    report = run_request(request(model=PERCEPTION, environment="mock-sim"))
+
+    assert report["skipped"]["no_environment"] == [{"vulnerability": "brightness-flicker", "reason": reason}]
+    assert report["plugins"] == []
+
+
+def test_one_fault_used_twice_is_listed_once_and_its_source_survives_in_the_saved_report(with_policy, tmp_path):
+    record = json.loads((with_policy / "manifest.json").read_text())["vulnerabilities"][1]
+    edit_manifest(with_policy, vulnerabilities=[record, dict(record, name="another-flicker")])
+    out = tmp_path / "report"
+    run_request(request(model=PERCEPTION), output_dir=out)
+
+    report = json.loads((out / "report.json").read_text())
+    assert len(report["scenarios"]) == 2
+    [plugin] = report["plugins"]
+    assert (plugin["kind"], plugin["name"]) == ("test plugin", "brightness-flicker")
+    assert re.fullmatch("[a-f0-9]{64}", plugin["sha256"])
+    text = render_report(report)
+    assert f"test plugin `brightness-flicker` (sha256 `{plugin['sha256'][:16]}…`)" in text
+    assert "- brightness-flicker: Robot ML Testbed brightness-flicker example" in text
+
+
+def test_a_changed_fault_is_refused_until_restart_only_when_used(flicker, with_policy):
+    job = request(["brightness-flicker"], model=PERCEPTION)
+    assert run_request(job)["scenarios"][0]["outcome"] == "pass"
+    (flicker / "flicker.pyc").write_bytes(b"new compiled file")
+    assert run_request(request(["sensor-offset"]))["plugins"] == []
+    with pytest.raises(ValueError, match="test plugin 'brightness-flicker'.*changed since.*flicker.pyc.*Restart"):
+        run_request(job)
+
+
+def add_other_fault(flicker, with_policy):
+    """Another usable plugin with its own vulnerability, neither chosen in the SSH tests."""
+    other = shutil.copytree(flicker, flicker.parent / "unused")
+    for file in other.iterdir():
+        file.write_text(file.read_text().replace("brightness-flicker", "different-fault"))
+    records = json.loads((with_policy / "manifest.json").read_text())["vulnerabilities"]
+    extra = json.loads((other / "vulnerability.json").read_text())
+    edit_manifest(with_policy, vulnerabilities=[*records, dict(extra, model_type="control-policy")])
+
+
+def test_ssh_worker_uses_only_the_selected_fault_with_its_whole_folder(flicker, with_policy, remote):
+    add_other_fault(flicker, with_policy)
+    (flicker / "__pycache__").mkdir()
+    (flicker / "__pycache__" / "helper.pyc").write_bytes(b"compiled file")
+    chosen = request(["brightness-flicker"], model=PERCEPTION)
+    here = run_request(chosen)
+    assert here["scenarios"][0]["outcome"] == "pass"
+    assert here["skipped"]["by_choice"][-1]["vulnerability"] == "different-fault"
+
+    there = run_request(dict(chosen, runtime=ssh()))
+
+    for key in ("baseline", "scenarios", "plugins", "summary", "resilience", "skipped"):
+        assert there[key] == _approx(here[key]), key
+    home, _ = remote
+    [sent] = home.rglob("test_plugins")
+    assert [folder.name for folder in sent.iterdir()] == ["my-lights"]
+    for file in flicker.rglob("*"):
+        if file.is_file():
+            assert (sent / "my-lights" / file.relative_to(flicker)).read_bytes() == file.read_bytes()
+
+
+def test_a_link_inside_a_fault_works_here_but_is_refused_before_ssh_upload(flicker, with_policy, remote):
+    (flicker / "other-name.py").symlink_to("flicker.py")
+    chosen = request(["brightness-flicker"], model=PERCEPTION)
+    assert run_request(chosen)["scenarios"][0]["outcome"] == "pass"
+
+    with pytest.raises(ValueError, match="my-lights/other-name.py.*symbolic link.*SSH"):
+        run_request(dict(chosen, runtime=ssh()))
+
+    home, _ = remote
+    assert not list(home.rglob("test_plugins"))
+
+
+def test_a_registered_worker_sends_only_the_chosen_fault_and_gives_the_local_result(flicker, with_policy, lab, tmp_path):
+    add_other_fault(flicker, with_policy)
+    chosen = request(["brightness-flicker"], model=local_model())
+    here = run_request(chosen)
+    assert here["scenarios"][0]["outcome"] == "pass", here["scenarios"]
+
+    there = run_request(dict(chosen, model=remote_model(tmp_path / "out"), runtime=on_machine()),
+                        machines=registry(tmp_path, scheduler="none"))
+
+    assert without_dut(there["scenarios"]) == _approx(without_dut(here["scenarios"]))
+    for key in ("plugins", "summary", "resilience", "skipped"):
+        assert there[key] == _approx(here[key]), key
+    [sent] = lab.home.rglob("test_plugins")
+    assert [folder.name for folder in sent.iterdir()] == ["my-lights"]
+
+
+def test_a_fault_dropped_after_a_remote_simulators_hello_is_not_credited_as_used(with_policy, lab, tmp_path):
+    from test_environment_process import environment_process, environment_program
+
+    program = environment_program(tmp_path, capabilities=["joint-state", "joint-command"])
+    job = request(runtime=on_machine(), model=remote_model(tmp_path / "out"),
+                  environment_process=environment_process(program))
+    report = run_request(job, machines=registry(tmp_path, scheduler="none"))
+
+    assert report["baseline"]["outcome"] == "pass", report["baseline"]
+    assert [entry["vulnerability"] for entry in report["scenarios"]] == ["sensor-offset"]
+    assert "camera" in report["skipped"]["no_environment"][0]["reason"]
+    assert report["plugins"] == []
+
+
+def test_ssh_refuses_a_cached_fault_changed_on_the_host_before_running_its_code(flicker, with_policy, remote,
+                                                                              tmp_path):
+    home, _ = remote
+    job = request(["brightness-flicker"], model=PERCEPTION, runtime=ssh())
+    assert run_request(job)["scenarios"][0]["outcome"] == "pass"
+    [sent] = home.rglob("flicker.py")
+    marker = tmp_path / "unapproved"
+    sent.write_text(f"open({str(marker)!r}, 'w').close()\n" + sent.read_text())
+
+    report = run_request(job)
+
+    assert not marker.exists()
+    assert report["baseline"]["outcome"] == "error" and "changed since" in report["baseline"]["error"]
+
+
+def test_a_change_during_fake_docker_image_preparation_is_refused(flicker, with_policy, built_images, monkeypatch):
+    monkeypatch.setenv("WHILE_BUILDING", f"touch '{flicker}/extra.py'")
+
+    with pytest.raises(ValueError, match="test plugin 'brightness-flicker'.*changed since.*extra.py.*Restart"):
+        run_request(request(["brightness-flicker"], model=PERCEPTION, runtime="docker"))
+
+    assert len(built_images()) == 1
+
+
+def test_a_fault_missing_a_dependency_on_the_worker_names_it_in_the_report(flicker, with_policy, remote):
+    code = flicker / "flicker.py"
+    code.write_text(f"if not __file__.startswith({str(flicker)!r}):\n    import missing_camera_library\n" +
+                    code.read_text())
+
+    report = run_request(request(["brightness-flicker"], model=PERCEPTION, runtime=ssh()))
+
+    assert report["baseline"]["outcome"] == "pass"
+    [scenario] = report["scenarios"]
+    assert "my-lights/flicker.py" in scenario["error"] and "missing_camera_library" in scenario["error"]

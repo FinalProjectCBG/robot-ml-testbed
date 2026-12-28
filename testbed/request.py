@@ -22,7 +22,7 @@ from .adapters import ADAPTERS, MODEL_SPEC_TEXT_FIELDS, content_sha256, register
 from .anomaly import TelemetryAnomalyDetector, validate_settings
 from .plugin_folders import (MANIFEST, REPO, added_sha256, broken_among, files_sha256, folder_files, load_plugins,
                              loaded_sha256, plugin_folders, read_manifest, why_broken)
-from .plugins import TEST_PLUGINS
+from .plugins import available_test_plugins
 from .processes import check_recipe, check_time_limits
 from .resilience import resilience_index, validate_weights
 from .models import MODELS
@@ -175,7 +175,7 @@ def _check_vulnerability(record, model_type, where):
             if not (isinstance(spec, dict) and isinstance(spec.get("plugin"), str)):
                 raise ValueError(f"{where}: vulnerability '{name}' must give each test plugin as an object that names it "
                                  f"in 'plugin', not {spec!r}")
-            plugin = TEST_PLUGINS.get(spec["plugin"])
+            plugin = available_test_plugins().get(spec["plugin"])
             if plugin is None:
                 absent.append(spec["plugin"])
             elif plugin.hook != record["type"]:
@@ -184,7 +184,9 @@ def _check_vulnerability(record, model_type, where):
                     f"'{plugin.name}' acts at the '{plugin.hook}' hook"
                 )
         if absent:
-            return f"its test plugin '{absent[0]}' is not there"
+            reason = why_broken(available_test_plugins(), absent[0])
+            return (f"its test plugin '{absent[0]}' is broken: {reason}" if reason else
+                    f"its test plugin '{absent[0]}' is not there")
     return None
 
 
@@ -434,7 +436,7 @@ def why_model_missing(config, model_types):
 def _unread_input(vulnerability, model_type):
     """The model-type input a vulnerability's plugins target but the type does not read, if any."""
     for spec in vulnerability["test_plugins"]:
-        channel = TEST_PLUGINS[spec["plugin"]].channel
+        channel = available_test_plugins()[spec["plugin"]].channel
         if channel is not None and CHANNEL_INPUTS.get(channel, channel) not in model_type.manifest["inputs"]:
             return CHANNEL_INPUTS.get(channel, channel)
     return None
@@ -829,7 +831,9 @@ def _needed_capabilities(vulnerability, model_type, test_level):
     """What an environment must provide to run this vulnerability on this model type at this level."""
     needed = set(_type_capabilities(model_type, test_level)) | set(vulnerability.get("required_capabilities", []))
     for spec in vulnerability["test_plugins"]:
-        channel = TEST_PLUGINS[spec["plugin"]].channel
+        plugin = available_test_plugins()[spec["plugin"]]
+        needed.update(plugin.required_capabilities)
+        channel = plugin.channel
         if channel in CHANNEL_INPUTS:
             needed.add(CHANNEL_INPUTS[channel])
     return needed
@@ -851,7 +855,7 @@ def _drop(vulnerability, model_type, request, environments):
     entry = environments.get(name, {})
     in_a_process = "environment_process" in request or is_program(entry)
     if in_a_process and any(
-            TEST_PLUGINS[spec["plugin"]].hook == "scene" for spec in vulnerability["test_plugins"]):
+            available_test_plugins()[spec["plugin"]].hook == "scene" for spec in vulnerability["test_plugins"]):
         return "no_environment", ("a scene fault changes the simulator itself, which the testbed cannot reach "
                                   "inside an environment process (it sits only between the simulator and the model)")
     needed = _needed_capabilities(vulnerability, model_type, level)
@@ -962,7 +966,10 @@ def _added_plugins(*used):
         except ValueError as error:
             raise ValueError(f"the {kind} '{name}' can't be used: {error}") from error
         if sha256 is not None:
-            added.append({"kind": kind, "name": name, "sha256": sha256})
+            record = {"kind": kind, "name": name, "sha256": sha256}
+            if kind == "test plugin":
+                record["source"] = plugins[name].source  # a saved report can outlive its test plugins
+            added.append(record)
     return added
 
 
@@ -1165,6 +1172,12 @@ def run_request(request, output_dir=None, model_types=None, environments=None, p
     )
     used = [("model type", name, model_types) for name in _model_types_used(request, model_type, model_types)]
     used.append(("simulator", named, known_environments))
+    faults = available_test_plugins()
+    fault_names = dict.fromkeys(spec["plugin"] for config in batch for spec in config.get("tests", []))
+    used.extend(("test plugin", name, faults) for name in fault_names)
+    if runtime_name == "ssh":
+        runtime.plugin_folders = getattr(runtime, "plugin_folders", []) + [
+            ("test_plugins", faults.added[name][0]) for name in fault_names if name in faults.added]
     hardware = request["test_level"] == "hardware"
     # A disconnected request needs no credentials to run, but its report still echoes the request.
     secret_values = secret_store.resolve(secret_names, required=not hardware)
@@ -1205,6 +1218,8 @@ def run_request(request, output_dir=None, model_types=None, environments=None, p
             raise ValueError(_no_environment(type_needs, request["test_level"]))
         names, skipped = pick_scenarios(model_type, request, environments)
         indexed_configs = [(index, item) for index, item in indexed_configs if item[1]["name"] in names]
+        ran = {spec["plugin"] for _, (_, config, _) in indexed_configs for spec in config["tests"]}
+        plugins = [p for p in plugins if p["kind"] != "test plugin" or p["name"] in ran]
 
     baseline, baseline_trace = _run_entry(
         {"environment": environment}, BASELINE, baseline_config, output_dir, 0, results[0]

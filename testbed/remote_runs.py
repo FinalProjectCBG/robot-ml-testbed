@@ -60,7 +60,7 @@ LOST_CONTACT = 3  # polls in a row that cannot reach the machine before the run 
 # Run THERE before the cached testbed code is used: `CODE_CHECK <folder> <digest>` exits 0 only if the folder holds
 # exactly the files uploaded (no more, no symlinks), each with the content sent; a model run there as the same user
 # could change them. `CODE_CHECK <folder> <digest> <command> <run folder>` then runs testbed.remote_job in the same
-# Python, from that folder, only if the check passed.
+# Python, from that folder, only if the check passed. With just "worker" it runs the plain SSH batch instead.
 CODE_CHECK = """import hashlib, os, sys
 root, want = sys.argv[1], sys.argv[2]
 
@@ -89,7 +89,8 @@ import runpy
 sys.dont_write_bytecode = True
 sys.path.insert(0, root)
 sys.argv = ["remote_job"] + sys.argv[3:]
-runpy.run_module("testbed.remote_job", run_name="__main__", alter_sys=True)
+module = "testbed.worker" if sys.argv[1:] == ["worker"] else "testbed.remote_job"
+runpy.run_module(module, run_name="__main__", alter_sys=True)
 """
 STEP_LOG = re.compile(r"runs/[A-Za-z0-9_-][A-Za-z0-9._-]*/trace\.jsonl")
 MODIFIED = re.compile("[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z")  # as remote_read.fingerprint writes it

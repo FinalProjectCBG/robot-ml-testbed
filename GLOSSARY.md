@@ -123,7 +123,7 @@ A plugin that somebody put into one of the repo's plugin folders. The ones that 
 _Avoid_: custom plugin, third-party plugin, extension
 
 **Test plugin**:
-A modular unit that applies one attack or fault during a test, and declares its kind, medium, the model types it applies to and the test levels it works at.
+Code that applies one attack or fault during a test, either built in or added as a folder under `test_plugins/`. It declares where it acts, the input it targets and the capabilities it needs. A vulnerability record in any model type can name it.
 _Avoid_: test (alone), operator, attack plugin (for a fault)
 
 **Attack**:
