@@ -30,6 +30,8 @@ Open the `http://127.0.0.1:…` address the script prints. The `--port 0` option
 
 Choose a scenario in the replay to see it alongside the clean baseline. Drag to orbit, scroll to zoom, or use **Reset camera**. Both sides show the same recorded step. Pause and move the slider with the mouse or arrow keys. **Review step** in the report jumps to recorded evidence. A task can succeed while the safety check fails.
 
+To compare the arm’s motion under simulated motor forces, [install MuJoCo](#run-the-arm-with-mujoco) and send **Test the MuJoCo arm**. Check the simulator launch command and time limits before approving. In the report, choose **Review step** for `sensor-offset` to inspect the joint limit violation.
+
 To see the gripper release a block, first [install the optional MuJoCo environment](examples/mujoco-gripper/README.md). Start the browser demo above from the repository root. In a fresh conversation, send **Test the MuJoCo gripper** and approve the proposal. Select **Block released** to see the early release, then **Baseline release** to compare. This uses a scripted VLA stand-in with real simulated motion.
 
 The viewer loads a local copy of [Three.js](testbed/ui/vendor/three.LICENSE). No Node installation or external website is needed at runtime. The three supported scenes are the mock arm, the bundled MuJoCo arm and the gripper. Other runs keep their usual replay. When WebGL 2 is unavailable the report remains readable. To rebuild the pinned browser library, maintainers can run `sh scripts/build_replay_vendor.sh` with npm installed.
@@ -86,13 +88,11 @@ The example asks for all scenarios. The report explains four skips.
 
 ### Use the arm in chat or on a remote machine
 
-A test request can use the simulator name directly. The chat still needs the [explicit launch recipe](requests/mujoco-arm.json), which uses the separate process name `mujoco-arm`. With a [chat agent](#choose-a-chat-agent) that can write proposals, paste this JSON into **Environment launch recipe** for a local run started at the project root. The scripted arm demo uses its fixed mock request. Both arms support the interactive replay.
+After installing MuJoCo, open the [scripted browser demo](#browser) and send **Test the MuJoCo arm**. The agent proposes the named `mujoco` simulator with all compatible scenarios. Its start command is `sh "$ROBOT_TESTBED_PLUGIN_FOLDER/start.sh"`. It allows 60 s for start-up, 2 s per step and 600 s per scenario. Click **Approve and run** to see the replay and report.
 
-```json
-{"start": "sh simulators/mujoco_arm.sh"}
-```
+With a [chat agent](#choose-a-chat-agent) that conducts a run interview, choose **MuJoCo (mujoco)** under **Simulator**. You can leave **Limits** to the agent to use the arm’s own limits. **Automatic (usual built-in)** keeps the normal choice for the model, such as `mock-sim`. Ask the agent to change the simulator to revisit a saved choice. When a proposal replaces the plugin’s launch recipe, the page marks the change and lets you compare both recipes before approval.
 
-Enter `{"max_joint_velocity": 1.0, "joint_position_range": [-2.6, 2.6]}` under **Limits**. The example allows 60 s for start-up, 2 s per step and 600 s per scenario. Check the proposal before approving it.
+For a simulator available only on a specific machine, choose **Enter a launch recipe…** and give its limits. The [explicit MuJoCo recipe](requests/mujoco-arm.json) still works under its separate process name `mujoco-arm`.
 
 For a model on a [registered remote machine](#remote-machines), install MuJoCo on that machine before running the request. The testbed never uploads the Python environment.
 
@@ -169,7 +169,7 @@ A red check lists everything that is missing. Edit the description and it runs a
 
 - **Model type** — Copy [the stand-in plugin](model_types/stand-in/) into a new folder under `model_types/`. Adapt its manifest, model code and vulnerabilities.
 - **Test plugin** — Implement the fault in [plugins.py](testbed/plugins.py) and register it there with `register_test_plugin`. Reference it in the model type's manifest.
-- **Simulator** — Copy [the grid-world example](examples/simulators/grid-world/) into a new folder under `simulators/` and name it in the `environment` field of a test request. [The guide](examples/simulators/README.md) explains its manifest. The chat can't offer added simulators yet. To use a simulator without adding it, describe it in the request's `environment_process`, as [this example](simulators/mock_sim_process.py) does.
+- **Simulator** — Copy [the grid-world example](examples/simulators/grid-world/) into a new folder under `simulators/` and name it in the `environment` field of a test request. [The guide](examples/simulators/README.md) explains its manifest. Restart the chat and ask which simulators it can use. The list describes where each can run without checking which packages are installed. To use a simulator without adding it, describe it in the request's `environment_process`, as [this example](simulators/mock_sim_process.py) does.
 
 A broken plugin folder is skipped and the others still work. Both chats print what is wrong with it when they start. If a model type names a test plugin that isn't there, only the vulnerabilities that use it are left out, and the report gives the reason.
 

@@ -76,8 +76,13 @@ class ScriptedDemoLLM:
             if "test" in last.lower():
                 if "gripper" in last.lower():
                     return self._call("propose_request", request=load_request(ROOT / "requests/mujoco-gripper.json"))
+                if "mujoco" in last.lower():
+                    arm = load_request(ROOT / "requests/mujoco.json")
+                    arm["metadata"] = REQUEST["metadata"]
+                    return self._call("propose_request", request=arm)
                 return self._call("list_model_types")
-            return _say("I'm the scripted demo agent. Ask me to test the arm controller or test the MuJoCo gripper.")
+            return _say("I'm the scripted demo agent. Ask me to test the arm controller, the MuJoCo arm "
+                        "or the MuJoCo gripper.")
         called = next(block for block in messages[-2]["content"] if block.get("type") == "tool_use")
         result = next(block for block in last if block.get("type") == "tool_result")
         if result.get("is_error"):
@@ -90,6 +95,9 @@ class ScriptedDemoLLM:
             return _say("I proposed the MuJoCo gripper demo with a scripted stand-in. "
                         "Approve to compare the clean run with the blue cue, then select Block released in the replay.")
         proposal = json.loads(result["content"])
+        if called["input"]["request"].get("environment") == "mujoco":
+            return _say(f"I propose the two-joint MuJoCo arm with a clean baseline and "
+                        f"{len(proposal['would_run'])} compatible scenarios. Check the launch recipe before approving.")
         return _say(
             "Your model is a control policy: a small neural network that drives a two-joint robot arm "
             "toward a target, reading the joint angles and a camera image. I propose testing it in the "

@@ -235,7 +235,10 @@ class ChatApp:
             task = f"{options.get('suite', 'libero_10')} · task {options.get('task_id', 0)}"
         summary = {key: request.get(key) for key in ("model_type", "test_level", "runtime", "model")}
         summary.update(environment=environment, task=task if isinstance(task, str) else None)
+        launch = request.get("environment_process") or request.get("environment")
         return {"id": proposal.id, "text": proposal.text, "digest": proposal.digest, "code": proposal.digest[:CODE_LENGTH],
+                "simulator_launch": launch if isinstance(launch, dict) and "launch_recipe" in launch else None,
+                "replaced_recipe": request["metadata"].get("replaced_recipe"),
                 "would_run": list(proposal.picked), "skipped": proposal.skipped, "warnings": list(proposal.warnings),
                 "reasons": (request.get("metadata") or {}).get("reasons") or {},
                 "decided": (request.get("metadata") or {}).get("decided") or {},  # the agent's run interview values

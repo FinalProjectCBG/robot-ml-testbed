@@ -771,25 +771,41 @@ def preview_environment(request, model_type, environments):
     return _pick_environment(_type_capabilities(model_type, level), level, environments, named_environment(request))
 
 
-def _added_process(request, environments):
-    """The environment process that the simulator the request names runs as; None for a built-in one."""
+def simulator_launch(request, environments):
+    """The full public launch settings of a validated named program, for both approval and execution."""
     field = _environment_field(request)
-    entry = environments[field["name"]]
+    entry = environments.get(field.get("name"), {})
     if not is_program(entry):
         return None
     return {"name": field["name"], "launch_recipe": field.get("launch_recipe", entry["launch_recipe"]),
-            "time_limits": dict(entry["time_limits"], **field.get("time_limits", {})), "folder": str(entry["folder"]),
-            "expects": {"sha256": loaded_sha256(environments, field["name"]), "action_space": entry["action_space"],
+            "time_limits": dict(entry["time_limits"], **field.get("time_limits", {}))}
+
+
+def _added_process(request, environments):
+    """Add the folder and checks the testbed supplies, never taken from the request."""
+    launch = simulator_launch(request, environments)
+    if launch is None:
+        return None
+    entry = environments[launch["name"]]
+    return {**launch, "folder": str(entry["folder"]),
+            "expects": {"sha256": loaded_sha256(environments, launch["name"]), "action_space": entry["action_space"],
                         "capabilities": sorted(entry["capabilities"])}}
+
+
+def replaced_recipe(process, entry):
+    """The original recipe when a request changes it. Absent and empty setup lists are equivalent."""
+    def lines(recipe):
+        return dict(recipe, setup=recipe.get("setup") or [])
+
+    original = entry["launch_recipe"]
+    if lines(process["launch_recipe"]) != lines(original):
+        return original
 
 
 def _replacements(process, entry):
     """What the request replaced of an added simulator's own launch recipe and time limits, for the report's notes."""
-    def lines(recipe):
-        return dict(recipe, setup=recipe.get("setup") or [])  # none given means none
-
     notes = []
-    if lines(process["launch_recipe"]) != lines(entry["launch_recipe"]):
+    if replaced_recipe(process, entry) is not None:
         notes.append(f"the request replaced the launch recipe of '{process['name']}' with its own")
     limits = [f"{name} {process['time_limits'][name]} s instead of {own} s"
               for name, own in entry["time_limits"].items() if process["time_limits"][name] != own]
