@@ -649,9 +649,9 @@ function offerRun(view, text) {
 function setupFields(s, environment = s.environment) {
   const model = s.model || {};
   const name = typeof model === "string" ? model : (model.path || model.name || model.adapter || "Unspecified").split("/").pop();
-  const simulator = new Map([["mock-sim", "Mock arm"], ["mujoco-arm", "MuJoCo"], ["mujoco-gripper", "MuJoCo"],
+  const simulator = new Map([["mock-sim", "Mock arm"], ["mujoco", "MuJoCo"], ["mujoco-arm", "MuJoCo"], ["mujoco-gripper", "MuJoCo"],
     ["libero", "LIBERO"], ["recording", "Recorded observations"], ["hardware", "Lab hardware"]]).get(environment);
-  const task = s.task || (["mock-sim", "mujoco-arm"].includes(environment) ? "Reach the target" : "Defined by the environment");
+  const task = s.task || (["mock-sim", "mujoco-arm", "mujoco"].includes(environment) ? "Reach the target" : "Defined by the environment");
   return [["Model", name], ["Task", task], ["Simulator", simulator || "Environment process"], ["Environment", environment || "Automatic"]]
     .flatMap(([key, value]) => [el("dt", { text: key }), el("dd", { text: value })]);
 }

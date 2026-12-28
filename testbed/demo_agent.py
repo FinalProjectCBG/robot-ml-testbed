@@ -1,8 +1,7 @@
 """A scripted stand-in for the chat agent's LLM, for recording demos without an API key.
 
-It is not a language model. It plays fixed conversations. Asked to test the gripper, it proposes the MuJoCo workcell. Asked to test the arm
-controller, it looks up the model types and the control-policy vulnerabilities, then proposes
-the same request every time. After the run, its explanation is built only from the real
+The gripper demo proposes the MuJoCo workcell. The arm demo looks up the model types and
+control-policy vulnerabilities and proposes a fixed test. After the run, its explanation is built only from the real
 report's numbers (the digest the testbed sends), so nothing in it is made up. The chat page
 labels it "scripted" wherever the agent is named.
 
@@ -78,8 +77,7 @@ class ScriptedDemoLLM:
                 if "gripper" in last.lower():
                     return self._call("propose_request", request=load_request(ROOT / "requests/mujoco-gripper.json"))
                 return self._call("list_model_types")
-            return _say("I'm the scripted demo agent, so I can only run the demo: ask me to test the arm "
-                        "controller. A real LLM agent (config/agent-llm.json) answers anything.")
+            return _say("I'm the scripted demo agent. Ask me to test the arm controller or test the MuJoCo gripper.")
         called = next(block for block in messages[-2]["content"] if block.get("type") == "tool_use")
         result = next(block for block in last if block.get("type") == "tool_result")
         if result.get("is_error"):

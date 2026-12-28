@@ -24,7 +24,15 @@ Choose **Browser** or **Terminal**. In either chat, send `Test the arm control p
 python scripts/chat_ui.py --port 0 --llm-config config/agent-llm.scripted-demo.json
 ```
 
-Open the `http://127.0.0.1:…` address the script prints. The `--port 0` option picks a free port. Expand **The exact request that will run**, review it and click **Approve and run**. When the run ends, open **Full report (Markdown)**. The report and step logs are under `runs/ui/`. Press Ctrl+C in the terminal to stop the server.
+Open the `http://127.0.0.1:…` address the script prints. The `--port 0` option picks a free port. Review the proposed model, task, environment and scenarios, then click **Approve and run**. **The exact request that will run** contains the underlying settings. The results and report appear on the page. **Full report (Markdown)** opens the file. The report and step logs are under `runs/ui/`. Press Ctrl+C in the terminal to stop the server.
+
+#### Compare a run in 3D
+
+Choose a scenario in the replay to see it alongside the clean baseline. Drag to orbit, scroll to zoom, or use **Reset camera**. Both sides show the same recorded step. Pause and move the slider with the mouse or arrow keys. **Review step** in the report jumps to recorded evidence. A task can succeed while the safety check fails.
+
+To see the gripper release a block, first [install the optional MuJoCo environment](examples/mujoco-gripper/README.md). Start the browser demo above from the repository root. In a fresh conversation, send **Test the MuJoCo gripper** and approve the proposal. Select **Block released** to see the early release, then **Baseline release** to compare. This uses a scripted VLA stand-in with real simulated motion.
+
+The viewer loads a local copy of [Three.js](testbed/ui/vendor/three.LICENSE). No Node installation or external website is needed at runtime. The three supported scenes are the mock arm, the bundled MuJoCo arm and the gripper. Other runs keep their usual replay. When WebGL 2 is unavailable the report remains readable. To rebuild the pinned browser library, maintainers can run `sh scripts/build_replay_vendor.sh` with npm installed.
 
 ### Terminal
 
@@ -78,7 +86,7 @@ The example asks for all scenarios. The report explains four skips.
 
 ### Use the arm in chat or on a remote machine
 
-A test request can use the simulator name directly. The chat still needs the [explicit launch recipe](requests/mujoco-arm.json), which uses the separate process name `mujoco-arm`. With a [chat agent](#choose-a-chat-agent) that can write proposals, paste this JSON into **Environment launch recipe** for a local run started at the project root. The scripted demo uses its fixed mock request. The control policy keeps the usual arm view.
+A test request can use the simulator name directly. The chat still needs the [explicit launch recipe](requests/mujoco-arm.json), which uses the separate process name `mujoco-arm`. With a [chat agent](#choose-a-chat-agent) that can write proposals, paste this JSON into **Environment launch recipe** for a local run started at the project root. The scripted arm demo uses its fixed mock request. Both arms support the interactive replay.
 
 ```json
 {"start": "sh simulators/mujoco_arm.sh"}

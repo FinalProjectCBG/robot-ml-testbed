@@ -12,5 +12,5 @@ export { WebGLRenderer, Scene, PerspectiveCamera, Group, GridHelper, Directional
 export { OrbitControls } from "three/addons/controls/OrbitControls.js";
 export { RoundedBoxGeometry } from "three/addons/geometries/RoundedBoxGeometry.js";
 JS
-"$tools/node_modules/.bin/esbuild" "$tools/three.js" --format=esm --bundle --minify --outfile=testbed/ui/vendor/three.js
+"$tools/node_modules/.bin/esbuild" "$tools/three.js" --format=esm --bundle --minify --supported:template-literal=false --outfile=testbed/ui/vendor/three.js
 cp "$tools/node_modules/three/LICENSE" testbed/ui/vendor/three.LICENSE

@@ -78,3 +78,23 @@ def test_gripper_demo_opens_the_real_proposal_and_compares_contact(page, tmp_pat
         assert "Step 7 · Block free · active" in sides[1] and "Task missed" in sides[1]
         page.get_by_role("button", name="Review step 4", exact=True).click()
         assert "velocity" in page.inner_text(".evidence")
+        assert "0.65 m/s" in page.inner_text(".evidence")
+        assert "limit 0.5 m/s" in page.inner_text(".evidence")
+        page.get_by_role("button", name="Baseline release · 9").click()
+        assert "Step 9 · Block free" in page.locator("robot-replay [data-side=clean]").inner_text()
+
+
+def test_webgl_unavailable_leaves_the_report_and_step_evidence_usable(proposed):
+    page = proposed
+    page.evaluate("""() => {
+      const get = HTMLCanvasElement.prototype.getContext;
+      HTMLCanvasElement.prototype.getContext = function(name, ...args) {
+        return name === "webgl2" ? null : get.call(this, name, ...args);
+      };
+    }""")
+    page.click(".approve button")
+    page.wait_for_selector("robot-replay .scene-key")
+    assert "WebGL 2" in page.inner_text("robot-replay")
+    page.locator(".jump button").last.click()
+    assert "position" in page.inner_text(".evidence")
+    assert page.get_by_text("Full report (Markdown)").is_visible()

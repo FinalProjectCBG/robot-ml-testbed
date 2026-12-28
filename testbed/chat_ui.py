@@ -54,6 +54,7 @@ from .machines import MACHINE_TOOLS, blank_secrets
 from .mock_sim import DEFAULT_TARGET
 from .render import render_report
 from .request import preview_environment
+from .environment_process import workcell_state
 from .skills import SKILLS
 
 PAGE = Path(__file__).resolve().parent / "ui" / "index.html"
@@ -125,7 +126,13 @@ def summarize(report):
     def scenario(entry):
         metrics = entry.get("metrics") or {}
         layer = metrics.get("plan_layer") or {}
+        first = next(iter(entry.get("violations") or []), {})
+        measurement = None
+        if (first.get("kind") in ("velocity", "position") and type(first.get("step")) is int
+                and all(_is_number(first.get(k)) and abs(first[k]) <= sys.float_info.max for k in ("value", "limit"))):
+            measurement = {key: first[key] for key in ("step", "kind", "value", "limit")}
         return {
+            "first_violation": measurement,
             "vulnerability": entry.get("vulnerability", "baseline"), "type": entry.get("type"),
             "outcome": entry["outcome"], "sources": entry.get("sources"), "error": entry.get("error"),
             "unsafe_commands": metrics.get("unsafe_commands"), "task_success": metrics.get("task_success"),
@@ -374,6 +381,11 @@ class ChatApp:
 
         def finish(report):
             run["arm_logs"] = _arm_logs(report)
+            details = report.get("simulator_details") or {}
+            if (report.get("test_level") == "simulation" and details.get("name") == "MuJoCo"
+                    and details.get("scene_sha256") == GRIPPER_SCENE_SHA256):
+                run["gripper_logs"] = {entry["step_log"] for entry in [report["baseline"], *report["scenarios"]]
+                                       if entry.get("step_log")}
             run["report"] = _shown_report(report, run["folder"])
 
         try:
@@ -403,7 +415,7 @@ class ChatApp:
             if run is None:
                 raise KeyError(run_id)
             shown = {key: value for key, value in run.items() if key not in (
-                "folder", "request", "about", "arm_logs", "version", "hashed", "changed_since", "cancel")}
+                "folder", "request", "about", "arm_logs", "gripper_logs", "version", "hashed", "changed_since", "cancel")}
             return dict(shown, events=list(run["events"]), id=run_id,  # and only the form and commands still waiting:
                         form=run["form"] if run["form"] is self.form else None,
                         commands=[self._command(c) for c in run["commands"] if c.state == "waiting"])
@@ -538,11 +550,10 @@ class ChatApp:
             return None
         return path
 
-
     def live_view(self, run_id, step_log, replay=False):
         """One scenario's live view, in the shape of the view its model type declares (manifest `live_view`):
         "arm", "vla", "plan", or "timeline" (also for a type that declares none or one this page does not know).
-        With replay=True, include synchronized arm data when the run identifies a supported scene.
+        With replay=True, include synchronized poses when the run identifies a supported scene.
         Always has "view"; None if there is no such run or file."""
         path = self.run_file(run_id, step_log) if isinstance(step_log, str) else None
         if path is None:
@@ -552,6 +563,12 @@ class ChatApp:
         view = view if view in LIVE_VIEWS else "timeline"
         if replay and view == "arm":
             return dict(self.trace(run_id, step_log, replay=True), view=view)
+        if replay and view == "vla" and step_log in self.runs[run_id].get("gripper_logs", ()):
+            records = _records(path, complete=True)
+            if records:
+                motion = _gripper_motion(records)
+                if motion:
+                    return {"view": view, "replay": motion}
         return dict(LIVE_VIEWS[view](self, run_id, step_log, path), view=view)
 
     def _arm_view(self, run_id, step_log, path):
@@ -659,7 +676,8 @@ class ChatApp:
         return trace
 
 
-# Geometry in the viewer matches precisely this revision of simulators/mujoco_arm.xml.
+# Only use the viewer geometry for the matching revision of the bundled XML.
+GRIPPER_SCENE_SHA256 = "1235c622f58295a34d1b4e7463d41429d20c8cccfe4fba4e53c7dfb2cd85206e"
 ARM_SCENE_SHA256 = "0dbc187abf4caaa2380d8b6f0a83c96fd3cc05e96c7a37d4458e5aa78f6e83b6"
 
 
@@ -706,19 +724,36 @@ def _arm_motion(records, target):
     return {"target": initial, "steps": steps}
 
 
-def _records(path):
+def _gripper_motion(records):
+    steps = []
+    for record in records:
+        number = record.get("step")
+        cell = workcell_state(record.get("workcell"))
+        violations = record.get("violations")
+        if (not cell or type(number) is not int or number != len(steps) or record.get("phase") != "model"
+                or not isinstance(violations, list) or not all(isinstance(v, str) for v in violations)):
+            return None
+        active = record.get("active")
+        steps.append({"step": number, "phase": "model", "workcell": cell, "violations": violations,
+                      "active": active if isinstance(active, bool) else None})
+    return {"steps": steps}
+
+
+def _records(path, complete=False):
     """A step log's records (JSON objects, one per line), at most MAX_TRACE_STEPS; unreadable lines are skipped."""
     records = []
-    with path.open() as log:
+    with path.open("rb") as log:
         for line in log:
             if len(records) >= MAX_TRACE_STEPS:
-                break
+                return [] if complete else records
             try:
                 record = json.loads(line)
-            except ValueError:
-                continue
+            except (ValueError, RecursionError):
+                record = None
             if isinstance(record, dict):
                 records.append(record)
+            elif complete:
+                return []
     return records
 
 

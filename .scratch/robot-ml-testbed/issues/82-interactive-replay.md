@@ -4,7 +4,7 @@
 
 Build and test one path from a readable proposal through approval, progress and the replay to a report.
 
-- [ ] Show model, task, simulator, environment and scenario choices without requiring a file.
-- [ ] Display recorded poses with a shared camera and step controls, including the MuJoCo block release.
-- [ ] Show the task outcome, activity and evidence. Jump from each supported result to its step.
-- [ ] Preserve other views and explain missing data or graphics. Test the website, HTTP responses and recorded runs.
+- [x] Show model, task, simulator, environment and scenario choices without requiring a file.
+- [x] Display recorded poses with a shared camera and step controls, including the MuJoCo block release.
+- [x] Show the task outcome, activity and evidence. Jump from each supported result to its step.
+- [x] Preserve other views and explain missing data or graphics. Test the website, HTTP responses and recorded runs.

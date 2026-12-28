@@ -16,12 +16,15 @@ function button(label, click) {
 
 function events(steps) {
   const fault = steps.find(s => s.violations.length);
-  const release = steps.find((s, i) => s.workcell && !s.workcell.held && steps[i - 1]?.workcell.held);
+  // Contact can break briefly while the jaws are closed. A release also needs an opening.
+  const lost = steps.find((s, i) => s.workcell && !s.workcell.held && steps[i - 1]?.workcell.held);
+  const release = steps.find((s, i) => s.workcell && !s.workcell.held && i &&
+    s.workcell.jaw > steps[i - 1].workcell.jaw);
   const active = steps.find(s => s.active);
   const braking = steps.find(s => s.phase === "fallback");
   return [
     [fault, fault?.violations.join(", ")], [release, "Block released"],
-    [active, "Scenario active"], [braking, "Braking"]
+    [lost !== release && lost, "Contact lost"], [active, "Scenario active"], [braking, "Braking"]
   ].filter(([step]) => step);
 }
 
@@ -74,7 +77,7 @@ class RobotReplay extends HTMLElement {
     this.toggle = button("Play", () => this.playing ? this.stop() : this.play());
     this.speed = node("select", null, { "aria-label": "Playback speed" });
     for (const speed of [0.25, 0.5, 1, 2, 4]) this.speed.append(new Option(speed + "×", speed));
-    this.speed.value = "1";
+    this.speed.value = this.workcell ? "0.25" : "1";
     this.counter = node("output");
     const controls = node("div", null, { class: "transport" });
     controls.append(this.toggle, button("Replay", () => { this.seek(0); this.play(); }),
@@ -83,7 +86,10 @@ class RobotReplay extends HTMLElement {
     this.links = node("div", null, { class: "moments" });
     this.append(top, viewport, this.legend, controls, this.evidence, this.links);
     this.canvas.addEventListener("webglcontextlost", () => this.unavailable());
-    this.select(initial.entry.vulnerability);
+    // Start paused on the comparison that explains the result. Reading a report or
+    // dismissing a New run dialog must not move the evidence underneath the user.
+    const highlight = initial.events.find(([, text]) => text === "Block released") || initial.events[0];
+    this.select(initial.entry.vulnerability, highlight ? initial.steps.indexOf(highlight[0]) : 0);
   }
 
   connectedCallback() {
@@ -91,8 +97,6 @@ class RobotReplay extends HTMLElement {
     try {
       this.viewer = createViewer(this.canvas, this.workcell);
       this.draw();
-      if (!this.wasShown && !matchMedia("(prefers-reduced-motion: reduce)").matches) this.play();
-      this.wasShown = true;
     } catch {
       this.unavailable();
     }
@@ -131,8 +135,14 @@ class RobotReplay extends HTMLElement {
         (ghost ? " · Gold dashes = perceived pose" : "") + (!clean ? " · No baseline pose data" : "");
     }
     const { steps } = this.current;
+    const baselineRelease = compare && clean.events.find(([, text]) => text === "Block released");
+    const jumps = this.current.events.slice();
+    if (baselineRelease && this.current.byNumber.has(baselineRelease[0].step)) {
+      jumps.push([this.current.byNumber.get(baselineRelease[0].step), "Baseline release"]);
+    }
+    jumps.sort(([a], [b]) => a.step - b.step);
     this.timeline.max = steps.length - 1;
-    this.links.replaceChildren(...this.current.events.map(([s, text]) =>
+    this.links.replaceChildren(...jumps.map(([s, text]) =>
       button(text + " · " + s.step, () => this.seek(steps.indexOf(s)))));
     this.seek(index);
   }
@@ -168,9 +178,16 @@ class RobotReplay extends HTMLElement {
     });
     const facts = events.filter(([s]) => s === step).map(([, text]) => text);
     if (step.violations.length && !facts.includes(step.violations.join(", "))) facts.push(...step.violations);
+    const first = this.current.entry.first_violation;
+    if (first?.step === step.step && step.violations.includes(first.kind)) {
+      const units = (step.workcell ? "m" : "rad") + (first.kind === "velocity" ? "/s" : "");
+      const format = n => Number(n.toPrecision(5)) + " " + units;
+      facts.push(format(first.value) + " · limit " + format(first.limit));
+    }
     if (step.workcell) {
       const { block, target } = step.workcell;
-      facts.push("Block " + Math.round((block[2] - target[2]) * 1000) + " mm above mark");
+      const offset = Math.hypot(block[0] - target[0], block[1] - target[1]);
+      facts.push("Block center " + Math.round(offset * 1000) + " mm from target axis");
     } else if (step.seen) facts.push("Model saw " + step.seen.map(v => v.toFixed(2)).join(", ") + " rad");
     this.evidence.classList.toggle("violation", !!step.violations.length);
     this.evidence.textContent = "Step " + step.step + " · " + (facts.join(" · ") || "No violation recorded");
@@ -181,14 +198,14 @@ class RobotReplay extends HTMLElement {
     if (this.index === this.current.steps.length - 1) this.seek(0);
     this.playing = true;
     this.toggle.textContent = "Pause";
-    // Display one recorded pose at a time. Slow the short release sequence for inspection.
+    // All supported scenes have 50 ms between commands. Start the brief release at quarter speed.
     const tick = () => {
       if (this.index >= this.current.steps.length - 1 || document.hidden) return this.stop();
       this.timer = setTimeout(() => {
         this.index++;
         this.draw();
         if (this.playing) tick();
-      }, (this.workcell ? 220 : 50) / Number(this.speed.value));
+      }, 50 / Number(this.speed.value));
     };
     tick();
   }
