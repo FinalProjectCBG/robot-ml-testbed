@@ -58,6 +58,11 @@ from .environment_process import workcell_state
 from .skills import SKILLS
 
 PAGE = Path(__file__).resolve().parent / "ui" / "index.html"
+# Serve only these bundled assets. Requests cannot choose a filesystem path.
+UI_ASSETS = {
+    "/testbed.css": "text/css", "/arm.webp": "image/webp", "/replay.css": "text/css",
+    "/replay.js": "text/javascript", "/scene.js": "text/javascript", "/vendor/three.js": "text/javascript",
+}
 CODE_LENGTH = 8
 PNG_FRAME = re.compile(r"data:image/png;base64,[A-Za-z0-9+/]+={0,2}")  # the only camera frame the page is given
 MAX_TRACE_STEPS = 5000  # more than any scenario runs; a longer log is cut, not sent whole
@@ -812,10 +817,8 @@ class _Handler(BaseHTTPRequestHandler):
         path = urlparse(self.path).path
         if path == "/":
             return self._send(HTTPStatus.OK, PAGE.read_bytes(), "text/html")
-        # Only the viewer's bundled files, never a user-supplied path.
-        if path in {"/replay.css", "/replay.js", "/scene.js", "/vendor/three.js"}:
-            mime = "text/css" if path.endswith(".css") else "text/javascript"
-            return self._send(HTTPStatus.OK, (PAGE.parent / path[1:]).read_bytes(), mime)
+        if path in UI_ASSETS:
+            return self._send(HTTPStatus.OK, (PAGE.parent / path[1:]).read_bytes(), UI_ASSETS[path])
         if path == "/api/state":
             return self._send(HTTPStatus.OK, self.app.state())
         if path == "/api/machines":

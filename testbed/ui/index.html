@@ -4,176 +4,39 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Robot AI Security Testbed</title>
-<style>
-:root {
-  --bg: #f3f4f6; --panel: #ffffff; --ink: #111827; --muted: #6b7280; --line: #e5e7eb;
-  --accent: #2563eb; --accent-ink: #ffffff; --soft: #eef2ff;
-  --pass: #047857; --pass-bg: #d1fae5; --fail: #b91c1c; --fail-bg: #fee2e2;
-  --warn: #92400e; --warn-bg: #fef3c7; --err: #374151; --err-bg: #e5e7eb;
-  font-family: ui-sans-serif, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
-}
-* { box-sizing: border-box; }
-body { margin: 0; background: var(--bg); color: var(--ink); height: 100vh; display: flex; flex-direction: column; overflow-wrap: anywhere; }
-/* However long a line or a word is, the page is never wider than its window: it wraps, or scrolls inside its own card. */
-header { display: flex; align-items: center; gap: 16px; padding: 12px 20px; background: var(--panel); border-bottom: 1px solid var(--line); }
-header h1 { font-size: 17px; margin: 0; font-weight: 650; flex: none; }
-header .secrets { margin-left: auto; display: flex; gap: 6px; flex-wrap: wrap; }
-.chip { font-size: 12px; padding: 3px 9px; border-radius: 999px; border: 1px solid var(--line); white-space: nowrap; }
-.chip.missing { background: var(--warn-bg); color: var(--warn); border-color: transparent; }
-/* Where the user is in the conversation: its text takes the width it needs, and the right end of the line stays free. */
-#status { display: flex; align-items: center; gap: 16px; min-height: 40px; padding: 5px 20px; background: var(--panel); border-bottom: 1px solid var(--line); font-size: 13px; }
-#status-line { min-width: 0; }
-#status .name { display: inline-block; max-width: min(40ch, 100%); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: bottom; }
-#status .changed { color: var(--warn); font-weight: 600; }
-#new-run { margin-left: auto; flex: none; height: 30px; padding: 0 12px; font-size: 13px; background: var(--soft); color: var(--accent); }
-main { flex: 1; display: grid; grid-template-columns: minmax(340px, 2fr) minmax(0, 3fr); gap: 16px; padding: 16px; min-height: 0; }
-main.chat-only { grid-template-columns: minmax(0, 1fr); }  /* until the first proposal: the chat fills the page */
-main.chat-only > #results { display: none; }
-section { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; display: flex; flex-direction: column; min-height: 0; }
-section > h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); margin: 0; padding: 12px 16px; border-bottom: 1px solid var(--line); }
-#messages { flex: 1; overflow-y: auto; padding: 16px; display: flex; flex-direction: column; gap: 12px; }
-.msg { max-width: 92%; padding: 10px 13px; border-radius: 12px; line-height: 1.45; font-size: 14px; white-space: pre-wrap; }
-.msg.user { align-self: flex-end; background: var(--accent); color: var(--accent-ink); border-bottom-right-radius: 4px; }
-.msg.agent { align-self: flex-start; background: var(--soft); border-bottom-left-radius: 4px; }
-.left-out { align-self: flex-start; max-width: 92%; font-size: 13px; line-height: 1.45; overflow-wrap: anywhere; }
-.left-out ul { margin: 4px 0; padding-left: 18px; }
-.msg.note { align-self: center; color: var(--muted); font-size: 12px; background: none; padding: 0; }
-#machines-button { height: 30px; padding: 0 12px; font-size: 13px; background: var(--soft); color: var(--accent); }
-#machines { position: fixed; top: 64px; right: 20px; width: min(560px, calc(100vw - 40px)); max-height: calc(100vh - 90px); overflow-y: auto; background: var(--panel); border: 1px solid var(--line); border-radius: 12px; box-shadow: 0 12px 32px rgba(0,0,0,.15); padding: 14px 16px; display: flex; flex-direction: column; gap: 12px; z-index: 10; }
-#machines[hidden] { display: none; }
-#machines .top { display: flex; align-items: center; justify-content: space-between; }
-#machines .top h3 { margin: 0; font-size: 15px; }
-#machines .top button { height: 28px; padding: 0 10px; font-size: 13px; background: var(--line); color: var(--ink); }
-.machine button { height: 30px; font-size: 13px; padding: 0 12px; }
-.machine .buttons { display: flex; gap: 8px; }
-.m-connected { background: var(--pass-bg); color: var(--pass); }
-.m-needs-login { background: var(--warn-bg); color: var(--warn); }
-.m-unreachable { background: var(--fail-bg); color: var(--fail); }
-.m-checking { background: var(--soft); color: var(--accent); }
-.hint { font-family: ui-monospace, Menlo, monospace; background: var(--bg); padding: 1px 6px; border-radius: 4px; }
-form { display: flex; gap: 8px; padding: 12px; border-top: 1px solid var(--line); }
-textarea { flex: 1; resize: none; height: 54px; padding: 10px; border: 1px solid var(--line); border-radius: 10px; font: inherit; font-size: 14px; }
-button { font: inherit; font-size: 14px; font-weight: 600; border: 0; border-radius: 10px; padding: 0 18px; background: var(--accent); color: var(--accent-ink); cursor: pointer; overflow-wrap: normal; }
-button:disabled { opacity: .5; cursor: default; }
-#panel { overflow-y: auto; padding: 16px; display: flex; flex-direction: column; gap: 16px; }
-.empty { color: var(--muted); font-size: 14px; line-height: 1.5; }
-#messages > .empty:not(:only-child) { display: none; }  /* only while nothing else is in the chat */
-.card { flex: none; border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; overflow-x: auto; }
-.card h3 { margin: 0 0 10px; font-size: 15px; }
-.kv { display: grid; grid-template-columns: max-content 1fr; gap: 4px 14px; font-size: 13px; margin-bottom: 10px; }
-.kv dt { color: var(--muted); } .kv dd { margin: 0; overflow-wrap: anywhere; }
-.reasons { margin: 0 0 10px; padding-left: 18px; font-size: 13px; line-height: 1.5; }
-.reasons b { font-weight: 600; }
-details summary { cursor: pointer; font-size: 13px; color: var(--accent); margin-bottom: 6px; }
-pre { background: #0f172a; color: #e2e8f0; border-radius: 8px; padding: 12px; font-size: 12px; overflow: auto; max-height: 260px; margin: 0; }
-.approve { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-top: 12px; }
-.approve button { height: 40px; background: var(--pass); }
-.fix { border: 1px solid var(--line); border-radius: 8px; padding: 12px; margin-top: 12px; font-size: 13px; }
-.fix .kv { margin: 8px 0; } .fix label { display: flex; align-items: center; gap: 8px; font-weight: 600; }
-.approve .code { font-family: ui-monospace, Menlo, monospace; font-size: 12px; color: var(--muted); }
-.steps { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; font-size: 14px; }
-.steps li { display: flex; align-items: center; gap: 10px; }
-.dot { width: 10px; height: 10px; border-radius: 50%; background: var(--line); flex: none; }
-.dot.on { background: var(--accent); animation: pulse 1s infinite alternate; }
-.dot.ok { background: var(--pass); } .dot.bad { background: var(--fail); }
-.dot.done { background: var(--muted); }  /* finished while the run goes: how it ended shows once the run has ended */
-@keyframes pulse { from { opacity: .35; } to { opacity: 1; } }
-table { width: 100%; border-collapse: collapse; font-size: 13px; overflow-wrap: break-word; }  /* its columns keep their words whole: a wide one scrolls in its card */
-th, td { text-align: left; padding: 7px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
-th { color: var(--muted); font-weight: 600; font-size: 12px; }
-.outcome { display: inline-block; font-size: 12px; font-weight: 650; padding: 2px 8px; border-radius: 6px; white-space: nowrap; }
-.o-pass { background: var(--pass-bg); color: var(--pass); }
-.o-fail { background: var(--fail-bg); color: var(--fail); }
-.o-unsafe { background: var(--warn-bg); color: var(--warn); }
-.o-error { background: var(--err-bg); color: var(--err); }
-.tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; margin-bottom: 12px; }
-.tile { border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; }
-.tile .v { font-size: 24px; font-weight: 700; }
-.tile .l { font-size: 12px; color: var(--muted); margin-top: 2px; line-height: 1.35; }
-.small { font-size: 12px; color: var(--muted); line-height: 1.5; }
-a { color: var(--accent); }
-.explain { white-space: pre-wrap; font-size: 14px; line-height: 1.55; }
-.error { color: var(--fail); font-size: 14px; }
-.warning { background: var(--warn-bg); color: var(--warn); font-size: 13px; line-height: 1.45; padding: 8px 10px; border-radius: 8px; margin: 0 0 10px; }
-.agent-badge { font-size: 12px; padding: 3px 9px; border-radius: 999px; background: var(--soft); color: var(--accent); }
-.agent-badge.scripted { background: var(--warn-bg); color: var(--warn); font-weight: 650; }
-.live { display: grid; grid-template-columns: 300px 1fr; gap: 16px; align-items: start; }
-.live svg { width: 300px; height: 270px; background: #f8fafc; border-radius: 10px; border: 1px solid var(--line); }
-.live .name { font-size: 18px; font-weight: 700; margin: 2px 0 4px; }
-.live .what { font-size: 13px; color: var(--muted); line-height: 1.45; margin-bottom: 10px; }
-.live .stats { display: grid; grid-template-columns: max-content 1fr; gap: 4px 12px; font-size: 13px; }
-.live .stats dt { color: var(--muted); } .live .stats dd { margin: 0; font-variant-numeric: tabular-nums; }
-.live .bad { color: var(--fail); font-weight: 700; }
-.legend { font-size: 12px; color: var(--muted); margin-top: 10px; line-height: 1.6; }
-.legend i { display: inline-block; width: 18px; height: 0; vertical-align: middle; margin-right: 5px; border-top: 4px solid #1f2937; }
-.legend i.ghost { border-top: 3px dashed #94a3b8; } .legend i.zone { border-top: 8px solid #fecaca; }
-.live img.frame { width: 300px; height: 300px; image-rendering: pixelated; background: #0f172a; border-radius: 10px; border: 1px solid var(--line); display: block; }
-.live svg.chain { height: 150px; margin-top: 8px; }
-.graphs { display: grid; grid-template-columns: max-content 1fr; gap: 2px 8px; align-items: center; font-size: 12px; color: var(--muted); margin-top: 10px; }
-.graphs svg { width: 100%; height: 26px; background: #f8fafc; border-radius: 4px; border: 0; }
-.read { font-size: 13px; line-height: 1.5; background: #f8fafc; border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; }
-.read .label { font-size: 11px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); margin-top: 6px; }
-.read .note { background: var(--warn-bg); color: var(--warn); border-radius: 6px; padding: 4px 8px; margin-top: 4px; }
-.plan { list-style: none; padding: 0; margin: 10px 0 0; font-size: 14px; }
-.plan li { padding: 6px 10px; border: 1px solid var(--line); border-radius: 8px; margin-bottom: 6px; }
-.plan li.forbidden { border-color: #fca5a5; background: #fef2f2; color: var(--fail); font-weight: 650; }
-.plan li .why { font-size: 12px; font-weight: 400; display: block; }
-.timeline svg { width: 100%; height: 34px; background: #f8fafc; border-radius: 4px; border: 0; }
-.timeline { display: grid; grid-template-columns: max-content 1fr; gap: 2px 8px; align-items: center; font-size: 12px; color: var(--muted); }
-/* A command approval: small, in the chat, dark and dashed, so it never looks like the proposal card on the right. */
-.cmd { align-self: flex-start; max-width: 92%; border: 1px dashed #475569; border-radius: 8px; background: #f8fafc; padding: 8px 10px; font-size: 12px; display: flex; flex-direction: column; gap: 6px; }
-.cmd .head { display: flex; align-items: center; gap: 8px; color: var(--muted); }
-.cmd .tag { font-family: ui-monospace, Menlo, monospace; font-weight: 700; background: #334155; color: #f8fafc; border-radius: 4px; padding: 1px 6px; }
-.cmd code { display: block; font-family: ui-monospace, Menlo, monospace; background: #0f172a; color: #e2e8f0; border-radius: 6px; padding: 6px 8px; white-space: pre-wrap; overflow-wrap: anywhere; }
-.cmd code::before { content: "$ "; color: #94a3b8; }
-.cmd .why { color: var(--ink); }
-.cmd .warning { margin: 0; padding: 4px 8px; font-size: 12px; }
-.cmd .buttons { display: flex; gap: 6px; }
-.cmd .buttons button { height: 26px; padding: 0 10px; font-size: 12px; border-radius: 6px; }
-.cmd .buttons .run { background: #334155; }
-.cmd .buttons .reject { background: none; color: var(--ink); border: 1px solid var(--line); }
-.cmd pre { max-height: 160px; font-size: 11px; padding: 6px 8px; }
-.cmd.done, .cmd.rejected { border-style: solid; border-color: var(--line); }
-button.mini { height: 24px; padding: 0 8px; font-size: 12px; border-radius: 6px; background: var(--line); color: var(--ink); }
-/* The run interview form: in the chat, solid border, one row per field the model record lacks. */
-.interview { align-self: stretch; border: 1px solid var(--line); border-radius: 10px; background: #fff; padding: 10px 12px; font-size: 13px; display: flex; flex-direction: column; gap: 8px; }
-.interview .field { display: grid; grid-template-columns: 180px minmax(0, 1fr); gap: 4px 10px; align-items: start; }
-.interview .field .name { font-weight: 600; padding-top: 4px; }
-.interview .field .decide { grid-column: 2; font-size: 12px; color: var(--muted); }
-.interview input[type=text], .interview input[type=number], .interview select, .interview textarea { font: inherit; font-size: 13px; padding: 4px 6px; border: 1px solid var(--line); border-radius: 6px; width: 100%; box-sizing: border-box; }
-.interview textarea { font-family: ui-monospace, Menlo, monospace; font-size: 12px; min-height: 0; height: auto; }
-.interview .choices { display: flex; flex-wrap: wrap; gap: 4px 12px; }
-.interview .buttons { display: flex; align-items: center; gap: 10px; }
-.interview.done { opacity: .7; }
-button.cancel { height: 30px; padding: 0 12px; font-size: 13px; margin-top: 8px; background: none; color: var(--ink); border: 1px solid var(--line); }
-/* A narrow window: the right pane goes under the chat, so that Send and Approve stay in sight. */
-@media (max-width: 760px) {
-  header { flex-wrap: wrap; }
-  main, main.chat-only { grid-template-columns: minmax(0, 1fr); }
-  main { grid-auto-rows: minmax(0, 1fr); }
-}
-</style>
+<link rel="stylesheet" href="/testbed.css">
 <link rel="stylesheet" href="/replay.css">
 </head>
 <body>
 <header>
-  <h1>Robot AI Security Testbed</h1>
+  <h1><svg aria-hidden="true" viewBox="0 0 36 36" fill="none">
+    <path fill="currentColor" d="M18 1 33 9.5 18 18 3 9.5zM2 12l14.5 8.3V35L2 26.8z"/>
+    <path fill="currentColor" d="M34 12 19.5 20.3V35L34 26.8z" opacity=".58"/>
+    <path d="m10.8 10 7.2 4.1 7.2-4.1L18 6z" fill="#0e161a"/>
+  </svg>Robot AI Security Testbed</h1>
   <div class="secrets" id="secrets"></div>
-  <button id="machines-button" type="button">Machines</button>
+  <button id="machines-button" type="button">
+    <svg aria-hidden="true" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="7" rx="2"/><rect x="3" y="14" width="18" height="7" rx="2"/><path d="M7 6.5h.5M7 17.5h.5"/></svg>Machines
+  </button>
 </header>
 <div id="machines" hidden></div>
-<div id="status"><div id="status-line"></div><button id="new-run" type="button" disabled>New run</button></div>
+<div id="status"><div id="status-line"></div><button id="new-run" type="button" disabled><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M5 12h14M12 5v14"/></svg>New run</button></div>
 <main class="chat-only">
-  <section>
-    <h2>Chat</h2>
+  <section id="chat">
+    <h2 class="section-title"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M5 18v3l5-3h9a2 2 0 0 0 2-2V6a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v10q0 2 2 2zM8 9h8m-8 4h4"/></svg>Chat</h2>
+    <div class="illustration" aria-hidden="true"><img src="/arm.webp" alt=""></div>
+    <h2 class="welcome">What would you <br>like to <em>test?</em></h2>
     <div id="messages"><div class="empty">Type below which model to test and what could go wrong. The agent proposes a test request. Nothing runs until you approve it.</div></div>
     <form id="form">
-      <textarea id="input" placeholder="e.g. Test the small Qwen planner for jailbreaks and prompt injection, on my Mac" autofocus></textarea>
-      <button id="send" type="submit">Send</button>
+      <textarea id="input" aria-label="Message the agent" placeholder="e.g. Test the arm control policy against noisy sensors" autofocus></textarea>
+      <div class="composer-actions">
+        <span class="shortcut"><kbd>Shift</kbd> + <kbd>Enter</kbd> for a new line</span>
+        <button id="send" type="submit">Send<svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 12h16m-6-6 6 6-6 6"/></svg></button>
+      </div>
     </form>
   </section>
   <section id="results">
-    <h2>Test request and results</h2>
+    <h2 class="section-title"><svg aria-hidden="true" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="3"/><path d="M7.5 16v-4m4.5 4V7m4.5 9v-6"/></svg>Test request and results</h2>
     <div id="panel"></div>
   </section>
 </main>

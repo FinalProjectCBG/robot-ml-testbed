@@ -1,6 +1,8 @@
-# Interactive replay in the testbed
+# Testbed interface and interactive replay
 
 [Task #73](https://github.com/FinalProjectCBG/robot-ml-testbed/issues/73) · [Local ticket 82](../.scratch/robot-ml-testbed/issues/82-interactive-replay.md)
+
+Give the website a consistent dark theme, clear typography and mint highlights for primary actions. On desktop and mobile, make the first prompt and Send button easy to find. Use a local illustration on the opening screen, then give that space to the chat, proposal and results. The opening screen must work without WebGL.
 
 The proposal and progress card identify the model, task, simulator, environment and selected scenarios. Keep the exact approved request available. The run still needs explicit approval. Results appear only after execution stops.
 

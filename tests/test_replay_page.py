@@ -98,3 +98,27 @@ def test_webgl_unavailable_leaves_the_report_and_step_evidence_usable(proposed):
     page.locator(".jump button").last.click()
     assert "position" in page.inner_text(".evidence")
     assert page.get_by_text("Full report (Markdown)").is_visible()
+
+
+@pytest.mark.parametrize("width,height", [(1440, 900), (1280, 720), (390, 844)])
+def test_opening_screen_and_approval_fit_the_window(width, height, tmp_path, monkeypatch, page):
+    monkeypatch.setenv("ROBOT_TESTBED_ENV_FILE", str(tmp_path / ".env"))
+    llm = ScriptedLLM(call("propose_request", request=request()), say("Review the proposal."))
+    page.set_viewport_size({"width": width, "height": height})
+    with served(ChatApp(llm, out_dir=tmp_path / "runs")) as url:
+        page.goto(url)
+        title = page.get_by_role("heading", name="What would you like to test?")
+        assert title.is_visible()
+        assert page.locator(".illustration img").evaluate("img => img.naturalWidth > 0")
+        assert page.locator("main").evaluate("el => el.scrollWidth <= el.clientWidth && el.scrollHeight <= el.clientHeight")
+        assert page.get_by_label("Message the agent").is_visible()
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        send = page.get_by_role("button", name="Send")
+        box = send.bounding_box()
+        assert 0 <= box["y"] <= height - box["height"]
+        page.fill("#input", "Test the arm.")
+        send.click()
+        page.wait_for_selector(".approve button")
+        assert not title.is_visible()
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        assert page.get_by_role("button", name="Approve and run").is_enabled()
