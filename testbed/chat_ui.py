@@ -175,6 +175,8 @@ def _shown_report(report, folder):
         shown = summarize(dict(report, scenarios=bare, baseline={"outcome": report["baseline"]["outcome"]}))
         shown["notes"] = [*(shown["notes"] or []), f"not all of the report could be shown here ({error!r}); all of it "
                                                    "is in report.json"]
+    if "chat_agent" in report:
+        shown["chat_agent"] = report["chat_agent"]
     try:
         (folder / "report.md").write_text(render_report(report))
     except Exception as error:
@@ -423,7 +425,8 @@ class ChatApp:
             if run is None:
                 raise KeyError(run_id)
             shown = {key: value for key, value in run.items() if key not in (
-                "folder", "request", "about", "arm_logs", "gripper_logs", "version", "hashed", "changed_since", "cancel")}
+                "folder", "request", "about", "chat_agent", "arm_logs", "gripper_logs", "version", "hashed",
+                "changed_since", "cancel")}
             return dict(shown, events=list(run["events"]), id=run_id,  # and only the form and commands still waiting:
                         form=run["form"] if run["form"] is self.form else None,
                         commands=[self._command(c) for c in run["commands"] if c.state == "waiting"])

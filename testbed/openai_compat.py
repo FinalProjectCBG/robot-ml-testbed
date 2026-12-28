@@ -146,7 +146,10 @@ class OpenAICompatibleLLM:
         choices = data.get("choices") or []
         if not choices:
             raise RuntimeError(f"{self.model} sent no answer: {json.dumps(data)[:300]}")
-        return from_openai(choices[0])
+        answer = from_openai(choices[0])
+        if data.get("model"):
+            answer["model"] = data["model"]
+        return answer
 
 
 def openai_compatible_backend(settings, api_key):
