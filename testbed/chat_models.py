@@ -129,7 +129,11 @@ def _requirements(settings, key, status):
                                     or not re.fullmatch("[a-fA-F0-9]{64}", options["sha256"])):
             return "Set options.sha256 to the 64-digit hexadecimal model folder hash."
         path = options["path"]
-        if not (REPO / path).is_dir():
+        try:
+            is_folder = (REPO / path).is_dir()
+        except OSError:
+            return "Cannot access options.path. Choose a readable local model folder."
+        if not is_folder:
             return f"Set options.path to an existing local model folder. Cannot find {path}."
         if options.get("dtype", "bfloat16") not in DTYPES or type(options.get("load_in_4bit", False)) is not bool:
             return "Check the local model dtype and load_in_4bit settings."

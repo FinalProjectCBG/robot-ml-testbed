@@ -368,6 +368,7 @@ def test_config_must_be_an_object_not_a_path_or_null_that_loads_another_config(p
 
 @pytest.mark.parametrize("backend,options,field", [
     ("transformers", {}, "path"),
+    ("transformers", {"path": "a" * 320}, "path"),
     ("transformers", {"path": ["private value"]}, "path"),
     ("claude-cli", {"executable": 123}, "executable"),
     ("scripted-remote-demo", {"demo": []}, "demo"),
