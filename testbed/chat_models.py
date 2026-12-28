@@ -240,8 +240,15 @@ class AgentModels:
                     llm.timeout = min(llm.timeout, deadline)
                 if settings["backend"] == "anthropic":
                     llm.client = llm.client.with_options(timeout=deadline, max_retries=0)
-                llm.respond("", [{"role": "user", "content": "Please reply with the word OK."}], [])
-                result.update(ok=True)
+                reply = llm.respond("", [{"role": "user", "content": "Please reply with the word OK."}], [])
+                blocks = reply.get("content") if isinstance(reply, dict) else None
+                if (not isinstance(blocks, list) or reply.get("stop_reason") != "end_turn"
+                        or not all(isinstance(block, dict) for block in blocks)
+                        or not any(block.get("type") == "text" and isinstance(block.get("text"), str)
+                                   and block["text"].strip() for block in blocks)):
+                    result.update(ok=False, warning="The provider returned an empty or invalid reply.")
+                else:
+                    result.update(ok=True)
             except Exception as error:
                 result.update(ok=False, warning=_provider_error(error))
 
@@ -253,7 +260,14 @@ class AgentModels:
     def choose(self, selection):
         if self.locked:
             raise ValueError("Started with --llm-config. Restart without it to switch agents.")
-        self._ready(selection)
+        settings = self._ready(selection)
+        if settings["backend"] in agent.LLM_BACKENDS.added:
+            # Folder factories check their own settings and imports. Only respond sends a prompt.
+            try:
+                agent.load_llm(settings, config_name=self.files[selection["config"]].name)
+            except ValueError as error:
+                detail = secrets.Redactor(secrets.read_all()).text(str(error))[:300]
+                raise ValueError(f"Cannot start this backend. Check its settings and dependencies. {detail}") from None
         self.saved.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         with NamedTemporaryFile("w", dir=self.saved.parent, delete=False) as file:
             json.dump(selection, file)

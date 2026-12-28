@@ -53,7 +53,7 @@ class FolderLLM:
                         "respond(system, messages, tools)", "", [], [])
             self.label = self.redact(getattr(self.client, "label", None))
             self.scripted = bool(getattr(self.client, "scripted", False))
-        except Exception as error:
+        except (Exception, SystemExit) as error:
             raise ValueError(self.redact.text(str(error))) from None
 
     def respond(self, system, messages, tools):

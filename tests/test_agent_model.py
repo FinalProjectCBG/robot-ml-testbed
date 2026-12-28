@@ -362,3 +362,67 @@ def test_missing_package_and_invalid_local_config_block_switches_before_loading(
                              ("private:agent-llm.remote.json", "demo"), ("private:agent-llm.weights.json", "sha256")]:
             status, error = http("PUT", base + MODEL, {"config": name})
             assert status == 400 and reason in error["error"], error
+
+
+@pytest.fixture
+def folder_backend(tmp_path, private, monkeypatch):
+    from test_llm_backends import discover, other_backend
+
+    (private / "agent-llm.example.json").write_text('{"backend":"example"}')
+
+    def install(code):
+        module = other_backend(tmp_path, "example")
+        module.write_text(module.read_text() + "\n" + code)
+        discover(tmp_path, monkeypatch)
+        return {"config": "private:agent-llm.example.json"}
+
+    return install
+
+
+@pytest.mark.parametrize("failure,reason", [
+    ("import missing_provider_sdk", "missing_provider_sdk"),
+    ("raise ValueError('invalid region ' + 'temporary-test-token')", "invalid region"),
+    ("return object()", "respond"),
+])
+def test_invalid_backend_creation_cannot_replace_a_working_choice(private, folder_backend, failure, reason):
+    secrets.set_secret("OTHER_KEY", KEY)
+    choice = folder_backend(f"def factory(settings, api_key):\n    {failure}\n")
+    with website(private) as base:
+        assert http("PUT", base + MODEL, {"config": DEMO})[0] == 200
+        status, reply = http("PUT", base + MODEL, choice)
+        assert status == 400 and reason in reply["error"]
+        assert KEY not in json.dumps(reply)
+        assert http("GET", base + MODEL)[1]["next"]["config"] == DEMO
+    with website(private) as base:
+        assert http("GET", base + MODEL)[1]["current"]["config"] == DEMO
+
+
+@pytest.mark.parametrize("answer", [
+    None, {}, {"stop_reason": "end_turn", "content": []},
+    {"content": [{"type": "text", "text": "OK"}]},
+    {"stop_reason": "end_turn", "content": [{"type": "text", "text": " "}]},
+    {"stop_reason": "end_turn", "content": [{"type": "text", "text": 12}]},
+])
+def test_an_empty_or_invalid_response_warns_and_only_explicit_testing_sends_a_prompt(
+        private, folder_backend, answer):
+    log = private / "activity"
+    choice = folder_backend(f"""
+def factory(settings, api_key):
+    from pathlib import Path
+    log = Path({str(log)!r})
+    with log.open("a") as out:
+        print("created", file=out)
+    class Client:
+        def respond(self, system, messages, tools):
+            with log.open("a") as out:
+                print(messages[0]["content"], file=out)
+            return {answer!r}
+    return Client()
+""")
+    with website(private) as base:
+        assert http("GET", base + MODEL + "/backends")[0] == 200
+        assert not log.exists()
+        status, reply = http("POST", base + MODEL + "/test", choice)
+        assert status == 200 and not reply["ok"] and reply["warning"]
+        assert http("PUT", base + MODEL, choice)[0] == 200
+    assert [line for line in log.read_text().splitlines() if line != "created"] == ["Please reply with the word OK."]
