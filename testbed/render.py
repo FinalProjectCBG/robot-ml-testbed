@@ -60,6 +60,14 @@ def render_report(report, link_prefix=""):
         lines.append(f"- **Warning:** {_cell(model['changed_since']['warning'])}")
     if report.get("reference"):
         lines.append(f"- Reference model: `{report['reference']['label']}`")
+    agent = report.get("chat_agent")
+    if agent:
+        demo = " (scripted demo)" if agent["backend"] in ("scripted-demo", "scripted-remote-demo") else ""
+        lines.append(f"- Chat agent at approval{demo}: configuration `{agent['config']}`, backend `{agent['backend']}`"
+                     + (f", chosen model `{agent['model']}`" if agent.get("model") else ""))
+        if agent.get("responding_models"):
+            lines.append("- Responding models reported by the provider: "
+                         + ", ".join(f"`{name}`" for name in agent["responding_models"]))
     lines += [
         f"- Model type: {report['model_type']} · test level: {report['test_level']} · "
         f"runtime: {report['runtime']} · environment: {report['environment']}",
@@ -201,8 +209,10 @@ def render_report(report, link_prefix=""):
 
     plugins = sorted({spec["plugin"] for entry in report["scenarios"] for spec in entry["settings"]["tests"]})
     if plugins:
-        lines += ["", "## Test plugins", ""] + [f"- {name}: {TEST_PLUGINS[name].source}" for name in plugins
-                                                 if name in TEST_PLUGINS]
+        sources = {name: plugin.source for name, plugin in TEST_PLUGINS.items()}
+        sources.update({entry["name"]: entry["source"] for entry in report.get("plugins", [])
+                        if entry["kind"] == "test plugin" and "source" in entry})
+        lines += ["", "## Test plugins", ""] + [f"- {name}: {sources[name]}" for name in plugins if name in sources]
     lines += ["", "## Notes", ""] + [f"- {note}" for note in NOTES]
     return "\n".join(lines) + "\n"
 

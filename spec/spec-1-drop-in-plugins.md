@@ -241,7 +241,7 @@ A good test drives the testbed from outside and checks only what comes out. No n
 
 ## Out of Scope
 
-- **The "Add plugin" page and API** from ticket 49, including plugins drafted by the chat agent. The GitHub issue doesn't ask for them. They would let a web page put code into the testbed, so they wait until [#2](https://github.com/shay7210/robot-ml-testbed/issues/2) settles who may do that.
+- **The "Add plugin" page and API** from ticket 49, including plugins drafted by the chat agent. [Task #72](https://github.com/FinalProjectCBG/robot-ml-testbed/issues/72) covers adding plugins through the website. They would let a web page put code into the testbed, so they wait until [#2](https://github.com/shay7210/robot-ml-testbed/issues/2) settles who may do that.
 - **Sandboxing** plugin code.
 - **Loading plugins from outside the repo,** and installing them as packages.
 - **Moving the built-in plugins' files.**
@@ -273,11 +273,11 @@ Found by reading the code, not by running it:
 
 ### Order of work
 
-1. **The shared loader, simulators, and sending added plugins to remote machines,** which [#62](https://github.com/shay7210/robot-ml-testbed/issues/62) waits for. Its MuJoCo arm becomes the first real simulator folder.
+1. **The shared loader, simulators, and sending added plugins to remote machines,** including the [#62](https://github.com/FinalProjectCBG/robot-ml-testbed/issues/62) MuJoCo arm as the first real simulator folder.
 2. **Test plugins.**
 3. **LLM backends and the Agent model page.** They share only the loader with the rest and can be built separately. The "next conversation" rule depends on spec #34.
 
-Steps 1 and 2 are local tickets [73](../.scratch/robot-ml-testbed/issues/73-built-ins-register-through-one-function.md) to [81](../.scratch/robot-ml-testbed/issues/81-a-test-plugin-from-a-folder.md). Step 1 is ready for #62 with [ticket 78](../.scratch/robot-ml-testbed/issues/78-a-remote-run-sends-the-named-simulator.md). Step 3 has its own tickets, from 83. They start once specs #32 and #34 and the shared loader are on `main`.
+Steps 1 and 2 are local tickets [73](../.scratch/robot-ml-testbed/issues/73-built-ins-register-through-one-function.md) to [81](../.scratch/robot-ml-testbed/issues/81-a-test-plugin-from-a-folder.md). After [ticket 78](../.scratch/robot-ml-testbed/issues/78-a-remote-run-sends-the-named-simulator.md), [ticket 83](../.scratch/robot-ml-testbed/issues/83-mujoco-simulator-folder.md) adds the MuJoCo arm folder. Step 3 is covered by [tickets 84–86](README.md#plugin-work-after-1) under [#68](https://github.com/FinalProjectCBG/robot-ml-testbed/issues/68).
 
 Ticket 49 lists tickets 40–46 as blocking it. Their GitHub issues (#50–#56) are closed.
 
@@ -286,5 +286,4 @@ The specs for #40 and #60 change the same parts of the testbed. The stop-sign sc
 ### Other notes
 
 - **A known limit of the local API:** it has no login. On a shared computer, other people logged in there could reach it. They could switch the chat to another listed configuration, but not redirect a key. #2 covers sign-in.
-- **ADR, not written yet:** "Plugins are trusted code, loaded only from the repo's folders". Its number is given when it is written, because specs #33, #34 and #60 propose ADRs too.
-- **Glossary, still to be updated:** add "LLM backend" and "agent model"; widen "launch recipe" to simulators, since it mentions only models; and say in "test plugin" and "environment adapter" that they can be added as folders.
+- [ADR 0008](../docs/adr/0008-plugins-are-trusted-code-loaded-only-from-the-repos-folders.md) records the trust decision. The [glossary](../GLOSSARY.md) defines the plugin terms.

@@ -1,0 +1,46 @@
+.studio.live { display: block; font-size: 13px; font-variant-numeric: tabular-nums; }
+.studio-bar, .transport, .moments { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.studio-bar { margin: 0 0 10px; }
+.studio-bar b { color: var(--accent); margin-right: auto; }
+.studio button, .studio select, .jump button {
+  color: var(--ink); font: inherit; font-weight: 550; background: var(--raised); border: 1px solid var(--edge);
+  padding: 6px 10px; min-height: 32px; max-width: 100%; border-radius: 7px; cursor: pointer;
+}
+.studio select { background: var(--panel); }
+.studio button:hover, .jump button:hover { background: var(--soft); color: var(--accent); }
+.studio .viewport { position: relative; border-radius: 11px; background: #132237; overflow: hidden; }
+.studio canvas { display: block; width: 100%; height: clamp(260px, 51cqw, 480px); cursor: grab; }
+.studio canvas:active { cursor: grabbing; }
+.studio canvas[hidden] { display: none; }
+.studio .labels { position: absolute; inset: 0; display: flex; pointer-events: none; }
+.studio canvas[hidden] + .labels { position: relative; min-height: 110px; }
+.studio [data-side] {
+  flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; padding: 12px 14px; color: #e6eefc;
+  background: linear-gradient(#091526eb, #09152600 29%, #09152600 76%, #091526eb);
+  font-size: 12px; line-height: 1.35;
+}
+.studio [data-side] + [data-side] { border-left: 1px solid #bfdbfe55; }
+.studio [data-side] b { font-size: 14px; color: #fff; }
+.studio [data-side] b::before { content: ""; display: inline-block; height: 9px; width: 9px; border-radius: 50%; margin-right: 7px; background: #ffa557; }
+.studio [data-side=clean] b::before { background: var(--accent); }
+.studio [data-side] span:last-child { margin-top: auto; }
+.scene-key { font-size: 12px; color: var(--muted); margin-top: 7px; }
+.transport { margin: 13px 0; }
+.transport button:first-child { background: var(--accent); color: var(--accent-ink); min-width: 65px; border: 0; }
+.transport input { flex: 1; min-width: 70px; cursor: pointer; accent-color: var(--accent); }
+.transport output { min-width: 60px; text-align: right; }
+.studio .evidence { background: var(--soft); color: #a6f5df; padding: 9px 11px; border-radius: 7px; }
+.studio .violation { background: var(--fail-bg); color: var(--fail); }
+.moments:not(:empty) { margin-top: 9px; }
+.moments button, .jump button { font-size: 12px; color: #b5d6de; padding: 4px 7px; min-height: 28px; }
+.jump button { display: block; margin-bottom: 4px; }
+@container (max-width: 520px) {
+  .transport input { order: -1; flex: 1 0 100%; }
+  .transport output { margin-left: auto; }
+  .studio [data-side] { padding: 8px; font-size: 11px; }
+  .studio [data-side] b { font-size: 12px; }
+  .studio-bar b { display: none; }
+  .studio-bar select { flex: 1; min-width: 100px; }
+  .transport { gap: 4px; }
+  .studio button, .studio select { padding: 5px 6px; }
+}

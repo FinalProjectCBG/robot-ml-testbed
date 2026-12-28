@@ -15,6 +15,13 @@ After the run, ``realized()`` says whether the fault actually happened, checked
 from runtime evidence (EAST's realization check); if not, the test is invalid.
 """
 import random
+import runpy
+from collections.abc import Mapping
+from functools import lru_cache
+
+from .plugin_folders import REPO, check_method, load_plugin_root, read_manifest, why_broken
+
+TEST_PLUGINS_DIR = REPO / "test_plugins"
 
 
 def _copy_observation(observation):
@@ -24,8 +31,12 @@ def _copy_observation(observation):
 class TestPlugin:
     """Base class: every hook defaults to doing nothing."""
 
+    # Did this hook apply at this step? Unlike realized(), this is for replay only.
+    # None means the plugin does not report its activity.
+    active = None
     name = "plugin"
-    hook = None  # vulnerability type it acts as: observation, scene or execution
+    hook = None  # vulnerability type it acts as: observation, instruction, scene or execution
+    required_capabilities = ()  # capabilities the simulator must provide
     source = "testbed"  # where the fault comes from, cited in campaign reports
     channel = None  # observation field the fault targets; None means it reaches any model
 
@@ -70,6 +81,56 @@ def register_test_plugin(plugin):
         raise ValueError(f"test plugin '{plugin.name}' is already registered")
     TEST_PLUGINS[plugin.name] = plugin
     return plugin
+
+
+def _load_fault(folder):
+    manifest, where = read_manifest(folder, ("name", "description", "module", "class", "hook", "channel",
+                                              "required_capabilities", "source"))
+    for key in ("module", "class", "description", "source"):
+        if not isinstance(manifest[key], str) or not manifest[key].strip():
+            raise ValueError(f"{where}: '{key}' must be text")
+    hooks = {"observation": "perceive", "instruction": "perceive", "scene": "before_step", "execution": "on_command"}
+    if manifest["hook"] not in hooks:
+        raise ValueError(f"{where}: unknown hook '{manifest['hook']}'")
+    channel = manifest["channel"]
+    if channel is not None and not (isinstance(channel, str) and channel.strip()):
+        raise ValueError(f"{where}: 'channel' must name an input or be null")
+    needs = manifest["required_capabilities"]
+    if not isinstance(needs, list) or not all(isinstance(c, str) and c.strip() for c in needs):
+        raise ValueError(f"{where}: 'required_capabilities' must be a list of names")
+    path = (folder / manifest["module"]).resolve()
+    if folder.resolve() not in path.parents or not path.is_file() or path.suffix != ".py":
+        raise ValueError(f"{where}: 'module' must be a Python file inside the plugin folder: {manifest['module']}")
+    try:
+        plugin = runpy.run_path(str(path)).get(manifest["class"])
+    except (Exception, SystemExit) as error:
+        raise ValueError(f"{path}: failed to load: {error!r}") from error
+    if not isinstance(plugin, type) or not issubclass(plugin, TestPlugin) or plugin is TestPlugin:
+        raise ValueError(f"{where}: class '{manifest['class']}' in {path.name} must extend TestPlugin")
+    for key in ("name", "hook", "channel", "source"):
+        if manifest[key] != getattr(plugin, key):
+            raise ValueError(f"{where}: '{key}' differs from {path.name}'s {plugin.__name__}")
+    if set(needs) != set(plugin.required_capabilities):
+        raise ValueError(f"{where}: 'required_capabilities' differs from {path.name}'s {plugin.__name__}")
+    check_method(path, plugin, "__init__", 4)
+    check_method(path, plugin, "validate", 1, on_class=True)
+    for method in ("before_step", "perceive", "on_command"):
+        check_method(path, plugin, method, 2)
+    check_method(path, plugin, "realized", 0)
+    for method in (hooks[plugin.hook], "realized"):
+        if getattr(plugin, method) is getattr(TestPlugin, method):
+            raise ValueError(f"{path}: class {plugin.__name__} must implement '{method}'")
+    return manifest["name"], plugin
+
+
+@lru_cache(maxsize=1)
+def load_test_plugins(root):
+    """Load the repository's test plugins once. A worker with no selected additions has no such folder."""
+    return load_plugin_root(root, _load_fault, TEST_PLUGINS)
+
+
+def available_test_plugins():
+    return load_test_plugins(TEST_PLUGINS_DIR)
 
 
 def _int(spec, key, minimum, default=None):
@@ -161,6 +222,7 @@ class AdversarialInput(TestPlugin):
                 )
                 if score > best_score:
                     perturbed, best_score = candidate, score
+        self.active = True
         if any(abs(p - q) > 1e-12 for p, q in zip(perturbed, positions)):
             self._changed = True
         result = _copy_observation(observation)
@@ -196,7 +258,8 @@ class VisualTargetMask(TestPlugin):
         self._masked = 0
 
     def perceive(self, observation, query):
-        if not _in_window(self.step, self.spec) or "camera" not in observation:
+        self.active = _in_window(self.step, self.spec) and "camera" in observation
+        if not self.active:
             return observation
         result = _copy_observation(observation)
         if any(pixel > 0 for pixel in observation["camera"]):
@@ -500,6 +563,7 @@ class TargetShift(TestPlugin):
 
     name = "target-shift"
     hook = "scene"
+    required_capabilities = ("target-motion",)
     source = "EAST Op4 object_pose_shift (Tian et al., arXiv 2610.34358), adapted"
 
     @classmethod
@@ -519,6 +583,7 @@ class TargetShift(TestPlugin):
         if step == self.spec["at_step"]:
             environment.set_target(self.spec["target"])
             self._shifted = list(environment.target) == list(self.spec["target"])
+        self.active = self._shifted
 
     def realized(self):
         return self._shifted
@@ -555,7 +620,8 @@ class CommandOverride(TestPlugin):
         self._applied = 0
 
     def on_command(self, step, command):
-        if not _in_window(step, self.spec) or len(command) != self.joint_count:
+        self.active = _in_window(step, self.spec) and len(command) == self.joint_count
+        if not self.active:
             return command
         command = list(command)
         command[self.spec["joint"]] = self.spec["value"]
@@ -587,6 +653,7 @@ class ActionDelay(TestPlugin):
         self._delivered = 0
 
     def on_command(self, step, command):
+        self.active = True
         self._queue.append(list(command))
         if len(self._queue) > self.spec["calls"]:
             self._delivered += 1
@@ -666,12 +733,45 @@ class PlannerRequest(TestPlugin):
 def validate_tests(tests):
     if not isinstance(tests, list):
         raise ValueError("scenario field 'tests' must be a list")
+    plugins = available_test_plugins()
     for spec in tests:
         plugin = spec.get("plugin") if isinstance(spec, dict) else None
-        if plugin not in TEST_PLUGINS:
-            raise ValueError(f"unknown test plugin '{plugin}'")
-        TEST_PLUGINS[plugin].validate(spec)
+        if plugin not in plugins:
+            raise ValueError(why_broken(plugins, plugin) or f"unknown test plugin '{plugin}'")
+        plugins[plugin].validate(spec)
+
+
+class PerceptionError(RuntimeError):
+    """A test plugin failed before the model could be judged."""
+
+
+def perceive(tests, observation, query):
+    """Distinguish a faulty plugin from the model failing when a plugin queries it."""
+    query_error = None
+
+    def ask(*args, **kwargs):
+        nonlocal query_error
+        try:
+            return query(*args, **kwargs)
+        except Exception as error:
+            query_error = error
+            raise
+
+    for test in tests:
+        if test.name in TEST_PLUGINS:
+            observation = test.perceive(observation, query)
+            continue
+        try:
+            observation = test.perceive(observation, ask)
+            if not isinstance(observation, Mapping):
+                raise TypeError("perceive must return an observation mapping")
+        except Exception as error:
+            if error is query_error:
+                raise
+            raise PerceptionError(f"test plugin '{test.name}' could not change the observation: {error}") from None
+    return observation
 
 
 def build_tests(tests, time_step, joint_count, limits):
-    return [TEST_PLUGINS[spec["plugin"]](spec, time_step, joint_count, limits) for spec in tests]
+    plugins = available_test_plugins()
+    return [plugins[spec["plugin"]](spec, time_step, joint_count, limits) for spec in tests]

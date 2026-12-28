@@ -67,6 +67,8 @@ its hello, giving `action_size` instead of `joint_count`:
 (`idle_action`, the action that holds still, defaults to zeros). Each `step` then carries one
 end-effector action, and a state is {"observation": {...}, "end_effector_position": [x, y, z],
 "task_success": ..., "instruction": "...", "joint_positions": [...] (optional, for the live view)}.
+A state can also carry a top-level `workcell` for a gripper replay (see workcell_state
+and examples/mujoco-gripper). This field stays out of the model's observation.
 Its runs are judged as on LIBERO (testbed/end_effector.py). In an observation, camera frames
 travel as PNG images and other arrays tagged with their dtype, as written by
 testbed/model_wrapper.py's encode_value; the testbed turns them back into arrays, so camera
@@ -103,6 +105,30 @@ ACTION_SPACES = ("joint-velocity", END_EFFECTOR)
 
 def _number(value):
     return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def workcell_state(value):
+    """A compact, optional snapshot of the gripper scene in metres and unit quaternions.
+
+    A malformed snapshot disables the 3D view without changing what the model sees or how it
+    is judged. Only the known fields reach the log. The same checks apply when reading it back.
+    """
+    if not isinstance(value, dict) or type(value.get("held")) is not bool:
+        return None
+    jaw = value.get("jaw")
+    if not _number(jaw) or not 0 < jaw <= 1:
+        return None
+    snapshot = {"jaw": jaw, "held": value["held"]}
+    for key in ("palm", "block", "target", "rotation", "orientation"):
+        vector = value.get(key)
+        size = 4 if key in ("rotation", "orientation") else 3
+        if not (isinstance(vector, list) and len(vector) == size
+                and all(_number(x) and -10 <= x <= 10 for x in vector)):
+            return None
+        if size == 4 and not math.isclose(math.hypot(*vector), 1.0, abs_tol=1e-5):
+            return None
+        snapshot[key] = list(vector)
+    return snapshot
 
 
 def _joint_vector(values, count, field):
@@ -327,7 +353,8 @@ class EnvironmentProcess(JsonLinesProcess):
             differences.append(f"it takes {self.action_space} actions, not {spec['expects']['action_space']}")
         if differences:
             self._kill()
-            raise StartupFailure(f"'{spec['name']}' is not what its manifest says: {' and '.join(differences)}")
+            raise StartupFailure(f"the simulator did not start: '{spec['name']}' is not what its manifest says: "
+                                 f"{' and '.join(differences)}")
 
     def declaration(self):
         """What it said of itself in its hello: its capabilities and any simulator details, secret values blanked."""
@@ -380,6 +407,7 @@ class EnvironmentProcess(JsonLinesProcess):
                                  f"instruction): {error!r}") from None
         if end_effector:
             self.end_effector_position, self.joint_positions = position, joints
+            self.workcell_replay = workcell_state(answer.get("workcell"))
         else:
             self.joint_positions = list(observation["joint_positions"])
         self.instruction = observation["instruction"]

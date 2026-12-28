@@ -19,7 +19,8 @@ import threading
 from pathlib import Path
 from types import SimpleNamespace
 
-from .environments import ENVIRONMENTS
+from .environments import ENVIRONMENTS, is_program, load_environments
+from .plugin_folders import added_sha256, why_broken
 from .model_process import StartupFailure, uses_model_process
 from .processes import RunProcesses
 from .models import MODELS
@@ -124,6 +125,8 @@ class LocalRuntime(Runtime):
                 # Only a run with a model or environment process needs them (and run_scenario stand-ins may not take them).
                 uses_process = uses_model_process(config) or config.get("environment_process") is not None
                 extra = {"processes": processes} if uses_process else {}
+                if hasattr(self, "environments"):
+                    extra["environments"] = self.environments
                 try:
                     results.append((run_scenario(config, trace=trace, **extra), trace))
                 except StartupFailure as error:
@@ -150,7 +153,7 @@ class LocalRuntime(Runtime):
                     os.environ[name] = value
 
     def probe(self, spec, secrets=None):
-        return probe_environment(spec)
+        return probe_environment(spec, getattr(self.model_type, "environments", None))
 
 
 def _record(data):
@@ -184,12 +187,17 @@ def parse_probe(stdout, what):
     return data["probe"]
 
 
-def environment_runtime(name):
+def environment_runtime(name, environments=None):
     """What a runtime needs to probe an environment on its own: its image settings, as a model type carries them."""
-    settings = ENVIRONMENTS.get(name, {}).get("docker")
-    folder = REPO / "docker" / name if settings else DEFAULT_DOCKERFILE.parent
+    if environments is None:
+        environments = ENVIRONMENTS if name in ENVIRONMENTS else load_environments()
+    entry = environments.get(name, {})
+    if is_program(entry) or not entry:
+        raise ValueError(why_broken(environments, name) or f"unknown environment class '{name}'")
+    settings = entry.get("docker")
+    folder = entry.get("folder", REPO / "docker" / name if settings else DEFAULT_DOCKERFILE.parent)
     return SimpleNamespace(name=name, folder=folder, manifest={"runtime": {"docker": settings or {}}}, vulnerabilities={},
-                           sha256=None)
+                           sha256=added_sha256(environments, name), environments=environments)
 
 
 def parse_results(stdout, count, what):

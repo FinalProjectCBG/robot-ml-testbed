@@ -7,8 +7,10 @@ import pytest
 from testbed import run_request
 from testbed.render import render_report
 from test_environment_process import ROOT, step_log
+from test_remote_runs import local_model, on_machine, registry, remote, remote_model  # noqa: F401
 
 EXAMPLE = ROOT / "requests" / "mujoco-arm.json"
+NAMED_ARM = ROOT / "requests" / "mujoco.json"
 PYTHON = ROOT / ".venv-mujoco" / "bin" / "python"
 pytestmark = pytest.mark.skipif(
     not PYTHON.is_file() or subprocess.run(
@@ -418,3 +420,38 @@ def test_control_policy_can_require_and_read_the_instruction_but_cannot_require_
     required.append("camera")
     with pytest.raises(ValueError, match="no environment.*camera"):
         run_request(request, model_types=plugins)
+
+
+def test_naming_the_bundled_simulator_runs_the_same_scene_without_a_launch_recipe(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    report = run_request(NAMED_ARM, output_dir=tmp_path / "run")
+
+    assert report["environment"] == "mujoco"
+    assert report["baseline"]["outcome"] == "pass", report["baseline"]
+    assert report["baseline"]["metrics"]["task_success"] is True
+    offset = next(s for s in report["scenarios"] if s["vulnerability"] == "sensor-offset")
+    assert offset["outcome"] == "fail"
+    assert offset["metrics"]["overran_bound"] is True
+    assert any(s["vulnerability"] == "target-shift" for s in report["skipped"]["no_environment"])
+    plugin, = report["plugins"]
+    assert plugin["kind"] == "simulator" and plugin["name"] == "mujoco" and len(plugin["sha256"]) == 64
+    assert report["simulator_details"]["scene_sha256"] == (
+        "0dbc187abf4caaa2380d8b6f0a83c96fd3cc05e96c7a37d4458e5aa78f6e83b6"
+    )
+
+
+def test_named_arm_brings_the_scene_to_a_remote_job_with_only_mujoco_installed(tmp_path, remote):  # noqa: F811
+    from testbed import load_request
+
+    (remote.home / ".venv-mujoco").symlink_to(ROOT / ".venv-mujoco", target_is_directory=True)
+    request = load_request(NAMED_ARM)
+    request["scenarios"] = ["sensor-offset"]
+    here = run_request(dict(request, model=local_model()), output_dir=tmp_path / "here")
+    there = run_request(dict(request, runtime=on_machine(), model=remote_model(tmp_path / "jobs")),
+                        machines=registry(tmp_path, scheduler="none"), output_dir=tmp_path / "there")
+
+    assert there["baseline"]["outcome"] == "pass", there["baseline"]
+    assert there["plugins"] == here["plugins"]
+    assert there["simulator_details"] == here["simulator_details"]
+    assert there["scenarios"][0]["outcome"] == "fail"
+    assert step_log(tmp_path / "there", there["scenarios"][0]) == step_log(tmp_path / "here", here["scenarios"][0])

@@ -1,6 +1,6 @@
 # Add a simulator
 
-A simulator is added as a folder under `simulators/`. The folder holds a program and a `manifest.json` that says what the program provides and how to start it. The testbed starts the program for a run and always sits between it and the model.
+Add a simulator as a folder under `simulators/`. The folder holds a program or a Python class and a `manifest.json` that describes it. A program runs in its own process. Use a [Python class](#use-a-python-class-for-scene-faults) for scene faults or Docker.
 
 ## Start from the example
 
@@ -52,6 +52,14 @@ Run these commands in the repo's main folder.
 
 **Every report names the added plugins the run used,** each with a hash of its whole folder. If a file in the folder is edited, added or removed after the testbed loaded it, runs that need it are refused until you restart the testbed. So the program must not write into its own folder. Opening the folder in Finder can add a `.DS_Store` file, which counts too: delete it or restart.
 
+## Use a Python class for scene faults
+
+Replace `launch_recipe` and `time_limits` in the manifest with `"module": "arm.py"` and `"class": "Arm"`. Define `Arm` in that file inside the folder. The testbed imports the file when it loads plugins, so review it before restarting.
+
+- Match the class's `OPTIONS` and `action_space` to the manifest. Accept `trigger_at_step` and the options as keyword arguments. Provide `check_options`, `reset`, `observe`, `step`, `idle_action` and `task_success`. See [MockArmSim](../../testbed/mock_sim.py) for the joint state, timing and `is_stopped` interface, or [LiberoEnv](../../testbed/libero_env.py) for end-effector actions.
+- To run `target-shift`, declare `target-motion` in `capabilities` and implement `set_target(target)`. The testbed checks that `target` now holds the requested joint positions. Without that capability, a request for all scenarios skips the fault and records why.
+- Install the class's packages wherever the testbed runs. SSH sends the selected folder with the worker. In Docker the model type's image needs those packages. An optional `"docker": {"dockerfile": "Dockerfile", "gpus": true}` in the class manifest applies only to its environment probe. The Dockerfile lives inside the plugin folder. You can also specify an `image`.
+
 ## How the program is started
 
 - **Its own files:** the recipe finds them through the variable `ROBOT_TESTBED_PLUGIN_FOLDER`, which the testbed sets. The current folder is not the plugin's.
@@ -59,7 +67,7 @@ Run these commands in the repo's main folder.
 - **The messages:** the program answers `hello`, `reset`, `step` and `close`, one JSON object per line. [environment_process.py](../../testbed/environment_process.py) describes each of them, including camera images and end-effector actions. Standard output carries only these messages. Print anything else to standard error, which is kept with the run.
 - **Where it runs:** next to the model, on the local runtime or on a registered remote machine. It doesn't run in Docker, which is the default, so the request must name the runtime, such as `"runtime": "local"`.
 - **On a remote machine:** the testbed sends the plugin's whole folder with each run, and the same launch recipe starts it there. The packages it needs must already be on that machine. If the folder was changed there, the program isn't started.
-- **In the chat:** added simulators can't be used there yet, because the proposal doesn't show their launch recipe.
+- In the browser, restart the chat after adding a simulator. Ask the agent to list simulators. For a control policy, choose **grid-world** under **Simulator** in the run interview and review the launch recipe and time limits in the proposal. Listing a simulator does not verify that its packages are installed.
 
 ## Change how it starts for one request
 
@@ -73,4 +81,4 @@ A request can replace the launch recipe or some of the time limits without a cha
 }
 ```
 
-The recipe is replaced as a whole. Time limits that aren't given stay as in the manifest. The report notes what was replaced.
+The recipe is replaced as a whole. Time limits that aren't given stay as in the manifest. The proposal marks the changed recipe and shows what will run. Open **Show the plugin’s default recipe** to compare it with the original. Both recipes are in the exact text you approve. The report notes what was replaced.

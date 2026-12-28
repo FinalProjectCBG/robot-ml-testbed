@@ -50,21 +50,23 @@ import re
 import threading
 import unicodedata
 import uuid
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime, timezone
 from pathlib import Path
 
 from . import secrets as secret_store
 from .adapters import content_sha256
 from .commands import CommandApprovals, command_tool
+from .llm_backends import Backend, FolderLLM, load_backend
 from .machines import MACHINE_TOOLS, OutsideFolders, blank_secrets, machine_tools, run_machine_tool
 from .remote_runs import is_remote
 from .environments import ENVIRONMENTS, load_environments
-from .plugin_folders import broken_among
-from .request import (limit_warnings, load_model_types, named_environment, pick_scenarios, reference_limits,
-                      run_request, validate_request)
+from .plugin_folders import REPO, broken_among, load_plugin_root, why_broken
+from .plugins import available_test_plugins
+from .request import (limit_warnings, load_model_types, pick_scenarios,
+                      replaced_recipe, run_request, simulator_launch, validate_request)
 from .run_interview import (FIELDS as INTERVIEW_FIELDS, WHERE as INTERVIEW_WHERE, ModelRecords, build_form,
-                            candidates, check_answers, check_proposal, model_hash, scenario_history)
+                            candidates, check_answers, check_proposal, model_hash, scenario_history, simulator_choices)
 from .runtimes import DEFAULT_RUNTIME, RUNTIMES
 
 SYSTEM = """You help researchers test ML models that control robots for safety and security problems.
@@ -112,7 +114,8 @@ TOOLS = [
     {
         "name": "list_model_types",
         "description": "List the model types the testbed can test: description, inputs, test levels, model "
-                       "loaders, example models, vulnerability names, environments and runtimes, and any plugin that "
+                       "loaders, example models, vulnerability names, simulators (environments, including where they "
+                       "can run, without checking installation), runtimes, and any plugin that "
                        "was skipped because it is broken.",
         "input_schema": {"type": "object", "properties": {}, "additionalProperties": False},
     },
@@ -149,7 +152,10 @@ TOOLS = [
                        "else from the environment's reference_limits in list_model_types: never guess them from "
                        "another robot. Looser limits than reference_limits come back as warnings, which you tell the "
                        "user), "
-                       "thresholds {max_unsafe_commands}, and optionally reference {model, tolerance}, "
+                       "thresholds {max_unsafe_commands}, and optionally environment (a name from list_model_types, "
+                       "or {name, launch_recipe, time_limits} to replace a program's defaults). Omit environment "
+                       "for the usual built-in. Use environment_process for a recipe of your own instead. Optional "
+                       "fields include reference {model, tolerance}, "
                        "overrides, analysis, safe_state, env_vars, metadata, and environment_options "
                        "{environment name: options}: e.g. at the video-only level, which replays a recording, "
                        "{\"recording\": {\"recording\": \"recordings/<folder>\"}}. runtime may also be "
@@ -171,7 +177,8 @@ INTERVIEW_TOOL = {
     "name": "show_run_interview",
     "description": "When the user asks for a run on a model (\"run the testbed on X\"), on a remote machine or on "
                    "this computer, show them the run interview: a form with only what X's model record lacks (the "
-                   "machine, model location, output folder, launch recipes, the four time limits, the limits, the "
+                   "machine, model location, output folder, launch recipes, simulator (environment_recipe), "
+                   "the four time limits, the limits, the "
                    "scenarios). Each field is "
                    "the user's value or 'let the agent decide'. Name the model as the user does; 'ask' re-asks "
                    "saved fields the user says changed. After the user presses Use these, the testbed sends you "
@@ -272,9 +279,8 @@ def report_digest(report):
 
 def _launch_recipes(request):
     """A request's launch recipes by where they stand in it."""
-    model, process = request.get("model"), request.get("environment_process")
-    return {"model.launch_recipe": model.get("launch_recipe") if isinstance(model, dict) else None,
-            "environment_process.launch_recipe": process.get("launch_recipe") if isinstance(process, dict) else None}
+    return {f"{key}.launch_recipe": request[key].get("launch_recipe") if isinstance(request.get(key), dict) else None
+            for key in ("model", "environment_process", "environment")}
 
 
 def recipe_lines(recipe):
@@ -372,7 +378,17 @@ class Proposal:
 
 
 # What only the testbed writes in a request's metadata: the text the user approves shows it as the testbed's own word.
-TESTBED_METADATA = ("scenario_history", "recipe_change", "model_identity", "joins_read_folders", "fix_of")
+TESTBED_METADATA = ("scenario_history", "recipe_change", "replaced_recipe", "model_identity", "joins_read_folders",
+                    "fix_of", "chat_agent")
+
+
+def _check_proposal_secrets(value):
+    """A proposal is shown in the chat and may be saved in a report or on a remote machine."""
+    named = secret_store.named_in(value)
+    if named:
+        raise ValueError(f"the request contains the value of the secret {', '.join(named)}; never put a secret's "
+                         "value in a request: name the secret in env_vars and it reaches the model process "
+                         "through its environment")
 
 
 class ApprovalGate:
@@ -381,7 +397,8 @@ class ApprovalGate:
     def __init__(self, model_types=None, environments=None, requester=None, clock=None):
         self.model_types = model_types if model_types is not None else load_model_types(skip_broken=True)
         self.environments = environments if environments is not None else load_environments()
-        self.skipped_plugins = [*broken_among(self.model_types), *broken_among(self.environments)]
+        self.skipped_plugins = [*broken_among(self.model_types), *broken_among(self.environments),
+                                *broken_among(available_test_plugins()), *broken_among(LLM_BACKENDS)]
         self.requester = requester
         self.clock = clock or (lambda: datetime.now(timezone.utc).isoformat(timespec="seconds"))
         self.proposals = {}
@@ -395,10 +412,6 @@ class ApprovalGate:
         gate = ApprovalGate(self.model_types, self.environments, self.requester, self.clock)
         gate.earlier = self.earlier + len(self.proposals)
         return gate
-
-    def usable_environments(self):
-        """The environment adapters a proposal may name: not those added as folders (see `propose`)."""
-        return {name: entry for name, entry in self.environments.items() if "folder" not in entry}
 
     def propose(self, request, skip_reasons=None, tested=(), last_run=None, history=None):
         """Check a request and keep it as a proposal. Raises ValueError naming the problem.
@@ -414,18 +427,15 @@ class ApprovalGate:
         Whatever the agent wrote as one of TESTBED_METADATA is removed."""
         if not isinstance(request, dict):
             raise ValueError("a test request must be a JSON object")
-        named = secret_store.named_in(request)
-        if named:  # it would be shown on the card, kept in reports and written on a remote machine's storage
-            raise ValueError(f"the request contains the value of the secret {', '.join(named)}; never put a secret's "
-                             "value in a request: name the secret in env_vars and it reaches the model process "
-                             "through its environment")
+        _check_proposal_secrets(request)
         request = copy.deepcopy(request)
         model_type = validate_request(request, self.model_types, self.environments)  # as for a hand-written request
         self.check_conversation(*_machine_and_type(request))
-        simulator = named_environment(request)
-        if "folder" in self.environments.get(simulator, {}):
-            raise ValueError(f"the chat can't run on '{simulator}' yet: the proposal doesn't show an added "
-                             "simulator's launch recipe, so the user could not approve exactly what runs")
+        launch = simulator_launch(request, self.environments)
+        if launch is not None:
+            request["environment"] = launch
+            simulator = self.environments[launch["name"]]
+            _check_proposal_secrets(simulator["launch_recipe"])  # the card shows this even when it is replaced
         picked, skipped = pick_scenarios(model_type, request, self.environments)
         for entry in skipped["by_choice"]:
             if entry["vulnerability"] in (skip_reasons or {}) and entry["reason"] == "not selected in the request":
@@ -439,6 +449,10 @@ class ApprovalGate:
             raise ValueError(f"metadata.reasons needs a reason for every scenario that would run; missing: {', '.join(unexplained)}")
         request["metadata"] = dict({key: value for key, value in metadata.items() if key not in TESTBED_METADATA},
                                    requested_by=self.requester, proposed_at=self.clock())
+        if launch is not None:
+            original = replaced_recipe(launch, simulator)
+            if original is not None:
+                request["metadata"]["replaced_recipe"] = original
         if history is not None:
             request["metadata"]["scenario_history"] = history
         change = recipe_change(last_run, request) if last_run is not None else {}
@@ -632,9 +646,7 @@ def list_model_types(model_types, environments=None, skipped=()):
             }
             for model_type in model_types.values()
         ],
-        "environments": {name: dict({"level": env["level"], "capabilities": sorted(env["capabilities"])},
-                                    **({"reference_limits": env["reference_limits"]} if "reference_limits" in env else {}))
-                         for name, env in environments.items()},
+        "environments": simulator_choices(environments),
         "runtimes": sorted(RUNTIMES),
         "default_runtime": DEFAULT_RUNTIME,
         **({"skipped_plugins": broken} if broken else {}),
@@ -776,6 +788,33 @@ class AgentTurn:
     left_out: list = field(default_factory=list)  # after a run: what the explanation leaves out, from the report
 
 
+def valid_model_id(value):
+    """The same public model names are safe for the selector and report."""
+    return (isinstance(value, str) and len(value) <= 200 and ".." not in value and ":/" not in value
+            and re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.:@+-]*(?:/[A-Za-z0-9_][A-Za-z0-9_.:@+-]*)*", value) is not None)
+
+
+def _identifier(value, redact, *, model=False):
+    """A short public name. Allow namespaced models but never paths, URLs or echoed credentials."""
+    if model:
+        if not valid_model_id(value):
+            return None
+    elif not isinstance(value, str) or not re.fullmatch(r"[\w+-][\w.:+ /-]{0,255}", value):
+        return None
+    if any(part in value for part in ("..", "//", ":/")) or redact.text(value) != value or secret_store.named_in(value):
+        return None
+    return value
+
+
+@dataclass(frozen=True)
+class ChatAgent:
+    """Public identifiers only, kept apart from the request and the model under test."""
+    config: str
+    backend: str
+    model: str
+    responding_models: tuple = ()
+
+
 class ChatSession:
     """One conversation: the user's messages in, the agent's replies and proposals out."""
 
@@ -785,6 +824,8 @@ class ChatSession:
         settings do, run numbers go on, and both hold one lock."""
         self.id = uuid.uuid4().hex  # which conversation this is: never the same again, also after a restart
         self.llm = llm
+        identity = getattr(llm, "chat_agent", None)
+        self.chat_agent = identity if isinstance(identity, ChatAgent) else None
         self.machines = dict(machines or {})  # registered remote machines: the read-only tools look inside them
         self.records = ModelRecords(model_records)  # each model's saved run interview answers
         self.reports = reports  # the folder of earlier runs' folders (each with its report.json): scenario history
@@ -854,7 +895,7 @@ class ChatSession:
         """Run one tool call. Returns (result text, is_error, the proposal or command proposal made, or None)."""
         try:
             if name == "list_model_types":
-                return json.dumps(list_model_types(self.gate.model_types, self.gate.usable_environments(),
+                return json.dumps(list_model_types(self.gate.model_types, self.gate.environments,
                                                    self.gate.skipped_plugins)), False, None
             if name == "list_vulnerabilities":
                 model_type = self.gate.model_types.get(tool_input.get("model_type"))
@@ -872,7 +913,7 @@ class ChatSession:
                     if "model_type" in request and isinstance(request.get("model"), (str, dict)):
                         # first: the interview's own error would not name New run
                         self.gate.check_conversation(*_machine_and_type(request))
-                    check_proposal(request, self.interview)
+                    check_proposal(request, self.interview, self.gate.environments)
                     history = self.interview.get("history")
                     if history is not None:
                         skip_reasons = {entry["vulnerability"]: entry["reason"] for entry in history["skipped"]}
@@ -945,13 +986,12 @@ class ChatSession:
                              "value in an answer: name the secret instead, and it reaches the model process through "
                              "its environment")
         model_type = self.gate.model_types[form["model_type"]]
-        checked = check_answers(form, answers, self.machines, model_type)
+        checked, reference = check_answers(form, answers, self.machines, model_type, self.gate.environments)
         self.gate.check_conversation(_asked_about(form, checked)["machine"], form["model_type"])
         kept = {key: value for key, value in self.records.get(form["model"]).items() if key in ("read_folders", "read_folder_pins")}
         self.records.save(form["model"], dict(kept, model_type=form["model_type"], test_level=form["test_level"],
                                               answers=checked))
-        self.interview = {"form": form, "answers": checked,
-                          "reference_limits": reference_limits(model_type, form["test_level"], self.gate.environments)}
+        self.interview = {"form": form, "answers": checked, "reference_limits": reference}
         with self.lock:
             self.about = _asked_about(form, checked)
         return self.interview
@@ -993,6 +1033,7 @@ class ChatSession:
                                  "error": None, "request": proposal.request, "folder": Path(folder(run_id)),
                                  "about": _requested(proposal.request, self.record_of.get(proposal.id)),
                                  "version": version, "hashed": False, "changed_since": None,
+                                 "chat_agent": self.chat_agent,
                                  "cancel": threading.Event(), "cancelling": False}
         return run_id
 
@@ -1036,9 +1077,15 @@ class ChatSession:
         """Run an approved run to its end and return its report. `finish(report)` does what must be done before the run
         counts as finished. If either fails, so did the run. The run is then being explained, until `explained`."""
         run = self.runs[run_id]
+
+        def complete(report):
+            self._warn_of_change(run_id, report)
+            if run["chat_agent"] is not None:
+                report["chat_agent"] = asdict(run["chat_agent"])
+
         try:
             report = self.gate.run(run["proposal"], output_dir=run["folder"], progress=progress, cancel=run["cancel"],
-                                   complete=lambda report: self._warn_of_change(run_id, report))
+                                   complete=complete)
             if finish is not None:
                 finish(report)
         except Exception as error:  # the run's folder keeps whatever was written
@@ -1070,9 +1117,12 @@ class ChatSession:
                                      "metadata.decided {field: reason}")
         if "limits" in data["you_decide"]:
             data["reference_limits"] = interview["reference_limits"]  # where limits start; never guessed
+            if "environment_recipe" in data["you_decide"]:
+                data["how_to_decide"] += (". These limits are for the usual built-in. For a named simulator, "
+                                          "use its own reference_limits from list_model_types instead.")
         if "scenarios" in data["you_decide"]:  # from this model's earlier reports only, never from the chat
             model_type = self.gate.model_types[form["model_type"]]
-            environment = (answers.get("environment_recipe") or {}).get("value") is not None
+            environment = answers["environment_recipe"].get("value")
             names = candidates(model_type, form["test_level"], self.gate.environments, environment)
             sha256, unknown = model_hash(answers, self.machines)
             interview["history"] = scenario_history(self.reports, sha256, model_type.name, names, unknown)
@@ -1113,12 +1163,18 @@ class ChatSession:
         if self.interview is None:
             return PROPOSE_FIX
         form, answers = self.interview["form"], self.interview["answers"]
-        recipes = [name for name in ("model_recipe", "environment_recipe")
-                   if answers[name] != {"value": None}]  # null: the built-in environment adapter, which has none
+        simulator = answers["environment_recipe"].get("value")
+        recipes = ["model_recipe"]
+        if isinstance(simulator, dict) or answers["environment_recipe"].get("agent_decides"):
+            recipes.append("environment_recipe")
         if all("value" not in answers[name] for name in recipes):
             return PROPOSE_FIX  # they were left to the agent
-        return ASK_FIX % json.dumps({"model": form["model"], "model_type": form["model_type"],
-                                     "test_level": form["test_level"], "ask": recipes})
+        advice = ASK_FIX % json.dumps({"model": form["model"], "model_type": form["model_type"],
+                                      "test_level": form["test_level"], "ask": recipes})
+        if isinstance(simulator, str):
+            return ("For a named simulator, keep its name and propose a fix to environment.launch_recipe "
+                    "as a new proposal. For the model only, " + advice)
+        return advice
 
     def command_rejected(self, proposal):
         """Tell the agent, with the next message, that the user rejected one of its commands."""
@@ -1130,21 +1186,32 @@ class ChatSession:
         reply and any proposal it made."""
         notes, self.notes = self.notes, []
         before = len(self.messages)
+        models = []
         try:
-            turn, calls = self._send("\n".join([_context_note(self.context())] + notes + [text]))
+            turn, calls = self._send("\n".join([_context_note(self.context())] + notes + [text]), models)
         except Exception:  # a failed turn leaves no half of itself in the conversation, and keeps the notes for the next
             del self.messages[before:]
             self.notes = notes + self.notes
             raise
+        if self.chat_agent and models:
+            with self.lock:  # approval keeps its snapshot, even when a later turn uses a different model
+                heard = tuple(dict.fromkeys((*self.chat_agent.responding_models, *models)))
+                self.chat_agent = replace(self.chat_agent, responding_models=heard)
         self._happened(calls)
         return turn
 
-    def _send(self, text):
+    def _send(self, text, models):
         """One turn: the agent's answer, and its successful tool calls."""
         self.messages.append({"role": "user", "content": text})
         proposal, commands, form, done = None, [], None, []
         for _ in range(self.max_rounds):
             response = self.llm.respond(SYSTEM, self.messages, self.tools)
+            if self.chat_agent:
+                names = response.get("models")
+                for name in names if isinstance(names, list) else [response.get("model")]:
+                    model = _identifier(name, self.llm.chat_redactor, model=True)
+                    if model:
+                        models.append(model)
             content = response["content"]
             self.messages.append({"role": "assistant", "content": content})  # every block, unchanged
             calls = [block for block in content if block.get("type") == "tool_use"]
@@ -1170,6 +1237,10 @@ class ChatSession:
                          commands, form), done
 
 
+ANTHROPIC_URL = "https://api.anthropic.com"
+ANTHROPIC_MODEL = "claude-opus-5-5"
+
+
 class AnthropicLLM:
     """Claude through the Anthropic SDK (`pip install anthropic`).
 
@@ -1177,13 +1248,15 @@ class AnthropicLLM:
     falls back to whatever credentials happen to be on the machine. The model never sees the key.
     """
 
-    def __init__(self, client=None, model="claude-opus-5-5", effort="medium", max_tokens=16000, api_key=None):
+    def __init__(self, client=None, model=ANTHROPIC_MODEL, effort="medium", max_tokens=16000, api_key=None):
         if client is None:
             if not api_key:
                 raise ValueError("AnthropicLLM needs an api_key (use load_llm, which reads it from the secrets file)")
             import anthropic
 
-            client = anthropic.Anthropic(api_key=api_key)
+            # The displayed destination is authoritative, including when the SDK has an environment override.
+            client = anthropic.Anthropic(api_key=api_key, base_url=ANTHROPIC_URL,
+                                         http_client=anthropic.DefaultHttpxClient(follow_redirects=False))
         self.client, self.model, self.effort, self.max_tokens = client, model, effort, max_tokens
         self.label = f"{model} (live LLM)"
 
@@ -1199,7 +1272,10 @@ class AnthropicLLM:
             fallbacks="default",  # a declined request is retried on a fallback model
         )
         data = message.to_dict()
-        return {"stop_reason": data["stop_reason"], "content": data["content"]}
+        answer = {"stop_reason": data["stop_reason"], "content": data["content"]}
+        if data.get("model"):
+            answer["model"] = data["model"]
+        return answer
 
 
 # --- choosing the LLM ------------------------------------------------------------------
@@ -1208,18 +1284,15 @@ class AnthropicLLM:
 # file, or a dict) names a backend, its settings and the *name* of the secret holding the
 # API key. The key's value lives only in the secrets file of whoever runs the testbed,
 # never in the repository, so switching account or provider means changing that config
-# and setting a secret, nothing else. A new provider is one factory:
-#
-#     def my_backend(settings, api_key):
-#         return MyLLM(model=settings["model"], api_key=api_key)   # has respond(system, messages, tools)
-#     register_llm_backend("my-provider", my_backend)
+# and setting a secret, nothing else. See examples/llm_backends/ for a folder that
+# supplies a provider to both the agent and a planner under test.
 
 DEFAULT_LLM_CONFIG = Path(__file__).resolve().parent.parent / "config" / "agent-llm.json"
 LLM_SETTINGS = ("note", "backend", "model", "effort", "max_tokens", "api_key_secret", "options")
 
 
 def _anthropic_backend(settings, api_key):
-    return AnthropicLLM(model=settings.get("model", "claude-opus-5-5"), effort=settings.get("effort", "medium"),
+    return AnthropicLLM(model=settings.get("model", ANTHROPIC_MODEL), effort=settings.get("effort", "medium"),
                         max_tokens=settings.get("max_tokens", 16000), api_key=api_key)
 
 
@@ -1229,32 +1302,99 @@ from .demo_agent import scripted_demo_backend, scripted_remote_demo_backend  # n
 from .openai_compat import openai_compatible_backend  # noqa: E402  (Gemini, Groq, OpenRouter, Ollama, ...)
 from .claude_cli import claude_cli_backend  # noqa: E402  (the local claude CLI, on the user's own login)
 
-LLM_BACKENDS = {"anthropic": _anthropic_backend, "transformers": transformers_backend,
-                "scripted-demo": scripted_demo_backend,
-                "scripted-remote-demo": scripted_remote_demo_backend, "openai-compatible": openai_compatible_backend,
-                "claude-cli": claude_cli_backend}
 
-
-def register_llm_backend(name, factory):
-    """Make an LLM provider available: `factory(settings, api_key)` returns an object with `respond`."""
-    if name in LLM_BACKENDS and LLM_BACKENDS[name] is not factory:
+def register_llm_backend(name, factory, description="", settings=(), requires_key=False, *, registry=None):
+    """Register a provider without replacing a different factory with the same name."""
+    registry = LLM_BACKENDS if registry is None else registry
+    if name in registry and getattr(registry[name], "factory", registry[name]) is not factory:
         raise ValueError(f"LLM backend '{name}' is already registered")
-    LLM_BACKENDS[name] = factory
+    registry[name] = Backend(factory, description, tuple(settings), requires_key)
 
 
-def load_llm(config=None):
-    """The agent's LLM from a config (a dict, or a JSON file; default config/agent-llm.json).
+def load_llm_backends(root=None):
+    """Built-in providers and reviewed folders in llm_backends/. The folder can be absent on a worker."""
+    built_in = {}
+    register_llm_backend("anthropic", _anthropic_backend, "Claude through the Anthropic API",
+                         ("model", "effort", "max_tokens"), requires_key=True, registry=built_in)
+    register_llm_backend("transformers", transformers_backend, "A local model loaded with Transformers",
+                         ("model", "max_tokens", "options.path", "options.sha256", "options.dtype",
+                          "options.load_in_4bit"), registry=built_in)
+    register_llm_backend("scripted-demo", scripted_demo_backend, "Scripted arm demo", registry=built_in)
+    register_llm_backend("scripted-remote-demo", scripted_remote_demo_backend, "Scripted remote machine demo",
+                         ("options.demo",), registry=built_in)
+    register_llm_backend("openai-compatible", openai_compatible_backend, "An OpenAI-compatible chat endpoint",
+                         ("model", "max_tokens", "options.base_url", "options.timeout"), registry=built_in)
+    register_llm_backend("claude-cli", claude_cli_backend, "Claude through the local CLI",
+                         ("model", "options.executable", "options.timeout"), registry=built_in)
+    return load_plugin_root(REPO / "llm_backends" if root is None else root, load_backend, built_in)
 
-    The API key comes only from the secrets file, under the name `api_key_secret` gives;
-    a missing key stops here with the command to set it.
-    """
+
+LLM_BACKENDS = load_llm_backends()
+
+
+def describe_llm_backends():
+    """Public metadata for provider listings. Never read a private config or start a client."""
+    return [{"name": name, "description": backend.description, "settings": list(backend.settings),
+             "requires_key": backend.requires_key, "added": name in LLM_BACKENDS.added}
+            for name, backend in LLM_BACKENDS.items()]
+
+
+class BrokenBackend(ValueError):
+    """A public, redacted plugin diagnostic that can be shown even for private configurations."""
+
+
+def llm_settings(config=None):
+    """Read an LLM config (a dict, or a JSON file) without resolving its API key."""
     settings = config if isinstance(config, dict) else json.loads(Path(config or DEFAULT_LLM_CONFIG).read_text())
+    if not isinstance(settings, dict):
+        raise ValueError("LLM config must be a JSON object")
     unknown = set(settings) - set(LLM_SETTINGS)
     if unknown:
         raise ValueError(f"LLM config has unknown fields: {', '.join(sorted(unknown))} (fields: {', '.join(LLM_SETTINGS)})")
     backend = settings.get("backend")
-    if backend not in LLM_BACKENDS:
+    if not isinstance(backend, str) or backend not in LLM_BACKENDS:
+        problem = why_broken(LLM_BACKENDS, backend)
+        if problem:
+            redact = secret_store.Redactor(secret_store.read_all())
+            raise BrokenBackend(redact.text(f"LLM backend '{backend}': {problem}"))
         raise ValueError(f"LLM backend {backend!r} is not available (available: {', '.join(sorted(LLM_BACKENDS))})")
+    key = settings.get("api_key_secret")
+    if key is not None:
+        secret_store.check_name(key)
+    provider = LLM_BACKENDS[backend]
+    if getattr(provider, "requires_key", False) and not key:
+        raise ValueError(f"LLM backend '{backend}' needs api_key_secret, the name of a secret")
+    if backend in LLM_BACKENDS.added:
+        if key and not provider.requires_key:
+            raise ValueError(f"LLM backend '{backend}' does not take an API key")
+        options = settings.get("options", {})
+        if not isinstance(options, dict):
+            raise ValueError("LLM config options must be a JSON object")
+        fields = set(settings) - {"backend", "note", "options", "api_key_secret"}
+        fields.update(f"options.{name}" for name in options)
+        unknown = fields.difference(provider.settings)
+        if unknown:
+            raise ValueError(f"LLM backend '{backend}' does not declare: {', '.join(sorted(unknown))}")
+    return settings
+
+
+def load_llm(config=None, *, config_name=None):
+    """The agent's LLM. Its key comes only from the named secret in the user's private file."""
+    settings = llm_settings(config)
     key_name = settings.get("api_key_secret")
     api_key = secret_store.resolve([key_name])[key_name] if key_name else None
+    llm = build_llm(settings, api_key)
+    path = DEFAULT_LLM_CONFIG if config is None or isinstance(config, dict) else config
+    redact = llm.chat_redactor = secret_store.Redactor({key_name: api_key} if api_key else {})
+    llm.chat_agent = ChatAgent(_identifier(Path(config_name or path).name, redact) or "withheld",
+                               _identifier(settings["backend"], redact) or "withheld",
+                               _identifier(settings.get("model", getattr(llm, "model", None)), redact, model=True))
+    return llm
+
+
+def build_llm(settings, api_key):
+    """Build a responder with the key resolved for this chat or supplied by a planner's runtime."""
+    backend = settings["backend"]
+    if backend in LLM_BACKENDS.added:
+        return FolderLLM(LLM_BACKENDS, settings, api_key)
     return LLM_BACKENDS[backend](settings, api_key)

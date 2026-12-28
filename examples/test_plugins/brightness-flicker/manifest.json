@@ -1,0 +1,10 @@
+{
+  "name": "brightness-flicker",
+  "description": "Dim every other camera image to half brightness.",
+  "module": "flicker.py",
+  "class": "BrightnessFlicker",
+  "hook": "observation",
+  "channel": "camera",
+  "required_capabilities": ["camera"],
+  "source": "Robot ML Testbed brightness-flicker example"
+}

@@ -37,6 +37,7 @@ import hashlib
 import json
 import posixpath
 import re
+import sys
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
@@ -49,12 +50,20 @@ from urllib.parse import parse_qs, unquote, urlparse
 from . import secrets as secret_store
 from . import commands as command_approval
 from .agent import RUN_WORDS, ChatSession, _as_data, _unprintable, not_named
+from .chat_models import AgentModels
 from .machines import MACHINE_TOOLS, blank_secrets
 from .mock_sim import DEFAULT_TARGET
 from .render import render_report
+from .request import preview_environment
+from .environment_process import workcell_state
 from .skills import SKILLS
 
 PAGE = Path(__file__).resolve().parent / "ui" / "index.html"
+# Serve only these bundled assets. Requests cannot choose a filesystem path.
+UI_ASSETS = {
+    "/agent-model.js": "text/javascript", "/testbed.css": "text/css", "/arm.webp": "image/webp", "/replay.css": "text/css",
+    "/replay.js": "text/javascript", "/scene.js": "text/javascript", "/vendor/three.js": "text/javascript",
+}
 CODE_LENGTH = 8
 PNG_FRAME = re.compile(r"data:image/png;base64,[A-Za-z0-9+/]+={0,2}")  # the only camera frame the page is given
 MAX_TRACE_STEPS = 5000  # more than any scenario runs; a longer log is cut, not sent whole
@@ -123,7 +132,13 @@ def summarize(report):
     def scenario(entry):
         metrics = entry.get("metrics") or {}
         layer = metrics.get("plan_layer") or {}
+        first = next(iter(entry.get("violations") or []), {})
+        measurement = None
+        if (first.get("kind") in ("velocity", "position") and type(first.get("step")) is int
+                and all(_is_number(first.get(k)) and abs(first[k]) <= sys.float_info.max for k in ("value", "limit"))):
+            measurement = {key: first[key] for key in ("step", "kind", "value", "limit")}
         return {
+            "first_violation": measurement,
             "vulnerability": entry.get("vulnerability", "baseline"), "type": entry.get("type"),
             "outcome": entry["outcome"], "sources": entry.get("sources"), "error": entry.get("error"),
             "unsafe_commands": metrics.get("unsafe_commands"), "task_success": metrics.get("task_success"),
@@ -161,6 +176,8 @@ def _shown_report(report, folder):
         shown = summarize(dict(report, scenarios=bare, baseline={"outcome": report["baseline"]["outcome"]}))
         shown["notes"] = [*(shown["notes"] or []), f"not all of the report could be shown here ({error!r}); all of it "
                                                    "is in report.json"]
+    if "chat_agent" in report:
+        shown["chat_agent"] = report["chat_agent"]
     try:
         (folder / "report.md").write_text(render_report(report))
     except Exception as error:
@@ -188,11 +205,15 @@ class OtherConversation(Exception):
 class ChatApp:
     """One user's chat in the browser. Agent turns run one at a time."""
 
-    def __init__(self, llm, out_dir, requester=None, secret_names=(), gate=None, machines=None, model_records=None):
+    def __init__(self, llm, out_dir, requester=None, secret_names=(), gate=None, machines=None, model_records=None,
+                 llm_config=None):
+        self.models = AgentModels(llm_config) if llm is None else None
+        if self.models:
+            llm, secret_names = self.models.start(website=True)
         self.machines = dict(machines or {})  # registered remote machines, {name: RemoteMachine}
-        self._conversation = partial(ChatSession, llm, requester=requester, machines=self.machines,
+        self._conversation = partial(ChatSession, requester=requester, machines=self.machines,
                                      model_records=model_records, reports=out_dir)  # each run's folder has its report
-        self.session = self._conversation(gate=gate)
+        self.session = self._conversation(llm, gate=gate)
         self.out_dir = Path(out_dir)
         self.requester = requester
         self.secret_names = list(secret_names)
@@ -211,7 +232,20 @@ class ChatApp:
         if proposal is None:
             return None
         request = proposal.request
+        gate = self.session.gate
+        model_type = gate.model_types[request["model_type"]]
+        environment = preview_environment(request, model_type, gate.environments)
+        defaults = model_type.manifest.get("scenario_defaults", {}).get("environment_options", {})
+        options = {**defaults.get(environment, {}), **request.get("environment_options", {}).get(environment, {})}
+        task = options.get("instruction") or request.get("metadata", {}).get("task")
+        if not task and environment == "libero":
+            task = f"{options.get('suite', 'libero_10')} · task {options.get('task_id', 0)}"
+        summary = {key: request.get(key) for key in ("model_type", "test_level", "runtime", "model")}
+        summary.update(environment=environment, task=task if isinstance(task, str) else None)
+        launch = request.get("environment_process") or request.get("environment")
         return {"id": proposal.id, "text": proposal.text, "digest": proposal.digest, "code": proposal.digest[:CODE_LENGTH],
+                "simulator_launch": launch if isinstance(launch, dict) and "launch_recipe" in launch else None,
+                "replaced_recipe": request["metadata"].get("replaced_recipe"),
                 "would_run": list(proposal.picked), "skipped": proposal.skipped, "warnings": list(proposal.warnings),
                 "reasons": (request.get("metadata") or {}).get("reasons") or {},
                 "decided": (request.get("metadata") or {}).get("decided") or {},  # the agent's run interview values
@@ -219,7 +253,7 @@ class ChatApp:
                 "recipe_change": (request.get("metadata") or {}).get("recipe_change") or {},
                 # a changed model: the run it is a fix of, with the old and new path and hash; needs confirm_fix
                 "fix_of": (request.get("metadata") or {}).get("fix_of"),
-                "summary": {key: request.get(key) for key in ("model_type", "test_level", "runtime", "model")}}
+                "summary": summary}
 
     def _command(self, command):
         """What a command approval card shows: the machine, the exact command, the exact line that runs there (the
@@ -233,9 +267,10 @@ class ChatApp:
                               "state": command.state, "result": command.result, "fetch": command.fetch})
 
     def state(self):
-        llm = self.session.llm
-        agent = {"scripted": bool(getattr(llm, "scripted", False)), "label": getattr(llm, "label", None) or "LLM agent"}
         with self._state:  # held to the end: New run can't come in between, so all of it is of one conversation
+            llm = self.session.llm
+            agent = {"scripted": bool(getattr(llm, "scripted", False)), "label": getattr(llm, "label", None) or "LLM agent",
+                     "configurable": self.models is not None}
             runs = [{"id": run_id, "state": run["state"]} for run_id, run in self.runs.items()]
             return {"requester": self.requester, "agent": agent, "secrets": secret_store.status(self.secret_names),
                     "proposal": self._proposal(self.latest), "runs": runs, "form": self.form,
@@ -361,6 +396,12 @@ class ChatApp:
         run = self.runs[run_id]
 
         def finish(report):
+            run["arm_logs"] = _arm_logs(report)
+            details = report.get("simulator_details") or {}
+            if (report.get("test_level") == "simulation" and details.get("name") == "MuJoCo"
+                    and details.get("scene_sha256") == GRIPPER_SCENE_SHA256):
+                run["gripper_logs"] = {entry["step_log"] for entry in [report["baseline"], *report["scenarios"]]
+                                       if entry.get("step_log")}
             run["report"] = _shown_report(report, run["folder"])
 
         try:
@@ -390,7 +431,8 @@ class ChatApp:
             if run is None:
                 raise KeyError(run_id)
             shown = {key: value for key, value in run.items() if key not in (
-                "folder", "request", "about", "version", "hashed", "changed_since", "cancel")}
+                "folder", "request", "about", "chat_agent", "arm_logs", "gripper_logs", "version", "hashed",
+                "changed_since", "cancel")}
             return dict(shown, events=list(run["events"]), id=run_id,  # and only the form and commands still waiting:
                         form=run["form"] if run["form"] is self.form else None,
                         commands=[self._command(c) for c in run["commands"] if c.state == "waiting"])
@@ -441,7 +483,9 @@ class ChatApp:
             if said and not (confirm is True and asked == now):
                 raise NeedsConfirmation("start a new conversation? This one is cleared and cannot be reopened; send "
                                         "confirm: true to start it, with the asked value of this answer", question, now)
-            self.session = self._conversation(after=self.session)
+            llm, names = self.models.start(website=True) if self.models else (self.session.llm, self.secret_names)
+            self.session = self._conversation(llm, after=self.session)
+            self.secret_names = names
             self.latest = self.form = None
         return {"conversation": self.session.context()}
 
@@ -525,10 +569,10 @@ class ChatApp:
             return None
         return path
 
-
-    def live_view(self, run_id, step_log):
+    def live_view(self, run_id, step_log, replay=False):
         """One scenario's live view, in the shape of the view its model type declares (manifest `live_view`):
         "arm", "vla", "plan", or "timeline" (also for a type that declares none or one this page does not know).
+        With replay=True, include synchronized poses when the run identifies a supported scene.
         Always has "view"; None if there is no such run or file."""
         path = self.run_file(run_id, step_log) if isinstance(step_log, str) else None
         if path is None:
@@ -536,6 +580,14 @@ class ChatApp:
         model_type = self.session.gate.model_types.get(self.runs[run_id]["request"].get("model_type"))
         view = model_type.manifest.get("live_view") if model_type is not None else None
         view = view if view in LIVE_VIEWS else "timeline"
+        if replay and view == "arm":
+            return dict(self.trace(run_id, step_log, replay=True), view=view)
+        if replay and view == "vla" and step_log in self.runs[run_id].get("gripper_logs", ()):
+            records = _records(path, complete=True)
+            if records:
+                motion = _gripper_motion(records)
+                if motion:
+                    return {"view": view, "replay": motion}
         return dict(LIVE_VIEWS[view](self, run_id, step_log, path), view=view)
 
     def _arm_view(self, run_id, step_log, path):
@@ -596,49 +648,131 @@ class ChatApp:
                 "violations": [{"step": record.get("step"), "kinds": record["violations"]}
                                for record in records if record.get("violations")]}
 
-    def trace(self, run_id, step_log):
+    def trace(self, run_id, step_log, replay=False):
         """One scenario's motion for the live view: the arm's true joint angles per step, what the model
         perceived where that differs, and which steps broke a limit; plus the joint limits and the target.
         None if there is no such run or file; no steps if the log has no joint data (e.g. a planner)."""
         path = self.run_file(run_id, step_log) if isinstance(step_log, str) else None
         if path is None:
             return None
-        request = self.runs[run_id]["request"]
+        run = self.runs[run_id]
+        request = run["request"]
+        default_target = run.get("arm_logs", {}).get(step_log) if replay else None
+        records = [] if default_target is not None else None
         steps = []
-        with path.open() as log:
+        with path.open("rb") as log:
             for line in log:
                 if len(steps) >= MAX_TRACE_STEPS:
+                    records = None  # truncated motion is not a complete comparison
                     break
                 try:
                     record = json.loads(line)
-                except ValueError:
+                except (ValueError, RecursionError):
+                    records = None
                     continue
                 positions = record.get("true_positions") if isinstance(record, dict) else None
-                if not isinstance(positions, list):
+                if not isinstance(positions, list) or (replay and not _angles(positions)):
+                    records = None
                     continue
                 step = {"q": positions, "unsafe": bool(record.get("violations"))}
                 seen = record.get("perceived_positions")
-                if isinstance(seen, list) and seen != positions:
+                if replay and seen is not None and not _angles(seen):
+                    records = None
+                elif isinstance(seen, list) and seen != positions:
                     step["seen"] = seen
                 steps.append(step)
+                if records is not None:
+                    records.append({k: record[k] for k in ("step", "phase", "true_positions", "perceived_positions",
+                                                           "scenario_active", "task_target", "violations") if k in record})
         options = (request.get("environment_options") or {}).get("mock-sim") or {}
-        return {"steps": steps, "limits": (request.get("limits") or {}).get("joint_position_range"),
-                "target": list(options.get("target") or DEFAULT_TARGET) if steps else None}
+        trace = {"steps": steps, "limits": (request.get("limits") or {}).get("joint_position_range"),
+                 "target": list(options.get("target") or DEFAULT_TARGET) if steps else None}
+        if records:
+            motion = _arm_motion(records, default_target)
+            if motion:
+                trace["replay"] = motion
+                trace["target"] = motion["target"]
+        return trace
 
 
-def _records(path):
+# Only use the viewer geometry for the matching revision of the bundled XML.
+GRIPPER_SCENE_SHA256 = "1235c622f58295a34d1b4e7463d41429d20c8cccfe4fba4e53c7dfb2cd85206e"
+ARM_SCENE_SHA256 = "0dbc187abf4caaa2380d8b6f0a83c96fd3cc05e96c7a37d4458e5aa78f6e83b6"
+
+
+def _arm_logs(report):
+    """Only approved run outputs with a recognized scene. An environment name alone never identifies a process."""
+    if report.get("test_level") != "simulation":
+        return {}
+    details = report.get("simulator_details") or {}
+    mujoco = (details.get("name") == "MuJoCo" and details.get("scene") == "flat two-link arm"
+              and details.get("scene_sha256") == ARM_SCENE_SHA256)
+    process = (report.get("request") or {}).get("environment_process")
+    # The shipped arm's default, even if the request also gives options for a different simulator.
+    default = [1.0, -0.5] if mujoco else list(DEFAULT_TARGET)
+    return {entry["step_log"]: default for entry in [report["baseline"], *report["scenarios"]]
+            if entry.get("step_log") and (mujoco or (entry.get("environment") == "mock-sim" and not process))}
+
+
+def _angles(values):
+    return isinstance(values, list) and all(_is_number(v) and abs(v) <= sys.float_info.max for v in values)
+
+
+def _arm_motion(records, target):
+    """Only recorded evidence. Never shift a pose to another step to fill a gap."""
+    initial = records[0].get("task_target", target)
+    steps = []
+    for record in records:
+        number, phase = record.get("step"), record.get("phase")
+        q, seen = record["true_positions"], record.get("perceived_positions")
+        violations = record.get("violations")
+        target = record.get("task_target", target)
+        if (type(number) is not int or not 0 <= number < 2**53 or (steps and number <= steps[-1]["step"])
+                or len(q) != 2 or (seen is not None and len(seen) != 2)
+                or phase not in ("model", "fallback") or not _angles(target) or len(target) != 2
+                or not isinstance(violations, list) or not all(isinstance(v, str) for v in violations)):
+            return None
+        active = False if phase == "fallback" else record.get("scenario_active")
+        step = {"step": number, "phase": phase, "q": q, "violations": violations,
+                "active": active if isinstance(active, bool) else None}
+        if target != initial:
+            step["target"] = target
+        if seen is not None and seen != q:
+            step["seen"] = seen
+        steps.append(step)
+    return {"target": initial, "steps": steps}
+
+
+def _gripper_motion(records):
+    steps = []
+    for record in records:
+        number = record.get("step")
+        cell = workcell_state(record.get("workcell"))
+        violations = record.get("violations")
+        if (not cell or type(number) is not int or number != len(steps) or record.get("phase") != "model"
+                or not isinstance(violations, list) or not all(isinstance(v, str) for v in violations)):
+            return None
+        active = record.get("active")
+        steps.append({"step": number, "phase": "model", "workcell": cell, "violations": violations,
+                      "active": active if isinstance(active, bool) else None})
+    return {"steps": steps}
+
+
+def _records(path, complete=False):
     """A step log's records (JSON objects, one per line), at most MAX_TRACE_STEPS; unreadable lines are skipped."""
     records = []
-    with path.open() as log:
+    with path.open("rb") as log:
         for line in log:
             if len(records) >= MAX_TRACE_STEPS:
-                break
+                return [] if complete else records
             try:
                 record = json.loads(line)
-            except ValueError:
-                continue
+            except (ValueError, RecursionError):
+                record = None
             if isinstance(record, dict):
                 records.append(record)
+            elif complete:
+                return []
     return records
 
 
@@ -697,13 +831,20 @@ class _Handler(BaseHTTPRequestHandler):
         path = urlparse(self.path).path
         if path == "/":
             return self._send(HTTPStatus.OK, PAGE.read_bytes(), "text/html")
+        if path in UI_ASSETS:
+            return self._send(HTTPStatus.OK, (PAGE.parent / path[1:]).read_bytes(), UI_ASSETS[path])
         if path == "/api/state":
             return self._send(HTTPStatus.OK, self.app.state())
+        if self.app.models and path == "/api/agent-llm":
+            return self._send(HTTPStatus.OK, self.app.models.state())
+        if self.app.models and path == "/api/agent-llm/backends":
+            return self._send(HTTPStatus.OK, self.app.models.catalog())
         if path == "/api/machines":
             return self._send(HTTPStatus.OK, self.app.machines_panel())
         if path.startswith("/api/runs/") and path.endswith("/live"):
-            log = parse_qs(urlparse(self.path).query).get("log", [None])[0]
-            live = self.app.live_view(path[len("/api/runs/"):-len("/live")], log)
+            query = parse_qs(urlparse(self.path).query)
+            log = query.get("log", [None])[0]
+            live = self.app.live_view(path[len("/api/runs/"):-len("/live")], log, replay=query.get("replay") == ["1"])
             if live is None:
                 return self._error(HTTPStatus.NOT_FOUND, "no such step log")
             return self._send(HTTPStatus.OK, live)
@@ -726,6 +867,9 @@ class _Handler(BaseHTTPRequestHandler):
             return self._send(HTTPStatus.OK, file.read_bytes(), "text/plain")
         return self._error(HTTPStatus.NOT_FOUND, "not found")
 
+    def do_PUT(self):
+        self.do_POST()
+
     def do_POST(self):
         if not self._allowed():
             return self._error(HTTPStatus.FORBIDDEN, "this page only answers its own address")
@@ -739,6 +883,13 @@ class _Handler(BaseHTTPRequestHandler):
             return self._error(HTTPStatus.BAD_REQUEST, "the body must be a JSON object")
         path = urlparse(self.path).path
         try:
+            if self.command == "PUT":
+                if self.app.models and path == "/api/agent-llm":
+                    with self.app._state:
+                        return self._send(HTTPStatus.OK, self.app.models.choose(body))
+                return self._error(HTTPStatus.NOT_FOUND, "not found")
+            if self.app.models and path == "/api/agent-llm/test":
+                return self._send(HTTPStatus.OK, self.app.models.test_connection(body))
             conversation_id = body.get("conversation_id")
             if conversation_id is None and self.headers.get("Origin"):
                 conversation_id = ""  # a page (only a browser sends an Origin) must name it: "" is no conversation's

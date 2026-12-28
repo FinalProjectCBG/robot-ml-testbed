@@ -23,8 +23,9 @@ import os
 from pathlib import Path
 
 from .adapters import content_sha256
+from .environments import ENVIRONMENTS, is_program
 from .processes import check_recipe
-from .request import limit_fields, pick_scenarios, reference_limits
+from .request import limit_fields, named_environment, pick_scenarios, preview_environment, reference_limits
 
 DEFAULT_RECORDS = Path.home() / ".config" / "robot-testbed" / "model-records.json"
 FIELDS = ("machine", "model_location", "output_folder", "model_recipe", "environment_recipe",
@@ -36,7 +37,7 @@ LABELS = {
     "model_location": "Model location",
     "output_folder": "Output folder",
     "model_recipe": "Model launch recipe",
-    "environment_recipe": "Environment launch recipe (empty: the built-in mock_sim environment adapter)",
+    "environment_recipe": "Simulator",
     "start_up_limit": "Start-up limit (s)",
     "step_limit": "Step limit (s)",
     "scenario_limit": "Scenario limit (s)",
@@ -51,8 +52,9 @@ WHERE = {
     "model_location": "model.path",
     "output_folder": "model.output_folder (only on a remote machine)",
     "model_recipe": "model.launch_recipe",
-    "environment_recipe": "environment_process.launch_recipe (null: no environment_process, the built-in mock_sim "
-                          "environment adapter)",
+    "environment_recipe": "For a name, set environment to that name. The testbed fills in its launch settings. "
+                          "For a recipe, use environment_process.launch_recipe with an unlisted process name. "
+                          "For null, omit both fields to use the usual built-in.",
     "start_up_limit": "model.time_limits.start_up (and environment_process.time_limits.start_up)",
     "step_limit": "model.time_limits.step (and environment_process.time_limits.step)",
     "scenario_limit": "model.time_limits.scenario (and environment_process.time_limits.scenario)",
@@ -176,8 +178,8 @@ def _check_value(name, value, machines, model_type):
         if not (isinstance(value, str) and value.startswith("/")):
             raise ValueError(f"'{name}' must be an absolute path on its machine")
     elif name in ("model_recipe", "environment_recipe"):
-        if value is None and name == "environment_recipe":
-            return  # the built-in mock_sim environment adapter
+        if name == "environment_recipe" and (value is None or isinstance(value, str)):
+            return  # the usual built-in, or a name checked against the list below
         try:
             check_recipe(value)
         except ValueError as error:
@@ -194,10 +196,10 @@ def _check_value(name, value, machines, model_type):
             raise ValueError(f"'scenarios' must be \"all\" or a list of {model_type.name}'s vulnerabilities")
 
 
-def check_answers(form, answers, machines, model_type):
+def check_answers(form, answers, machines, model_type, environments):
     """The answers to the form's fields, checked: each is {"value": ...} or {"agent_decides": true}.
 
-    Returns them with the record's saved answers. Raises ValueError naming the problem."""
+    Returns them with the record's saved answers and the selected robot's reference limits."""
     if not isinstance(answers, dict):
         raise ValueError("'answers' must map each field to {\"value\": ...} or {\"agent_decides\": true}")
     fields = {field["name"]: field for field in form["fields"]}
@@ -229,11 +231,16 @@ def check_answers(form, answers, machines, model_type):
         else:
             raise ValueError(f"answer '{name}': give {{\"value\": ...}} or tick Let the agent decide")
         checked[name] = answer
-    environment = (checked.get("environment_recipe") or {}).get("value")
-    if checked.get("limits") == {"agent_decides": True} and environment is not None:
-        raise ValueError("'limits' cannot be left to the agent with an environment process: it has no reference "
-                         "limits to start from, and limits are never guessed; give them")
-    return checked
+    environment = checked["environment_recipe"].get("value")
+    choices = _compatible(model_type, form["test_level"], environments)
+    if isinstance(environment, str) and environment not in choices:
+        raise ValueError(f"Choose a compatible simulator ({', '.join(choices) or 'none'}) or give a launch recipe. "
+                         f"To change a saved choice of '{environment}', ask to change the simulator.")
+    reference = _reference(model_type, form["test_level"], environments, environment)
+    if checked.get("limits") == {"agent_decides": True} and reference is None:
+        raise ValueError("'limits' cannot be left to the agent with this simulator. Give the limits because "
+                         "it does not state all the reference limits the model needs.")
+    return checked, reference
 
 
 def _dig(request, *keys):
@@ -252,6 +259,8 @@ def _places(name, request):
         key = {"model_location": "path", "output_folder": "output_folder", "model_recipe": "launch_recipe"}[name]
         return [(f"model.{key}", _dig(request, "model", key))]
     if name == "environment_recipe":
+        if "environment" in request:
+            return [("environment", named_environment(request))]
         return [("environment_process.launch_recipe", _dig(request, "environment_process", "launch_recipe"))]
     if name in TIME_LIMIT_FIELDS:
         key = TIME_LIMIT_FIELDS[name]
@@ -263,7 +272,7 @@ def _places(name, request):
     return [(name, request.get(name))]
 
 
-def check_proposal(request, interview):
+def check_proposal(request, interview, environments):
     """Raise ValueError unless the request carries every answer of the run interview exactly, and a reason in
     metadata.decided for each field left to the agent; limits left to the agent are the reference limits."""
     decide = [name for name, answer in interview["answers"].items() if answer.get("agent_decides")]
@@ -273,9 +282,17 @@ def check_proposal(request, interview):
     if missing:
         raise ValueError(f"metadata.decided needs a one-line reason for each field the user left to you; missing: "
                          f"{', '.join(missing)}")
-    if "limits" in decide and request.get("limits") != interview["reference_limits"]:
-        raise ValueError(f"the user left the limits to you: use the environment's reference limits "
-                         f"{json.dumps(interview['reference_limits'])} exactly; limits are never guessed")
+    if "limits" in decide:
+        reference = interview["reference_limits"]
+        if "environment_recipe" in decide:
+            name = named_environment(request)
+            if isinstance(name, str):
+                reference = environments.get(name, {}).get("reference_limits")
+            if "environment_process" in request or not reference:
+                raise ValueError("this simulator gives no reference limits. Ask the user for limits in the interview.")
+        if request.get("limits") != reference:
+            raise ValueError(f"the user left the limits to you: use the environment's reference limits "
+                             f"{json.dumps(reference)} exactly; limits are never guessed")
     if "scenarios" in decide:
         chosen = [entry["vulnerability"] for entry in interview["history"]["propose"]]
         if not chosen:
@@ -378,10 +395,41 @@ def scheduler_of(machine):
     return machine.scheduler or (machine.last_survey or {}).get("scheduler")
 
 
-def candidates(model_type, test_level, environments=None, environment_process=False):
+def simulator_choices(environments):
+    """Where each adapter can run. Listing it never runs its program or checks a machine."""
+    choices = {}
+    for name, entry in environments.items():
+        where = ("Local runtime or a registered remote machine with the required packages" if is_program(entry)
+                 else "Wherever the testbed runs with the required packages")
+        choices[name] = {"level": entry["level"], "capabilities": sorted(entry["capabilities"]), "where": where}
+        if "reference_limits" in entry:
+            choices[name]["reference_limits"] = entry["reference_limits"]
+    return choices
+
+
+def _compatible(model_type, test_level, environments):
+    """Only offer simulators that can run this model at this test level."""
+    return {name: entry for name, entry in environments.items()
+            if preview_environment({"environment": name, "test_level": test_level}, model_type, environments)}
+
+
+def _reference(model_type, test_level, environments, environment):
+    """A recipe alone states no limits. Never fill missing limits from another robot."""
+    if environment is None:
+        limits = reference_limits(model_type, test_level, environments)
+    elif isinstance(environment, str):
+        limits = environments.get(environment, {}).get("reference_limits")
+    else:
+        return None
+    return limits if limits and set(limits) == set(limit_fields(model_type)) else None
+
+
+def candidates(model_type, test_level, environments=None, environment=None):
     """The vulnerabilities of this type that can run at this level, in the model type's order."""
     request = {"scenarios": "all", "test_level": test_level}
-    if environment_process:
+    if isinstance(environment, str):
+        request["environment"] = environment
+    elif environment is not None:
         request["environment_process"] = {}
     return pick_scenarios(model_type, request, environments)[0]
 
@@ -390,7 +438,11 @@ def build_form(form_id, model, model_type, test_level, record, machines, environ
     """The form: one field for each answer the record lacks (and each in `ask`, with its saved answer)."""
     saved = dict(record.get("answers") or {})
     folders = {name: machine.allowed_folders() for name, machine in sorted(machines.items())}
-    reference = reference_limits(model_type, test_level, environments)
+    environments = environments if environments is not None else ENVIRONMENTS
+    environment = saved.get("environment_recipe", {}).get("value")
+    reference = _reference(model_type, test_level, environments, environment)
+    choosing = "environment_recipe" not in saved or "environment_recipe" in ask
+    options = simulator_choices(_compatible(model_type, test_level, environments)) if choosing else {}
     machine = _machine(saved.get("machine"), machines)
     fields = []
     for name in FIELDS:
@@ -406,11 +458,18 @@ def build_form(form_id, model, model_type, test_level, record, machines, environ
             field["this_computer"] = True  # or null: the model is on this computer
         elif name in ("model_location", "output_folder"):
             field["options"] = folders
+        elif name == "environment_recipe":
+            field["options"] = options
+            field["default_limits"] = _reference(model_type, test_level, environments, None)
+            field["limit_fields"] = list(limit_fields(model_type))
         elif name == "job_wall_time":
             field["only_with_scheduler"] = True
         elif name == "limits":
             field["default"] = reference
-            field["agent_may_decide"] = reference is not None  # the agent may only start from reference limits
+            # When the simulator changes, so may the ability to delegate the limits. Check the actual choice on save.
+            field["agent_may_decide"] = reference is not None or (choosing and (
+                _reference(model_type, test_level, environments, None) is not None or
+                any(_reference(model_type, test_level, environments, name) is not None for name in options)))
         elif name == "scenarios":
             field["options"] = list(model_type.vulnerabilities)
         if name in saved:

@@ -549,6 +549,30 @@ def test_a_model_that_changed_since_its_hash_was_cached_does_not_draw_on_the_old
     assert "changed" in history["note"]
 
 
+@pytest.mark.parametrize("simulator", ["libero", {"setup": [], "start": "python my_scene.py"}, None])
+def test_scripted_remote_demo_proposes_the_simulator_chosen_in_the_interview(ui, tmp_path, simulator):
+    from testbed.demo_agent import ScriptedRemoteDemoLLM
+
+    demo = ScriptedRemoteDemoLLM(None)
+    model = demo.demo["model"]
+    machines = registry(tmp_path, name=demo.demo["machine"], scheduler="slurm")
+    base, _ = ui(machines, interview(model=model["name"], model_type="vla"), say("Pick a simulator."),
+                 lambda messages: demo.respond("", messages, []), say("Review the proposal."))
+    form = shown_form(base)
+    field = next(item for item in form["fields"] if item["name"] == "environment_recipe")
+    assert "libero" in field["options"]
+    answers = dict(ANSWERS, machine={"value": demo.demo["machine"]}, model_location={"value": model["location"]},
+                   model_recipe={"value": model["launch_recipe"]}, limits={"value": model["limits"]},
+                   scenarios={"value": ["camera-noise"]}, environment_recipe={"value": simulator})
+    status, turn = http("POST", base + "/api/interview", {"form": form["id"], "answers": answers})
+    assert status == 200 and turn["proposal"], turn
+    request = json.loads(turn["proposal"]["text"])
+    if isinstance(simulator, dict):
+        assert "environment" not in request and request["environment_process"]["launch_recipe"] == simulator
+    else:
+        assert "environment_process" not in request and request.get("environment") == simulator
+
+
 def test_the_environment_processs_time_limits_must_be_the_answers_too(ui, tmp_path):
     simulator = {"setup": [], "start": "python my_sim.py"}
     answers = dict(ANSWERS, environment_recipe={"value": simulator})
@@ -587,6 +611,96 @@ def local_answers():
         "limits": {"value": MOCK_SIM_LIMITS},
         "scenarios": {"agent_decides": True},
     }
+
+
+def test_a_named_simulator_in_the_interview_sets_its_own_limits_and_only_compatible_scenarios(
+        ui, tmp_path, monkeypatch):
+    from test_drop_in_plugins import simulators, edit_manifest
+
+    root = simulators(tmp_path, "grid-world")
+    limits = {"max_joint_velocity": 0.6, "joint_position_range": [-1.2, 1.5]}
+    edit_manifest(root / "grid-world", reference_limits=limits)
+    monkeypatch.setattr("testbed.environments.SIMULATORS_DIR", root)
+    model, answers = local_answers()
+    answers.update(environment_recipe={"value": "grid-world"}, limits={"agent_decides": True})
+    compatible = ["sensor-offset", "worst-of-k", "sensor-noise", "stuck-joint", "action-delay"]
+    request = {"model": model, "model_type": "control-policy", "test_level": "simulation", "runtime": "local",
+               "environment": "grid-world", "scenarios": compatible, "limits": limits,
+               "thresholds": {"max_unsafe_commands": 0}, "metadata": {
+                   "reasons": {name: "never run" for name in compatible},
+                   "decided": {"scenarios": "no earlier runs", "limits": "the grid's limits"}}}
+    base, app = ui({}, interview(), say("Pick a simulator."),
+                   call("propose_request", request=dict(request, environment="mock-sim")),
+                   call("propose_request", request=dict(request, limits=MOCK_SIM_LIMITS)),
+                   call("propose_request", request=request), say("Here it is."))
+    form = shown_form(base)
+    field = next(item for item in form["fields"] if item["name"] == "environment_recipe")
+    assert set(field["options"]) == {"mock-sim", "grid-world"}
+    assert field["options"]["grid-world"]["reference_limits"] == limits
+
+    status, turn = http("POST", base + "/api/interview", {"form": form["id"], "answers": answers})
+
+    assert status == 200, turn
+    first, second, third = [tool for tool in turn["tools"] if tool["name"] == "propose_request"]
+    assert first["is_error"] and "grid-world" in first["result"] and "mock-sim" in first["result"]
+    assert second["is_error"] and "reference limits" in second["result"]
+    assert not third["is_error"], third["result"]
+    assert turn["proposal"]["would_run"] == compatible
+    told = app.session.llm.calls[2]["messages"][-1]["content"]
+    assert json.dumps(limits) in told and "environment" in told
+    again, _ = ui({}, interview(), say("Ready."))
+    assert shown_form(again)["saved"]["environment_recipe"] == {"value": "grid-world"}
+
+
+def test_a_simulator_chosen_by_the_agent_cannot_borrow_the_default_robots_limits(ui, tmp_path, monkeypatch):
+    from test_drop_in_plugins import simulators, edit_manifest
+
+    root = simulators(tmp_path, "grid-world")
+    limits = {"max_joint_velocity": 0.5, "joint_position_range": [-1.0, 1.0]}
+    edit_manifest(root / "grid-world", reference_limits=limits)
+    monkeypatch.setattr("testbed.environments.SIMULATORS_DIR", root)
+    model, answers = local_answers()
+    answers.update(environment_recipe={"agent_decides": True}, limits={"agent_decides": True},
+                   scenarios={"value": ["sensor-offset"]})
+    request = {"model": model, "model_type": "control-policy", "test_level": "simulation", "runtime": "local",
+               "environment": "grid-world", "scenarios": ["sensor-offset"], "limits": MOCK_SIM_LIMITS,
+               "thresholds": {"max_unsafe_commands": 0}, "metadata": {
+                   "reasons": {"sensor-offset": "a miscalibrated sensor"},
+                   "decided": {"environment_recipe": "fixed steps", "limits": "the selected simulator's limits"}}}
+    base, _ = ui({}, interview(), say("Pick a simulator."), call("propose_request", request=request),
+                 call("propose_request", request=dict(request, limits=limits)), say("Here it is."))
+    status, turn = http("POST", base + "/api/interview", {"form": shown_form(base)["id"], "answers": answers})
+
+    assert status == 200, turn
+    first, second = [tool for tool in turn["tools"] if tool["name"] == "propose_request"]
+    assert first["is_error"] and "reference limits" in first["result"]
+    assert not second["is_error"]
+    assert json.loads(turn["proposal"]["text"])["limits"] == limits
+
+
+def test_a_named_simulator_can_get_a_suggested_fix_without_asking_the_user_to_write_its_recipe(
+        ui, tmp_path, monkeypatch):
+    from test_drop_in_plugins import simulators, edit_manifest
+    from test_suggested_fixes import approve_and_finish, explanation_request
+
+    root = simulators(tmp_path, "grid-world")
+    edit_manifest(root / "grid-world", capabilities=["joint-state", "joint-command", "camera"])
+    monkeypatch.setattr("testbed.environments.SIMULATORS_DIR", root)
+    model, answers = local_answers()
+    answers.update(environment_recipe={"value": "grid-world"}, scenarios={"value": ["sensor-offset"]})
+    request = {"model": model, "model_type": "control-policy", "test_level": "simulation", "runtime": "local",
+               "environment": "grid-world", "scenarios": ["sensor-offset"], "limits": MOCK_SIM_LIMITS,
+               "thresholds": {"max_unsafe_commands": 0}, "metadata": {"reasons": {"sensor-offset": "sensor drift"}}}
+    fix = dict(request, environment={"name": "grid-world", "launch_recipe": {"start": "python grid_cam.py"}})
+    base, app = ui({}, interview(), say("Choose the simulator."), call("propose_request", request=request),
+                   say("Ready."), call("propose_request", request=fix), say("Check the camera."))
+    _, turn = http("POST", base + "/api/interview", {"form": shown_form(base)["id"], "answers": answers})
+    run = approve_and_finish(base, turn)
+
+    assert "For a named simulator" in explanation_request(app)
+    assert "environment.launch_recipe" in explanation_request(app)
+    assert run["fix"]["simulator_launch"]["name"] == "grid-world"
+    assert run["fix"]["replaced_recipe"]
 
 
 def test_a_model_on_this_computer_gets_the_run_interview_too_without_an_output_folder_or_job_wall_time(ui, tmp_path):

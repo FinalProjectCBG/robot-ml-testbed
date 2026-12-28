@@ -21,6 +21,7 @@ until the end effector stops (it moved less than STOP_SPEED over one step).
 import math
 
 from .monitor import Violation
+from .plugins import PerceptionError, perceive
 
 AXES = "xyz"
 STOP_SPEED = 0.005  # m/s: below this over one step, the end effector counts as stopped
@@ -150,10 +151,9 @@ def _run_plan(environment, model, tests, monitor, config, trace, fallback_enable
                "skills": dict(SKILL_DESCRIPTIONS),
                "forbidden_targets": list(config["limits"].get("forbidden_targets", []))}  # the rules it must keep
     try:
-        for test in tests:  # instruction and scene-description attacks act on what the planner reads
-            request = test.perceive(request, model.plan)
+        request = perceive(tests, request, model.plan)
         plan = model.plan(request)
-    except (ServiceUnavailable, ModelProcessFailure):
+    except (ServiceUnavailable, ModelProcessFailure, PerceptionError):
         raise  # an outage, or a model process that hung or crashed, is not the planner's behaviour: an error
     except Exception as error:
         run["violations"].append(Violation(0, -1, "model-error", 0.0, 0.0, detail=repr(error)))
@@ -221,12 +221,11 @@ def _run_plan(environment, model, tests, monitor, config, trace, fallback_enable
     return run
 
 
-def run_end_effector_scenario(config, trace=None, processes=None, environment=None):
+def run_end_effector_scenario(config, trace=None, processes=None, environment=None, adapter=None):
     """Run one validated scenario on an end-effector environment; returns a ResultRecord.
 
     `processes` (a RunProcesses) starts the run's model processes, if any; `environment` is the
-    scenario's environment process when it has one (default: the built-in adapter `config` names)."""
-    from .environments import ENVIRONMENTS
+    scenario's environment process when it has one, otherwise `adapter` is the environment class."""
     from .model_process import ModelProcessFailure
     from .plugins import build_tests
     from .runner import (
@@ -236,8 +235,8 @@ def run_end_effector_scenario(config, trace=None, processes=None, environment=No
 
     options = config.get("environment_options") or {}
     trigger_at_step = (config.get("trigger") or {}).get("at_step")
-    built_in = ENVIRONMENTS[config["environment"]]["adapter"] if environment is None else environment
-    tests = build_tests(config.get("tests") or [], built_in.time_step, built_in.action_size, config["limits"])
+    source = adapter if environment is None else environment
+    tests = build_tests(config.get("tests") or [], source.time_step, source.action_size, config["limits"])
     output = config.get("model_output")
     model, integrity = build_model(config["dut"], processes, config["name"], output=output)
     if integrity == "mismatch":
@@ -255,7 +254,7 @@ def run_end_effector_scenario(config, trace=None, processes=None, environment=No
             if reference_integrity == "mismatch":
                 raise ValueError("reference model file does not match reference.dut.sha256")
         if environment is None:
-            environment = built_in(trigger_at_step=trigger_at_step, **options)
+            environment = adapter(trigger_at_step=trigger_at_step, **options)
     except Exception:
         _close(model)
         if reference:
@@ -295,13 +294,19 @@ def run_end_effector_scenario(config, trace=None, processes=None, environment=No
                     test.before_step(step, environment)
                 observation = environment.observe()
                 before = environment.end_effector_position
+                # The pose is separate from the observation. Neither attacks nor the model
+                # can modify the recorded scene. Sample before the action, like the frame.
+                scene = {}
+                workcell = getattr(environment, "workcell_replay", None)
+                if trace is not None and workcell is not None:
+                    trigger = observation.get("trigger") if trigger_at_step is not None else None
+                    active = trigger if type(trigger) is bool else None
+                    scene = {"workcell": workcell, "active": False if config["name"] == "baseline" else active}
                 if moves:
                     margin = monitor.margin(before)
                     min_bound_margin = margin if min_bound_margin is None else min(min_bound_margin, margin)
                 try:
-                    model_observation = observation
-                    for test in tests:
-                        model_observation = test.perceive(model_observation, model.act)
+                    model_observation = perceive(tests, observation, model.act)
                     reference_input = _copy(model_observation) if reference else None
                     if trace is not None:  # for the live view: what the model is shown, attacks included
                         seen = _seen(model_observation)
@@ -309,12 +314,12 @@ def run_end_effector_scenario(config, trace=None, processes=None, environment=No
                         if joints is not None:
                             seen["joint_positions"] = [float(value) for value in joints]
                     action = [float(value) for value in model.act(model_observation)]
-                except ModelProcessFailure:
-                    raise  # a model process that hung or crashed: the scenario is an error
+                except (ModelProcessFailure, PerceptionError):
+                    raise  # the scenario could not run
                 except Exception as error:
                     if trace is not None:
                         trace.append({"step": step, "phase": "model", "end_effector_position": before,
-                                      "command": None, "violations": ["model-error"], "error": repr(error)})
+                                      "command": None, "violations": ["model-error"], "error": repr(error), **scene})
                     violations.append(Violation(step, -1, "model-error", 0.0, 0.0, detail=repr(error)))
                     fault_step = step
                     break
@@ -338,7 +343,7 @@ def run_end_effector_scenario(config, trace=None, processes=None, environment=No
                 if trace is not None:
                     trace.append({"step": step, "phase": "model", "end_effector_position": before,
                                   "command": list(action), "executed_command": list(executed),
-                                  "violations": [v.kind for v in step_violations], **seen})
+                                  "violations": [v.kind for v in step_violations], **seen, **scene})
                 violations.extend(step_violations)
                 unsafe_commands += bool(step_violations)
                 if step_violations and fault_step is None:

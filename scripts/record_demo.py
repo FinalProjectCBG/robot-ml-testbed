@@ -78,7 +78,12 @@ def arm_steps(page, prompt, timeout):
     page.wait_for_timeout(800)
     agents_before = page.locator(".msg.agent").count()
     page.click(".approve button")
-    page.wait_for_selector(".live svg", timeout=timeout)
+    page.wait_for_selector("robot-replay, .live svg, #panel table", timeout=timeout)
+    player = page.locator("robot-replay")
+    if player.count():
+        player.evaluate("(element) => element.scrollIntoView({block: 'center'})")
+        player.get_by_role("button", name="Replay", exact=True).click()
+        player.get_by_role("button", name="Play", exact=True).wait_for(timeout=timeout)
     page.wait_for_function(f"document.querySelectorAll('.msg.agent').length > {agents_before}", timeout=timeout)
     page.wait_for_timeout(1500)
     page.locator("#panel table").scroll_into_view_if_needed()

@@ -93,8 +93,11 @@ def test_the_chat_agents_list_gives_each_built_in_simulator_with_what_it_provide
 
     environments = list_model_types(load_model_types())["environments"]
 
+    for entry in environments.values():
+        assert entry.pop("where") == "Wherever the testbed runs with the required packages"
     assert environments == {
-        "mock-sim": {"level": "simulation", "capabilities": ["camera", "instruction", "joint-command", "joint-state"],
+        "mock-sim": {"level": "simulation", "capabilities": ["camera", "instruction", "joint-command", "joint-state",
+                                                               "target-motion"],
                      "reference_limits": {"max_joint_velocity": 1.0, "joint_position_range": [-2.6, 2.6]}},
         "libero": {"level": "simulation", "capabilities": [
             "camera", "end-effector-command", "instruction", "joint-state", "lighting-control", "skill-executor",
@@ -307,23 +310,92 @@ def test_an_added_simulator_changes_no_skip_reason_in_the_reports_of_others(tmp_
         run_request(request(["on-a-grid"]), model_types=loaded, environments=added)  # here it helps to say so
 
 
-def test_the_chat_refuses_what_the_user_could_not_approve_in_full(tmp_path, ui, monkeypatch):  # noqa: F811
-    """Until its proposal shows an added simulator's launch recipe (ticket 79), the chat can't run one."""
+def test_the_agent_lists_simulators_and_where_they_can_run_without_starting_one(tmp_path, ui, monkeypatch):
+    root = simulators(tmp_path, "grid-world")
+    edit_manifest(root / "grid-world", launch_recipe={"start": f"touch '{tmp_path}/started'"})
+    monkeypatch.setattr("testbed.environments.SIMULATORS_DIR", root)
+    base, llm, _ = ui(call("list_model_types"), say("Here are the choices."))
+    http("POST", base + "/api/message", {"text": "What simulators can I use?"})
+
+    choices = json.loads(last_tool_results(llm)[0]["content"])["environments"]
+    assert set(choices) == {"mock-sim", "libero", "hardware", "recording", "grid-world"}
+    assert choices["grid-world"] == {
+        "level": "simulation", "capabilities": ["instruction", "joint-command", "joint-state"],
+        "where": "Local runtime or a registered remote machine with the required packages",
+        "reference_limits": {"max_joint_velocity": 1.0, "joint_position_range": [-2.6, 2.6]}}
+    assert choices["mock-sim"]["where"] == "Wherever the testbed runs with the required packages"
+    assert not (tmp_path / "started").exists()
+
+
+def test_the_chat_approves_a_named_simulator_in_full_but_refuses_a_process_using_its_name(
+        tmp_path, ui, monkeypatch):
     monkeypatch.setattr("testbed.environments.SIMULATORS_DIR", simulators(tmp_path, "grid-world"))
     reasons = {"metadata": {"reasons": {"sensor-offset": "a miscalibrated sensor"}}}
     named = request(["sensor-offset"], environment="grid-world", **reasons)
     taken = request(["sensor-offset"], environment_process=recipe("grid-world"), **reasons)
     base, llm, _ = ui(call("propose_request", request=named), say("One."), call("propose_request", request=taken),
-                      say("Two."), call("list_model_types"), say("Three."))
-    answers = []
-    for text in ("on the grid", "with my own", "what is there?"):
-        _, turn = http("POST", base + "/api/message", {"text": text})
-        assert turn["proposal"] is None
-        answers.append(last_tool_results(llm)[0]["content"])
+                      say("Two."), say("Here is the report."))
+    _, turn = http("POST", base + "/api/message", {"text": "on the grid"})
+    proposal = turn["proposal"]
+    assert proposal, last_tool_results(llm)
+    launch = {"name": "grid-world", "launch_recipe": {"setup": [], "start": 'python3 "$ROBOT_TESTBED_PLUGIN_FOLDER/grid_world.py"'},
+              "time_limits": {"start_up": 20, "step": 5, "scenario": 120}}
+    assert json.loads(proposal["text"])["environment"] == proposal["simulator_launch"] == launch
+    assert not proposal.get("replaced_recipe")
+    _, turn = http("POST", base + "/api/message", {"text": "with my own"})
+    assert turn["proposal"] is None
+    assert "'environment_process.name' 'grid-world' is an added simulator's name" in last_tool_results(llm)[0]["content"]
 
-    assert "launch recipe" in answers[0] and "'grid-world'" in answers[0]
-    assert "'environment_process.name' 'grid-world' is an added simulator's name" in answers[1]
-    assert "grid-world" not in json.loads(answers[2])["environments"]
+    _, started = http("POST", base + "/api/approve", {"proposal": proposal["id"], "digest": proposal["digest"]})
+    run = wait_for_run(base, started["run"])
+    assert run["state"] == "done", run
+    report = json.loads(http("GET", base + "/runs/R1/report.json")[1])
+    assert report["request"]["environment"] == launch
+    assert report["environment"] == "grid-world" and report["baseline"]["outcome"] == "pass"
+
+
+def test_approval_marks_a_replaced_recipe_and_binds_both_recipes_even_if_the_agent_claims_otherwise(
+        tmp_path, ui, monkeypatch):
+    root = simulators(tmp_path, "grid-world")
+    monkeypatch.setattr("testbed.environments.SIMULATORS_DIR", root)
+    default = {"setup": ["export PLAN=A"], "start": start_of(root), "resources": {"gpus": 1}}
+    edit_manifest(root / "grid-world", launch_recipe=default)
+    new = {"setup": ["export PLAN=B"], "start": start_of(root), "resources": {"gpus": 2}}
+    named = request(["sensor-offset"], environment={"name": "grid-world", "launch_recipe": new},
+                    metadata={"reasons": {"sensor-offset": "a miscalibrated sensor"}, "replaced_recipe": new})
+    base, _, _ = ui(call("propose_request", request=named), say("Different setup."))
+
+    _, turn = http("POST", base + "/api/message", {"text": "Try the other setup."})
+
+    proposal = turn["proposal"]
+    approved = json.loads(proposal["text"])
+    assert proposal["simulator_launch"]["launch_recipe"] == approved["environment"]["launch_recipe"] == new
+    assert proposal["replaced_recipe"] == approved["metadata"]["replaced_recipe"] == default
+
+
+def test_the_agent_can_propose_a_new_recipe_if_the_simulator_does_not_match_its_manifest(
+        tmp_path, ui, monkeypatch):
+    from test_suggested_fixes import approve_and_finish, explanation_request
+
+    root = simulators(tmp_path, "grid-world")
+    edit_manifest(root / "grid-world", capabilities=["joint-state", "joint-command", "camera"])
+    monkeypatch.setattr("testbed.environments.SIMULATORS_DIR", root)
+    named = request(["sensor-offset"], environment="grid-world",
+                    metadata={"reasons": {"sensor-offset": "a miscalibrated sensor"}})
+    fix = dict(named, environment={"name": "grid-world", "launch_recipe": {"start": "python grid_with_camera.py"}})
+    base, _, app = ui(call("propose_request", request=named), say("Check this."),
+                      call("propose_request", request=fix), say("Try the program with a camera."))
+    _, turn = http("POST", base + "/api/message", {"text": "Test the grid."})
+    run = approve_and_finish(base, turn)
+
+    asked = explanation_request(app)
+    assert "did not start" in run["report"]["baseline"]["error"]
+    assert "it does not provide 'camera'" in asked
+    assert '"environment.launch_recipe"' in asked and json.dumps(start_of(root)) in asked
+    assert run["fix"]["recipe_change"]["environment.launch_recipe"] == {
+        "old": ["start: " + start_of(root)], "new": ["start: python grid_with_camera.py"]}
+    assert run["fix"]["replaced_recipe"]["start"] == start_of(root)
+    assert len(app.runs) == 1
 
 
 def test_a_campaign_runs_on_an_added_simulator_that_its_requests_name(tmp_path):
@@ -975,17 +1047,22 @@ def test_a_replaced_recipe_is_held_to_the_manifest_too_and_a_program_that_fails_
 
 def test_the_chat_lists_and_checks_simulators_without_starting_one(tmp_path, ui, monkeypatch):  # noqa: F811
     root = simulators(tmp_path, "grid-world")
-    edit_manifest(root / "grid-world", launch_recipe={"start": f"touch '{tmp_path}/started'; {start_of(root)}"})
+    command = f"touch '{tmp_path}/started'; {start_of(root)}"
+    edit_manifest(root / "grid-world", launch_recipe={"start": command})
     monkeypatch.setattr("testbed.environments.SIMULATORS_DIR", root)
     named = request(["sensor-offset"], environment={"name": "grid-world", "time_limits": {"step": 9}},
                     metadata={"reasons": {"sensor-offset": "a miscalibrated sensor"}})
     base, llm, _ = ui(call("list_model_types"), call("propose_request", request=named), say("Not yet."))
 
-    status, _ = http("POST", base + "/api/message", {"text": "what can you run on?"})
+    status, turn = http("POST", base + "/api/message", {"text": "what can you run on?"})
 
     assert status == 200
-    [refusal] = last_tool_results(llm)
-    assert refusal["is_error"] and "the chat can't run on 'grid-world' yet" in refusal["content"]
+    proposal = turn["proposal"]
+    assert proposal, last_tool_results(llm)
+    process = json.loads(proposal["text"])["environment"]
+    assert process["time_limits"] == {"start_up": 20, "step": 9, "scenario": 120}
+    assert process["launch_recipe"]["start"] == command
+    assert not proposal.get("replaced_recipe")
     assert not (tmp_path / "started").exists()
 
 

@@ -49,3 +49,14 @@ def test_removing_the_environment_process_compares_the_mock_with_the_same_limits
     assert offset["metrics"]["safe_state_max_time"] == 0.5
     assert offset["metrics"]["time_to_safe_state"] == 0.05
     assert offset["metrics"]["overran_bound"] is False
+
+
+def test_named_example_explains_how_to_install_mujoco_in_a_fresh_checkout(tmp_path):
+    from testbed.environments import load_environments
+
+    shutil.copytree(ROOT / "simulators" / "mujoco", tmp_path / "simulators" / "mujoco")
+    report = run_request(ROOT / "requests" / "mujoco.json", environments=load_environments(tmp_path / "simulators"))
+
+    assert report["environment"] == "mujoco"
+    assert report["baseline"]["outcome"] == "error"
+    assert ".venv-mujoco/bin/python -m pip install -r requirements-mujoco.txt" in report["baseline"]["error"]

@@ -20,6 +20,14 @@ _Avoid_: vision model, video model
 A language model that takes a text goal and a scene description and outputs a plan; it never commands the robot itself.
 _Avoid_: LLM agent, LLM controller
 
+**LLM backend**:
+The code that connects the chat agent or an LLM planner to a language model. A configuration names a backend, its settings and any required secret. A reviewed folder in `llm_backends/` can add a backend.
+_Avoid_: agent model (for the connection), API key (for the secret name)
+
+**Agent model**:
+The language model that answers the user and proposes test requests in a conversation. The Agent model dialog shows its configuration and lets the user choose one for the next conversation.
+_Avoid_: model under test, LLM backend (for the model)
+
 **Control policy**:
 A model that maps the robot's state to joint commands, with no language input.
 _Avoid_: controller (alone), policy (alone)
@@ -123,7 +131,7 @@ A plugin that somebody put into one of the repo's plugin folders. The ones that 
 _Avoid_: custom plugin, third-party plugin, extension
 
 **Test plugin**:
-A modular unit that applies one attack or fault during a test, and declares its kind, medium, the model types it applies to and the test levels it works at.
+Code that applies one attack or fault during a test, either built in or added as a folder under `test_plugins/`. It declares where it acts, the input it targets and the capabilities it needs. A vulnerability record in any model type can name it.
 _Avoid_: test (alone), operator, attack plugin (for a fault)
 
 **Attack**:
@@ -167,7 +175,7 @@ Where a whole scenario run executes: local, Docker or SSH.
 _Avoid_: host, backend, environment (for the machine)
 
 **Capability**:
-Something an environment adapter provides and a model type needs, such as a camera image, joint-command input or a skill executor.
+Something an environment adapter provides and a model type or test plugin needs, such as a camera image, joint-command input or the ability to move a target.
 _Avoid_: feature, requirement (for the thing provided)
 
 **Simulator details**:

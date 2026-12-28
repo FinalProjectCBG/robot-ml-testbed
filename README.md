@@ -24,7 +24,17 @@ Choose **Browser** or **Terminal**. In either chat, send `Test the arm control p
 python scripts/chat_ui.py --port 0 --llm-config config/agent-llm.scripted-demo.json
 ```
 
-Open the `http://127.0.0.1:…` address the script prints. The `--port 0` option picks a free port. Expand **The exact request that will run**, review it and click **Approve and run**. When the run ends, open **Full report (Markdown)**. The report and step logs are under `runs/ui/`. Press Ctrl+C in the terminal to stop the server.
+Open the `http://127.0.0.1:…` address the script prints. The `--port 0` option picks a free port. Review the proposed model, task, environment and scenarios, then click **Approve and run**. **The exact request that will run** contains the underlying settings. The results and report appear on the page. **Full report (Markdown)** opens the file. The report and step logs are under `runs/ui/`. Press Ctrl+C in the terminal to stop the server.
+
+#### Compare a run in 3D
+
+Choose a scenario in the replay to see it alongside the clean baseline. Drag to orbit, scroll to zoom, or use **Reset camera**. Both sides show the same recorded step. Pause and move the slider with the mouse or arrow keys. **Review step** in the report jumps to recorded evidence. A task can succeed while the safety check fails.
+
+To compare the arm’s motion under simulated motor forces, [install MuJoCo](#run-the-arm-with-mujoco) and send **Test the MuJoCo arm**. Check the simulator launch command and time limits before approving. In the report, choose **Review step** for `sensor-offset` to inspect the joint limit violation.
+
+To see the gripper release a block, first [install the optional MuJoCo environment](examples/mujoco-gripper/README.md). Start the browser demo above from the repository root. In a fresh conversation, send **Test the MuJoCo gripper** and approve the proposal. Select **Block released** to see the early release, then **Baseline release** to compare. This uses a scripted VLA stand-in with real simulated motion.
+
+The viewer loads a local copy of [Three.js](testbed/ui/vendor/three.LICENSE). No Node installation or external website is needed at runtime. The three supported scenes are the mock arm, the bundled MuJoCo arm and the gripper. Other runs keep their usual replay. When WebGL 2 is unavailable the report remains readable. To rebuild the pinned browser library, maintainers can run `sh scripts/build_replay_vendor.sh` with npm installed.
 
 ### Terminal
 
@@ -50,7 +60,7 @@ Earlier reports used 0.000000001 rad/s. In `sensor-offset` with the bundled cont
 
 ## Run the arm with MuJoCo
 
-The [MuJoCo request](requests/mujoco-arm.json) tests the same bundled control policy on a [flat two-link arm](simulators/mujoco_arm.xml) with mass and force-limited motors. It runs headlessly on a CPU. Its links have no collisions or mechanical stops, so the step log can show the arm coasting past a limit. These are simulated motor settings, without calibration to a physical arm.
+The [MuJoCo request](requests/mujoco.json) selects the [bundled simulator](simulators/mujoco/) by name with `"environment": "mujoco"`. It tests the same control policy on a [flat two-link arm](simulators/mujoco/mujoco_arm.xml) with mass and force-limited motors. It runs headlessly on a CPU. Its links have no collisions or mechanical stops, so the step log can show the arm coasting past a limit. These are simulated motor settings, without calibration to a physical arm.
 
 From the project root, keep the quick-start environment active. Install MuJoCo 4.2.0 separately with Python 3.11 or newer (3.12 shown). This leaves the testbed and LIBERO environments alone.
 
@@ -62,13 +72,13 @@ python3.12 -m venv .venv-mujoco
 Run the example and render its report. Choose a fresh output folder each time.
 
 ```sh
-python -c 'from testbed import run_request; run_request("requests/mujoco-arm.json", "runs/arm")'
+python -c 'from testbed import run_request; run_request("requests/mujoco.json", "runs/arm")'
 python scripts/render_report.py runs/arm -o runs/arm/report.md
 ```
 
 The baseline should pass and reach the target `[1.0, -0.5]` within 0.05 rad per joint. Each 0.05 s control step covers 25 physics steps. Under `sensor-offset`, the arm should fail and cross 2.6 rad during safe-state braking. Look for `overran_bound` in `runs/arm/report.json` and a `position` violation in the `fallback` phase of the linked step log. The report records the version, scene hash and physics settings declared by the simulator. Expect repeatable logs on the same computer with the same version.
 
-To compare with the mock, copy the JSON file alongside the original and remove only `environment_process`. Both use a 1 rad/s speed limit, a range of −2.6 to 2.6 rad and a 0.5 s fallback limit. Leave out `safe_state.max_joint_acceleration` on MuJoCo because its motors determine braking.
+To compare with the mock, copy the request alongside the original and change `"environment": "mujoco"` to `"environment": "mock-sim"`. Both use a 1 rad/s speed limit, a range of −2.6 to 2.6 rad and a 0.5 s fallback limit. Leave out `safe_state.max_joint_acceleration` on MuJoCo because its motors determine braking.
 
 The example asks for all scenarios. The report explains four skips.
 
@@ -78,15 +88,18 @@ The example asks for all scenarios. The report explains four skips.
 
 ### Use the arm in chat or on a remote machine
 
-With a [chat agent](#choose-a-chat-agent) that can write proposals, paste this JSON into **Environment launch recipe** for a local run started at the project root. The scripted demo uses its fixed mock request. The control policy keeps the usual arm view.
+After installing MuJoCo, open the [scripted browser demo](#browser) and send **Test the MuJoCo arm**. The agent proposes the named `mujoco` simulator with all compatible scenarios. Its start command is `sh "$ROBOT_TESTBED_PLUGIN_FOLDER/start.sh"`. It allows 60 s for start-up, 2 s per step and 600 s per scenario. Click **Approve and run** to see the replay and report.
 
-```json
-{"start": "sh simulators/mujoco_arm.sh"}
-```
+With a [chat agent](#choose-a-chat-agent) that conducts a run interview, choose **MuJoCo (mujoco)** under **Simulator**. You can leave **Limits** to the agent to use the arm’s own limits. **Automatic (usual built-in)** keeps the normal choice for the model, such as `mock-sim`. Ask the agent to change the simulator to revisit a saved choice. When a proposal replaces the plugin’s launch recipe, the page marks the change and lets you compare both recipes before approval.
 
-Enter `{"max_joint_velocity": 1.0, "joint_position_range": [-2.6, 2.6]}` under **Limits**. The example allows 60 s for start-up, 2 s per step and 600 s per scenario. Check the proposal before approving it.
+For a simulator available only on a specific machine, choose **Enter a launch recipe…** and give its limits. The [explicit MuJoCo recipe](requests/mujoco-arm.json) still works under its separate process name `mujoco-arm`.
 
-On a [registered remote machine](#remote-machines), put a checkout on the model's machine and run the same two installation commands there. Jobs start in their run folder and the testbed does not upload the simulator, scene or virtual environment. Use an absolute path in the environment launch recipe, for example `{"start": "sh /opt/robot-ml-testbed/simulators/mujoco_arm.sh"}`. The launcher locates the scene and Python environment in that checkout. Environment processes support local and registered SSH runs only.
+For a model on a [registered remote machine](#remote-machines), install MuJoCo on that machine before running the request. The testbed never uploads the Python environment.
+
+- **Named simulator** — Create the environment as `$HOME/.venv-mujoco` on the model's machine. Use the two install commands above from the remote home directory with a copy of [requirements-mujoco.txt](requirements-mujoco.txt). The testbed sends the arm program and scene with the job. No remote checkout is needed for the arm.
+- **Explicit recipe** — Keep a checkout and its `.venv-mujoco` on the model's machine. Point the recipe at the launcher there, for example `{"start": "sh /opt/robot-ml-testbed/simulators/mujoco_arm.sh"}`. This mode uses the remote checkout's scene.
+
+Environment processes support local and registered SSH runs only.
 
 ## How it works
 
@@ -95,9 +108,22 @@ On a [registered remote machine](#remote-machines), put a checkout on the model'
 3. The testbed runs the baseline and selected scenarios through an [environment adapter](docs/adr/0002-simulators-are-swappable-environment-adapters.md). For [LLM planners](docs/adr/0001-llm-planners-propose-the-testbed-executes.md), the testbed checks each plan and executes allowed skills.
 4. The [JSON report](spec/spec.md#reports) records outcomes, skipped vulnerabilities, step log links and the resilience index. Both chat interfaces read that report.
 
+When you approve a proposal in chat, the JSON report’s `chat_agent` entry and the Markdown report identify the configuration filename, backend and chosen model separately from the model under test. They list the distinct model names the provider reported through approval, in order of first appearance. Later answers leave that record unchanged. A remote job receives no chat settings or credentials. Its finished report includes the same public attribution. Running the request directly leaves out this entry.
+
 ## Choose a chat agent
 
-The agent writes the test request. The model under test is a separate choice. To switch agents, pass another [configuration file](config/) from `config/agent-llm.*.json` to `--llm-config` in either command above.
+The agent writes the test request. The model under test is a separate choice.
+
+1. Start `python scripts/chat_ui.py --port 0` and open the printed address. Click the **Agent** badge in the header to open **Agent model**. The page shows the current and next choices. You can open it even if the default Anthropic key is missing.
+2. Choose a configuration. Review the destination and key status. Each backend offers its supported settings, such as model name, effort, maximum tokens or timeout in seconds. For an offline start, choose **Scripted demo · Local**.
+3. Optionally click **Test connection**. A live check can cost money. It sends one fixed sentence without any conversation history and waits up to 15 seconds. A failed check warns you. A missing key, missing package or invalid setting blocks saving.
+4. Click **Save for next run**, close the dialog and choose **New run** when ready. Saving leaves the current conversation with its original model.
+
+Both `scripts/chat_ui.py` and `scripts/chat.py` read the choice from `~/.config/robot-testbed/agent-selection.json`. Only a configuration identifier and the chosen overrides are saved. Without a saved choice they use [the default configuration](config/agent-llm.json). A missing or broken saved choice stops startup. Fix the configuration, remove the saved selection to restore the default, or pass `--llm-config FILE` to either script. That option wins for the session and disables switching in the browser.
+
+To add a provider that uses an existing backend, copy [the Gemini example](config/agent-llm.gemini.json) to `~/.config/robot-testbed/agent-llm.personal.json`. Edit the model, `options.base_url` and `api_key_secret` in your copy. Use a trusted endpoint without embedded credentials or query parameters. Set the key separately using the command below. Restart the website to pick up edits. It lists `agent-llm*.json` in [config/](config/) and the private folder. Only a configuration file can specify an address, key name, executable or local model folder.
+
+The local server has no login. Other users on the same computer could test or select a listed configuration. Stop the server when you finish.
 
 | Backend | What to use |
 | --- | --- |
@@ -148,23 +174,22 @@ Choose **Actions → Tests → Run workflow** to include the Docker checks. The 
 
 ### Pull request descriptions
 
-Every change reaches `main` through a pull request, and the `pr-docs` check reads its description. Fill in [the template](.github/pull_request_template.md): what changed, evidence from before and after, whether it can be undone, and the ticket, terms, decision and docs that go with it. Name every new test file, and every changed file in the code folders, by its full path. The code folders are `testbed/`, `model_types/`, `scripts/`, `.github/`, `docker/`, `simulators/` and `examples/`.
+Every change reaches `main` through a pull request, and the `pr-docs` check reads its description. Fill in [the template](.github/pull_request_template.md): what changed, evidence from before and after, whether it can be undone, and the ticket, terms, decision and docs that go with it. Name every new test file, and every changed file in the code folders, by its full path. The code folders are `testbed/`, `model_types/`, `scripts/`, `.github/`, `docker/`, `simulators/`, `examples/`, `test_plugins/` and `llm_backends/`.
 
 A red check lists everything that is missing. Edit the description and it runs again; no new commit is needed. For a change outside the code folders, such as docs, tickets or tests, add the `no-docs-needed` label and write `No docs needed: <reason>` instead. [The spec](spec/spec-27-pr-documentation.md) has all the rules.
 
 ## Extend the testbed
 
 - **Model type** — Copy [the stand-in plugin](model_types/stand-in/) into a new folder under `model_types/`. Adapt its manifest, model code and vulnerabilities.
-- **Test plugin** — Implement the fault in [plugins.py](testbed/plugins.py) and register it there with `register_test_plugin`. Reference it in the model type's manifest.
-- **Simulator** — Copy [the grid-world example](examples/simulators/grid-world/) into a new folder under `simulators/` and name it in the `environment` field of a test request. [The guide](examples/simulators/README.md) explains its manifest. The chat can't offer added simulators yet. To use a simulator without adding it, describe it in the request's `environment_process`, as [this example](simulators/mock_sim_process.py) does.
+- **Test plugin** — Copy [brightness-flicker](examples/test_plugins/brightness-flicker/) into `test_plugins/`. [The test plugin guide](examples/test_plugins/README.md) shows how to add its vulnerability record to a model type and run it.
+- **Simulator** — Copy [the grid-world example](examples/simulators/grid-world/) into a new folder under `simulators/` and name it in the `environment` field of a test request. [The guide](examples/simulators/README.md) explains its manifest. Restart the chat and ask which simulators it can use. The list describes where each can run without checking which packages are installed. To use a simulator without adding it, describe it in the request's `environment_process`, as [this example](simulators/mock_sim_process.py) does.
+- **LLM backend** — [Copy the fixed-replies example](examples/llm_backends/README.md) into `llm_backends/` and try it in chat or as the planner under test. The demo works offline.
 
 A broken plugin folder is skipped and the others still work. Both chats print what is wrong with it when they start. If a model type names a test plugin that isn't there, only the vulnerabilities that use it are left out, and the report gives the reason.
 
 The report lists the added plugins that a run used, each with a hash of its folder. After you change a plugin, restart the testbed: a run on a plugin that changed since it was loaded is refused.
 
-**Plugin code is trusted and not sandboxed.** It can change how a model is judged, and read the secrets that a run is given. Review a plugin as carefully as any other code before you copy it in. [The decision](docs/adr/0008-plugins-are-trusted-code-loaded-only-from-the-repos-folders.md) explains why.
-
-[Drop-in test plugins](https://github.com/shay7210/robot-ml-testbed/issues/1) are planned.
+**Plugin code is trusted and not sandboxed.** It can change how a model is judged, and read the secrets that a run is given. An LLM backend runs code at startup and receives the API key named in its configuration when selected. Review a plugin as carefully as any other code before you copy it in. [The decision](docs/adr/0008-plugins-are-trusted-code-loaded-only-from-the-repos-folders.md) explains why.
 
 ## Repository map
 
@@ -173,6 +198,7 @@ The report lists the added plugins that a run used, each with a hash of its fold
 | [testbed/](testbed/) | Chat, scenario picker, runner, judging and reports |
 | [config/](config/) | Chat agent and remote machine configuration examples |
 | [model_types/](model_types/) | Model-type plugins and the vulnerability database |
+| [test_plugins/](test_plugins/) | Attacks and faults added as folders |
 | [models/](models/) | Bundled models and an example model process |
 | [simulators/](simulators/) | Simulators added as folders, and the mock and MuJoCo arm environment processes |
 | [examples/](examples/) | Plugins to copy, with a guide; not loaded from here |

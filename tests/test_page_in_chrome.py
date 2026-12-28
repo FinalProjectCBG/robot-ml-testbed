@@ -105,6 +105,59 @@ def test_a_waiting_fetch_card_shows_no_stray_null_line(ui, remote, page):
     assert page.evaluate(STRAY, "#messages") == []
 
 
+def test_interview_chooses_a_simulator_by_name_or_reopens_a_saved_manual_recipe_without_editing_json(
+        page, tmp_path):
+    from test_run_interview import local_answers
+
+    model, answers = local_answers()
+    answers.update(environment_recipe={"value": {"start": "python old.py"}}, scenarios={"value": ["sensor-offset"]})
+    records = tmp_path / "model-records.json"
+    ModelRecords(records).save("arm-policy", {"answers": answers})
+    request = local_request(model=model, environment="mujoco", scenarios=["sensor-offset"])
+    request["metadata"]["decided"] = {"limits": "the selected arm's limits"}
+    app = ChatApp(ScriptedLLM(interview(ask=["environment_recipe", "limits"]), say("Choose a simulator."),
+                              call("propose_request", request=request), say("Review the proposal.")),
+                  out_dir=tmp_path / "runs", model_records=records)
+    with served(app) as base:
+        http("POST", base + "/api/message", {"text": "Change the simulator for arm-policy."})
+        opened(page, base)
+        picker = page.get_by_role("combobox", name="Simulator")
+        assert picker.is_visible()
+        manual = page.get_by_label("Simulator launch recipe")
+        assert manual.is_visible() and "python old.py" in manual.input_value()
+        limits = page.locator(".field").filter(has_text="Limits").get_by_role("checkbox")
+        assert limits.is_disabled()
+        picker.select_option(value="mujoco")
+        assert not manual.is_visible()
+        assert "registered remote machine" in page.locator(".interview").inner_text()
+        limits.check()
+        page.get_by_role("button", name="Use these").click()
+        page.wait_for_selector(".approve button", timeout=5000)
+        assert 'sh "$ROBOT_TESTBED_PLUGIN_FOLDER/start.sh"' in page.inner_text("#panel")
+        assert "python old.py" not in page.inner_text("#panel")
+
+
+def test_a_replaced_simulator_recipe_is_marked_in_the_open_and_both_recipes_can_be_read_with_the_keyboard(
+        ui, page):
+    simulator = {"name": "mujoco", "launch_recipe": {"setup": ["export ARM=new"], "start": "/opt/test/start",
+                                                     "resources": {"gpus": 1}}, "time_limits": {"step": 7}}
+    base, _, _ = ui([], call("propose_request", request=local_request(environment=simulator)), say("Ready."))
+    http("POST", base + "/api/message", {"text": "Use the new setup."})
+    opened(page, base)
+    card = page.locator(".card").filter(has_text="Approve and run")
+    mark = card.get_by_text("The launch recipe differs from the plugin’s default.", exact=True)
+    assert mark.is_visible()
+    for line in ("export ARM=new", "/opt/test/start", '"gpus": 1', "Start-up 60 s", "Step 7 s", "Scenario 600 s"):
+        assert line in card.inner_text()
+    original = 'sh "$ROBOT_TESTBED_PLUGIN_FOLDER/start.sh"'
+    assert original not in card.inner_text()
+    control = card.get_by_text("Show the plugin’s default recipe", exact=True)
+    control.press("Enter", timeout=3000)
+    assert original in card.inner_text() and mark.is_visible()
+    control.press("Space")
+    assert original not in card.inner_text() and mark.is_visible()
+
+
 # --- ticket 57: a command approval card folds the full line that runs behind "Show exactly what runs" ---
 
 def full_line(card, line):

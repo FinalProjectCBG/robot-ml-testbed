@@ -1,0 +1,5 @@
+{
+  "backend": "fixed-replies",
+  "model": "fixed-demo",
+  "options": {"reply": "Hello from the offline demo."}
+}

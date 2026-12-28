@@ -1,0 +1,9 @@
+{
+  "name": "fixed-replies",
+  "description": "Offline demo with a fixed chat reply and a fixed bowl-to-plate plan.",
+  "module": "backend.py",
+  "destination": "Local fixed replies",
+  "demo": true,
+  "settings": ["model", "options.reply"],
+  "requires_key": false
+}
