@@ -20,6 +20,10 @@ _Avoid_: vision model, video model
 A language model that takes a text goal and a scene description and outputs a plan; it never commands the robot itself.
 _Avoid_: LLM agent, LLM controller
 
+**LLM backend**:
+The code that connects the chat agent or an LLM planner to a language model. A configuration names a backend, its settings and any required secret. A reviewed folder in `llm_backends/` can add a backend.
+_Avoid_: agent model (for the connection), API key (for the secret name)
+
 **Control policy**:
 A model that maps the robot's state to joint commands, with no language input.
 _Avoid_: controller (alone), policy (alone)

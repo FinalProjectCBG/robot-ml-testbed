@@ -945,6 +945,19 @@ def _model_types_used(request, model_type, model_types):
     return list(dict.fromkeys(names))
 
 
+def _planner_backends(batch, model, reference):
+    """Only a local API planner config names a backend to load here and, for SSH, upload."""
+    records = [model]
+    if any("reference" in config for config in batch):
+        records.append(reference)
+    names = [record["identity"]["backend"] for record in records if record.get("adapter") == "api-planner"]
+    if not names:
+        return []
+    from .agent import LLM_BACKENDS
+
+    return [("LLM backend", name, LLM_BACKENDS) for name in dict.fromkeys(names)]
+
+
 def _check_code_in_use(model_type):
     """Raise ValueError if the models this type's code registered were replaced: a later load found other code there."""
     path, key = model_type.code or (None, None)
@@ -1175,9 +1188,12 @@ def run_request(request, output_dir=None, model_types=None, environments=None, p
     faults = available_test_plugins()
     fault_names = dict.fromkeys(spec["plugin"] for config in batch for spec in config.get("tests", []))
     used.extend(("test plugin", name, faults) for name in fault_names)
+    used.extend(_planner_backends(batch, model_record, reference_record))
     if runtime_name == "ssh":
-        runtime.plugin_folders = getattr(runtime, "plugin_folders", []) + [
-            ("test_plugins", faults.added[name][0]) for name in fault_names if name in faults.added]
+        roots = {"test plugin": "test_plugins", "LLM backend": "llm_backends"}
+        folders = [(roots[kind], plugins.added[name][0]) for kind, name, plugins in used
+                   if kind in roots and name in getattr(plugins, "added", {})]
+        runtime.plugin_folders = getattr(runtime, "plugin_folders", []) + folders
     hardware = request["test_level"] == "hardware"
     # A disconnected request needs no credentials to run, but its report still echoes the request.
     secret_values = secret_store.resolve(secret_names, required=not hardware)

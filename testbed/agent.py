@@ -57,10 +57,11 @@ from pathlib import Path
 from . import secrets as secret_store
 from .adapters import content_sha256
 from .commands import CommandApprovals, command_tool
+from .llm_backends import Backend, FolderLLM, load_backend
 from .machines import MACHINE_TOOLS, OutsideFolders, blank_secrets, machine_tools, run_machine_tool
 from .remote_runs import is_remote
 from .environments import ENVIRONMENTS, load_environments
-from .plugin_folders import broken_among
+from .plugin_folders import REPO, BrokenPlugin, broken_among, load_plugins, plugin_folders, why_broken
 from .plugins import available_test_plugins
 from .request import (limit_warnings, load_model_types, named_environment, pick_scenarios, reference_limits,
                       run_request, validate_request)
@@ -383,7 +384,7 @@ class ApprovalGate:
         self.model_types = model_types if model_types is not None else load_model_types(skip_broken=True)
         self.environments = environments if environments is not None else load_environments()
         self.skipped_plugins = [*broken_among(self.model_types), *broken_among(self.environments),
-                                *broken_among(available_test_plugins())]
+                                *broken_among(available_test_plugins()), *broken_among(LLM_BACKENDS)]
         self.requester = requester
         self.clock = clock or (lambda: datetime.now(timezone.utc).isoformat(timespec="seconds"))
         self.proposals = {}
@@ -1210,11 +1211,8 @@ class AnthropicLLM:
 # file, or a dict) names a backend, its settings and the *name* of the secret holding the
 # API key. The key's value lives only in the secrets file of whoever runs the testbed,
 # never in the repository, so switching account or provider means changing that config
-# and setting a secret, nothing else. A new provider is one factory:
-#
-#     def my_backend(settings, api_key):
-#         return MyLLM(model=settings["model"], api_key=api_key)   # has respond(system, messages, tools)
-#     register_llm_backend("my-provider", my_backend)
+# and setting a secret, nothing else. See examples/llm_backends/ for a folder that
+# supplies a provider to both the agent and a planner under test.
 
 DEFAULT_LLM_CONFIG = Path(__file__).resolve().parent.parent / "config" / "agent-llm.json"
 LLM_SETTINGS = ("note", "backend", "model", "effort", "max_tokens", "api_key_secret", "options")
@@ -1231,32 +1229,97 @@ from .demo_agent import scripted_demo_backend, scripted_remote_demo_backend  # n
 from .openai_compat import openai_compatible_backend  # noqa: E402  (Gemini, Groq, OpenRouter, Ollama, ...)
 from .claude_cli import claude_cli_backend  # noqa: E402  (the local claude CLI, on the user's own login)
 
-LLM_BACKENDS = {"anthropic": _anthropic_backend, "transformers": transformers_backend,
-                "scripted-demo": scripted_demo_backend,
-                "scripted-remote-demo": scripted_remote_demo_backend, "openai-compatible": openai_compatible_backend,
-                "claude-cli": claude_cli_backend}
 
-
-def register_llm_backend(name, factory):
-    """Make an LLM provider available: `factory(settings, api_key)` returns an object with `respond`."""
-    if name in LLM_BACKENDS and LLM_BACKENDS[name] is not factory:
+def register_llm_backend(name, factory, description="", settings=(), requires_key=False, *, registry=None):
+    """Register a provider without replacing a different factory with the same name."""
+    registry = LLM_BACKENDS if registry is None else registry
+    if name in registry and getattr(registry[name], "factory", registry[name]) is not factory:
         raise ValueError(f"LLM backend '{name}' is already registered")
-    LLM_BACKENDS[name] = factory
+    registry[name] = Backend(factory, description, tuple(settings), requires_key)
 
 
-def load_llm(config=None):
-    """The agent's LLM from a config (a dict, or a JSON file; default config/agent-llm.json).
+def load_llm_backends(root=None):
+    """Built-in providers and reviewed folders in llm_backends/. The folder can be absent on a worker."""
+    built_in = {}
+    register_llm_backend("anthropic", _anthropic_backend, "Claude through the Anthropic API",
+                         ("model", "effort", "max_tokens"), requires_key=True, registry=built_in)
+    register_llm_backend("transformers", transformers_backend, "A local model loaded with Transformers",
+                         ("model", "max_tokens", "options.path", "options.sha256", "options.dtype",
+                          "options.load_in_4bit"), registry=built_in)
+    register_llm_backend("scripted-demo", scripted_demo_backend, "Scripted arm demo", registry=built_in)
+    register_llm_backend("scripted-remote-demo", scripted_remote_demo_backend, "Scripted remote machine demo",
+                         ("options.demo",), registry=built_in)
+    register_llm_backend("openai-compatible", openai_compatible_backend, "An OpenAI-compatible chat endpoint",
+                         ("model", "max_tokens", "options.base_url", "options.timeout"), registry=built_in)
+    register_llm_backend("claude-cli", claude_cli_backend, "Claude through the local CLI",
+                         ("model", "options.executable", "options.timeout"), registry=built_in)
+    root = REPO / "llm_backends" if root is None else Path(root)
+    try:
+        if root.is_symlink():
+            raise ValueError("a symbolic link cannot be the repository's LLM backend folder")
+        folders = plugin_folders(root) if root.exists() else []
+    except (OSError, ValueError) as error:
+        plugins = load_plugins([], load_backend, built_in)
+        plugins.broken.append(BrokenPlugin(root, root.name, f"{root}: {error}", error))
+        return plugins
+    return load_plugins(folders, load_backend, built_in)
 
-    The API key comes only from the secrets file, under the name `api_key_secret` gives;
-    a missing key stops here with the command to set it.
-    """
+
+LLM_BACKENDS = load_llm_backends()
+
+
+def describe_llm_backends():
+    """Public metadata for provider listings. Never read a private config or start a client."""
+    return [{"name": name, "description": backend.description, "settings": list(backend.settings),
+             "requires_key": backend.requires_key, "added": name in LLM_BACKENDS.added}
+            for name, backend in LLM_BACKENDS.items()]
+
+
+def llm_settings(config=None):
+    """Read an LLM config (a dict, or a JSON file) without resolving its API key."""
     settings = config if isinstance(config, dict) else json.loads(Path(config or DEFAULT_LLM_CONFIG).read_text())
+    if not isinstance(settings, dict):
+        raise ValueError("LLM config must be a JSON object")
     unknown = set(settings) - set(LLM_SETTINGS)
     if unknown:
         raise ValueError(f"LLM config has unknown fields: {', '.join(sorted(unknown))} (fields: {', '.join(LLM_SETTINGS)})")
     backend = settings.get("backend")
-    if backend not in LLM_BACKENDS:
+    if not isinstance(backend, str) or backend not in LLM_BACKENDS:
+        problem = why_broken(LLM_BACKENDS, backend)
+        if problem:
+            raise ValueError(problem)
         raise ValueError(f"LLM backend {backend!r} is not available (available: {', '.join(sorted(LLM_BACKENDS))})")
+    key = settings.get("api_key_secret")
+    if key is not None:
+        secret_store.check_name(key)
+    provider = LLM_BACKENDS[backend]
+    if getattr(provider, "requires_key", False) and not key:
+        raise ValueError(f"LLM backend '{backend}' needs api_key_secret, the name of a secret")
+    if backend in LLM_BACKENDS.added:
+        if key and not provider.requires_key:
+            raise ValueError(f"LLM backend '{backend}' does not take an API key")
+        options = settings.get("options", {})
+        if not isinstance(options, dict):
+            raise ValueError("LLM config options must be a JSON object")
+        fields = set(settings) - {"backend", "note", "options", "api_key_secret"}
+        fields.update(f"options.{name}" for name in options)
+        unknown = fields.difference(provider.settings)
+        if unknown:
+            raise ValueError(f"LLM backend '{backend}' does not declare: {', '.join(sorted(unknown))}")
+    return settings
+
+
+def load_llm(config=None):
+    """The agent's LLM. Its key comes only from the named secret in the user's private file."""
+    settings = llm_settings(config)
     key_name = settings.get("api_key_secret")
     api_key = secret_store.resolve([key_name])[key_name] if key_name else None
+    return build_llm(settings, api_key)
+
+
+def build_llm(settings, api_key):
+    """Build a responder with the key resolved for this chat or supplied by a planner's runtime."""
+    backend = settings["backend"]
+    if backend in LLM_BACKENDS.added:
+        return FolderLLM(LLM_BACKENDS, settings, api_key)
     return LLM_BACKENDS[backend](settings, api_key)
