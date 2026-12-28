@@ -247,7 +247,9 @@ def test_bad_libero_settings_and_actions_are_rejected(fake_libero, options, step
         env.step(steps_action)
 
 
-def test_without_libero_installed_the_probe_says_which_runtime_to_use():
+def test_without_libero_installed_the_probe_says_which_runtime_to_use(monkeypatch):
+    # This failing probe sets the same headless default before it discovers the missing package.
+    monkeypatch.setenv("MUJOCO_GL", os.environ.get("MUJOCO_GL", "egl"))
     sys.modules.pop("libero", None)
     if any(Path(p, "libero").exists() for p in sys.path if p):
         pytest.skip("a real libero package is installed here")
