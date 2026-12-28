@@ -1172,6 +1172,9 @@ class ChatSession:
                          commands, form), done
 
 
+ANTHROPIC_URL = "https://api.anthropic.com"
+
+
 class AnthropicLLM:
     """Claude through the Anthropic SDK (`pip install anthropic`).
 
@@ -1185,7 +1188,9 @@ class AnthropicLLM:
                 raise ValueError("AnthropicLLM needs an api_key (use load_llm, which reads it from the secrets file)")
             import anthropic
 
-            client = anthropic.Anthropic(api_key=api_key)
+            # The displayed destination is authoritative, including when the SDK has an environment override.
+            client = anthropic.Anthropic(api_key=api_key, base_url=ANTHROPIC_URL,
+                                         http_client=anthropic.DefaultHttpxClient(follow_redirects=False))
         self.client, self.model, self.effort, self.max_tokens = client, model, effort, max_tokens
         self.label = f"{model} (live LLM)"
 
@@ -1308,7 +1313,7 @@ def llm_settings(config=None):
     return settings
 
 
-def load_llm(config=None):
+def load_llm(config=None, *, config_name=None):
     """The agent's LLM. Its key comes only from the named secret in the user's private file."""
     settings = llm_settings(config)
     key_name = settings.get("api_key_secret")

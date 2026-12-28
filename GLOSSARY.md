@@ -24,6 +24,10 @@ _Avoid_: LLM agent, LLM controller
 The code that connects the chat agent or an LLM planner to a language model. A configuration names a backend, its settings and any required secret. A reviewed folder in `llm_backends/` can add a backend.
 _Avoid_: agent model (for the connection), API key (for the secret name)
 
+**Agent model**:
+The language model that answers the user and proposes test requests in a conversation. The Agent model dialog shows its configuration and lets the user choose one for the next conversation.
+_Avoid_: model under test, LLM backend (for the model)
+
 **Control policy**:
 A model that maps the robot's state to joint commands, with no language input.
 _Avoid_: controller (alone), policy (alone)

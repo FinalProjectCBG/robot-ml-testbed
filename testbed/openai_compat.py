@@ -96,6 +96,13 @@ def from_openai(choice):
     return {"stop_reason": stop, "content": content}
 
 
+class _NoRedirects(urllib.request.HTTPRedirectHandler):
+    """A configured endpoint cannot redirect a conversation or bearer token to another address."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
 class OpenAICompatibleLLM:
     def __init__(self, base_url, model, api_key=None, max_tokens=4096, timeout=120, opener=None,
                  retries=4, backoff=3.0, sleep=time.sleep):
@@ -104,7 +111,7 @@ class OpenAICompatibleLLM:
         self.url = base_url.rstrip("/") + "/chat/completions"
         self.model, self.max_tokens, self.timeout = model, max_tokens, timeout
         self._key = api_key
-        self._open = opener or urllib.request.urlopen
+        self._open = opener or urllib.request.build_opener(_NoRedirects()).open
         self.retries, self.backoff, self._sleep = retries, backoff, sleep
         self.label = f"{model} (live LLM)"
 

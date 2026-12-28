@@ -20,6 +20,13 @@
   </button>
 </header>
 <div id="machines" hidden></div>
+<dialog id="agent-model" aria-labelledby="model-heading">
+  <div class="model-top">
+    <h2 id="model-heading">Agent model</h2>
+    <form method="dialog"><button type="submit" aria-label="Close" autofocus>×</button></form>
+  </div>
+  <div id="model-content"></div>
+</dialog>
 <div id="status"><div id="status-line"></div><button id="new-run" type="button" disabled><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M5 12h14M12 5v14"/></svg>New run</button></div>
 <main class="chat-only">
   <section id="chat">
@@ -40,6 +47,7 @@
     <div id="panel"></div>
   </section>
 </main>
+<script src="/agent-model.js"></script>
 <script>
 "use strict";
 const $ = (id) => document.getElementById(id);
@@ -216,7 +224,12 @@ async function loadState() {
   const state = await api("GET", "/api/state");
   conversationId = state.conversation_id;
   refreshStatus();
-  const badge = el("span", { class: "agent-badge" + (state.agent.scripted ? " scripted" : ""), text: "Agent: " + state.agent.label });
+  const picker = state.agent.configurable;
+  const badge = el(picker ? "button" : "span", {
+    class: "agent-badge" + (state.agent.scripted ? " scripted" : ""), text: "Agent: " + state.agent.label,
+    ...(picker ? { type: "button", "aria-label": "Agent model, " + state.agent.label, "aria-haspopup": "dialog", title: "Agent model" } : {})
+  });
+  if (picker) badge.addEventListener("click", openAgentModel);
   const missing = Object.keys(state.secrets).filter((name) => state.secrets[name] === "missing");
   fill($("secrets"), badge, ...missing.map((name) => el("span", { class: "chip missing", text: `${name}: missing` })));
   if (state.proposal) proposalReady(state.proposal);

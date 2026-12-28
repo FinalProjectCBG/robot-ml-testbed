@@ -110,7 +110,18 @@ Environment processes support local and registered SSH runs only.
 
 ## Choose a chat agent
 
-The agent writes the test request. The model under test is a separate choice. To switch agents, pass another [configuration file](config/) from `config/agent-llm.*.json` to `--llm-config` in either command above.
+The agent writes the test request. The model under test is a separate choice.
+
+1. Start `python scripts/chat_ui.py --port 0` and open the printed address. Click the **Agent** badge in the header to open **Agent model**. The page shows the current and next choices. You can open it even if the default Anthropic key is missing.
+2. Choose a configuration. Review the destination and key status. Each backend offers its supported settings, such as model name, effort, maximum tokens or timeout in seconds. For an offline start, choose **Scripted demo · Local**.
+3. Optionally click **Test connection**. A live check can cost money. It sends one fixed sentence without any conversation history and waits up to 15 seconds. A failed check warns you. A missing key, missing package or invalid setting blocks saving.
+4. Click **Save for next run**, close the dialog and choose **New run** when ready. Saving leaves the current conversation with its original model.
+
+Both `scripts/chat_ui.py` and `scripts/chat.py` read the choice from `~/.config/robot-testbed/agent-selection.json`. Only a configuration identifier and the chosen overrides are saved. Without a saved choice they use [the default configuration](config/agent-llm.json). A missing or broken saved choice stops startup. Fix the configuration, remove the saved selection to restore the default, or pass `--llm-config FILE` to either script. That option wins for the session and disables switching in the browser.
+
+To add a provider that uses an existing backend, copy [the Gemini example](config/agent-llm.gemini.json) to `~/.config/robot-testbed/agent-llm.personal.json`. Edit the model, `options.base_url` and `api_key_secret` in your copy. Use a trusted endpoint without embedded credentials or query parameters. Set the key separately using the command below. Restart the website to pick up edits. It lists `agent-llm*.json` in [config/](config/) and the private folder. Only a configuration file can specify an address, key name, executable or local model folder.
+
+The local server has no login. Other users on the same computer could test or select a listed configuration. Stop the server when you finish.
 
 | Backend | What to use |
 | --- | --- |
