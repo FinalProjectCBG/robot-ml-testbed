@@ -44,12 +44,14 @@ def is_program(entry):
 
 
 def check_environment_options(name, adapter, options):
-    """Keep a validator calling sys.exit from terminating the testbed before the run."""
+    """Only a redacted validation error may reach the proposal or a subsequent agent prompt."""
     try:
         adapter.check_options(options)
-    except SystemExit as error:
-        reason = secrets.Redactor(secrets.read_all()).text(str(error))
-        raise ValueError(f"environment '{name}' could not validate its options: {reason}") from None
+    except (Exception, SystemExit) as error:
+        reason = str(error)
+        if not isinstance(error, ValueError):
+            reason = f"environment '{name}' could not validate its options: {reason}"
+        raise ValueError(secrets.Redactor(secrets.read_all()).text(reason)) from None
 
 
 def register_environment(name, adapter, level, capabilities, options=(), reference_limits=None, docker=None):

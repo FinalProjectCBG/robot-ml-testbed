@@ -63,6 +63,29 @@ def test_an_exiting_option_validator_rejects_the_request_without_leaking_a_key(a
     assert key not in str(error.value)
 
 
+@pytest.mark.parametrize("failure", ["ValueError", "RuntimeError"])
+def test_option_errors_reach_chat_and_the_next_prompt_without_a_stored_key(arm, monkeypatch, ui, failure):
+    from testbed import secrets
+
+    key = "fixture-validator-value"
+    secrets.set_secret("OTHER_KEY", key)
+    with (arm / "arm.py").open("a") as code:
+        code.write(f"""
+    @staticmethod
+    def check_options(options):
+        raise {failure}("invalid target {key}")
+""")
+    monkeypatch.setattr("testbed.environments.SIMULATORS_DIR", arm.parent)
+    asked = request(["target-shift"], environment="tabletop", environment_options={"tabletop": {"target": [1., -0.5]}},
+                    metadata={"reasons": {"target-shift": "Check the target"}})
+    base, llm, _ = ui(call("propose_request", request=asked), say("Check the target."))
+    status, turn = http("POST", base + "/api/message", {"text": "Test the policy."})
+    assert status == 200 and not turn["proposal"]
+    [result] = last_tool_results(llm)
+    assert result["is_error"] and "invalid target" in result["content"]
+    assert key not in json.dumps([turn, result])
+
+
 def test_target_shift_needs_declared_target_motion_even_when_a_class_has_a_setter(arm):
     edit_manifest(arm, capabilities=["joint-state", "joint-command"])
     environments = load_environments(arm.parent)
