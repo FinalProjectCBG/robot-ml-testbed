@@ -136,6 +136,26 @@ def test_async_fault_hooks_cannot_turn_an_unapplied_fault_into_a_pass(flicker, w
         run_request(request(["brightness-flicker"], model=PERCEPTION))
 
 
+@pytest.mark.parametrize("method,body", [
+    ("__init__", "def __init__(self, spec): pass"),
+    ("validate", "@classmethod\n    def validate(cls): pass"),
+    ("perceive", "def perceive(self, observation): return observation"),
+    ("on_command", "@staticmethod\n    def on_command(step): return step"),
+    ("realized", "def realized(self): yield False"),
+    ("before_step", "async def before_step(self, step, environment): yield step"),
+])
+def test_incompatible_fault_hooks_never_count_for_or_against_the_model(flicker, with_policy, method, body):
+    with (flicker / "flicker.py").open("a") as code:
+        code.write(f"\n    {body}\n")
+    report = run_request(request(model=PERCEPTION))
+    assert report["baseline"]["outcome"] == "pass"
+    assert [s["vulnerability"] for s in report["scenarios"]] == ["sensor-offset"]
+    [skipped] = report["skipped"]["no_environment"]
+    assert skipped["vulnerability"] == "brightness-flicker" and method in skipped["reason"]
+    with pytest.raises(ValueError, match=f"my-lights/flicker.py.*{method}"):
+        run_request(request(["brightness-flicker"], model=PERCEPTION))
+
+
 @pytest.mark.parametrize("hook,method", [("observation", "perceive"), ("instruction", "perceive"),
                                          ("scene", "before_step"), ("execution", "on_command"),
                                          ("observation", "realized")])
