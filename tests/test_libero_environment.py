@@ -140,6 +140,8 @@ def fake_libero(tmp_path, monkeypatch):
     for name, text in FAKE_LIBERO.items():
         (root / name).parent.mkdir(parents=True, exist_ok=True)
         (root / name).write_text(text)
+    # LiberoEnv defaults to EGL. Restore the worker's previous renderer after this fake scene.
+    monkeypatch.setenv("MUJOCO_GL", os.environ.get("MUJOCO_GL", "egl"))
     monkeypatch.syspath_prepend(str(root))
     for name in [m for m in sys.modules if m == "libero" or m.startswith("libero.")]:
         monkeypatch.delitem(sys.modules, name)
