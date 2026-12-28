@@ -1,6 +1,6 @@
 # Spec #62: MuJoCo as a Standalone Simulator, Starting with a Two-Joint Arm
 
-[Local tickets 57–59](README.md#task-triage) implement the [initial version](https://github.com/shay7210/robot-ml-testbed/blob/285ad55/spec/spec-62-mujoco-arm.md) with an explicit launch recipe. The [setup instructions](../README.md#run-the-arm-with-mujoco) cover that version.
+[Local tickets 57–59](README.md#task-triage) implement the [initial version](https://github.com/shay7210/robot-ml-testbed/blob/285ad55/spec/spec-62-mujoco-arm.md) with an explicit launch recipe. Local [ticket 83](../.scratch/robot-ml-testbed/issues/83-mujoco-simulator-folder.md) adds selection by name for test requests under [#68](https://github.com/FinalProjectCBG/robot-ml-testbed/issues/68). The [setup instructions](../README.md#run-the-arm-with-mujoco) cover both forms. The chat picker remains in ticket 79.
 
 Task: [#62](https://github.com/shay7210/robot-ml-testbed/issues/62). Source: a grilling session on 2026-12-24 (two rounds), plus measurements with the bundled control policy on a rough MuJoCo arm (see Further Notes). It follows [ADR 0002](../docs/adr/0002-simulators-are-swappable-environment-adapters.md) and [ADR 0006](../docs/adr/0006-models-and-simulators-run-as-json-lines-processes.md), and uses the words in the [glossary](../GLOSSARY.md).
 

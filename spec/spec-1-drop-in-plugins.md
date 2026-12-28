@@ -273,11 +273,11 @@ Found by reading the code, not by running it:
 
 ### Order of work
 
-1. **The shared loader, simulators, and sending added plugins to remote machines,** which [#62](https://github.com/shay7210/robot-ml-testbed/issues/62) waits for. Its MuJoCo arm becomes the first real simulator folder.
+1. **The shared loader, simulators, and sending added plugins to remote machines,** including the [#62](https://github.com/FinalProjectCBG/robot-ml-testbed/issues/62) MuJoCo arm as the first real simulator folder.
 2. **Test plugins.**
 3. **LLM backends and the Agent model page.** They share only the loader with the rest and can be built separately. The "next conversation" rule depends on spec #34.
 
-Steps 1 and 2 are local tickets [73](../.scratch/robot-ml-testbed/issues/73-built-ins-register-through-one-function.md) to [81](../.scratch/robot-ml-testbed/issues/81-a-test-plugin-from-a-folder.md). Step 1 is ready for #62 with [ticket 78](../.scratch/robot-ml-testbed/issues/78-a-remote-run-sends-the-named-simulator.md). Step 3 has its own tickets, from 83. They start once specs #32 and #34 and the shared loader are on `main`.
+Steps 1 and 2 are local tickets [73](../.scratch/robot-ml-testbed/issues/73-built-ins-register-through-one-function.md) to [81](../.scratch/robot-ml-testbed/issues/81-a-test-plugin-from-a-folder.md). After [ticket 78](../.scratch/robot-ml-testbed/issues/78-a-remote-run-sends-the-named-simulator.md), [ticket 83](../.scratch/robot-ml-testbed/issues/83-mujoco-simulator-folder.md) adds the MuJoCo arm folder. Step 3 needs separate tickets once specs #32 and #34 and the shared loader are on `main`.
 
 Ticket 49 lists tickets 40–46 as blocking it. Their GitHub issues (#50–#56) are closed.
 
