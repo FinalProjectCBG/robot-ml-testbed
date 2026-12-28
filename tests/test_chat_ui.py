@@ -4,6 +4,7 @@ The UI is a small web server on localhost (testbed/chat_ui.py) and one page. Tes
 server over HTTP with the scripted fake LLM of the ticket 36 tests; the runs are real
 control-policy runs on the local runtime, which take well under a second.
 """
+import hashlib
 import json
 import threading
 import time
@@ -12,6 +13,8 @@ import urllib.request
 
 import pytest
 
+import testbed
+import testbed.agent as agent
 from testbed import secrets
 from testbed.agent import TOOLS, report_digest
 from testbed.chat_ui import ChatApp, make_server
@@ -42,12 +45,12 @@ def ui(tmp_path):
         server.server_close()
 
 
-def http(method, url, body=None, headers=None):
+def http(method, url, body=None, headers=None, timeout=30):
     data = json.dumps(body).encode() if body is not None else None
     req = urllib.request.Request(url, data=data, method=method,
                                  headers=dict({"Content-Type": "application/json"}, **(headers or {})))
     try:
-        with urllib.request.urlopen(req, timeout=30) as response:
+        with urllib.request.urlopen(req, timeout=timeout) as response:
             raw = response.read()
             kind = response.headers.get("Content-Type", "")
             return response.status, (json.loads(raw) if "json" in kind else raw.decode())
@@ -86,6 +89,33 @@ def test_the_page_is_served_and_the_chat_shows_the_exact_proposal(ui):
     assert proposal["would_run"] == ["sensor-noise", "sensor-offset"]
 
 
+def standing_instructions(ui):
+    """The standing instructions the LLM gets with a message typed on the page, as one line of text."""
+    base, llm, app = ui(say("Which model shall I test?"))
+    http("POST", base + "/api/message", {"text": "Hello."})
+    return " ".join(llm.calls[0]["system"].split())
+
+
+def test_the_agent_is_told_to_keep_a_reply_to_three_short_sentences_and_not_to_repeat_a_card(ui):
+    told = standing_instructions(ui)
+
+    assert "at most three short sentences" in told
+    assert "do not repeat what a card" in told
+
+
+def test_the_agent_is_told_that_brevity_never_costs_an_answer_a_warning_or_a_question(ui):
+    told = standing_instructions(ui)
+
+    assert "a direct question gets the answer it needs, even if that takes more" in told
+    assert "never leave out a warning, an error or a question to the user" in told
+
+
+def test_the_agent_is_told_that_the_explanation_after_a_run_follows_its_own_instructions(ui):
+    told = standing_instructions(ui)
+
+    assert "explain a finished run, follow the instructions in that message instead" in told
+
+
 def test_approving_runs_the_request_and_the_report_view_lists_every_scenario(ui):
     base, llm, app = ui(*PROPOSE, say("The baseline passed. sensor-noise passed; sensor-offset failed."))
     _, turn = http("POST", base + "/api/message", {"text": "Test my policy."})
@@ -103,6 +133,22 @@ def test_approving_runs_the_request_and_the_report_view_lists_every_scenario(ui)
     assert [e["kind"] for e in run["events"]][:2] == ["started", "scenario"]  # progress while it ran
     status, log = http("GET", f"{base}/runs/{started['run']}/{report['scenarios'][0]['step_log']}")
     assert status == 200 and log.strip()
+
+
+def test_an_approval_covers_the_exact_request_the_proposal_folds_and_that_request_is_what_runs(ui, monkeypatch):
+    import testbed.agent as agent
+
+    started = []
+    monkeypatch.setattr(agent, "run_request", lambda request, *a, **k: started.append(request) or {})
+    base, llm, app = ui(*PROPOSE)
+    proposal = http("POST", base + "/api/message", {"text": "Test my policy."})[1]["proposal"]
+
+    status, answer = http("POST", base + "/api/approve", {
+        "proposal": proposal["id"], "digest": hashlib.sha256(proposal["text"].encode()).hexdigest()})
+    assert status == 200, answer
+    wait_for_run(base, answer["run"])
+
+    assert started == [json.loads(proposal["text"])]
 
 
 def test_a_wrong_digest_or_an_older_proposal_runs_nothing(ui, monkeypatch):
@@ -134,7 +180,7 @@ def test_requests_from_another_site_are_refused(ui):
     assert llm.calls == []
 
 
-def test_the_page_shows_which_secrets_are_set_never_their_values(ui, tmp_path):
+def test_the_state_says_which_secrets_are_missing_never_a_value(ui, tmp_path):
     secrets.set_secret("ANTHROPIC_API_KEY", "sk-ant-secret-value-1234")
     base, llm, app = ui(*PROPOSE, secret_names=("ANTHROPIC_API_KEY", "OTHER_KEY"))
 
@@ -184,7 +230,9 @@ def test_a_failed_turn_leaves_the_conversation_usable(tmp_path):
     turn = app.message("second try")
 
     assert turn["reply"] == "Hello again."
-    assert [m["content"] for m in app.session.messages if m["role"] == "user"] == ["second try"]
+    [heard] = [m["content"] for m in app.session.messages if m["role"] == "user"]  # nothing left of the first try
+    context, _, own = heard.partition("\n")
+    assert "Phase: setup." in context and own == "second try"
 
 
 def test_when_only_the_explanation_fails_the_run_is_done_with_its_report(tmp_path):
@@ -199,6 +247,88 @@ def test_when_only_the_explanation_fails_the_run_is_done_with_its_report(tmp_pat
     run = app.run_status(run_id)
     assert run["state"] == "done" and run["report"]["scenarios"]
     assert "could not explain" in run["explanation"]
+
+
+def test_a_json_body_that_is_not_an_object_is_refused_with_a_plain_message(ui):
+    base, llm, _ = ui()
+
+    for path in ("/api/message", "/api/approve", "/api/new-run"):
+        for body in ([], ["text"], "text", 5, True):
+            assert http("POST", base + path, body) == (400, {"error": "the body must be a JSON object"}), (path, body)
+    assert not llm.calls
+
+
+def explanation_failed(messages):
+    raise ConnectionError("network down")
+
+
+def test_after_a_failed_explanation_the_list_has_every_scenario_and_skipped_vulnerability(ui):
+    base, _, _ = ui(*PROPOSE, explanation_failed)
+    proposal = http("POST", base + "/api/message", {"text": "Test my policy."})[1]["proposal"]
+    http("POST", base + "/api/approve", {"proposal": proposal["id"], "digest": proposal["digest"]})
+
+    run = wait_for_run(base, "R1")
+
+    assert run["state"] == "done" and "could not explain" in run["explanation"]
+    skipped = [item["vulnerability"] for group in run["report"]["skipped"].values() for item in group]
+    listed = {item["vulnerability"]: item["outcome"] for item in run["left_out"]}
+    assert skipped and listed == dict({one["vulnerability"]: one["outcome"] for one in run["report"]["scenarios"]},
+                                      **dict.fromkeys(skipped, "not run"))
+
+
+def test_a_failed_explanation_says_which_runs_report_has_the_results(ui):
+    """Not where the report is on the page: the right pane may show another run."""
+    base, _, _ = ui(*PROPOSE, explanation_failed)
+    proposal = http("POST", base + "/api/message", {"text": "Test my policy."})[1]["proposal"]
+    http("POST", base + "/api/approve", {"proposal": proposal["id"], "digest": proposal["digest"]})
+
+    explanation = wait_for_run(base, "R1")["explanation"]
+
+    assert "The agent could not explain the report" in explanation and "network down" in explanation
+    assert "The results are in the report of run R1" in explanation and "on the right" not in explanation
+
+
+def test_a_run_whose_summary_for_reading_cannot_be_written_still_shows_its_report(ui, monkeypatch):
+    """report.md is made from report.json, which is already saved: here a folder stands where report.md belongs."""
+    def run_request(*args, output_dir, **kwargs):
+        report = testbed.run_request(*args, output_dir=output_dir, **kwargs)
+        (output_dir / "report.md").mkdir()
+        return report
+
+    monkeypatch.setattr(agent, "run_request", run_request)
+    base, llm, _ = ui(*PROPOSE, say("Explained."))
+    proposal = http("POST", base + "/api/message", {"text": "Test my policy."})[1]["proposal"]
+    http("POST", base + "/api/approve", {"proposal": proposal["id"], "digest": proposal["digest"]})
+
+    run = wait_for_run(base, "R1")
+
+    assert (run["state"], run["error"], run["explanation"]) == ("done", None, "Explained.")
+    assert [one["vulnerability"] for one in run["report"]["scenarios"]] == ["sensor-noise", "sensor-offset"]
+    [note] = [note for note in run["report"]["notes"] if "report.md" in note]
+    assert "could not be written" in note and "report.json" in note
+    state = http("GET", base + "/api/state")[1]["conversation"]
+    assert state["phase"] == "debugging" and state["runs"][0]["state"] == "done"
+
+
+def test_a_report_that_cannot_be_summarized_still_shows_each_scenario_with_its_outcome(ui, monkeypatch):
+    def run_request(*args, **kwargs):
+        report = testbed.run_request(*args, **kwargs)
+        report["scenarios"][0]["violations"] = [{"step": 3}]  # not as the testbed writes them: it has no kind
+        return report
+
+    monkeypatch.setattr(agent, "run_request", run_request)
+    base, _, _ = ui(*PROPOSE, say("Explained."))
+    proposal = http("POST", base + "/api/message", {"text": "Test my policy."})[1]["proposal"]
+    http("POST", base + "/api/approve", {"proposal": proposal["id"], "digest": proposal["digest"]})
+
+    run = wait_for_run(base, "R1")
+
+    assert (run["state"], run["error"], run["explanation"]) == ("done", None, "Explained.")
+    saved = json.loads(http("GET", base + "/runs/R1/report.json")[1])
+    assert [(one["vulnerability"], one["outcome"]) for one in run["report"]["scenarios"]] == [
+        (one["vulnerability"], one["outcome"]) for one in saved["scenarios"]]
+    assert run["report"]["baseline"]["outcome"] == "pass"
+    assert any("not all of the report could be shown" in note for note in run["report"]["notes"])
 
 
 def test_cancel_run_on_a_local_run_asks_first_then_stops_its_model_processes(ui, tmp_path):

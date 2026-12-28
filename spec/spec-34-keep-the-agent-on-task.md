@@ -1,6 +1,6 @@
 # Spec #34: A Conversation Flow That Keeps the Agent on Task
 
-Status: draft. Dekel settled D1–D6 on 2026-12-24. Open: shay7210 needs to know what this spec leaves to [issue 2](https://github.com/shay7210/robot-ml-testbed/issues/2), which is assigned to them. See "Open Questions".
+Status: built. Dekel settled D1–D6 on 2026-12-24, and shshalom had it built the same day, in local tickets [64](../.scratch/robot-ml-testbed/issues/64-the-agent-knows-where-the-user-is.md) to [72](../.scratch/robot-ml-testbed/issues/72-documents-match-the-conversation-flow.md). Open: shay7210 needs to know what this spec leaves to [issue 2](https://github.com/shay7210/robot-ml-testbed/issues/2), which is assigned to them. See "Open Questions".
 
 **Needs shay7210's attention, not yet agreed by them:** the ticket asks how earlier conversations are found again. **D5** leaves that, and debugging an old run from the page, to issue 2 (teams and saved sessions).
 
@@ -123,7 +123,7 @@ Minor details settled without asking:
 - A run that fails or is cancelled still sets the conversation's model and machine, and still leads to Debugging.
 - After a run, the phase stays Debugging while a follow-up proposal waits, and becomes Running when it is approved. The ticket puts proposing a follow-up under Debugging.
 - A new file at the same path counts as a changed model and needs the confirmation too. Going back to a version that already ran in the conversation doesn't.
-- If only the job finds out that a remote model's hash changed, the run isn't stopped. The report and the status line show the change as a warning.
+- If only the job finds out that a remote model's hash changed, the run isn't stopped. The report and the status line show the change as a warning. They also warn when the model that ran isn't the one whose hash the user approved, even if that other version already ran in the conversation.
 - A model with no hash, such as a built-in stand-in model, shows "no hash". Its name is compared instead.
 - Before the first approval, the model and machine can change freely.
 - The status line shows only what is known, with the first 8 characters of the hash. The full hash is in the report.
@@ -199,7 +199,7 @@ The terminal chat is tested through its existing tests, as agreed for spec #32.
 
 ## Proposed Glossary and ADR Changes
 
-Not applied.
+Applied: the glossary has the three terms, and the decision is [ADR 0007](../docs/adr/0007-a-conversation-is-about-one-model-and-its-phases-guide-without-blocking.md), whose text is the one that holds.
 
 **`GLOSSARY.md`**, a new section "Conversation":
 

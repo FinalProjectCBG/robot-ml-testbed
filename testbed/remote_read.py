@@ -8,6 +8,7 @@ import fnmatch
 import hashlib
 import json
 import os
+import re
 import stat
 import struct
 import sys
@@ -214,6 +215,12 @@ def fingerprint(path):
 CACHE_KEY = ("size", "mtime_ns", "inode", "ctime_ns")  # with the real path: what a cached hash is kept for
 
 
+def as_sha256(value):
+    """`value` in lower case if it is a SHA-256 as 64 hex digits, else None. The one check of every hash that a remote
+    machine gives: a model run there can write over its run folder and the hash cache, so it may be anything."""
+    return value.lower() if isinstance(value, str) and re.fullmatch("[0-9a-fA-F]{64}", value) else None
+
+
 def read_hash_cache():
     try:
         with open(os.path.expanduser(HASH_CACHE)) as handle:
@@ -227,13 +234,14 @@ def known_hash(path):
     """The model's fingerprint, with its hash if one was cached for this very fingerprint (CACHE_KEY).
 
     "changed" is true when a hash was cached for the path, but the file has changed since. An entry from before
-    the inode and status-change time were kept counts as none: the model is hashed again, not flagged."""
+    the inode and status-change time were kept, or one whose hash is not one, counts as none: the model is hashed
+    again, not flagged."""
     found = fingerprint(path)
     entry = read_hash_cache().get(found["path"])
-    if not (isinstance(entry, dict) and all(key in entry for key in CACHE_KEY)):
+    if not (isinstance(entry, dict) and all(key in entry for key in CACHE_KEY) and as_sha256(entry.get("sha256"))):
         entry = None
     same = entry is not None and all(entry[key] == found[key] for key in CACHE_KEY)
-    return dict(found, sha256=entry.get("sha256") if same else None, changed=entry is not None and not same)
+    return dict(found, sha256=as_sha256(entry["sha256"]) if same else None, changed=entry is not None and not same)
 
 
 def real(path):
