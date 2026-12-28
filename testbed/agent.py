@@ -61,6 +61,7 @@ from .machines import MACHINE_TOOLS, OutsideFolders, blank_secrets, machine_tool
 from .remote_runs import is_remote
 from .environments import ENVIRONMENTS, load_environments
 from .plugin_folders import broken_among
+from .plugins import available_test_plugins
 from .request import (limit_warnings, load_model_types, named_environment, pick_scenarios, reference_limits,
                       run_request, validate_request)
 from .run_interview import (FIELDS as INTERVIEW_FIELDS, WHERE as INTERVIEW_WHERE, ModelRecords, build_form,
@@ -381,7 +382,8 @@ class ApprovalGate:
     def __init__(self, model_types=None, environments=None, requester=None, clock=None):
         self.model_types = model_types if model_types is not None else load_model_types(skip_broken=True)
         self.environments = environments if environments is not None else load_environments()
-        self.skipped_plugins = [*broken_among(self.model_types), *broken_among(self.environments)]
+        self.skipped_plugins = [*broken_among(self.model_types), *broken_among(self.environments),
+                                *broken_among(available_test_plugins())]
         self.requester = requester
         self.clock = clock or (lambda: datetime.now(timezone.utc).isoformat(timespec="seconds"))
         self.proposals = {}

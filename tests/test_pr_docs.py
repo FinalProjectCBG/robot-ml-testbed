@@ -219,7 +219,7 @@ def test_a_description_written_on_github_with_windows_line_ends_passes(pull_requ
 @pytest.mark.parametrize("path", [
     "testbed/deep/new.py", "model_types/vla/manifest.json", "scripts/chat.py", ".github/workflows/tests.yml",
     "docker/fake-server/entrypoint.sh", "simulators/mock_sim_process.py", "tests/test_new.py",
-    "examples/simulators/grid-world/grid_world.py",
+    "examples/simulators/grid-world/grid_world.py", "test_plugins/flicker/module.py", "llm_backends/fixed/manifest.json",
 ])
 def test_an_unnamed_code_file_or_new_test_file_fails_and_is_listed(pull_request, path):
     files = {**CHANGE, path: "x = 1\n"}

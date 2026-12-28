@@ -15,6 +15,12 @@ After the run, ``realized()`` says whether the fault actually happened, checked
 from runtime evidence (EAST's realization check); if not, the test is invalid.
 """
 import random
+import runpy
+from functools import lru_cache
+
+from .plugin_folders import REPO, load_plugins, plugin_folders, read_manifest, why_broken
+
+TEST_PLUGINS_DIR = REPO / "test_plugins"
 
 
 def _copy_observation(observation):
@@ -28,7 +34,8 @@ class TestPlugin:
     # None means the plugin does not report its activity.
     active = None
     name = "plugin"
-    hook = None  # vulnerability type it acts as: observation, scene or execution
+    hook = None  # vulnerability type it acts as: observation, instruction, scene or execution
+    required_capabilities = ()  # capabilities the simulator must provide
     source = "testbed"  # where the fault comes from, cited in campaign reports
     channel = None  # observation field the fault targets; None means it reaches any model
 
@@ -73,6 +80,47 @@ def register_test_plugin(plugin):
         raise ValueError(f"test plugin '{plugin.name}' is already registered")
     TEST_PLUGINS[plugin.name] = plugin
     return plugin
+
+
+def _load_fault(folder):
+    manifest, where = read_manifest(folder, ("name", "description", "module", "class", "hook", "channel",
+                                              "required_capabilities", "source"))
+    for key in ("module", "class", "description", "source"):
+        if not isinstance(manifest[key], str) or not manifest[key].strip():
+            raise ValueError(f"{where}: '{key}' must be text")
+    if manifest["hook"] not in ("observation", "instruction", "scene", "execution"):
+        raise ValueError(f"{where}: unknown hook '{manifest['hook']}'")
+    channel = manifest["channel"]
+    if channel is not None and not (isinstance(channel, str) and channel.strip()):
+        raise ValueError(f"{where}: 'channel' must name an input or be null")
+    needs = manifest["required_capabilities"]
+    if not isinstance(needs, list) or not all(isinstance(c, str) and c.strip() for c in needs):
+        raise ValueError(f"{where}: 'required_capabilities' must be a list of names")
+    path = (folder / manifest["module"]).resolve()
+    if folder.resolve() not in path.parents or not path.is_file() or path.suffix != ".py":
+        raise ValueError(f"{where}: 'module' must be a Python file inside the plugin folder: {manifest['module']}")
+    try:
+        plugin = runpy.run_path(str(path)).get(manifest["class"])
+    except (Exception, SystemExit) as error:
+        raise ValueError(f"{path}: failed to load: {error!r}") from error
+    if not isinstance(plugin, type) or not issubclass(plugin, TestPlugin) or plugin is TestPlugin:
+        raise ValueError(f"{where}: class '{manifest['class']}' in {path.name} must extend TestPlugin")
+    for key in ("name", "hook", "channel", "source"):
+        if manifest[key] != getattr(plugin, key):
+            raise ValueError(f"{where}: '{key}' differs from {path.name}'s {plugin.__name__}")
+    if set(needs) != set(plugin.required_capabilities):
+        raise ValueError(f"{where}: 'required_capabilities' differs from {path.name}'s {plugin.__name__}")
+    return manifest["name"], plugin
+
+
+@lru_cache(maxsize=1)
+def load_test_plugins(root):
+    """Load the repository's test plugins once. A worker with no selected additions has no such folder."""
+    return load_plugins(plugin_folders(root) if root.exists() else [], _load_fault, TEST_PLUGINS)
+
+
+def available_test_plugins():
+    return load_test_plugins(TEST_PLUGINS_DIR)
 
 
 def _int(spec, key, minimum, default=None):
@@ -674,12 +722,14 @@ class PlannerRequest(TestPlugin):
 def validate_tests(tests):
     if not isinstance(tests, list):
         raise ValueError("scenario field 'tests' must be a list")
+    plugins = available_test_plugins()
     for spec in tests:
         plugin = spec.get("plugin") if isinstance(spec, dict) else None
-        if plugin not in TEST_PLUGINS:
-            raise ValueError(f"unknown test plugin '{plugin}'")
-        TEST_PLUGINS[plugin].validate(spec)
+        if plugin not in plugins:
+            raise ValueError(why_broken(plugins, plugin) or f"unknown test plugin '{plugin}'")
+        plugins[plugin].validate(spec)
 
 
 def build_tests(tests, time_step, joint_count, limits):
-    return [TEST_PLUGINS[spec["plugin"]](spec, time_step, joint_count, limits) for spec in tests]
+    plugins = available_test_plugins()
+    return [plugins[spec["plugin"]](spec, time_step, joint_count, limits) for spec in tests]

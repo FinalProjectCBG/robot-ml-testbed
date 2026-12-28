@@ -201,8 +201,10 @@ def render_report(report, link_prefix=""):
 
     plugins = sorted({spec["plugin"] for entry in report["scenarios"] for spec in entry["settings"]["tests"]})
     if plugins:
-        lines += ["", "## Test plugins", ""] + [f"- {name}: {TEST_PLUGINS[name].source}" for name in plugins
-                                                 if name in TEST_PLUGINS]
+        sources = {name: plugin.source for name, plugin in TEST_PLUGINS.items()}
+        sources.update({entry["name"]: entry["source"] for entry in report.get("plugins", [])
+                        if entry["kind"] == "test plugin" and "source" in entry})
+        lines += ["", "## Test plugins", ""] + [f"- {name}: {sources[name]}" for name in plugins if name in sources]
     lines += ["", "## Notes", ""] + [f"- {note}" for note in NOTES]
     return "\n".join(lines) + "\n"
 
