@@ -27,7 +27,7 @@ from .end_effector import LIMITS as END_EFFECTOR_LIMITS
 from .environment_process import ACTION_SPACES, LEVEL as PROCESS_LEVEL, TIME_LIMITS
 from .libero_env import OPTIONS as LIBERO_OPTIONS, LiberoEnv
 from .mock_sim import MockArmSim
-from .plugin_folders import REPO, check_methods, check_runtime_section, load_plugin_root, read_manifest
+from .plugin_folders import REPO, check_method, check_runtime_section, load_plugin_root, read_manifest
 from .processes import check_recipe, check_time_limits
 from .recording import OPTIONS as RECORDING_OPTIONS, RecordingEnv
 
@@ -171,13 +171,17 @@ def _load_class(folder, manifest, where):
         raise ValueError(f"{where}: 'action_space' differs from {path.name}'s {adapter.__name__}")
     if set(getattr(adapter, "OPTIONS", ())) != set(manifest["options"]):
         raise ValueError(f"{where}: 'options' differ from {path.name}'s {adapter.__name__}.OPTIONS")
-    methods = ["check_options", "reset", "observe", "step", "idle_action", "task_success"]
-    if adapter.action_space == "joint-velocity":
-        methods.append("is_stopped")
-    capabilities = {"target-motion": "set_target", "lighting-control": "scale_lighting",
-                    "patch-placement": "place_patch", "skill-executor": "skill_executor"}
-    methods.extend(method for key, method in capabilities.items() if key in manifest["capabilities"])
-    check_methods(path, adapter, methods)
+    check_method(path, adapter, "__init__", 0, keywords=["trigger_at_step", *manifest["options"]])
+    check_method(path, adapter, "check_options", 1, on_class=True)
+    joint = adapter.action_space == "joint-velocity"
+    methods = {"reset": 0, "observe": 0, "step": 1, "idle_action": 0, "task_success": 2 if joint else 0}
+    if joint:
+        methods["is_stopped"] = 0
+    capabilities = {"target-motion": ("set_target", 1), "lighting-control": ("scale_lighting", 1),
+                    "patch-placement": ("place_patch", 1), "skill-executor": ("skill_executor", 0)}
+    methods.update(call for key, call in capabilities.items() if key in manifest["capabilities"])
+    for method, count in methods.items():
+        check_method(path, adapter, method, count)
     return adapter
 
 

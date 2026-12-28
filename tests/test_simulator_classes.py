@@ -113,6 +113,23 @@ def test_async_simulator_hooks_are_rejected_without_disabling_other_simulators(a
     assert scenario["environment"] == "mock-sim" and scenario["outcome"] == "pass"
 
 
+@pytest.mark.parametrize("method,body", [
+    ("task_success", "def task_success(self): return True"),
+    ("step", "def step(self): pass"),
+    ("is_stopped", "def is_stopped(self): yield False"),
+    ("check_options", "def check_options(self, options): pass"),
+    ("set_target", "def set_target(self): pass"),
+    ("__init__", "def __init__(self, trigger_at_step=None): pass"),
+])
+def test_reject_a_simulator_with_a_hook_the_runner_cannot_call(arm, method, body):
+    with (arm / "arm.py").open("a") as code:
+        code.write(f"    {body}\n")
+    environments = load_environments(arm.parent)
+    with pytest.raises(ValueError, match=f"test-arm/arm.py.*Arm.*{method}"):
+        run_request(request(["target-shift"], environment="tabletop"), environments=environments)
+    assert run_request(request(["target-shift"]), environments=environments)["baseline"]["outcome"] == "pass"
+
+
 @pytest.mark.parametrize("error", ["ImportError", "SystemExit"])
 def test_class_import_failure_isolated_and_names_the_file(arm, error):
     (arm / "arm.py").write_text(f"raise {error}('missing package')\n")

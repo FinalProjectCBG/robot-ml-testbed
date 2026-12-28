@@ -52,7 +52,7 @@ def why_broken(plugins, name):
     return None
 
 
-def check_call(function, description, *args, **kwargs):
+def check_call(function, description, /, *args, **kwargs):
     """Check the actual runner call without invoking the plugin or starting a provider."""
     if (inspect.iscoroutinefunction(function) or inspect.isasyncgenfunction(function)
             or inspect.isgeneratorfunction(function)):
@@ -63,24 +63,14 @@ def check_call(function, description, *args, **kwargs):
         raise ValueError(f"{description}: {error}") from error
 
 
-def check_method(path, cls, name, count, *, on_class=False, **kwargs):
+def check_method(path, cls, name, count, *, on_class=False, keywords=()):
     """Bind dummy arguments, accounting for the receiver on ordinary instance methods."""
     method = getattr(cls, name, None)
     if not callable(method):
         raise ValueError(f"{path}: class {cls.__name__} needs a '{name}' method")
     if not on_class and inspect.isfunction(inspect.getattr_static(cls, name)):
         count += 1
-    check_call(method, f"{path}: class {cls.__name__} method '{name}'", *([None] * count), **kwargs)
-
-
-def check_methods(path, cls, methods):
-    """Runner hooks must finish on the calling thread. A coroutine can look like a successful check."""
-    for name in methods:
-        method = getattr(cls, name, None)
-        if not callable(method):
-            raise ValueError(f"{path}: class {cls.__name__} needs a '{name}' method")
-        if inspect.iscoroutinefunction(method) or inspect.isasyncgenfunction(method):
-            raise ValueError(f"{path}: class {cls.__name__} method '{name}' must be synchronous")
+    check_call(method, f"{path}: class {cls.__name__} method '{name}'", *([None] * count), **dict.fromkeys(keywords))
 
 
 def plugin_folders(root):
