@@ -457,3 +457,26 @@ def test_settings_show_the_effective_defaults_when_model_is_omitted(private):
         assert status == 200 and state["next"]["model"] == "haiku"
         assert http("POST", base + "/api/new-run", {})[0] == 200
         assert http("GET", base + MODEL)[1]["current"]["model"] == "haiku"
+
+
+def test_added_backend_configuration_lists_its_public_destination_and_demo_without_starting_it(
+        private, tmp_path, monkeypatch):
+    from test_llm_backends import discover, other_backend
+
+    secrets.set_secret("OTHER_KEY", KEY)
+    module = other_backend(tmp_path, "fixed-replies")
+    never = private / "started"
+    with module.open("a") as out:
+        out.write(f"\ndef factory(settings, api_key):\n    open({str(never)!r}, 'w').close()\n")
+    other_backend(tmp_path, "normal", description="Fixture " + KEY, destination="Local runner " + KEY, demo=False)
+    discover(tmp_path, monkeypatch)
+    for name in ("fixed-replies", "normal"):
+        (private / f"agent-llm.{name}.json").write_text(json.dumps({
+            "backend": name, "options": {"reply": "private demo content"}}))
+    with website(private) as base:
+        listing = http("GET", base + MODEL + "/backends")[1]
+    assert not never.exists()
+    assert "private demo content" not in json.dumps(listing) and KEY not in json.dumps(listing)
+    rows = {row["backend"]: row for row in listing["configurations"] if "backend" in row}
+    assert rows["fixed-replies"]["demo"] and rows["fixed-replies"]["destination"] == "Local fixed replies"
+    assert not rows["normal"]["demo"] and "Local runner" in rows["normal"]["destination"]

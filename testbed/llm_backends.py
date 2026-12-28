@@ -16,6 +16,8 @@ class Backend:
     description: str
     settings: tuple
     requires_key: bool = False
+    destination: str = None
+    demo: bool = False
 
     def __call__(self, settings, api_key):
         return self.factory(settings, api_key)
@@ -67,10 +69,12 @@ class FolderLLM:
 def load_backend(folder):
     """Load a factory without creating a client or fetching credentials."""
     manifest, where = read_manifest(folder, ["name", "description", "module", "settings", "requires_key"])
-    if not isinstance(manifest["description"], str) or not manifest["description"].strip():
-        raise ValueError(f"{where}: description must be nonempty text")
-    if not isinstance(manifest["requires_key"], bool):
-        raise ValueError(f"{where}: requires_key must be a boolean")
+    for field in ("description", "destination"):
+        if field in manifest and (not isinstance(manifest[field], str) or not manifest[field].strip()):
+            raise ValueError(f"{where}: {field} must be nonempty text")
+    for field in ("requires_key", "demo"):
+        if field in manifest and not isinstance(manifest[field], bool):
+            raise ValueError(f"{where}: {field} must be a boolean")
     fields = manifest["settings"]
     if not isinstance(fields, list):
         raise ValueError(f"{where}: settings must be a list")
@@ -95,4 +99,5 @@ def load_backend(folder):
             raise ValueError(f"{where}: {key} must match {key.upper()} in {path}")
     factory = namespace.get("factory")
     _check_call(factory, path, "factory(settings, api_key)", {}, None)
-    return manifest["name"], Backend(factory, manifest["description"], tuple(fields), manifest["requires_key"])
+    return manifest["name"], Backend(factory, manifest["description"], tuple(fields), manifest["requires_key"],
+                                     manifest.get("destination"), manifest.get("demo", False))

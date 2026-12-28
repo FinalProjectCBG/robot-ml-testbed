@@ -134,7 +134,8 @@ def _describe(name, settings):
     key = settings.get("api_key_secret")
     status = secrets.status([key])[key] if key else None
     options = settings.get("options", {})
-    destination = options.get("base_url") or {
+    provider = agent.LLM_BACKENDS[backend]
+    destination = options.get("base_url") or provider.destination or {
         "anthropic": agent.ANTHROPIC_URL,
         "transformers": options.get("path"),
         "claude-cli": options.get("executable", "claude"),
@@ -142,9 +143,11 @@ def _describe(name, settings):
         "scripted-remote-demo": "Local scripted remote demo",
     }.get(backend, "See the backend configuration")
     default_model = {"anthropic": agent.ANTHROPIC_MODEL, "claude-cli": CLI_MODEL}.get(backend)
-    return {"config": name, "backend": backend, "model": settings.get("model", default_model), "destination": destination,
+    return {"config": name, "backend": backend, "model": settings.get("model", default_model),
+            "destination": secrets.Redactor(secrets.read_all()).text(destination),
             "effort": settings.get("effort"), "max_tokens": settings.get("max_tokens"), "timeout": options.get("timeout"),
-            "demo": backend in ("scripted-demo", "scripted-remote-demo"), "key": key, "key_status": status,
+            "demo": provider.demo or backend in ("scripted-demo", "scripted-remote-demo"),
+            "key": key, "key_status": status,
             "problem": _requirements(settings, key, status)}
 
 
@@ -213,7 +216,7 @@ class AgentModels:
             return {"config": name, "problem": str(error)}
 
     def catalog(self):
-        return {"backends": agent.describe_llm_backends(),
+        return {"backends": secrets.Redactor(secrets.read_all())(agent.describe_llm_backends()),
                 "configurations": [self._row({"config": name}) for name in self.files]}
 
     def state(self):

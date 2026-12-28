@@ -27,7 +27,7 @@ The video-only run checks the plan without moving a robot. The report lists `fix
 
 ## Write your own
 
-1. Give [manifest.json](fixed-replies/manifest.json) a unique `name`, a public `description` and a `module` path to a Python file inside the folder. The config's `backend` uses the manifest name, even when the folder has another name.
+1. Give [manifest.json](fixed-replies/manifest.json) a unique `name`, a public `description` and a `module` path to a Python file inside the folder. The config's `backend` uses the manifest name, even when the folder has another name. For the Agent model dialog, you can give a public `destination` describing where conversations go and set `demo` to true for scripted replies. Keep private values out of both fields.
 2. List accepted settings in `settings`. Use `model`, `effort`, `max_tokens` or `options.<name>`. The sample uses `options.reply`, so the [config](agent-llm.fixed-replies.json) puts `reply` under `options`. Set `requires_key` to a boolean. Match both fields exactly in [the module](fixed-replies/backend.py) as `SETTINGS` and `REQUIRES_KEY`.
 3. Define `factory(settings, api_key)`. Return a client with `respond(system, messages, tools)` that returns a dict with `stop_reason`, a list of `content` blocks and, if available, the responding `model`. Use the example's text and tool calls as a starting point. The app runs the factory before saving a choice. Check local dependencies and settings there. Defer network requests and expensive model loading until `respond`.
 4. For a provider that needs a key, put just the secret name in `api_key_secret` in the config. Set its value separately with `python scripts/manage_secrets.py set MY_PROVIDER_KEY`. A keyless backend gets `None`.

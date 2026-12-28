@@ -62,6 +62,8 @@ def test_chat_names_each_broken_backend_and_keeps_its_other_providers(example, m
     other_backend(repo, "bad-key", requires_key=1)
     other_backend(repo, "bad-setting", settings=["api_key"])
     other_backend(repo, "bad-description", description=0)
+    other_backend(repo, "bad-destination", destination=[])
+    other_backend(repo, "bad-demo", demo="false")
     other_backend(repo, "missing-code", module="gone.py")
     other_backend(repo, "wrong-factory").write_text("SETTINGS = ['model', 'options.reply']\nREQUIRES_KEY = False\n"
                                                      "def factory(settings): pass\n")
@@ -81,6 +83,7 @@ def test_chat_names_each_broken_backend_and_keeps_its_other_providers(example, m
     for folder, cause in {"wrong-fields": "settings", "wrong-key": "requires_key", "bad-key": "boolean",
                           "bad-setting": "api_key", "bad-description": "description", "missing-code": "gone.py",
                           "wrong-factory": "factory", "crash": "bad import", "built-in": "built-in",
+                          "bad-destination": "destination", "bad-demo": "demo",
                           "conflict-1": "conflict-2", "conflict-2": "conflict-1", "escape": "inside",
                           "escape-link": "outside", "exit": "unsupported interpreter"}.items():
         assert folder in problems, problems
