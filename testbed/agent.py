@@ -50,7 +50,7 @@ import re
 import threading
 import unicodedata
 import uuid
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -378,7 +378,8 @@ class Proposal:
 
 
 # What only the testbed writes in a request's metadata: the text the user approves shows it as the testbed's own word.
-TESTBED_METADATA = ("scenario_history", "recipe_change", "replaced_recipe", "model_identity", "joins_read_folders", "fix_of")
+TESTBED_METADATA = ("scenario_history", "recipe_change", "replaced_recipe", "model_identity", "joins_read_folders",
+                    "fix_of", "chat_agent")
 
 
 def _check_proposal_secrets(value):
@@ -787,6 +788,24 @@ class AgentTurn:
     left_out: list = field(default_factory=list)  # after a run: what the explanation leaves out, from the report
 
 
+def _identifier(value, redact):
+    """A short public name. Allow namespaced models but never paths, URLs or echoed credentials."""
+    if not isinstance(value, str) or not re.fullmatch(r"[\w+-][\w.:+ /-]{0,255}", value):
+        return None
+    if any(part in value for part in ("..", "//", ":/")) or redact.text(value) != value or secret_store.named_in(value):
+        return None
+    return value
+
+
+@dataclass(frozen=True)
+class ChatAgent:
+    """Public identifiers only, kept apart from the request and the model under test."""
+    config: str
+    backend: str
+    model: str
+    responding_models: tuple = ()
+
+
 class ChatSession:
     """One conversation: the user's messages in, the agent's replies and proposals out."""
 
@@ -796,6 +815,8 @@ class ChatSession:
         settings do, run numbers go on, and both hold one lock."""
         self.id = uuid.uuid4().hex  # which conversation this is: never the same again, also after a restart
         self.llm = llm
+        identity = getattr(llm, "chat_agent", None)
+        self.chat_agent = identity if isinstance(identity, ChatAgent) else None
         self.machines = dict(machines or {})  # registered remote machines: the read-only tools look inside them
         self.records = ModelRecords(model_records)  # each model's saved run interview answers
         self.reports = reports  # the folder of earlier runs' folders (each with its report.json): scenario history
@@ -1003,6 +1024,7 @@ class ChatSession:
                                  "error": None, "request": proposal.request, "folder": Path(folder(run_id)),
                                  "about": _requested(proposal.request, self.record_of.get(proposal.id)),
                                  "version": version, "hashed": False, "changed_since": None,
+                                 "chat_agent": self.chat_agent,
                                  "cancel": threading.Event(), "cancelling": False}
         return run_id
 
@@ -1046,9 +1068,15 @@ class ChatSession:
         """Run an approved run to its end and return its report. `finish(report)` does what must be done before the run
         counts as finished. If either fails, so did the run. The run is then being explained, until `explained`."""
         run = self.runs[run_id]
+
+        def complete(report):
+            self._warn_of_change(run_id, report)
+            if run["chat_agent"] is not None:
+                report["chat_agent"] = asdict(run["chat_agent"])
+
         try:
             report = self.gate.run(run["proposal"], output_dir=run["folder"], progress=progress, cancel=run["cancel"],
-                                   complete=lambda report: self._warn_of_change(run_id, report))
+                                   complete=complete)
             if finish is not None:
                 finish(report)
         except Exception as error:  # the run's folder keeps whatever was written
@@ -1149,21 +1177,32 @@ class ChatSession:
         reply and any proposal it made."""
         notes, self.notes = self.notes, []
         before = len(self.messages)
+        models = []
         try:
-            turn, calls = self._send("\n".join([_context_note(self.context())] + notes + [text]))
+            turn, calls = self._send("\n".join([_context_note(self.context())] + notes + [text]), models)
         except Exception:  # a failed turn leaves no half of itself in the conversation, and keeps the notes for the next
             del self.messages[before:]
             self.notes = notes + self.notes
             raise
+        if self.chat_agent and models:
+            with self.lock:  # approval keeps its snapshot, even when a later turn uses a different model
+                heard = tuple(dict.fromkeys((*self.chat_agent.responding_models, *models)))
+                self.chat_agent = replace(self.chat_agent, responding_models=heard)
         self._happened(calls)
         return turn
 
-    def _send(self, text):
+    def _send(self, text, models):
         """One turn: the agent's answer, and its successful tool calls."""
         self.messages.append({"role": "user", "content": text})
         proposal, commands, form, done = None, [], None, []
         for _ in range(self.max_rounds):
             response = self.llm.respond(SYSTEM, self.messages, self.tools)
+            if self.chat_agent:
+                names = response.get("models")
+                for name in names if isinstance(names, list) else [response.get("model")]:
+                    model = _identifier(name, self.llm.chat_redactor)
+                    if model:
+                        models.append(model)
             content = response["content"]
             self.messages.append({"role": "assistant", "content": content})  # every block, unchanged
             calls = [block for block in content if block.get("type") == "tool_use"]
@@ -1218,7 +1257,10 @@ class AnthropicLLM:
             fallbacks="default",  # a declined request is retried on a fallback model
         )
         data = message.to_dict()
-        return {"stop_reason": data["stop_reason"], "content": data["content"]}
+        answer = {"stop_reason": data["stop_reason"], "content": data["content"]}
+        if data.get("model"):
+            answer["model"] = data["model"]
+        return answer
 
 
 # --- choosing the LLM ------------------------------------------------------------------
@@ -1325,12 +1367,18 @@ def llm_settings(config=None):
     return settings
 
 
-def load_llm(config=None):
+def load_llm(config=None, *, config_name=None):
     """The agent's LLM. Its key comes only from the named secret in the user's private file."""
     settings = llm_settings(config)
     key_name = settings.get("api_key_secret")
     api_key = secret_store.resolve([key_name])[key_name] if key_name else None
-    return build_llm(settings, api_key)
+    llm = build_llm(settings, api_key)
+    path = DEFAULT_LLM_CONFIG if config is None or isinstance(config, dict) else config
+    redact = llm.chat_redactor = secret_store.Redactor({key_name: api_key} if api_key else {})
+    llm.chat_agent = ChatAgent(_identifier(Path(config_name or path).name, redact) or "withheld",
+                               _identifier(settings["backend"], redact) or "withheld",
+                               _identifier(settings.get("model", getattr(llm, "model", None)), redact))
+    return llm
 
 
 def build_llm(settings, api_key):

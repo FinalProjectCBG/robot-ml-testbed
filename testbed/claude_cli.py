@@ -202,6 +202,10 @@ class ClaudeCliLLM:
             raise ClaudeCliError(f"the claude CLI answered with an error ({data.get('subtype')}): "
                                  f"{_short(data.get('result'))}")
         answer = parse_tool_calls(as_tool_calls(data["result"]))
+        if data.get("model"):
+            answer["model"] = data["model"]
+        elif isinstance(data.get("modelUsage"), dict) and data["modelUsage"]:
+            answer["models"] = list(data["modelUsage"])
         for block in answer["content"]:
             if block["type"] == "tool_use":
                 block["id"] = f"cli_{next(self._ids)}"

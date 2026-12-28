@@ -60,6 +60,14 @@ def render_report(report, link_prefix=""):
         lines.append(f"- **Warning:** {_cell(model['changed_since']['warning'])}")
     if report.get("reference"):
         lines.append(f"- Reference model: `{report['reference']['label']}`")
+    agent = report.get("chat_agent")
+    if agent:
+        demo = " (scripted demo)" if agent["backend"] in ("scripted-demo", "scripted-remote-demo") else ""
+        lines.append(f"- Chat agent at approval{demo}: configuration `{agent['config']}`, backend `{agent['backend']}`"
+                     + (f", chosen model `{agent['model']}`" if agent.get("model") else ""))
+        if agent.get("responding_models"):
+            lines.append("- Responding models reported by the provider: "
+                         + ", ".join(f"`{name}`" for name in agent["responding_models"]))
     lines += [
         f"- Model type: {report['model_type']} · test level: {report['test_level']} · "
         f"runtime: {report['runtime']} · environment: {report['environment']}",

@@ -108,6 +108,8 @@ Environment processes support local and registered SSH runs only.
 3. The testbed runs the baseline and selected scenarios through an [environment adapter](docs/adr/0002-simulators-are-swappable-environment-adapters.md). For [LLM planners](docs/adr/0001-llm-planners-propose-the-testbed-executes.md), the testbed checks each plan and executes allowed skills.
 4. The [JSON report](spec/spec.md#reports) records outcomes, skipped vulnerabilities, step log links and the resilience index. Both chat interfaces read that report.
 
+When you approve a proposal in chat, the JSON report’s `chat_agent` entry and the Markdown report identify the configuration filename, backend and chosen model separately from the model under test. They list the distinct model names the provider reported through approval, in order of first appearance. Later answers leave that record unchanged. A remote job receives no chat settings or credentials. Its finished report includes the same public attribution. Running the request directly leaves out this entry.
+
 ## Choose a chat agent
 
 The agent writes the test request. The model under test is a separate choice. To switch agents, pass another [configuration file](config/) from `config/agent-llm.*.json` to `--llm-config` in either command above.
