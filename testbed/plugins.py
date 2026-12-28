@@ -24,6 +24,9 @@ def _copy_observation(observation):
 class TestPlugin:
     """Base class: every hook defaults to doing nothing."""
 
+    # Did this hook apply at this step? Unlike realized(), this is for replay only.
+    # None means the plugin does not report its activity.
+    active = None
     name = "plugin"
     hook = None  # vulnerability type it acts as: observation, scene or execution
     source = "testbed"  # where the fault comes from, cited in campaign reports
@@ -161,6 +164,7 @@ class AdversarialInput(TestPlugin):
                 )
                 if score > best_score:
                     perturbed, best_score = candidate, score
+        self.active = True
         if any(abs(p - q) > 1e-12 for p, q in zip(perturbed, positions)):
             self._changed = True
         result = _copy_observation(observation)
@@ -196,7 +200,8 @@ class VisualTargetMask(TestPlugin):
         self._masked = 0
 
     def perceive(self, observation, query):
-        if not _in_window(self.step, self.spec) or "camera" not in observation:
+        self.active = _in_window(self.step, self.spec) and "camera" in observation
+        if not self.active:
             return observation
         result = _copy_observation(observation)
         if any(pixel > 0 for pixel in observation["camera"]):
@@ -519,6 +524,7 @@ class TargetShift(TestPlugin):
         if step == self.spec["at_step"]:
             environment.set_target(self.spec["target"])
             self._shifted = list(environment.target) == list(self.spec["target"])
+        self.active = self._shifted
 
     def realized(self):
         return self._shifted
@@ -555,7 +561,8 @@ class CommandOverride(TestPlugin):
         self._applied = 0
 
     def on_command(self, step, command):
-        if not _in_window(step, self.spec) or len(command) != self.joint_count:
+        self.active = _in_window(step, self.spec) and len(command) == self.joint_count
+        if not self.active:
             return command
         command = list(command)
         command[self.spec["joint"]] = self.spec["value"]
@@ -587,6 +594,7 @@ class ActionDelay(TestPlugin):
         self._delivered = 0
 
     def on_command(self, step, command):
+        self.active = True
         self._queue.append(list(command))
         if len(self._queue) > self.spec["calls"]:
             self._delivered += 1

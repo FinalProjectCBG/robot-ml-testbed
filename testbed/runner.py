@@ -12,6 +12,7 @@ from .model_process import (
     KIND as MODEL_PROCESS, ModelProcessFailure, check_process_spec, is_model_process, start_model_process,
 )
 from .environment_process import EnvironmentProcess, check_environment_process
+from .mock_sim import MockArmSim
 from .models import MODELS
 from .monitor import CommandStreamMonitor, Violation
 from .plugins import build_tests, validate_tests
@@ -338,6 +339,18 @@ def _build_environment(config, processes):
     return environment
 
 
+def _scenario_active(config, tests, observation):
+    """A hook or trigger observed on this step. A model-only attack can have no recorded window."""
+    activity = [getattr(test, "active", None) for test in tests]
+    if config.get("trigger"):
+        activity.append(observation.get("trigger"))
+    if not activity:
+        return False if config["name"] == "baseline" else None
+    if any(value is True for value in activity):
+        return True
+    return False if all(value is False for value in activity) else None
+
+
 def _run_scenario(config, trace, processes):
     validate_scenario(config)
     if config["environment"] == "hardware":  # stop before the end-effector runner loads a model
@@ -365,6 +378,9 @@ def _run_scenario(config, trace, processes):
         config.get("tests") or [], environment.time_step, environment.joint_count, config["limits"]
     )
     goal = (config.get("task") or {}).get("goal")
+    record_target = isinstance(environment, MockArmSim) and (
+        "target" in options or any(test.hook == "scene" for test in tests)
+    )
     if goal is not None and len(goal) != environment.joint_count:
         raise ValueError(f"scenario field 'task.goal' needs {environment.joint_count} values, one per joint")
     model, integrity = build_model(config["dut"], processes, config["name"], output=config.get("model_output"))
@@ -460,9 +476,14 @@ def _run_scenario(config, trace, processes):
                         "true_positions": true_positions,
                         "true_velocities": true_velocities,
                         "perceived_positions": perceived,
+                        "scenario_active": _scenario_active(config, tests, observation),
                         "command": list(command),
                         "executed_command": list(executed),
                     }
+                    if goal is not None:
+                        row["task_target"] = list(goal)
+                    elif record_target:
+                        row["task_target"] = list(environment.target)
                 try:
                     if not (step_violations and fallback_enabled):
                         action = executed if monitor.is_executable(step_violations) else [0.0] * len(true_positions)

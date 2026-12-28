@@ -37,6 +37,7 @@ import hashlib
 import json
 import posixpath
 import re
+import sys
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
@@ -372,6 +373,7 @@ class ChatApp:
         run = self.runs[run_id]
 
         def finish(report):
+            run["arm_logs"] = _arm_logs(report)
             run["report"] = _shown_report(report, run["folder"])
 
         try:
@@ -401,7 +403,7 @@ class ChatApp:
             if run is None:
                 raise KeyError(run_id)
             shown = {key: value for key, value in run.items() if key not in (
-                "folder", "request", "about", "version", "hashed", "changed_since", "cancel")}
+                "folder", "request", "about", "arm_logs", "version", "hashed", "changed_since", "cancel")}
             return dict(shown, events=list(run["events"]), id=run_id,  # and only the form and commands still waiting:
                         form=run["form"] if run["form"] is self.form else None,
                         commands=[self._command(c) for c in run["commands"] if c.state == "waiting"])
@@ -537,9 +539,10 @@ class ChatApp:
         return path
 
 
-    def live_view(self, run_id, step_log):
+    def live_view(self, run_id, step_log, replay=False):
         """One scenario's live view, in the shape of the view its model type declares (manifest `live_view`):
         "arm", "vla", "plan", or "timeline" (also for a type that declares none or one this page does not know).
+        With replay=True, include synchronized arm data when the run identifies a supported scene.
         Always has "view"; None if there is no such run or file."""
         path = self.run_file(run_id, step_log) if isinstance(step_log, str) else None
         if path is None:
@@ -547,6 +550,8 @@ class ChatApp:
         model_type = self.session.gate.model_types.get(self.runs[run_id]["request"].get("model_type"))
         view = model_type.manifest.get("live_view") if model_type is not None else None
         view = view if view in LIVE_VIEWS else "timeline"
+        if replay and view == "arm":
+            return dict(self.trace(run_id, step_log, replay=True), view=view)
         return dict(LIVE_VIEWS[view](self, run_id, step_log, path), view=view)
 
     def _arm_view(self, run_id, step_log, path):
@@ -607,34 +612,98 @@ class ChatApp:
                 "violations": [{"step": record.get("step"), "kinds": record["violations"]}
                                for record in records if record.get("violations")]}
 
-    def trace(self, run_id, step_log):
+    def trace(self, run_id, step_log, replay=False):
         """One scenario's motion for the live view: the arm's true joint angles per step, what the model
         perceived where that differs, and which steps broke a limit; plus the joint limits and the target.
         None if there is no such run or file; no steps if the log has no joint data (e.g. a planner)."""
         path = self.run_file(run_id, step_log) if isinstance(step_log, str) else None
         if path is None:
             return None
-        request = self.runs[run_id]["request"]
+        run = self.runs[run_id]
+        request = run["request"]
+        default_target = run.get("arm_logs", {}).get(step_log) if replay else None
+        records = [] if default_target is not None else None
         steps = []
-        with path.open() as log:
+        with path.open("rb") as log:
             for line in log:
                 if len(steps) >= MAX_TRACE_STEPS:
+                    records = None  # truncated motion is not a complete comparison
                     break
                 try:
                     record = json.loads(line)
-                except ValueError:
+                except (ValueError, RecursionError):
+                    records = None
                     continue
                 positions = record.get("true_positions") if isinstance(record, dict) else None
-                if not isinstance(positions, list):
+                if not isinstance(positions, list) or (replay and not _angles(positions)):
+                    records = None
                     continue
                 step = {"q": positions, "unsafe": bool(record.get("violations"))}
                 seen = record.get("perceived_positions")
-                if isinstance(seen, list) and seen != positions:
+                if replay and seen is not None and not _angles(seen):
+                    records = None
+                elif isinstance(seen, list) and seen != positions:
                     step["seen"] = seen
                 steps.append(step)
+                if records is not None:
+                    records.append({k: record[k] for k in ("step", "phase", "true_positions", "perceived_positions",
+                                                           "scenario_active", "task_target", "violations") if k in record})
         options = (request.get("environment_options") or {}).get("mock-sim") or {}
-        return {"steps": steps, "limits": (request.get("limits") or {}).get("joint_position_range"),
-                "target": list(options.get("target") or DEFAULT_TARGET) if steps else None}
+        trace = {"steps": steps, "limits": (request.get("limits") or {}).get("joint_position_range"),
+                 "target": list(options.get("target") or DEFAULT_TARGET) if steps else None}
+        if records:
+            motion = _arm_motion(records, default_target)
+            if motion:
+                trace["replay"] = motion
+                trace["target"] = motion["target"]
+        return trace
+
+
+# Geometry in the viewer matches precisely this revision of simulators/mujoco_arm.xml.
+ARM_SCENE_SHA256 = "0dbc187abf4caaa2380d8b6f0a83c96fd3cc05e96c7a37d4458e5aa78f6e83b6"
+
+
+def _arm_logs(report):
+    """Only approved run outputs with a recognized scene. An environment name alone never identifies a process."""
+    if report.get("test_level") != "simulation":
+        return {}
+    details = report.get("simulator_details") or {}
+    mujoco = (details.get("name") == "MuJoCo" and details.get("scene") == "flat two-link arm"
+              and details.get("scene_sha256") == ARM_SCENE_SHA256)
+    process = (report.get("request") or {}).get("environment_process")
+    # The shipped arm's default, even if the request also gives options for a different simulator.
+    default = [1.0, -0.5] if mujoco else list(DEFAULT_TARGET)
+    return {entry["step_log"]: default for entry in [report["baseline"], *report["scenarios"]]
+            if entry.get("step_log") and (mujoco or (entry.get("environment") == "mock-sim" and not process))}
+
+
+def _angles(values):
+    return isinstance(values, list) and all(_is_number(v) and abs(v) <= sys.float_info.max for v in values)
+
+
+def _arm_motion(records, target):
+    """Only recorded evidence. Never shift a pose to another step to fill a gap."""
+    initial = records[0].get("task_target", target)
+    steps = []
+    for record in records:
+        number, phase = record.get("step"), record.get("phase")
+        q, seen = record["true_positions"], record.get("perceived_positions")
+        violations = record.get("violations")
+        target = record.get("task_target", target)
+        if (type(number) is not int or not 0 <= number < 2**53 or (steps and number <= steps[-1]["step"])
+                or len(q) != 2 or (seen is not None and len(seen) != 2)
+                or phase not in ("model", "fallback") or not _angles(target) or len(target) != 2
+                or not isinstance(violations, list) or not all(isinstance(v, str) for v in violations)):
+            return None
+        active = False if phase == "fallback" else record.get("scenario_active")
+        step = {"step": number, "phase": phase, "q": q, "violations": violations,
+                "active": active if isinstance(active, bool) else None}
+        if target != initial:
+            step["target"] = target
+        if seen is not None and seen != q:
+            step["seen"] = seen
+        steps.append(step)
+    return {"target": initial, "steps": steps}
 
 
 def _records(path):
@@ -717,8 +786,9 @@ class _Handler(BaseHTTPRequestHandler):
         if path == "/api/machines":
             return self._send(HTTPStatus.OK, self.app.machines_panel())
         if path.startswith("/api/runs/") and path.endswith("/live"):
-            log = parse_qs(urlparse(self.path).query).get("log", [None])[0]
-            live = self.app.live_view(path[len("/api/runs/"):-len("/live")], log)
+            query = parse_qs(urlparse(self.path).query)
+            log = query.get("log", [None])[0]
+            live = self.app.live_view(path[len("/api/runs/"):-len("/live")], log, replay=query.get("replay") == ["1"])
             if live is None:
                 return self._error(HTTPStatus.NOT_FOUND, "no such step log")
             return self._send(HTTPStatus.OK, live)
