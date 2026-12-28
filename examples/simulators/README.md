@@ -58,6 +58,7 @@ Replace `launch_recipe` and `time_limits` in the manifest with `"module": "arm.p
 
 - Match the class's `OPTIONS` and `action_space` to the manifest. Accept `trigger_at_step` and the options as keyword arguments. Provide `check_options`, `reset`, `observe`, `step`, `idle_action` and `task_success`. See [MockArmSim](../../testbed/mock_sim.py) for the joint state, timing and `is_stopped` interface, or [LiberoEnv](../../testbed/libero_env.py) for end-effector actions.
 - To run `target-shift`, declare `target-motion` in `capabilities` and implement `set_target(target)`. The testbed checks that `target` now holds the requested joint positions. Without that capability, a request for all scenarios skips the fault and records why.
+- If the module has a second file, put the folder first in Python's path and import that file at the top of the module, [as a fault does](../test_plugins/README.md#write-your-own-fault).
 - Install the class's packages wherever the testbed runs. SSH sends the selected folder with the worker. In Docker the model type's image needs those packages. An optional `"docker": {"dockerfile": "Dockerfile", "gpus": true}` in the class manifest applies only to its environment probe. The Dockerfile lives inside the plugin folder. You can also specify an `image`.
 
 ## How the program is started

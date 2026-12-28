@@ -14,12 +14,15 @@ A plugin can act at three points of each step, through these hooks:
 After the run, ``realized()`` says whether the fault actually happened, checked
 from runtime evidence (EAST's realization check); if not, the test is invalid.
 """
+import math
 import random
+import reprlib
 from collections.abc import Mapping
 from functools import lru_cache
 
 from .plugin_code import import_code
 from .plugin_folders import REPO, check_method, load_plugin_root, read_manifest, why_broken
+from .processes import ProcessFailure
 
 TEST_PLUGINS_DIR = REPO / "test_plugins"
 
@@ -739,8 +742,20 @@ def validate_tests(tests):
         plugins[plugin].validate(spec)
 
 
-class PerceptionError(RuntimeError):
-    """A test plugin failed before the model could be judged."""
+class FaultFailure(RuntimeError):
+    """An added fault's own code failed, so the scenario is an error and says nothing about the model."""
+
+
+def call_fault(test, hook, *args):
+    """Call a hook of a fault. When an added fault's own code fails there, the error names the fault."""
+    try:
+        return getattr(test, hook)(*args)
+    except ProcessFailure:
+        raise  # the environment process it acted on, not the fault
+    except (Exception, SystemExit) as error:
+        if test.name in TEST_PLUGINS:
+            raise
+        raise FaultFailure(f"test plugin '{test.name}' failed in '{hook}': {error!r}") from None
 
 
 def perceive(tests, observation, query):
@@ -766,8 +781,39 @@ def perceive(tests, observation, query):
         except Exception as error:
             if error is query_error:
                 raise
-            raise PerceptionError(f"test plugin '{test.name}' could not change the observation: {error}") from None
+            raise FaultFailure(f"test plugin '{test.name}' could not change the observation: {error}") from None
     return observation
+
+
+def command_to_execute(tests, step, command, size):
+    """What the faults make of the model's command, which should have `size` values.
+
+    An added fault that gives something else for a usable command has failed. When the model's own command was already
+    unusable, it stays as it is and counts against the model, whatever the fault does with it."""
+    for test in tests:
+        if test.name in TEST_PLUGINS:
+            command = test.on_command(step, command)
+            continue
+        usable = _usable(command, size)  # asked before the call, since the fault may change the command in place
+        try:
+            changed = call_fault(test, "on_command", step, command)
+            if not _usable(changed, size):
+                raise FaultFailure(f"test plugin '{test.name}' gave {reprlib.repr(changed)} as the command instead of "
+                                   f"{size} finite numbers")
+        except FaultFailure:
+            if usable:
+                raise
+        else:
+            command = changed
+    return command
+
+
+def _usable(command, size):
+    """Whether a simulator can execute this command: the right number of values, all of them finite numbers."""
+    try:
+        return len(command) == size and all(math.isfinite(value) for value in command)
+    except (TypeError, ValueError, OverflowError):
+        return False
 
 
 def build_tests(tests, time_step, joint_count, limits):

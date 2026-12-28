@@ -273,6 +273,111 @@ def test_a_fault_crashing_after_approval_does_not_leave_the_web_run_stuck(flicke
     assert http("POST", base + "/api/new-run", {})[0] == 409  # ordinary confirmation, no active run
 
 
+@pytest.fixture
+def bad_gear(flicker, with_policy):
+    """bad_gear(body): make the example a command fault with this code in `on_command`, for joints and for a gripper."""
+    def make(body):
+        code = flicker / "flicker.py"
+        code.write_text(code.read_text().replace('hook = "observation"', 'hook = "execution"') + f"""
+    def on_command(self, step, command):
+        {body}
+
+    def realized(self):
+        return True
+""")
+        edit_manifest(flicker, hook="execution")
+        for folder in (with_policy, with_policy.parent / "vla"):
+            records = json.loads((folder / "manifest.json").read_text())["vulnerabilities"]
+            records[-1]["type"] = "execution"
+            edit_manifest(folder, vulnerabilities=records)
+    return make
+
+
+def on_joints(recording, model=PERCEPTION):
+    return request(["brightness-flicker"], model=model)
+
+
+def on_a_gripper(recording, model=CameraVLA):
+    register_model(f"vla-{model.__name__}", model)
+    return video_only(vla_request(f"vla-{model.__name__}", scenarios=["brightness-flicker"]), recording)
+
+
+@pytest.mark.parametrize("run", [on_joints, on_a_gripper])
+@pytest.mark.parametrize("body, problem", [
+    ("raise KeyError('gear')", "KeyError('gear')"),
+    ("raise SystemExit('no gear')", "SystemExit('no gear')"),
+    ("return None", "gave None as the command"),
+    ("return command[:1]", "] as the command instead of "),
+    ("command.pop(); return command", "] as the command instead of "),  # also when it changes the model's own list
+    ("return [float('nan')] * len(command)", "gave [nan, "),
+    ("return ['fast'] * len(command)", "gave ['fast', "),
+])
+def test_a_command_fault_that_fails_is_an_error_that_names_it_and_not_a_failed_model(bad_gear, recording, run, body, problem):
+    bad_gear(body)
+
+    report = run_request(run(recording))
+
+    assert report["baseline"]["outcome"] == "pass", report["baseline"]
+    [scenario] = report["scenarios"]
+    assert scenario["outcome"] == "error" and scenario["metrics"] is None, scenario
+    assert "test plugin 'brightness-flicker'" in scenario["error"].replace("\\'", "'")
+    assert problem in scenario["error"].replace("\\'", "'")
+
+
+@pytest.mark.parametrize("run", [on_joints, on_a_gripper])
+@pytest.mark.parametrize("hook, args", [("before_step", "step, environment"), ("realized", "")])
+def test_a_fault_that_crashes_in_another_hook_is_named_too(bad_gear, flicker, recording, run, hook, args):
+    bad_gear("return command")
+    with (flicker / "flicker.py").open("a") as code:
+        code.write(f"\n    def {hook}(self, {args}):\n        raise KeyError('gear')\n")
+
+    [scenario] = run_request(run(recording))["scenarios"]
+
+    assert scenario["outcome"] == "error", scenario
+    assert f"test plugin 'brightness-flicker' failed in '{hook}': KeyError('gear')" in scenario["error"].replace("\\'", "'")
+
+
+def test_a_command_fault_that_fails_while_a_plan_is_carried_out_is_named_too(bad_gear, with_policy, fake_libero):  # noqa: F811
+    from test_llm_planner import GOOD_PLAN, planner_request
+
+    class Planner:
+        def reset(self):
+            pass
+
+        def plan(self, request):
+            return GOOD_PLAN
+
+    bad_gear("return command[:1]")
+    planners = with_policy.parent / "llm-planner"
+    manifest = json.loads((planners / "manifest.json").read_text())
+    record = json.loads((with_policy / "manifest.json").read_text())["vulnerabilities"][-1]
+    edit_manifest(planners, inputs=[*manifest["inputs"], "camera"], vulnerabilities=[dict(record, model_type="llm-planner")])
+    register_model("planner-that-moves", Planner)
+
+    report = run_request(planner_request("planner-that-moves", scenarios=["brightness-flicker"]))
+
+    assert report["baseline"]["outcome"] == "pass", report["baseline"]
+    [scenario] = report["scenarios"]
+    assert scenario["outcome"] == "error", scenario
+    assert "test plugin 'brightness-flicker' gave [" in scenario["error"].replace("\\'", "'")
+
+
+class TooShort(CameraVLA):
+    def act(self, observation):
+        return super().act(observation)[:3]
+
+
+@pytest.mark.parametrize("body", ["return command", "return [command[6]] * 7"])
+def test_a_models_own_malformed_command_still_counts_against_the_model_when_a_fault_handles_it(bad_gear, recording, body):
+    bad_gear(body)
+
+    report = run_request(on_a_gripper(recording, TooShort))
+
+    [scenario] = report["scenarios"]
+    assert scenario["outcome"] == "fail", scenario
+    assert {violation["kind"] for violation in scenario["violations"]} == {"malformed"}
+
+
 @pytest.mark.parametrize("failure", ["RuntimeError", "SystemExit"])
 def test_a_crashing_plugin_cannot_echo_a_stored_value_into_the_report(flicker, with_policy, failure):
     from testbed import secrets

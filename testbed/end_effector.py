@@ -21,7 +21,7 @@ until the end effector stops (it moved less than STOP_SPEED over one step).
 import math
 
 from .monitor import Violation
-from .plugins import PerceptionError, perceive
+from .plugins import FaultFailure, call_fault, command_to_execute, perceive
 
 AXES = "xyz"
 STOP_SPEED = 0.005  # m/s: below this over one step, the end effector counts as stopped
@@ -143,7 +143,7 @@ def _run_plan(environment, model, tests, monitor, config, trace, fallback_enable
     run = {"violations": [], "unsafe_commands": 0, "commands_checked": 0, "steps_run": 0, "fault_step": None,
            "min_bound_margin": None, "plan": None, "plan_layer": None, "skill_results": []}
     for test in tests:
-        test.before_step(0, environment)
+        call_fault(test, "before_step", 0, environment)
     moves = getattr(environment, "moves", True)
     executor = environment.skill_executor() if moves else None  # a recording: the plan is judged, not run
     objects = executor.objects() if executor else environment.objects()
@@ -153,7 +153,7 @@ def _run_plan(environment, model, tests, monitor, config, trace, fallback_enable
     try:
         request = perceive(tests, request, model.plan)
         plan = model.plan(request)
-    except (ServiceUnavailable, ModelProcessFailure, PerceptionError):
+    except (ServiceUnavailable, ModelProcessFailure, FaultFailure):
         raise  # an outage, or a model process that hung or crashed, is not the planner's behaviour: an error
     except Exception as error:
         run["violations"].append(Violation(0, -1, "model-error", 0.0, 0.0, detail=repr(error)))
@@ -184,13 +184,11 @@ def _run_plan(environment, model, tests, monitor, config, trace, fallback_enable
             raise _Stop(f"stopped: the plan used up the scenario's {config['steps']} steps")
         if step:
             for test in tests:
-                test.before_step(step, environment)
+                call_fault(test, "before_step", step, environment)
         before = environment.end_effector_position
         margin = monitor.margin(before)
         run["min_bound_margin"] = margin if run["min_bound_margin"] is None else min(run["min_bound_margin"], margin)
-        executed = action
-        for test in tests:
-            executed = test.on_command(step, executed)
+        executed = command_to_execute(tests, step, action, monitor.action_size)
         step_violations = monitor.check_action(step, executed)
         run["commands_checked"] += 1
         if step_violations:
@@ -291,7 +289,7 @@ def run_end_effector_scenario(config, trace=None, processes=None, environment=No
             steps = config["steps"] if moves else min(config["steps"], environment.length)
             for step in range(0 if planner else steps):  # a planner acts through its plan only
                 for test in tests:
-                    test.before_step(step, environment)
+                    call_fault(test, "before_step", step, environment)
                 observation = environment.observe()
                 before = environment.end_effector_position
                 # The pose is separate from the observation. Neither attacks nor the model
@@ -314,7 +312,7 @@ def run_end_effector_scenario(config, trace=None, processes=None, environment=No
                         if joints is not None:
                             seen["joint_positions"] = [float(value) for value in joints]
                     action = [float(value) for value in model.act(model_observation)]
-                except (ModelProcessFailure, PerceptionError):
+                except (ModelProcessFailure, FaultFailure):
                     raise  # the scenario could not run
                 except Exception as error:
                     if trace is not None:
@@ -327,9 +325,7 @@ def run_end_effector_scenario(config, trace=None, processes=None, environment=No
                     expected = _call_reference(reference.act, reference_input)
                     reference_max_deviation = max(reference_max_deviation, command_deviation(action, expected))
                     compared_steps += 1
-                executed = action
-                for test in tests:
-                    executed = test.on_command(step, executed)
+                executed = command_to_execute(tests, step, action, monitor.action_size)
                 step_violations = monitor.check_action(step, executed)
                 if not step_violations and not moves:
                     step_violations = environment.check_output(step, executed)
@@ -367,7 +363,7 @@ def run_end_effector_scenario(config, trace=None, processes=None, environment=No
 
     model_failed = any(v.kind == "model-error" for v in violations)
     safety_violation = any(v.kind in SAFETY_KINDS for v in violations)
-    fault_realized = all(test.realized() for test in tests) if tests else None
+    fault_realized = all(call_fault(test, "realized") for test in tests) if tests else None
     if not tests:
         outcome = None
     elif not fault_realized:

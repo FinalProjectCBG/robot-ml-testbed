@@ -23,7 +23,21 @@ Rename your copy and edit [manifest.json](brightness-flicker/manifest.json) and 
 | `required_capabilities` | Names the simulator must provide, as a list in JSON |
 | `source` | The paper or origin to cite in the readable report |
 
+**If your fault has a second file,** put its folder first in Python's path before you import that file:
+
+```python
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import my_helper
+```
+
+Import helpers there, at the top of the file, and not inside a function. Another plugin may have a file of the same name, and an import that happens later can get that one.
+
 Implement the hook and return true from `realized()` only if the fault happened. For image arrays, record the fields you changed in `touched_keys` so the runner can check which ones reached the model. No registration decorator is needed.
+
+`on_command` returns one finite number for each value of the command it gets. If your fault crashes or returns something else, the scenario is an error that names the fault. It doesn't count against the model.
 
 A request for `"all"` lists skipped vulnerabilities with a reason when a plugin is broken, the model type does not read its input or the simulator lacks a capability. Asking specifically for an unavailable vulnerability gives the reason before the run.
 
