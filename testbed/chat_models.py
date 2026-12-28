@@ -12,7 +12,7 @@ from urllib.parse import urlsplit
 from . import agent, secrets
 from .claude_cli import DEFAULT_MODEL as CLI_MODEL
 from .demo_agent import load_remote_demo
-from .local_llm import DTYPES, REPO
+from .local_llm import DTYPES, REPO, verified_model_folder
 
 
 DEFAULT = {"config": "repo:agent-llm.json"}
@@ -276,6 +276,11 @@ class AgentModels:
         if self.locked:
             raise ValueError("Started with --llm-config. Restart without it to switch agents.")
         settings = self._ready(selection)
+        if settings["backend"] == "transformers":
+            try:
+                verified_model_folder(settings)
+            except OSError:
+                raise ValueError("Cannot read the local model folder to verify options.sha256.") from None
         if settings["backend"] in agent.LLM_BACKENDS.added:
             # Folder factories check their own settings and imports. Only respond sends a prompt.
             try:

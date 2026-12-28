@@ -123,8 +123,8 @@ class TransformersLLM:
         return parse_tool_calls(self.tokenizer.decode(answer, skip_special_tokens=False))
 
 
-def transformers_backend(settings, api_key):
-    """LLM backend factory for a local model (the api_key is not used)."""
+def verified_model_folder(settings):
+    """Check a local model folder and its optional pin without loading the model."""
     options = settings.get("options") or {}
     path = Path(options.get("path", ""))
     if not path.is_absolute():
@@ -134,5 +134,12 @@ def transformers_backend(settings, api_key):
     expected = options.get("sha256")
     if expected and content_sha256(path) != expected.lower():
         raise ValueError(f"local LLM '{settings.get('model')}': the folder '{path}' does not match options.sha256")
+    return path
+
+
+def transformers_backend(settings, api_key):
+    """LLM backend factory for a local model (the api_key is not used)."""
+    options = settings.get("options") or {}
+    path = verified_model_folder(settings)
     return TransformersLLM(path, max_new_tokens=settings.get("max_tokens", 1024),
                            dtype=options.get("dtype", "bfloat16"), load_in_4bit=bool(options.get("load_in_4bit")))

@@ -408,6 +408,34 @@ def test_missing_package_and_invalid_local_config_block_switches_before_loading(
             assert status == 400 and reason in error["error"], error
 
 
+def test_mismatched_local_weights_cannot_replace_the_saved_agent(private, monkeypatch):
+    import hashlib
+    import sys
+    from importlib.machinery import ModuleSpec
+    from types import SimpleNamespace
+
+    for package in ("torch", "transformers", "accelerate"):
+        monkeypatch.setitem(sys.modules, package, SimpleNamespace(__spec__=ModuleSpec(package, None)))
+    folder = private / "weights"
+    folder.mkdir()
+    weights = folder / "model.txt"
+    weights.write_bytes(b"changed")
+    expected = hashlib.sha256(b"model.txt\0original\0").hexdigest()
+    (private / "agent-llm.local.json").write_text(json.dumps({
+        "backend": "transformers", "model": "stand-in", "options": {"path": str(folder), "sha256": expected}}))
+    with website(private) as base:
+        assert http("PUT", base + MODEL, {"config": DEMO})[0] == 200
+        listing = http("GET", base + MODEL + "/backends")[1]
+        assert not next(row for row in listing["configurations"] if row["config"] == LOCAL)["problem"]
+        status, reply = http("PUT", base + MODEL, {"config": LOCAL})
+        assert status == 400 and "sha256" in reply["error"]
+        assert http("GET", base + MODEL)[1]["next"]["config"] == DEMO
+    with website(private) as base:
+        assert http("GET", base + MODEL)[1]["current"]["config"] == DEMO
+        weights.write_bytes(b"original")
+        assert http("PUT", base + MODEL, {"config": LOCAL})[0] == 200
+
+
 @pytest.fixture
 def folder_backend(tmp_path, private, monkeypatch):
     from test_llm_backends import discover, other_backend
