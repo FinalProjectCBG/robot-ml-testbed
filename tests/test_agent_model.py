@@ -423,6 +423,34 @@ def folder_backend(tmp_path, private, monkeypatch):
     return install
 
 
+def test_an_unresponsive_provider_gives_a_warning_at_the_connection_deadline(private, folder_backend, monkeypatch):
+    import sys
+    from types import SimpleNamespace
+
+    provider = SimpleNamespace(started=threading.Event(), release=threading.Event(), done=threading.Event())
+    monkeypatch.setitem(sys.modules, "waiting_provider", provider)
+    choice = folder_backend("""
+import waiting_provider
+
+def factory(settings, api_key):
+    class Client:
+        def respond(self, system, messages, tools):
+            waiting_provider.started.set()
+            waiting_provider.release.wait(22)
+            waiting_provider.done.set()
+            return {"stop_reason": "end_turn", "content": [{"type": "text", "text": "OK"}]}
+    return Client()
+""")
+    with website(private) as base:
+        try:
+            status, reply = http("POST", base + MODEL + "/test", choice, timeout=26)
+            assert provider.started.is_set() and not provider.done.is_set()
+            assert status == 200 and not reply["ok"] and "15 seconds" in reply["warning"]
+        finally:
+            provider.release.set()
+        assert provider.done.wait(2)
+
+
 @pytest.mark.parametrize("failure,reason", [
     ("import missing_provider_sdk", "missing_provider_sdk"),
     ("raise ValueError('invalid region ' + 'temporary-test-token')", "invalid region"),
