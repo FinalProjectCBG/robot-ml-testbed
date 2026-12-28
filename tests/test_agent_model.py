@@ -408,6 +408,23 @@ def test_missing_package_and_invalid_local_config_block_switches_before_loading(
             assert status == 400 and reason in error["error"], error
 
 
+def test_rejected_configuration_filename_cannot_expose_a_stored_key(private):
+    secrets.set_secret("OTHER_KEY", KEY)
+    config = private / f"agent-llm.{KEY}.json"
+    config.write_text('{"backend":"scripted-demo"}')
+    choice = {"config": "private:" + config.name}
+    with website(private) as base:
+        status, listing = http("GET", base + MODEL + "/backends")
+        assert status == 200 and any(row["config"] == DEMO for row in listing["configurations"])
+        status, reply = http("PUT", base + MODEL, choice)
+        assert status == 400 and KEY not in json.dumps(reply)
+        assert KEY not in json.dumps(listing)
+    (private / "agent-selection.json").write_text(json.dumps(choice))
+    for args in ([], ["--llm-config", str(config)]):
+        status, message = terminal(*args)
+        assert status == 1 and "--llm-config" in message and KEY not in message
+
+
 def test_broken_backend_diagnostic_survives_listing_and_saved_or_explicit_startup(private, tmp_path, monkeypatch):
     from test_llm_backends import discover, other_backend
 

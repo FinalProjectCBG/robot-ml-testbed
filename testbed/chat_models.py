@@ -227,7 +227,7 @@ class AgentModels:
         try:
             return _describe(name, self._settings(selection))
         except ValueError as error:
-            return {"config": name, "problem": str(error)}
+            return secrets.Redactor(secrets.read_all())({"config": name, "problem": str(error)})
 
     def catalog(self):
         return {"backends": secrets.Redactor(secrets.read_all())(agent.describe_llm_backends()),
