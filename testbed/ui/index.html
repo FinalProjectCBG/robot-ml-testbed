@@ -322,6 +322,40 @@ async function rejectCommand(node, c, run, reject) {
 }
 
 // ---- the run interview: only what the model record lacks; each field a value or "Let the agent decide" ----
+function simulatorPicker(field, saved) {
+  const manual = el("option", { text: "Enter a launch recipe…" });
+  const picker = el("select", { "aria-label": field.label },
+    el("option", { value: "", text: "Automatic (usual built-in)" }),
+    ...Object.keys(field.options).map((name) => el("option", { value: name, text: name === "mujoco" ? "MuJoCo (mujoco)" : name })),
+    manual);
+  const recipe = el("textarea", { rows: "3", "aria-label": "Simulator launch recipe", placeholder: '{"start": "python my_sim.py"}' });
+  const note = el("div", { class: "small" });
+  if (typeof saved === "string") {
+    if (!Object.hasOwn(field.options, saved)) picker.append(el("option", { value: saved, text: saved + " (unavailable)" }));
+    picker.value = saved;
+  } else if (saved) {
+    manual.selected = true;
+    recipe.value = JSON.stringify(saved, null, 1);
+  }
+  picker.panel = el("div", {}, picker, recipe, note);
+  picker.recipe = recipe;
+  picker.refresh = (limits) => {
+    const name = picker.disabled || manual.selected ? "" : picker.value;
+    const option = field.options[name];
+    recipe.hidden = picker.disabled || !manual.selected;
+    note.textContent = option ? option.where : "";
+    if (!limits) return;
+    const reference = !recipe.hidden ? null : name ? option?.reference_limits : field.default_limits;
+    const canDecide = reference && field.limit_fields.every((key) => key in reference);
+    limits.decide.disabled = !canDecide;
+    if (!canDecide) limits.decide.checked = false;
+    limits.input.disabled = limits.decide.checked;
+    limits.decide.nextSibling.textContent = canDecide ? " Let the agent decide" : " Give the limits for this simulator";
+    if (!limits.field.saved && !limits.edited) limits.input.value = canDecide ? JSON.stringify(reference, null, 1) : "";
+  };
+  return picker;
+}
+
 function interviewCard(f) {
   const node = el("div", { class: "interview" });
   const rows = [];
@@ -334,7 +368,9 @@ function interviewCard(f) {
   for (const field of f.fields) {
     let input;
     const saved = field.saved && "value" in field.saved ? field.saved.value : undefined;
-    if (field.kind === "picker") {
+    if (field.name === "environment_recipe") {
+      input = simulatorPicker(field, saved);
+    } else if (field.kind === "picker") {
       input = el("select", {}, ...field.options.map((o) => el("option", { value: o.name, text: `${o.name} (scheduler: ${o.scheduler || "not surveyed yet"})` })),
         field.this_computer ? el("option", { value: "", text: "this computer" }) : null);
       if (saved !== undefined) input.value = saved === null ? "" : saved;
@@ -359,12 +395,21 @@ function interviewCard(f) {
     const decide = el("input", { type: "checkbox" });
     if (!field.agent_may_decide) decide.disabled = true;
     if (field.saved && field.saved.agent_decides) decide.checked = true;
-    const row = el("div", { class: "field" }, el("label", { class: "name", text: field.label }), input, input.datalist || null,
+    const row = el("div", { class: "field" }, el("label", { class: "name", text: field.label }), input.panel || input, input.datalist || null,
       el("label", { class: "decide", title: field.agent_may_decide ? "" : "There are no reference limits to start from: give them." },
         decide, field.agent_may_decide ? " Let the agent decide" : " Give this one (no reference limits to start from)"));
     decide.addEventListener("change", () => { input.disabled = decide.checked; });
     input.disabled = decide.checked;
     rows.push({ field, input, decide, row });
+  }
+  const simulator = rows.find((r) => r.field.name === "environment_recipe");
+  if (simulator) {
+    const limits = rows.find((r) => r.field.name === "limits");
+    if (limits) limits.input.addEventListener("input", () => { limits.edited = true; });
+    const refresh = () => simulator.input.refresh(limits);
+    simulator.input.addEventListener("change", refresh);
+    simulator.decide.addEventListener("change", refresh);
+    refresh();
   }
   const showWallTime = () => {  // the job wall time is asked of a scheduler only; neither it nor an output folder of this computer
     for (const r of rows) {
@@ -397,8 +442,9 @@ function answerOf(r) {
   if (kind === "seconds") return { value: Number(r.input.value) };
   if (kind === "picker" && r.input.value === "") return { value: null };  // this computer
   if (kind === "text" || kind === "limits") {
-    const text = r.input.value.trim();
-    if (!text && r.field.name === "environment_recipe") return { value: null };  // the built-in mock_sim environment adapter
+    if (r.input.recipe?.hidden) return { value: r.input.value || null };
+    const text = (r.input.recipe || r.input).value.trim();
+    if (!text && r.field.name === "environment_recipe") return { value: null };
     try { return { value: JSON.parse(text) }; } catch (error) { throw new Error(`${r.field.label}: not valid JSON (${error.message})`); }
   }
   return { value: r.input.value.trim() };
@@ -519,6 +565,22 @@ function setupFields(s, environment = s.environment) {
     .flatMap(([key, value]) => [el("dt", { text: key }), el("dd", { text: value })]);
 }
 
+function simulatorLaunch(p) {
+  if (!p.simulator_launch) return null;
+  const { name, launch_recipe, time_limits: limits } = p.simulator_launch;
+  const recipe = (r) => el("pre", { text: [
+    ...(r.setup || []).map((line) => "Setup: " + line),
+    "Start: " + r.start,
+    ...(r.resources ? ["Resources: " + JSON.stringify(r.resources, null, 2)] : [])
+  ].join("\n") });
+  return el("div", { class: "small" },
+    el("b", { text: `Simulator launch · ${name}` }),
+    p.replaced_recipe ? el("p", { class: "warning", text: "The launch recipe differs from the plugin’s default." }) : null,
+    recipe(launch_recipe),
+    el("p", { text: `Start-up ${limits.start_up} s · Step ${limits.step} s · Scenario ${limits.scenario} s` }),
+    p.replaced_recipe ? el("details", {}, el("summary", { text: "Show the plugin’s default recipe" }), recipe(p.replaced_recipe)) : null);
+}
+
 function proposalCard(p) {
   const s = p.summary;
   const runtime = typeof s.runtime === "object" && s.runtime ? `${s.runtime.name} (${s.runtime.variant || "default image"})` : (s.runtime || "docker");
@@ -539,6 +601,7 @@ function proposalCard(p) {
       el("dt", { text: "Test level" }), el("dd", { text: s.test_level }),
       el("dt", { text: "Runtime" }), el("dd", { text: runtime }),
       el("dt", { text: "Scenarios" }), el("dd", { text: `baseline + ${p.would_run.length}` })),
+    simulatorLaunch(p),
     reasons,
     Object.keys(p.decided || {}).length ? el("div", { class: "small" }, el("b", { text: "Left to the agent (run interview):" }),
       el("ul", { class: "reasons" }, ...Object.entries(p.decided).map(([name, why]) => el("li", {}, el("b", { text: name }), ": " + why)))) : null,

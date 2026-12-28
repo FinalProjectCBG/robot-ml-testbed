@@ -54,6 +54,32 @@ def test_compare_recorded_steps_and_jump_to_the_failed_result(proposed):
     assert page.get_by_role("button", name="Play", exact=True).is_visible()
 
 
+def test_scripted_mujoco_arm_uses_the_named_simulator_and_replays_the_approved_run(page, tmp_path, monkeypatch):
+    from pathlib import Path
+    from testbed.demo_agent import ScriptedDemoLLM
+    from test_chat_ui import http
+
+    monkeypatch.setenv("ROBOT_TESTBED_ENV_FILE", str(tmp_path / ".env"))
+    with served(ChatApp(ScriptedDemoLLM(), out_dir=tmp_path / "runs")) as url:
+        page.goto(url)
+        page.fill("#input", "Test the MuJoCo arm")
+        page.click("#send")
+        page.wait_for_selector(".approve button", timeout=5000)
+        assert 'sh "$ROBOT_TESTBED_PLUGIN_FOLDER/start.sh"' in page.inner_text("#panel")
+        proposal = http("GET", url + "/api/state")[1]["proposal"]
+        assert proposal["summary"]["environment"] == "mujoco"
+        assert set(proposal["would_run"]) == {"sensor-offset", "sensor-noise", "worst-of-k", "stuck-joint", "action-delay"}
+        assert not list((tmp_path / "runs").glob("*/report.json"))
+        if not (Path(__file__).resolve().parents[1] / ".venv-mujoco/bin/python").is_file():
+            return  # the optional arm can always be proposed
+        page.click(".approve button")
+        page.get_by_text("Full report (Markdown)").wait_for(timeout=45000)
+        assert page.get_by_label("Recorded step").is_visible()
+        run = http("GET", url + "/api/runs/R1")[1]
+        assert run["report"]["baseline"]["outcome"] == "pass", run["report"]["baseline"]
+        assert run["report"]["environment"] == "mujoco"
+
+
 def test_gripper_demo_opens_the_real_proposal_and_compares_contact(page, tmp_path, monkeypatch):
     from testbed.demo_agent import ScriptedDemoLLM
     from test_gripper_replay import PYTHON

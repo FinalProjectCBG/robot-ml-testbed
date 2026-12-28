@@ -353,7 +353,8 @@ class EnvironmentProcess(JsonLinesProcess):
             differences.append(f"it takes {self.action_space} actions, not {spec['expects']['action_space']}")
         if differences:
             self._kill()
-            raise StartupFailure(f"'{spec['name']}' is not what its manifest says: {' and '.join(differences)}")
+            raise StartupFailure(f"the simulator did not start: '{spec['name']}' is not what its manifest says: "
+                                 f"{' and '.join(differences)}")
 
     def declaration(self):
         """What it said of itself in its hello: its capabilities and any simulator details, secret values blanked."""

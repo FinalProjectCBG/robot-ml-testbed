@@ -59,7 +59,7 @@ Run these commands in the repo's main folder.
 - **The messages:** the program answers `hello`, `reset`, `step` and `close`, one JSON object per line. [environment_process.py](../../testbed/environment_process.py) describes each of them, including camera images and end-effector actions. Standard output carries only these messages. Print anything else to standard error, which is kept with the run.
 - **Where it runs:** next to the model, on the local runtime or on a registered remote machine. It doesn't run in Docker, which is the default, so the request must name the runtime, such as `"runtime": "local"`.
 - **On a remote machine:** the testbed sends the plugin's whole folder with each run, and the same launch recipe starts it there. The packages it needs must already be on that machine. If the folder was changed there, the program isn't started.
-- **In the chat:** added simulators can't be used there yet, because the proposal doesn't show their launch recipe.
+- In the browser, restart the chat after adding a simulator. Ask the agent to list simulators. For a control policy, choose **grid-world** under **Simulator** in the run interview and review the launch recipe and time limits in the proposal. Listing a simulator does not verify that its packages are installed.
 
 ## Change how it starts for one request
 
@@ -73,4 +73,4 @@ A request can replace the launch recipe or some of the time limits without a cha
 }
 ```
 
-The recipe is replaced as a whole. Time limits that aren't given stay as in the manifest. The report notes what was replaced.
+The recipe is replaced as a whole. Time limits that aren't given stay as in the manifest. The proposal marks the changed recipe and shows what will run. Open **Show the plugin’s default recipe** to compare it with the original. Both recipes are in the exact text you approve. The report notes what was replaced.

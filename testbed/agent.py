@@ -63,10 +63,10 @@ from .remote_runs import is_remote
 from .environments import ENVIRONMENTS, load_environments
 from .plugin_folders import REPO, BrokenPlugin, broken_among, load_plugins, plugin_folders, why_broken
 from .plugins import available_test_plugins
-from .request import (limit_warnings, load_model_types, named_environment, pick_scenarios, reference_limits,
-                      run_request, validate_request)
+from .request import (limit_warnings, load_model_types, pick_scenarios,
+                      replaced_recipe, run_request, simulator_launch, validate_request)
 from .run_interview import (FIELDS as INTERVIEW_FIELDS, WHERE as INTERVIEW_WHERE, ModelRecords, build_form,
-                            candidates, check_answers, check_proposal, model_hash, scenario_history)
+                            candidates, check_answers, check_proposal, model_hash, scenario_history, simulator_choices)
 from .runtimes import DEFAULT_RUNTIME, RUNTIMES
 
 SYSTEM = """You help researchers test ML models that control robots for safety and security problems.
@@ -114,7 +114,8 @@ TOOLS = [
     {
         "name": "list_model_types",
         "description": "List the model types the testbed can test: description, inputs, test levels, model "
-                       "loaders, example models, vulnerability names, environments and runtimes, and any plugin that "
+                       "loaders, example models, vulnerability names, simulators (environments, including where they "
+                       "can run, without checking installation), runtimes, and any plugin that "
                        "was skipped because it is broken.",
         "input_schema": {"type": "object", "properties": {}, "additionalProperties": False},
     },
@@ -151,7 +152,10 @@ TOOLS = [
                        "else from the environment's reference_limits in list_model_types: never guess them from "
                        "another robot. Looser limits than reference_limits come back as warnings, which you tell the "
                        "user), "
-                       "thresholds {max_unsafe_commands}, and optionally reference {model, tolerance}, "
+                       "thresholds {max_unsafe_commands}, and optionally environment (a name from list_model_types, "
+                       "or {name, launch_recipe, time_limits} to replace a program's defaults). Omit environment "
+                       "for the usual built-in. Use environment_process for a recipe of your own instead. Optional "
+                       "fields include reference {model, tolerance}, "
                        "overrides, analysis, safe_state, env_vars, metadata, and environment_options "
                        "{environment name: options}: e.g. at the video-only level, which replays a recording, "
                        "{\"recording\": {\"recording\": \"recordings/<folder>\"}}. runtime may also be "
@@ -173,7 +177,8 @@ INTERVIEW_TOOL = {
     "name": "show_run_interview",
     "description": "When the user asks for a run on a model (\"run the testbed on X\"), on a remote machine or on "
                    "this computer, show them the run interview: a form with only what X's model record lacks (the "
-                   "machine, model location, output folder, launch recipes, the four time limits, the limits, the "
+                   "machine, model location, output folder, launch recipes, simulator (environment_recipe), "
+                   "the four time limits, the limits, the "
                    "scenarios). Each field is "
                    "the user's value or 'let the agent decide'. Name the model as the user does; 'ask' re-asks "
                    "saved fields the user says changed. After the user presses Use these, the testbed sends you "
@@ -274,9 +279,8 @@ def report_digest(report):
 
 def _launch_recipes(request):
     """A request's launch recipes by where they stand in it."""
-    model, process = request.get("model"), request.get("environment_process")
-    return {"model.launch_recipe": model.get("launch_recipe") if isinstance(model, dict) else None,
-            "environment_process.launch_recipe": process.get("launch_recipe") if isinstance(process, dict) else None}
+    return {f"{key}.launch_recipe": request[key].get("launch_recipe") if isinstance(request.get(key), dict) else None
+            for key in ("model", "environment_process", "environment")}
 
 
 def recipe_lines(recipe):
@@ -374,7 +378,16 @@ class Proposal:
 
 
 # What only the testbed writes in a request's metadata: the text the user approves shows it as the testbed's own word.
-TESTBED_METADATA = ("scenario_history", "recipe_change", "model_identity", "joins_read_folders", "fix_of")
+TESTBED_METADATA = ("scenario_history", "recipe_change", "replaced_recipe", "model_identity", "joins_read_folders", "fix_of")
+
+
+def _check_proposal_secrets(value):
+    """A proposal is shown in the chat and may be saved in a report or on a remote machine."""
+    named = secret_store.named_in(value)
+    if named:
+        raise ValueError(f"the request contains the value of the secret {', '.join(named)}; never put a secret's "
+                         "value in a request: name the secret in env_vars and it reaches the model process "
+                         "through its environment")
 
 
 class ApprovalGate:
@@ -399,10 +412,6 @@ class ApprovalGate:
         gate.earlier = self.earlier + len(self.proposals)
         return gate
 
-    def usable_environments(self):
-        """The environment adapters a proposal may name: not those added as folders (see `propose`)."""
-        return {name: entry for name, entry in self.environments.items() if "folder" not in entry}
-
     def propose(self, request, skip_reasons=None, tested=(), last_run=None, history=None):
         """Check a request and keep it as a proposal. Raises ValueError naming the problem.
 
@@ -417,18 +426,15 @@ class ApprovalGate:
         Whatever the agent wrote as one of TESTBED_METADATA is removed."""
         if not isinstance(request, dict):
             raise ValueError("a test request must be a JSON object")
-        named = secret_store.named_in(request)
-        if named:  # it would be shown on the card, kept in reports and written on a remote machine's storage
-            raise ValueError(f"the request contains the value of the secret {', '.join(named)}; never put a secret's "
-                             "value in a request: name the secret in env_vars and it reaches the model process "
-                             "through its environment")
+        _check_proposal_secrets(request)
         request = copy.deepcopy(request)
         model_type = validate_request(request, self.model_types, self.environments)  # as for a hand-written request
         self.check_conversation(*_machine_and_type(request))
-        simulator = named_environment(request)
-        if "folder" in self.environments.get(simulator, {}):
-            raise ValueError(f"the chat can't run on '{simulator}' yet: the proposal doesn't show an added "
-                             "simulator's launch recipe, so the user could not approve exactly what runs")
+        launch = simulator_launch(request, self.environments)
+        if launch is not None:
+            request["environment"] = launch
+            simulator = self.environments[launch["name"]]
+            _check_proposal_secrets(simulator["launch_recipe"])  # the card shows this even when it is replaced
         picked, skipped = pick_scenarios(model_type, request, self.environments)
         for entry in skipped["by_choice"]:
             if entry["vulnerability"] in (skip_reasons or {}) and entry["reason"] == "not selected in the request":
@@ -442,6 +448,10 @@ class ApprovalGate:
             raise ValueError(f"metadata.reasons needs a reason for every scenario that would run; missing: {', '.join(unexplained)}")
         request["metadata"] = dict({key: value for key, value in metadata.items() if key not in TESTBED_METADATA},
                                    requested_by=self.requester, proposed_at=self.clock())
+        if launch is not None:
+            original = replaced_recipe(launch, simulator)
+            if original is not None:
+                request["metadata"]["replaced_recipe"] = original
         if history is not None:
             request["metadata"]["scenario_history"] = history
         change = recipe_change(last_run, request) if last_run is not None else {}
@@ -635,9 +645,7 @@ def list_model_types(model_types, environments=None, skipped=()):
             }
             for model_type in model_types.values()
         ],
-        "environments": {name: dict({"level": env["level"], "capabilities": sorted(env["capabilities"])},
-                                    **({"reference_limits": env["reference_limits"]} if "reference_limits" in env else {}))
-                         for name, env in environments.items()},
+        "environments": simulator_choices(environments),
         "runtimes": sorted(RUNTIMES),
         "default_runtime": DEFAULT_RUNTIME,
         **({"skipped_plugins": broken} if broken else {}),
@@ -857,7 +865,7 @@ class ChatSession:
         """Run one tool call. Returns (result text, is_error, the proposal or command proposal made, or None)."""
         try:
             if name == "list_model_types":
-                return json.dumps(list_model_types(self.gate.model_types, self.gate.usable_environments(),
+                return json.dumps(list_model_types(self.gate.model_types, self.gate.environments,
                                                    self.gate.skipped_plugins)), False, None
             if name == "list_vulnerabilities":
                 model_type = self.gate.model_types.get(tool_input.get("model_type"))
@@ -875,7 +883,7 @@ class ChatSession:
                     if "model_type" in request and isinstance(request.get("model"), (str, dict)):
                         # first: the interview's own error would not name New run
                         self.gate.check_conversation(*_machine_and_type(request))
-                    check_proposal(request, self.interview)
+                    check_proposal(request, self.interview, self.gate.environments)
                     history = self.interview.get("history")
                     if history is not None:
                         skip_reasons = {entry["vulnerability"]: entry["reason"] for entry in history["skipped"]}
@@ -948,13 +956,12 @@ class ChatSession:
                              "value in an answer: name the secret instead, and it reaches the model process through "
                              "its environment")
         model_type = self.gate.model_types[form["model_type"]]
-        checked = check_answers(form, answers, self.machines, model_type)
+        checked, reference = check_answers(form, answers, self.machines, model_type, self.gate.environments)
         self.gate.check_conversation(_asked_about(form, checked)["machine"], form["model_type"])
         kept = {key: value for key, value in self.records.get(form["model"]).items() if key in ("read_folders", "read_folder_pins")}
         self.records.save(form["model"], dict(kept, model_type=form["model_type"], test_level=form["test_level"],
                                               answers=checked))
-        self.interview = {"form": form, "answers": checked,
-                          "reference_limits": reference_limits(model_type, form["test_level"], self.gate.environments)}
+        self.interview = {"form": form, "answers": checked, "reference_limits": reference}
         with self.lock:
             self.about = _asked_about(form, checked)
         return self.interview
@@ -1073,9 +1080,12 @@ class ChatSession:
                                      "metadata.decided {field: reason}")
         if "limits" in data["you_decide"]:
             data["reference_limits"] = interview["reference_limits"]  # where limits start; never guessed
+            if "environment_recipe" in data["you_decide"]:
+                data["how_to_decide"] += (". These limits are for the usual built-in. For a named simulator, "
+                                          "use its own reference_limits from list_model_types instead.")
         if "scenarios" in data["you_decide"]:  # from this model's earlier reports only, never from the chat
             model_type = self.gate.model_types[form["model_type"]]
-            environment = (answers.get("environment_recipe") or {}).get("value") is not None
+            environment = answers["environment_recipe"].get("value")
             names = candidates(model_type, form["test_level"], self.gate.environments, environment)
             sha256, unknown = model_hash(answers, self.machines)
             interview["history"] = scenario_history(self.reports, sha256, model_type.name, names, unknown)
@@ -1116,12 +1126,18 @@ class ChatSession:
         if self.interview is None:
             return PROPOSE_FIX
         form, answers = self.interview["form"], self.interview["answers"]
-        recipes = [name for name in ("model_recipe", "environment_recipe")
-                   if answers[name] != {"value": None}]  # null: the built-in environment adapter, which has none
+        simulator = answers["environment_recipe"].get("value")
+        recipes = ["model_recipe"]
+        if isinstance(simulator, dict) or answers["environment_recipe"].get("agent_decides"):
+            recipes.append("environment_recipe")
         if all("value" not in answers[name] for name in recipes):
             return PROPOSE_FIX  # they were left to the agent
-        return ASK_FIX % json.dumps({"model": form["model"], "model_type": form["model_type"],
-                                     "test_level": form["test_level"], "ask": recipes})
+        advice = ASK_FIX % json.dumps({"model": form["model"], "model_type": form["model_type"],
+                                      "test_level": form["test_level"], "ask": recipes})
+        if isinstance(simulator, str):
+            return ("For a named simulator, keep its name and propose a fix to environment.launch_recipe "
+                    "as a new proposal. For the model only, " + advice)
+        return advice
 
     def command_rejected(self, proposal):
         """Tell the agent, with the next message, that the user rejected one of its commands."""
