@@ -75,6 +75,17 @@ def _validate(settings, fields):
     if type(timeout) not in (float, int) or not 0 < timeout <= 3600:
         raise ValueError("Timeout must be positive and at most 3600 seconds.")
     backend = settings["backend"]
+    if backend == "transformers":
+        path = options.get("path")
+        if not isinstance(path, str) or not path.strip() or "\0" in path:
+            raise ValueError("Set options.path to an existing local model folder.")
+    if backend == "claude-cli":
+        program = options.get("executable", "claude")
+        if not isinstance(program, str) or not program.strip() or "\0" in program:
+            raise ValueError("Set options.executable to a Claude CLI command or path.")
+    if backend == "scripted-remote-demo" and "demo" in options:
+        if not isinstance(options["demo"], (dict, str)) or not options["demo"]:
+            raise ValueError("Set options.demo to a demo configuration or its file path.")
     if backend == "openai-compatible" and not model:
         raise ValueError("The OpenAI-compatible backend needs a model.")
     if backend == "openai-compatible" or "base_url" in options:
@@ -102,7 +113,7 @@ def _requirements(settings, key, status):
     packages = []
     if backend == "claude-cli":
         program = options.get("executable", "claude")
-        if not isinstance(program, str) or not program or not shutil.which(program):
+        if not shutil.which(program):
             return f"Install the Claude CLI and sign in. Cannot find {program}."
     if backend == "anthropic":
         packages = ["anthropic"]
@@ -114,10 +125,11 @@ def _requirements(settings, key, status):
         except (ValueError, OSError, TypeError):
             return "Check options.demo. The scripted remote demo needs a valid demo configuration."
     if backend == "transformers":
-        if "sha256" in options and not re.fullmatch("[a-fA-F0-9]{64}", str(options["sha256"])):
+        if "sha256" in options and (not isinstance(options["sha256"], str)
+                                    or not re.fullmatch("[a-fA-F0-9]{64}", options["sha256"])):
             return "Set options.sha256 to the 64-digit hexadecimal model folder hash."
-        path = options.get("path")
-        if not isinstance(path, str) or not path or not (REPO / path).is_dir():
+        path = options["path"]
+        if not (REPO / path).is_dir():
             return f"Set options.path to an existing local model folder. Cannot find {path}."
         if options.get("dtype", "bfloat16") not in DTYPES or type(options.get("load_in_4bit", False)) is not bool:
             return "Check the local model dtype and load_in_4bit settings."

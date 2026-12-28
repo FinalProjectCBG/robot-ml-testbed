@@ -348,6 +348,32 @@ def test_config_must_be_an_object_not_a_path_or_null_that_loads_another_config(p
             assert http("PUT", base + MODEL, {"config": row["config"]})[0] == 400
 
 
+@pytest.mark.parametrize("backend,options,field", [
+    ("transformers", {}, "path"),
+    ("transformers", {"path": ["private value"]}, "path"),
+    ("claude-cli", {"executable": 123}, "executable"),
+    ("scripted-remote-demo", {"demo": []}, "demo"),
+])
+def test_malformed_configuration_only_blocks_its_own_choice(private, backend, options, field):
+    secrets.set_secret("OTHER_KEY", KEY)
+    (private / "agent-llm.local.json").write_text(json.dumps({
+        "backend": backend, "options": options, "note": "private note"}))
+    with website(private) as base:
+        status, listing = http("GET", base + MODEL + "/backends")
+        assert status == 200
+        rows = {row["config"]: row for row in listing["configurations"]}
+        assert field in rows[LOCAL]["problem"] and not rows[DEMO]["problem"]
+        assert http("PUT", base + MODEL, {"config": DEMO})[0] == 200
+        status, fault = http("PUT", base + MODEL, {"config": LOCAL})
+        assert status == 400 and field in fault["error"]
+        assert http("GET", base + MODEL)[1]["next"]["config"] == DEMO
+    assert terminal()[0] == 0
+    (private / "agent-selection.json").write_text(json.dumps({"config": LOCAL}))
+    status, message = terminal()
+    assert status == 1 and field in message and "--llm-config" in message
+    assert all(word not in json.dumps([listing, fault, message]) for word in (KEY, "private note", "private value"))
+
+
 def test_missing_package_and_invalid_local_config_block_switches_before_loading(private, monkeypatch):
     import sys
 
