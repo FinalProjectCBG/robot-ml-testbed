@@ -37,6 +37,23 @@ class CameraVLA(CleanVLA):
     input_keys = ["agentview_image", "robot0_eye_in_hand_image"]
 
 
+@pytest.mark.parametrize("result", [None, []])
+def test_a_missing_observation_is_a_plugin_error_for_both_action_spaces(flicker, with_policy, recording, result):
+    with (flicker / "flicker.py").open("a") as code:
+        code.write(f"\n    def perceive(self, observation, query):\n        return {result!r}\n")
+    register_model("vla-malformed-camera", CameraVLA)
+    video = video_only(vla_request("vla-malformed-camera", scenarios=["brightness-flicker"]), recording)
+    for job in (request(model=PERCEPTION), video):
+        report = run_request(job)
+        assert report["baseline"]["outcome"] == "pass"
+        scenarios = {scenario["vulnerability"]: scenario for scenario in report["scenarios"]}
+        if job is not video:
+            assert scenarios["sensor-offset"]["metrics"] is not None
+        broken = scenarios["brightness-flicker"]
+        assert broken["outcome"] == "error" and broken["metrics"] is None
+        assert "brightness-flicker" in broken["error"] and "observation" in broken["error"]
+
+
 def test_flicker_changes_every_other_camera_image_seen_by_a_vla(flicker, recording, tmp_path):
     register_model("vla-test-camera", CameraVLA)
     request = video_only(vla_request("vla-test-camera", scenarios=["brightness-flicker"]), recording)

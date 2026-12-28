@@ -16,6 +16,7 @@ from runtime evidence (EAST's realization check); if not, the test is invalid.
 """
 import random
 import runpy
+from collections.abc import Mapping
 from functools import lru_cache
 
 from .plugin_folders import REPO, check_method, load_plugin_root, read_manifest, why_broken
@@ -762,6 +763,8 @@ def perceive(tests, observation, query):
             continue
         try:
             observation = test.perceive(observation, ask)
+            if not isinstance(observation, Mapping):
+                raise TypeError("perceive must return an observation mapping")
         except Exception as error:
             if error is query_error:
                 raise
