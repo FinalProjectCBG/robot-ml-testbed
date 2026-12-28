@@ -13,15 +13,17 @@ import sys
 
 
 def run_batch(configs):
+    from .environments import load_environments
     from .request import load_model_types, why_model_missing
     from .runner import run_scenario
 
     model_types = load_model_types(skip_broken=True)
+    environments = load_environments()
     results = []
     for config in configs:
         trace = []
         try:
-            record = run_scenario(config, trace=trace)
+            record = run_scenario(config, trace=trace, environments=environments)
         except Exception as error:  # report it; the other scenarios still run
             results.append({"error": why_model_missing(config, model_types) or repr(error), "trace": trace})
         else:

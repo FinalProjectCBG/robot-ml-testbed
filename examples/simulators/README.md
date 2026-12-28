@@ -1,6 +1,6 @@
 # Add a simulator
 
-A simulator is added as a folder under `simulators/`. The folder holds a program and a `manifest.json` that says what the program provides and how to start it. The testbed starts the program for a run and always sits between it and the model.
+Add a simulator as a folder under `simulators/`. The folder holds a program or a Python class and a `manifest.json` that describes it. A program runs in its own process. Use a [Python class](#use-a-python-class-for-scene-faults) for scene faults or Docker.
 
 ## Start from the example
 
@@ -51,6 +51,14 @@ Run these commands in the repo's main folder.
 **The answer to `hello` can also give `simulator_details`:** a name, version, scene and physics settings, which the report quotes as the simulator's own words. [environment_process.py](../../testbed/environment_process.py) lists the fields.
 
 **Every report names the added plugins the run used,** each with a hash of its whole folder. If a file in the folder is edited, added or removed after the testbed loaded it, runs that need it are refused until you restart the testbed. So the program must not write into its own folder. Opening the folder in Finder can add a `.DS_Store` file, which counts too: delete it or restart.
+
+## Use a Python class for scene faults
+
+Replace `launch_recipe` and `time_limits` in the manifest with `"module": "arm.py"` and `"class": "Arm"`. Define `Arm` in that file inside the folder. The testbed imports the file when it loads plugins, so review it before restarting.
+
+- Match the class's `OPTIONS` and `action_space` to the manifest. Accept `trigger_at_step` and the options as keyword arguments. Provide `check_options`, `reset`, `observe`, `step`, `idle_action` and `task_success`. See [MockArmSim](../../testbed/mock_sim.py) for the joint state, timing and `is_stopped` interface, or [LiberoEnv](../../testbed/libero_env.py) for end-effector actions.
+- To run `target-shift`, declare `target-motion` in `capabilities` and implement `set_target(target)`. The testbed checks that `target` now holds the requested joint positions. Without that capability, a request for all scenarios skips the fault and records why.
+- Install the class's packages wherever the testbed runs. SSH sends the selected folder with the worker. In Docker the model type's image needs those packages. An optional `"docker": {"dockerfile": "Dockerfile", "gpus": true}` in the class manifest applies only to its environment probe. The Dockerfile lives inside the plugin folder. You can also specify an `image`.
 
 ## How the program is started
 

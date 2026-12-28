@@ -10,34 +10,29 @@ to know about its adapter:
 - ``reference_limits``: its own safety limits, the ones its robot is built for, if it states them. A
   request may set stricter limits; looser ones are flagged on the proposal and in the report, since they
   could let an unsafe run pass (request.limit_warnings);
-- ``docker``: the image settings its environment probe needs, if any; the image is built from docker/<name>/.
+- ``docker``: optional image settings for its environment probe. A Dockerfile lives in the plugin folder
+  for an added class or docker/<name>/ for a built-in one.
 
 The picker takes the first entry that fits, in the order they were registered.
 
-`load_environments` adds the simulators in the plugin folder `simulators/` (spec 1). Each is a program that the
-testbed starts as an environment process (ADR 0006), so its entry has no ``adapter`` but
-
-- ``folder``: its plugin folder;
-- ``launch_recipe`` and ``time_limits``: how it is started, and how long it may take;
-- ``action_space``: the kind of action it takes.
-
-An added simulator is used only when a request names it. It is started only by a run, never to list it: the run
-stops if the program does not do what its manifest says (testbed/environment_process.py).
+`load_environments` adds the simulators in `simulators/` (spec 1). Each entry gives its ``folder`` and
+``action_space``. A class supplies an ``adapter``. A program supplies a ``launch_recipe`` and ``time_limits``
+for its environment process (ADR 0006). The picker only uses an added simulator when a request names it.
 """
 import copy
 import math
+import runpy
 
 from .environment_process import ACTION_SPACES, LEVEL as PROCESS_LEVEL, TIME_LIMITS
 from .libero_env import OPTIONS as LIBERO_OPTIONS, LiberoEnv
 from .mock_sim import MockArmSim
-from .plugin_folders import REPO, load_plugins, plugin_folders, read_manifest
+from .plugin_folders import REPO, check_runtime_section, load_plugin_root, read_manifest
 from .processes import check_recipe, check_time_limits
 from .recording import OPTIONS as RECORDING_OPTIONS, RecordingEnv
 
 ENVIRONMENTS = {}  # name -> entry, filled by register_environment
 SIMULATORS_DIR = REPO / "simulators"
-MANIFEST_FIELDS = ("name", "description", "test_level", "capabilities", "action_space", "options", "launch_recipe",
-                   "time_limits")
+MANIFEST_FIELDS = ("name", "description", "test_level", "capabilities", "action_space", "options")
 REFERENCE_LIMITS = ("max_joint_velocity", "joint_position_range")
 
 
@@ -79,7 +74,7 @@ class HardwareEnv:
 
 register_environment(
     "mock-sim", MockArmSim, level="simulation",
-    capabilities={"joint-state", "joint-command", "camera", "instruction"}, options=MockArmSim.OPTIONS,
+    capabilities={"joint-state", "joint-command", "camera", "instruction", "target-motion"}, options=MockArmSim.OPTIONS,
     reference_limits={"max_joint_velocity": 1.0, "joint_position_range": [-2.6, 2.6]})
 
 # Camera images, instruction, robot state, end-effector actions. It can also draw a backdoor trigger into its
@@ -109,14 +104,25 @@ def _check_manifest(manifest):
     if not isinstance(manifest["description"], str):
         raise ValueError("manifest field 'description' must be text")
     if manifest["test_level"] != PROCESS_LEVEL:
-        raise ValueError(f"manifest field 'test_level' must be '{PROCESS_LEVEL}' for a simulator that is a program")
+        raise ValueError(f"manifest field 'test_level' must be '{PROCESS_LEVEL}' for a simulator")
     for key in ("capabilities", "options"):
         if not (isinstance(manifest[key], list) and all(isinstance(name, str) for name in manifest[key])):
             raise ValueError(f"manifest field '{key}' must be a list of names")
     if manifest["action_space"] not in ACTION_SPACES:
         raise ValueError(f"manifest field 'action_space' must be {' or '.join(ACTION_SPACES)}")
-    check_recipe(manifest["launch_recipe"])
-    check_time_limits(manifest["time_limits"], TIME_LIMITS, "the manifest")
+    if "class" in manifest or "module" in manifest:
+        for key in ("class", "module"):
+            if not isinstance(manifest.get(key), str) or not manifest[key].strip():
+                raise ValueError(f"manifest field '{key}' must be text")
+        for key in ("launch_recipe", "time_limits"):
+            if key in manifest:
+                raise ValueError(f"a simulator class cannot specify '{key}'")
+    else:
+        for key in ("launch_recipe", "time_limits"):
+            if key not in manifest:
+                raise ValueError(f"manifest is missing {key}")
+        check_recipe(manifest["launch_recipe"])
+        check_time_limits(manifest["time_limits"], TIME_LIMITS, "the manifest")
     limits = manifest.get("reference_limits", {})
     if not isinstance(limits, dict):
         raise ValueError("manifest field 'reference_limits' must be an object")
@@ -135,6 +141,32 @@ def _number(value):
     return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
 
 
+def _load_class(folder, manifest, where):
+    path = (folder / manifest["module"]).resolve()
+    if folder.resolve() not in path.parents or not path.is_file() or path.suffix != ".py":
+        raise ValueError(f"{where}: 'module' must be a Python file inside the plugin folder: {manifest['module']}")
+    try:
+        adapter = runpy.run_path(str(path)).get(manifest["class"])
+    except (Exception, SystemExit) as error:
+        raise ValueError(f"{path}: failed to load: {error!r}") from error
+    if not isinstance(adapter, type):
+        raise ValueError(f"{where}: 'class' must name a class in {path.name}")
+    if getattr(adapter, "action_space", None) != manifest["action_space"]:
+        raise ValueError(f"{where}: 'action_space' differs from {path.name}'s {adapter.__name__}")
+    if set(getattr(adapter, "OPTIONS", ())) != set(manifest["options"]):
+        raise ValueError(f"{where}: 'options' differ from {path.name}'s {adapter.__name__}.OPTIONS")
+    methods = ["check_options", "reset", "observe", "step", "idle_action", "task_success"]
+    if adapter.action_space == "joint-velocity":
+        methods.append("is_stopped")
+    capabilities = {"target-motion": "set_target", "lighting-control": "scale_lighting",
+                    "patch-placement": "place_patch", "skill-executor": "skill_executor"}
+    methods.extend(method for key, method in capabilities.items() if key in manifest["capabilities"])
+    for method in methods:
+        if not callable(getattr(adapter, method, None)):
+            raise ValueError(f"{path}: class {adapter.__name__} needs a '{method}' method")
+    return adapter
+
+
 def load_simulator(folder):
     """(name, entry) of one simulator added as a folder. Raises ValueError naming the file and the problem."""
     manifest, where = read_manifest(folder, MANIFEST_FIELDS)
@@ -143,8 +175,14 @@ def load_simulator(folder):
     except ValueError as error:
         raise ValueError(f"{where}: {error}") from error
     entry = {"level": manifest["test_level"], "capabilities": set(manifest["capabilities"]),
-             "options": tuple(manifest["options"]), "folder": folder, "action_space": manifest["action_space"],
-             "launch_recipe": manifest["launch_recipe"], "time_limits": manifest["time_limits"]}
+             "options": tuple(manifest["options"]), "folder": folder, "action_space": manifest["action_space"]}
+    if "class" in manifest:
+        if "docker" in manifest:
+            check_runtime_section(folder, {"docker": manifest["docker"]}, where)
+            entry["docker"] = manifest["docker"]
+        entry["adapter"] = _load_class(folder, manifest, where)
+    else:
+        entry.update(launch_recipe=manifest["launch_recipe"], time_limits=manifest["time_limits"])
     if "reference_limits" in manifest:
         entry["reference_limits"] = manifest["reference_limits"]
     return manifest["name"], entry
@@ -154,4 +192,4 @@ def load_environments(root=None):
     """The built-in environment adapters, then the simulators added as folders under `root` (default: simulators/).
 
     A folder that can't be loaded is skipped and listed in the result's `broken`."""
-    return load_plugins(plugin_folders(root if root is not None else SIMULATORS_DIR), load_simulator, ENVIRONMENTS)
+    return load_plugin_root(SIMULATORS_DIR if root is None else root, load_simulator, ENVIRONMENTS)

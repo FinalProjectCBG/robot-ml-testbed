@@ -61,7 +61,7 @@ from .llm_backends import Backend, FolderLLM, load_backend
 from .machines import MACHINE_TOOLS, OutsideFolders, blank_secrets, machine_tools, run_machine_tool
 from .remote_runs import is_remote
 from .environments import ENVIRONMENTS, load_environments
-from .plugin_folders import REPO, BrokenPlugin, broken_among, load_plugins, plugin_folders, why_broken
+from .plugin_folders import REPO, broken_among, load_plugin_root, why_broken
 from .plugins import available_test_plugins
 from .request import (limit_warnings, load_model_types, pick_scenarios,
                       replaced_recipe, run_request, simulator_launch, validate_request)
@@ -1316,16 +1316,7 @@ def load_llm_backends(root=None):
                          ("model", "max_tokens", "options.base_url", "options.timeout"), registry=built_in)
     register_llm_backend("claude-cli", claude_cli_backend, "Claude through the local CLI",
                          ("model", "options.executable", "options.timeout"), registry=built_in)
-    root = REPO / "llm_backends" if root is None else Path(root)
-    try:
-        if root.is_symlink():
-            raise ValueError("a symbolic link cannot be the repository's LLM backend folder")
-        folders = plugin_folders(root) if root.exists() else []
-    except (OSError, ValueError) as error:
-        plugins = load_plugins([], load_backend, built_in)
-        plugins.broken.append(BrokenPlugin(root, root.name, f"{root}: {error}", error))
-        return plugins
-    return load_plugins(folders, load_backend, built_in)
+    return load_plugin_root(REPO / "llm_backends" if root is None else root, load_backend, built_in)
 
 
 LLM_BACKENDS = load_llm_backends()

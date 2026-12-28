@@ -18,7 +18,7 @@ import random
 import runpy
 from functools import lru_cache
 
-from .plugin_folders import REPO, load_plugins, plugin_folders, read_manifest, why_broken
+from .plugin_folders import REPO, load_plugin_root, read_manifest, why_broken
 
 TEST_PLUGINS_DIR = REPO / "test_plugins"
 
@@ -116,7 +116,7 @@ def _load_fault(folder):
 @lru_cache(maxsize=1)
 def load_test_plugins(root):
     """Load the repository's test plugins once. A worker with no selected additions has no such folder."""
-    return load_plugins(plugin_folders(root) if root.exists() else [], _load_fault, TEST_PLUGINS)
+    return load_plugin_root(root, _load_fault, TEST_PLUGINS)
 
 
 def available_test_plugins():
@@ -553,6 +553,7 @@ class TargetShift(TestPlugin):
 
     name = "target-shift"
     hook = "scene"
+    required_capabilities = ("target-motion",)
     source = "EAST Op4 object_pose_shift (Tian et al., arXiv 2610.34358), adapted"
 
     @classmethod

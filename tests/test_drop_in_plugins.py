@@ -96,7 +96,8 @@ def test_the_chat_agents_list_gives_each_built_in_simulator_with_what_it_provide
     for entry in environments.values():
         assert entry.pop("where") == "Wherever the testbed runs with the required packages"
     assert environments == {
-        "mock-sim": {"level": "simulation", "capabilities": ["camera", "instruction", "joint-command", "joint-state"],
+        "mock-sim": {"level": "simulation", "capabilities": ["camera", "instruction", "joint-command", "joint-state",
+                                                               "target-motion"],
                      "reference_limits": {"max_joint_velocity": 1.0, "joint_position_range": [-2.6, 2.6]}},
         "libero": {"level": "simulation", "capabilities": [
             "camera", "end-effector-command", "instruction", "joint-state", "lighting-control", "skill-executor",

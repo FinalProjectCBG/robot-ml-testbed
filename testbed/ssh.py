@@ -41,7 +41,7 @@ from pathlib import Path
 
 from . import secrets as secret_store
 from .runner import dut_label
-from .plugin_folders import folder_files
+from .plugin_folders import added_sha256
 from .remote_runs import CODE_CHECK, POLL_INTERVAL, MachineJob, code_digest, sbatch_options
 from .runtimes import (
     DEFAULT_DOCKERFILE, DEFAULT_TIMEOUT, REPO, DockerRuntime, Runtime, RuntimeFailure, check_named_models, parse_probe,
@@ -153,6 +153,10 @@ class SSHRuntime(Runtime):
 
     def __init__(self, model_type, settings=None):
         super().__init__(model_type)
+        self.plugin_folders = []
+        self.class_probe = hasattr(model_type, "environments") and model_type.sha256 is not None
+        if self.class_probe:
+            self.include_plugin("simulators", model_type.environments, model_type.name)
         settings = settings or {}
         self.machine_name = settings.get("machine")  # a registered remote machine: the run goes through a job there
         self.machine = None  # its RemoteMachine, from use_machines
@@ -223,6 +227,10 @@ class SSHRuntime(Runtime):
 
     # --- what is sent -------------------------------------------------------------
 
+    def include_plugin(self, root, plugins, name):
+        """Keep the loader's snapshot until upload, even if preparing the job takes time."""
+        self.plugin_folders.append((root, plugins, name))
+
     def _code_files(self):
         """The testbed package, docker/, the request's model type and selected plugin folders.
 
@@ -230,10 +238,13 @@ class SSHRuntime(Runtime):
         """
         files = [(p, Path("testbed") / r) for p, r in _files(REPO / "testbed")]
         files += [(p, Path("docker") / r) for p, r in _files(DEFAULT_DOCKERFILE.parent)]
-        own = self.model_type.folder.resolve()
-        files += [(p, Path("model_types") / own.name / r) for p, r in _files(own)]
-        for root, folder in getattr(self, "plugin_folders", ()):
-            for path in sorted(folder_files(folder)):
+        if not self.class_probe:
+            own = self.model_type.folder.resolve()
+            files += [(p, Path("model_types") / own.name / r) for p, r in _files(own)]
+        for root, plugins, name in self.plugin_folders:
+            added_sha256(plugins, name)  # refuse a changed folder before sending any of its contents
+            folder, snapshot = plugins.added[name]
+            for path in sorted(snapshot):
                 if (folder / path).is_symlink():  # remote_runs.CODE_CHECK accepts ordinary files only
                     raise ValueError(f"{folder / path}: a symbolic link cannot be sent as plugin code over SSH. "
                                      "Replace it with a regular file and restart the testbed")
@@ -244,7 +255,8 @@ class SSHRuntime(Runtime):
         dockerfile = self.docker.dockerfile.resolve()
         if dockerfile.parent == DEFAULT_DOCKERFILE.parent.resolve():
             return Path("docker") / dockerfile.name
-        return Path("model_types") / self.model_type.folder.resolve().name / dockerfile.relative_to(self.model_type.folder.resolve())
+        root = "simulators" if self.class_probe else "model_types"
+        return Path(root) / self.model_type.folder.name / dockerfile.relative_to(self.model_type.folder.resolve())
 
     @staticmethod
     def _model_files(configs):
