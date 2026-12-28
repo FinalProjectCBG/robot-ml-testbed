@@ -52,7 +52,7 @@ class FolderLLM:
         added_sha256(self.backends, self.name)
         try:
             return self.redact(self.client.respond(system, messages, tools))
-        except Exception as error:
+        except (Exception, SystemExit) as error:
             raise ProviderError(error, self.redact) from None
 
 

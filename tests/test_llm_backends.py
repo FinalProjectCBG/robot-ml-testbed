@@ -193,6 +193,31 @@ def factory(settings, api_key):
     assert key not in str(failure.value)
 
 
+def test_an_exiting_provider_cannot_end_terminal_chat_or_print_the_key(example, monkeypatch):
+    from scripts.chat import main
+
+    key = "only-in-private-fixture"
+    secrets.set_secret("TEST_CHAT_KEY", key)
+    code = keyed_backend(example.parent)
+    code.write_text(code.read_text() + """
+def factory(settings, api_key):
+    class Client:
+        def respond(self, system, messages, tools):
+            raise SystemExit("request failed " + api_key)
+    return Client()
+""")
+    discover(example.parent, monkeypatch)
+    example.write_text(json.dumps({"backend": "uses-key", "api_key_secret": "TEST_CHAT_KEY"}))
+    output = []
+    prompts = iter(["Hi", "quit"])
+    assert main(["--llm-config", str(example)], read=lambda _: next(prompts), write=output.append) == 0
+    assert "Connection failed" in str(output) and "request failed" not in str(output)
+    assert key not in str(output)
+    with pytest.raises(RuntimeError) as error:
+        agent.ChatSession(agent.load_llm(example)).send("Hi")
+    assert str(error.value) == "request failed [secret TEST_CHAT_KEY]"
+
+
 def test_changed_backend_is_refused_in_open_and_new_conversations(example, monkeypatch):
     discover(example.parent, monkeypatch)
     session = agent.ChatSession(agent.load_llm(example))
