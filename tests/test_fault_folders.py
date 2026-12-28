@@ -214,6 +214,18 @@ def test_one_fault_used_twice_is_listed_once_and_its_source_survives_in_the_save
     assert "- brightness-flicker: Robot ML Testbed brightness-flicker example" in text
 
 
+def test_report_digest_identifies_the_contents_of_the_fault_folder(flicker, with_policy, tmp_path, monkeypatch):
+    job = request(["brightness-flicker"], model=PERCEPTION)
+    [original] = run_request(job)["plugins"]
+    updated = shutil.copytree(flicker, tmp_path / "updated" / "test_plugins" / flicker.name)
+    with (updated / "flicker.py").open("a") as code:
+        code.write("\n# Revised camera calibration\n")
+    monkeypatch.setattr("testbed.plugins.TEST_PLUGINS_DIR", updated.parent)
+    [revised] = run_request(job)["plugins"]
+    assert original["name"] == revised["name"] == "brightness-flicker"
+    assert original["sha256"] != revised["sha256"]
+
+
 def test_a_changed_fault_is_refused_until_restart_only_when_used(flicker, with_policy):
     job = request(["brightness-flicker"], model=PERCEPTION)
     assert run_request(job)["scenarios"][0]["outcome"] == "pass"
