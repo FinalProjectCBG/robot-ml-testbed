@@ -15,10 +15,10 @@ After the run, ``realized()`` says whether the fault actually happened, checked
 from runtime evidence (EAST's realization check); if not, the test is invalid.
 """
 import random
-import runpy
 from collections.abc import Mapping
 from functools import lru_cache
 
+from .plugin_code import import_code
 from .plugin_folders import REPO, check_method, load_plugin_root, read_manifest, why_broken
 
 TEST_PLUGINS_DIR = REPO / "test_plugins"
@@ -101,10 +101,8 @@ def _load_fault(folder):
     path = (folder / manifest["module"]).resolve()
     if folder.resolve() not in path.parents or not path.is_file() or path.suffix != ".py":
         raise ValueError(f"{where}: 'module' must be a Python file inside the plugin folder: {manifest['module']}")
-    try:
-        plugin = runpy.run_path(str(path)).get(manifest["class"])
-    except (Exception, SystemExit) as error:
-        raise ValueError(f"{path}: failed to load: {error!r}") from error
+    module, _ = import_code(folder, path, path)
+    plugin = getattr(module, manifest["class"], None)
     if not isinstance(plugin, type) or not issubclass(plugin, TestPlugin) or plugin is TestPlugin:
         raise ValueError(f"{where}: class '{manifest['class']}' in {path.name} must extend TestPlugin")
     for key in ("name", "hook", "channel", "source"):

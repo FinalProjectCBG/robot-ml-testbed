@@ -9,19 +9,17 @@ scenario runner underneath.
 import copy
 import dataclasses
 import hashlib
-import importlib.machinery
-import importlib.util
 import json
 import re
 import math
-import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from .adapters import ADAPTERS, MODEL_SPEC_TEXT_FIELDS, content_sha256, register_adapter
 from .anomaly import TelemetryAnomalyDetector, validate_settings
-from .plugin_folders import (MANIFEST, REPO, added_sha256, broken_among, check_runtime_section, files_sha256, folder_files,
+from .plugin_folders import (MANIFEST, REPO, added_sha256, broken_among, check_runtime_section, files_sha256,
                              load_plugins, loaded_sha256, plugin_folders, read_manifest, why_broken)
+from .plugin_code import code_files, import_code, note_folder
 from .plugins import available_test_plugins
 from .processes import check_recipe, check_time_limits
 from .resilience import resilience_index, validate_weights
@@ -203,8 +201,6 @@ def _check_vulnerability(record, model_type, where):
 _PLUGIN_MODULES = {}  # sha256 of a plugin module's source -> [(the hash of its code, the module, {file: hash} of the
 #                       other files in its folder that it imported)]
 _PLUGIN_NAMES = {}  # plugin module path -> (the hash of its code, model names it registered)
-_CODE_FOLDERS = {}  # a plugin folder that code was imported from -> its `_code_files` when it was last loaded
-CODE_SUFFIXES = tuple(importlib.machinery.all_suffixes())  # what Python can import: .py, .pyc and compiled extensions
 
 
 def plugin_model_names():
@@ -231,34 +227,18 @@ def _load_plugin_code(folder, loading, where):
         source = path.read_bytes()
     except OSError as error:
         raise ValueError(f"{where}: cannot read plugin code '{module_name}': {error}") from error
-    code_files, inside = _code_files(folder), folder.resolve()
-    edited = _CODE_FOLDERS.get(inside, code_files) != code_files  # it may import a file only when a model runs
-    _CODE_FOLDERS[inside] = code_files
+    files = code_files(folder)
+    edited = note_folder(folder, files)  # it may import a file only when a model runs
     loaded = _PLUGIN_MODULES.setdefault(hashlib.sha256(source).hexdigest(), [])
     same = [] if edited else [
         (key, module) for key, module, imported in loaded
-        if all(code_files.get(name) == sha256 for name, sha256 in imported.items())]
+        if all(files.get(name) == sha256 for name, sha256 in imported.items())]
     if same:
         key, module = same[0]
     else:
-        key = files_sha256({**code_files, "": module_name})
-        spec = importlib.util.spec_from_file_location(f"model_type_plugin_{key[:16]}", path)
-        module = importlib.util.module_from_spec(spec)
-        own = {part.partition(".")[0] for name in code_files for part in name.split("/")}
-        for name in _modules_from_plugins(own):  # those of another plugin, or of this one before it was edited
-            del sys.modules[name]
-        importlib.invalidate_caches()
-        try:
-            spec.loader.exec_module(module)
-        except (Exception, SystemExit) as error:
-            raise ValueError(f"{where}: plugin code '{module_name}' failed to load: {error!r}") from error
-        imported = _modules_from_plugins(own)
-        for name, file in imported.items():
-            if inside not in file.parents:
-                raise ValueError(f"{where}: plugin code '{module_name}' would run another plugin's code: its '{name}' "
-                                 f"came from {file}. Put the plugin's own folder first in sys.path")
-        names = [file.relative_to(inside).as_posix() for file in imported.values()]
-        loaded.append((key, module, {name: code_files.get(name) for name in names}))
+        key = files_sha256({**files, "": module_name})
+        module, imported = import_code(folder, path, where)
+        loaded.append((key, module, {name: files.get(name) for name in imported}))
     models = getattr(module, "MODELS", {})
     if not isinstance(models, dict):
         raise ValueError(f"{where}: plugin code '{module_name}' must define MODELS as a dict of name to class")
@@ -266,23 +246,6 @@ def _load_plugin_code(folder, loading, where):
     if not isinstance(adapters, dict):
         raise ValueError(f"{where}: plugin code '{module_name}' must define ADAPTERS as a dict of name to class")
     return path, key, models, adapters
-
-
-def _code_files(folder):
-    """{path in the folder: SHA-256} of the files that Python could import; `__pycache__` only repeats them."""
-    return {name: sha256 for name, sha256 in folder_files(folder).items()
-            if name.endswith(CODE_SUFFIXES) and "__pycache__" not in name.split("/")}
-
-
-def _modules_from_plugins(names):
-    """{module name: its file} for the imported modules that came from a plugin's folder and have one of these names."""
-    found = {}
-    for name, module in list(sys.modules.items()):
-        if name.partition(".")[0] in names:
-            file = getattr(module, "__file__", None) or next(iter(getattr(module, "__path__", ())), None)
-            if file is not None and not _CODE_FOLDERS.keys().isdisjoint(Path(file).resolve().parents):
-                found[name] = Path(file).resolve()
-    return found
 
 
 def _register_plugin_code(path, key, models, adapters):
