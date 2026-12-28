@@ -393,6 +393,15 @@ def test_malformed_configuration_only_blocks_its_own_choice(private, backend, op
     assert all(word not in json.dumps([listing, fault, message]) for word in (KEY, "private note", "private value"))
 
 
+def test_a_null_in_the_provider_address_blocks_selection_and_testing(private):
+    secrets.set_secret("MY_KEY", KEY)
+    local_config(private, "http://127.0.0.1:1/\x00")
+    with website(private) as base:
+        for method, path in (("PUT", MODEL), ("POST", MODEL + "/test")):
+            status, result = http(method, base + path, {"config": LOCAL})
+            assert status == 400 and "base_url" in result["error"]
+
+
 def test_missing_package_and_invalid_local_config_block_switches_before_loading(private, monkeypatch):
     import sys
 

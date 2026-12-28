@@ -94,7 +94,7 @@ def _validate(settings, fields):
             parsed = urlsplit(url)
             if (not isinstance(url, str) or parsed.scheme not in ("http", "https") or not parsed.hostname
                     or parsed.username is not None or parsed.query or parsed.fragment or parsed.port == 0
-                    or any(c.isspace() for c in url) or "\\" in url):
+                    or not url.isprintable() or any(c.isspace() for c in url) or "\\" in url):
                 raise ValueError()
         except (TypeError, ValueError, AttributeError):
             raise ValueError("Use an HTTP(S) base_url without credentials, query or fragment.") from None
