@@ -171,11 +171,12 @@ def _check_vulnerability(record, model_type, where):
         if not record["test_plugins"]:
             raise ValueError(f"{where}: vulnerability '{name}' needs at least one test plugin")
         absent = []
+        plugins = available_test_plugins()
         for spec in record["test_plugins"]:
             if not (isinstance(spec, dict) and isinstance(spec.get("plugin"), str)):
                 raise ValueError(f"{where}: vulnerability '{name}' must give each test plugin as an object that names it "
                                  f"in 'plugin', not {spec!r}")
-            plugin = available_test_plugins().get(spec["plugin"])
+            plugin = plugins.get(spec["plugin"])
             if plugin is None:
                 absent.append(spec["plugin"])
             elif plugin.hook != record["type"]:
@@ -183,8 +184,17 @@ def _check_vulnerability(record, model_type, where):
                     f"{where}: vulnerability '{name}' is type '{record['type']}' but test plugin "
                     f"'{plugin.name}' acts at the '{plugin.hook}' hook"
                 )
+            elif plugin.name in plugins.added:
+                # Check the manifest's settings before picking scenarios. A broken validator
+                # disables only this vulnerability, while invalid request overrides still fail.
+                try:
+                    plugin.validate(copy.deepcopy(spec))
+                except (Exception, SystemExit) as error:
+                    folder, _ = plugins.added[plugin.name]
+                    reason = f"its test plugin '{plugin.name}' in {folder} failed validation: {error!r}"
+                    return secret_store.Redactor(secret_store.read_all()).text(reason)
         if absent:
-            reason = why_broken(available_test_plugins(), absent[0])
+            reason = why_broken(plugins, absent[0])
             return (f"its test plugin '{absent[0]}' is broken: {reason}" if reason else
                     f"its test plugin '{absent[0]}' is not there")
     return None

@@ -104,6 +104,54 @@ def test_a_fault_that_fails_to_import_names_its_code_and_does_not_stop_other_run
     assert "my-lights/flicker.py" in skipped["reason"] and code[6:] in skipped["reason"]
 
 
+@pytest.mark.parametrize("method", ["validate", "before_step", "perceive", "on_command", "realized"])
+def test_a_fault_with_a_noncallable_method_leaves_other_vulnerabilities_runnable(flicker, with_policy, method):
+    with (flicker / "flicker.py").open("a") as code:
+        code.write(f"\n    {method} = None\n")
+
+    report = run_request(request())
+    assert report["baseline"]["outcome"] == "pass"
+    assert [item["vulnerability"] for item in report["scenarios"]] == ["sensor-offset"]
+    [skipped] = report["skipped"]["no_environment"]
+    assert "my-lights/flicker.py" in skipped["reason"] and method in skipped["reason"]
+    with pytest.raises(ValueError) as refusal:
+        run_request(request(["brightness-flicker"]))
+    assert skipped["reason"] in str(refusal.value)
+
+
+@pytest.mark.parametrize("hook,method", [("observation", "perceive"), ("instruction", "perceive"),
+                                         ("scene", "before_step"), ("execution", "on_command"),
+                                         ("observation", "realized")])
+def test_an_added_fault_must_implement_its_declared_hook_and_realization(flicker, with_policy, hook, method):
+    edit_manifest(flicker, hook=hook)
+    records = json.loads((with_policy / "manifest.json").read_text())["vulnerabilities"]
+    records[1]["type"] = hook
+    edit_manifest(with_policy, vulnerabilities=records)
+    code = flicker / "flicker.py"
+    source = code.read_text().replace('hook = "observation"', f'hook = "{hook}"')
+    code.write_text(source.replace(f"def {method}(", "def unrelated("))
+
+    report = run_request(request())
+    assert [item["vulnerability"] for item in report["scenarios"]] == ["sensor-offset"]
+    [skipped] = report["skipped"]["no_environment"]
+    assert "my-lights/flicker.py" in skipped["reason"] and method in skipped["reason"]
+
+
+@pytest.mark.parametrize("error", ["RuntimeError", "ValueError", "SystemExit"])
+def test_a_crashing_fault_validator_leaves_the_baseline_and_other_vulnerabilities_runnable(flicker, with_policy, error):
+    with (flicker / "flicker.py").open("a") as code:
+        code.write(f"\n    @classmethod\n    def validate(cls, spec):\n        raise {error}('bad calibration')\n")
+
+    report = run_request(request())
+    assert report["baseline"]["outcome"] == "pass"
+    assert [item["vulnerability"] for item in report["scenarios"]] == ["sensor-offset"]
+    [skipped] = report["skipped"]["no_environment"]
+    assert "my-lights" in skipped["reason"] and "bad calibration" in skipped["reason"]
+    with pytest.raises(ValueError) as refusal:
+        run_request(request(["brightness-flicker"]))
+    assert skipped["reason"] in str(refusal.value)
+
+
 def test_a_broken_fault_appears_in_the_chats_list_of_skipped_plugins(flicker, ui):
     edit_manifest(flicker, hook="scene")
     base, llm, _ = ui(call("list_model_types"), say("The example needs attention."))

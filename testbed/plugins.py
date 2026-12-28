@@ -88,7 +88,8 @@ def _load_fault(folder):
     for key in ("module", "class", "description", "source"):
         if not isinstance(manifest[key], str) or not manifest[key].strip():
             raise ValueError(f"{where}: '{key}' must be text")
-    if manifest["hook"] not in ("observation", "instruction", "scene", "execution"):
+    hooks = {"observation": "perceive", "instruction": "perceive", "scene": "before_step", "execution": "on_command"}
+    if manifest["hook"] not in hooks:
         raise ValueError(f"{where}: unknown hook '{manifest['hook']}'")
     channel = manifest["channel"]
     if channel is not None and not (isinstance(channel, str) and channel.strip()):
@@ -110,6 +111,12 @@ def _load_fault(folder):
             raise ValueError(f"{where}: '{key}' differs from {path.name}'s {plugin.__name__}")
     if set(needs) != set(plugin.required_capabilities):
         raise ValueError(f"{where}: 'required_capabilities' differs from {path.name}'s {plugin.__name__}")
+    for method in ("validate", "before_step", "perceive", "on_command", "realized"):
+        if not callable(getattr(plugin, method, None)):
+            raise ValueError(f"{path}: class {plugin.__name__} needs a '{method}' method")
+    for method in (hooks[plugin.hook], "realized"):
+        if getattr(plugin, method) is getattr(TestPlugin, method):
+            raise ValueError(f"{path}: class {plugin.__name__} must implement '{method}'")
     return manifest["name"], plugin
 
 
