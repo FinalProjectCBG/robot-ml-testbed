@@ -11,7 +11,7 @@ from urllib.parse import urlsplit
 
 from . import agent, secrets
 from .claude_cli import DEFAULT_MODEL as CLI_MODEL
-from .demo_agent import load_remote_demo
+from .demo_agent import check_remote_demo, load_remote_demo
 from .local_llm import DTYPES, REPO, verified_model_folder
 
 
@@ -119,10 +119,8 @@ def _requirements(settings, key, status):
         packages = ["anthropic"]
     if backend == "scripted-remote-demo":
         try:
-            demo = load_remote_demo(options.get("demo"))
-            if not isinstance(demo, dict) or not demo.get("model") or not demo.get("machine"):
-                raise ValueError()
-        except (ValueError, OSError, TypeError):
+            check_remote_demo(load_remote_demo(options.get("demo")))
+        except (ValueError, OSError, TypeError, KeyError):
             return "Check options.demo. The scripted remote demo needs a valid demo configuration."
     if backend == "transformers":
         if "sha256" in options and (not isinstance(options["sha256"], str)

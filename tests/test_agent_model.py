@@ -402,6 +402,23 @@ def test_a_null_in_the_provider_address_blocks_selection_and_testing(private):
             assert status == 400 and "base_url" in result["error"]
 
 
+@pytest.mark.parametrize("change", [{"model": "bad"}, {"model": {"name": "bad"}}, {"command": {}}])
+def test_an_incomplete_remote_demo_cannot_pass_a_check_or_replace_a_working_choice(private, change):
+    from pathlib import Path
+
+    demo = json.loads((Path(__file__).resolve().parents[1] / "config/fake-server-demo.json").read_text())
+    (private / "agent-llm.local.json").write_text(json.dumps({
+        "backend": "scripted-remote-demo", "options": {"demo": {**demo, **change}}}))
+    working = {"config": "repo:agent-llm.scripted-remote-demo.json"}
+    with website(private) as base:
+        assert http("PUT", base + MODEL, working)[0] == 200
+        assert http("POST", base + MODEL + "/test", working)[1]["ok"]
+        for method, path in (("POST", MODEL + "/test"), ("PUT", MODEL)):
+            status, result = http(method, base + path, {"config": LOCAL})
+            assert status == 400 and "options.demo" in result["error"]
+        assert http("GET", base + MODEL)[1]["next"]["config"] == working["config"]
+
+
 def test_missing_package_and_invalid_local_config_block_switches_before_loading(private, monkeypatch):
     import sys
 

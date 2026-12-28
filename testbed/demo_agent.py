@@ -14,6 +14,8 @@ import json
 from pathlib import Path
 
 from .agent import CONTEXT_MARKER, EXPLAIN_MARKER
+from .end_effector import check_limits
+from .processes import check_recipe, check_time_limits
 from .request import load_request
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -173,6 +175,30 @@ def load_remote_demo(demo):
         return demo
     path = Path(demo or ROOT / "config" / "fake-server-demo.json")
     return json.loads((path if path.is_absolute() else ROOT / path).read_text())
+
+
+def check_remote_demo(demo):
+    """Validate the inputs the scripted conversation will use after its first reply."""
+    def require_text(record, *fields):
+        if not isinstance(record, dict) or any(not isinstance(record.get(key), str) or not record[key].strip()
+                                               for key in fields):
+            raise ValueError(f"Expected text for {', '.join(fields)}")
+
+    require_text(demo, "machine", "model_folder")
+    require_text(demo.get("command"), "command", "reason")
+    model = demo.get("model")
+    require_text(model, "name", "model_type", "test_level", "location", "output_folder", "about")
+    require_text(model.get("environment"), "name")
+    check_recipe(model.get("launch_recipe"))
+    check_recipe(model["environment"].get("launch_recipe"))
+    check_limits(model.get("limits") or {})
+    times = {}
+    for field in TIME_LIMITS:
+        seconds, reason = model["decide"][field]
+        if not isinstance(reason, str) or not reason.strip():
+            raise ValueError(f"Expected a reason for {field}")
+        times[field] = seconds
+    check_time_limits(times, TIME_LIMITS, "demo")
 
 
 def remote_demo_record(demo):
