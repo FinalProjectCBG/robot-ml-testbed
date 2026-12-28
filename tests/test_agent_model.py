@@ -538,6 +538,28 @@ def test_invalid_backend_creation_cannot_replace_a_working_choice(private, folde
         assert http("GET", base + MODEL)[1]["current"]["config"] == DEMO
 
 
+@pytest.mark.parametrize("method", ["factory", "respond"])
+@pytest.mark.parametrize("prefix", ["", "async "])
+def test_a_generator_backend_cannot_replace_a_working_choice(private, folder_backend, method, prefix):
+    code = f"{prefix}def factory(settings, api_key): yield object()"
+    if method == "respond":
+        code = f"""
+def factory(settings, api_key):
+    class Client:
+        {prefix}def respond(self, system, messages, tools):
+            yield {{"stop_reason": "end_turn", "content": []}}
+    return Client()
+"""
+    choice = folder_backend(code)
+    with website(private) as base:
+        assert http("PUT", base + MODEL, {"config": DEMO})[0] == 200
+        status, error = http("PUT", base + MODEL, choice)
+        assert status == 400 and method in error["error"] and "synchronous" in error["error"]
+        assert http("GET", base + MODEL)[1]["next"]["config"] == DEMO
+    with website(private) as base:
+        assert http("GET", base + MODEL)[1]["current"]["config"] == DEMO
+
+
 @pytest.mark.parametrize("answer", [
     None, {}, {"stop_reason": "end_turn", "content": []},
     {"content": [{"type": "text", "text": "OK"}]},

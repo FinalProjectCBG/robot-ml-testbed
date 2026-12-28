@@ -1,11 +1,10 @@
 """Trusted LLM providers added as folders (ADR 0008)."""
-import inspect
 import re
 import runpy
 from dataclasses import dataclass
 from pathlib import Path
 
-from .plugin_folders import added_sha256, read_manifest
+from .plugin_folders import added_sha256, check_call, read_manifest
 from .secrets import Redactor
 
 
@@ -21,16 +20,6 @@ class Backend:
 
     def __call__(self, settings, api_key):
         return self.factory(settings, api_key)
-
-
-def _check_call(function, where, signature, *args):
-    """Check the call shape without running a provider or making a connection."""
-    try:
-        if inspect.iscoroutinefunction(function):
-            raise TypeError("the function must be synchronous")
-        inspect.signature(function).bind(*args)
-    except (ValueError, TypeError) as error:
-        raise ValueError(f"{where}: expected {signature}: {error}") from error
 
 
 class ProviderError(RuntimeError):
@@ -51,8 +40,9 @@ class FolderLLM:
         self.redact = Redactor({settings["api_key_secret"]: api_key} if api_key else {})
         try:
             self.client = backends[self.name](settings, api_key)
-            _check_call(getattr(self.client, "respond", None), backends.added[self.name][0],
-                        "respond(system, messages, tools)", "", [], [])
+            folder = backends.added[self.name][0]
+            check_call(getattr(self.client, "respond", None),
+                       f"{folder}: expected respond(system, messages, tools)", "", [], [])
             self.label = self.redact(getattr(self.client, "label", None))
             self.scripted = bool(getattr(self.client, "scripted", False))
         except (Exception, SystemExit) as error:
@@ -98,6 +88,6 @@ def load_backend(folder):
         if type(value) is not type(manifest[key]) or value != manifest[key]:
             raise ValueError(f"{where}: {key} must match {key.upper()} in {path}")
     factory = namespace.get("factory")
-    _check_call(factory, path, "factory(settings, api_key)", {}, None)
+    check_call(factory, f"{path}: expected factory(settings, api_key)", {}, None)
     return manifest["name"], Backend(factory, manifest["description"], tuple(fields), manifest["requires_key"],
                                      manifest.get("destination"), manifest.get("demo", False))
