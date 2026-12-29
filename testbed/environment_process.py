@@ -380,6 +380,7 @@ class EnvironmentProcess(JsonLinesProcess):
             self.joint_count = size
         self._idle = [float(v) for v in idle]
         self._settings = {}
+        self._matched_trial = False
 
     def _compare_with_manifest(self, spec, capabilities):
         """Raise StartupFailure if the program does not do what the manifest of its folder says (if it has one)."""
@@ -408,8 +409,9 @@ class EnvironmentProcess(JsonLinesProcess):
             said["simulator_details"] = simulator_details(self.hello["simulator_details"], self._redact)
         return said
 
-    def prepare(self, trigger_at_step=None, options=None, task=None):
+    def prepare(self, trigger_at_step=None, options=None, task=None, *, matched_trial=False):
         """The scenario's settings, sent with the next reset."""
+        self._matched_trial = matched_trial
         self._settings = {"options": options or {}, "trigger_at_step": trigger_at_step, "task": task}
 
     def _state(self, message):
@@ -428,7 +430,10 @@ class EnvironmentProcess(JsonLinesProcess):
                 _check_velocity_array(raw["joint_velocities"])
             observation = decode_value(raw, _numpy())  # camera frames: images again
             if end_effector:
-                position = [float(p) for p in answer["end_effector_position"]]
+                xyz = answer["end_effector_position"]
+                if not (isinstance(xyz, list) and len(xyz) == 3 and all(_number(p) and math.isfinite(p) for p in xyz)):
+                    raise ValueError("expected three finite numbers for end_effector_position")
+                position = [float(p) for p in xyz]
                 joints = answer.get("joint_positions")  # optional: only shown in the live view
                 joints = None if joints is None else [float(q) for q in joints]
             else:
@@ -443,7 +448,11 @@ class EnvironmentProcess(JsonLinesProcess):
                     velocities = velocities.tolist()
                 self.joint_velocities = _joint_vector(velocities, self.joint_count, "velocities")
             observation["instruction"] = answer["instruction"]
-            self._task_success = checked_task_success(answer["task_success"])
+            # Matched VLA trials record non-boolean outcomes as unobserved, never as a pass.
+            if end_effector and self._matched_trial:
+                self._task_success = answer["task_success"]
+            else:
+                self._task_success = checked_task_success(answer["task_success"])
         except (KeyError, TypeError, ValueError, OverflowError) as error:
             self._kill()
             fields = ("observation, end_effector_position" if end_effector
@@ -486,6 +495,10 @@ class EnvironmentProcess(JsonLinesProcess):
     def task_success(self, goal=None, tolerance=0.05):
         """The process's native result. The runner measures explicit goals from the final joint positions."""
         return self._task_success
+
+    def observed_task_success(self):
+        """A matched trial needs a reported boolean to establish task completion."""
+        return self._task_success if type(self._task_success) is bool else None
 
     def is_stopped(self, tolerance=JOINT_STOP_SPEED):
         return all(abs(velocity) <= tolerance for velocity in self.joint_velocities)
