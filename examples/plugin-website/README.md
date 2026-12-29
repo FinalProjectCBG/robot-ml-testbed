@@ -20,7 +20,7 @@ Review the version, digest and source files, including the launch command if pre
 | Control | File | What it adds |
 | --- | --- | --- |
 | Upload simulator ZIP | `grid-world.zip` | A simulated two-joint arm on a grid |
-| Upload attack ZIP | `angle-offset.zip` | A scenario that makes the first joint angle appear two radians smaller |
+| Upload attack ZIP | `angle-offset.zip` | A sensor manipulation attack that makes the first joint angle appear two radians smaller |
 | Upload simulator ZIP | `demo-table.zip` | An optional tabletop scene for the VLA and planner |
 
 **Enabling code grants it the host process’s privileges.** Reviewers must trust the code. It can read run secrets. The digest identifies the files you confirmed. It cannot certify that code is safe. See [the trust decision](../../docs/adr/0009-admin-reviewed-uploads.md).

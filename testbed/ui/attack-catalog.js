@@ -74,47 +74,6 @@ window.addEventListener("session-ready", () => {
     return node;
   }
 
-  function membership(entry) {
-    const group = document.createElement("fieldset");
-    group.className = "catalog-membership";
-    const options = document.createElement("div");
-    for (const [id, name] of Object.entries(types)) {
-      const box = document.createElement("input");
-      box.type = "checkbox";
-      box.value = id;
-      box.defaultChecked = entry.attack_type.includes(id);
-      const label = document.createElement("label");
-      label.append(box, name);
-      options.append(label);
-    }
-    const save = element("button", "Save membership");
-    save.disabled = true;
-    const boxes = [...options.querySelectorAll("input")];
-    options.onchange = () => {
-      save.disabled = boxes.every(box => box.checked === box.defaultChecked);
-    };
-    save.onclick = async () => {
-      const request = current;
-      const {model_type, name, digest} = entry;
-      const attack_type = boxes.filter(box => box.checked).map(box => box.value);
-      group.disabled = true;
-      feedback("Saving…", false, "type-note");
-      try {
-        await api("admin/attacks/assign", {model_type, name, digest, attack_type});
-        if (current !== request) return;
-        entry.attack_type = attack_type;
-        if (save.isConnected) render(entry);
-        feedback((attack_type.length ? "Saved membership for " : "Ungrouped ") + name + ".", false, "type-note");
-      } catch (error) {
-        group.disabled = false;
-        if (current === request) feedback(error.message, true, "type-note");
-      }
-    };
-    const actions = document.createElement("footer");
-    actions.append(save, element("span", "Clear all and save to ungroup this revision."));
-    group.append(element("legend", "Attack types · revision " + entry.digest.slice(0, 12)), options, actions);
-    return group;
-  }
 
   function select(button, entry) {
     selected = entry;
@@ -156,10 +115,10 @@ window.addEventListener("session-ready", () => {
       details.append(message);
     }
 
-    if (entry.kind === "attack" && v.planner_request?.role !== "allowed") details.append(membership(entry));
     const facts = document.createElement("dl");
     const rows = [
       ["Model type", entry.model_type], ["Kind", entry.kind + " · " + entry.origin],
+      ["Attack types", entry.attack_type.map(id => types[id] || id).join(", ")],
       ["Hook", [entry.hook, entry.channel].filter(Boolean).join(" · ")],
       ["Method", v.test_plugins[0]?.method], ["Test levels", entry.test_levels.join(", ")],
       ["Capabilities", entry.required_capabilities.join(", ")], ["Failure", v.failure],
