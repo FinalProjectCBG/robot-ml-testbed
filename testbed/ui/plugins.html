@@ -50,6 +50,10 @@
         <div>
           <label for="model">Model</label>
           <select id="model" disabled><option value="">Upload a policy to start</option></select>
+          <details id="add-models" hidden>
+            <summary>Add models</summary>
+            <div id="extra-models"></div>
+          </details>
         </div>
         <div>
           <label for="simulator">Simulator</label>
@@ -90,6 +94,7 @@
           <select id="reference"></select>
           <p>Verified for this model. Used only for model comparisons.</p>
         </div>
+        <div id="extra-references" hidden></div>
         <div>
           <label for="attack">Attack</label>
           <select id="attack"><option value="sensor-offset">sensor-offset</option></select>
@@ -99,6 +104,10 @@
             <div id="extra-attacks"></div>
           </details>
         </div>
+      </div>
+      <div id="pair-options" hidden>
+        <label><input type="checkbox" id="pair-tasks"> Pair models with tasks</label>
+        <div id="pairings" hidden></div>
       </div>
       <fieldset id="scenario-groups" hidden>
         <legend>Attack types</legend>
@@ -124,7 +133,7 @@
       <div id="test-review" hidden>
         <strong id="review-model"></strong>
         <code id="review-hash"></code>
-        <p id="model-settings"></p>
+        <div id="model-settings"></div>
         <p id="review-reference" hidden></p>
         <p id="review-selectors"></p>
         <p id="review-scenarios"></p>
