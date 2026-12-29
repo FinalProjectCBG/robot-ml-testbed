@@ -369,11 +369,16 @@ def _scenario_active(config, tests, observation):
     return False if all(value is False for value in activity) else None
 
 
-def _reset_environment(environment, config):
-    """Check a named task's initial instruction before any scene or observation attack."""
+def _reset_environment(environment, config, expected_target):
+    """Check the initial task before any scene or observation attack."""
     environment.reset()
     if "task_instruction" in config:
         task_observation(environment, config)
+    if expected_target is not None:
+        target = getattr(environment, "target", None)
+        if (target is None or list(target) != expected_target
+                or not all(isinstance(q, Real) and not isinstance(q, bool) for q in target)):
+            raise ValueError("simulator joint target differs from the approved task")
 
 
 def _joint_task_success(environment, goal, tolerance):
@@ -460,7 +465,8 @@ def _run_scenario(config, trace, processes, environments):
     safe_state_reached = None
     time_to_safe_state = None
     try:
-        _reset_environment(environment, config)
+        native_target = declared_target if goal is None and "joint_target" in layout else None
+        _reset_environment(environment, config, native_target)
         if reference:
             _call_reference(reference.reset)
         try:

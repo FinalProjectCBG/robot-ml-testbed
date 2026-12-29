@@ -547,3 +547,106 @@ def test_chat_corrections_use_the_last_successfully_reviewed_manual_campaign(plu
     assert fixed["proposal"]["preset"]["id"] == "default"
     assert fixed["proposal"]["scenarios"] == ["sensor-noise"]
     assert client.request("/api/approve", approval(proposal))[0] == 409
+
+
+@pytest.mark.parametrize("last_edit", [{"simulator": "mock-sim"}, {"simulator": "mock-sim", "tolerance": .1}])
+def test_late_simulator_keeps_named_and_one_run_tasks(plugin_site, agent, last_edit):
+    client = visitor(plugin_site(llm_config=agent.config))
+    upload(client)
+    agent.answer = {"models": ["Reach.npz"], "tasks": ["default"], "instruction": "touch the marked spot",
+                    "goal": [1, -.5], "tolerance": .2, "attacks": ["sensor-noise"]}
+    first = ask(client, "Test Reach with sensor noise on the simulator task and touching the marked spot "
+                        "at 1 and -0.5 radians within 0.2.")
+    assert not first["proposal"] and first["draft"]["tasks"] == ["default"]
+    assert first["draft"]["one_run_task"]["success"]["tolerance"] == .2
+    agent.answer = last_edit
+    second = ask(client, "Use mock-sim" + (" and change tolerance to 0.1." if "tolerance" in last_edit else "."))
+    assert "one_run_task" in second["draft"] and second["draft"]["tasks"] == ["default"]
+    assert second["proposal"] and not second["proposal"]["partial"]
+    native, custom = second["proposal"]["pairs"]
+    assert native["task"] is None and custom["task"]["instruction"] == "touch the marked spot"
+    assert custom["task"]["success"] == {"kind": "joint-goal", "goal": [1, -.5],
+                                         "tolerance": last_edit.get("tolerance", .2)}
+
+
+@pytest.mark.parametrize("order", ["together", "task-last", "both-delegated"])
+def test_delegated_environment_supports_every_selected_task(plugin_site, agent, simulators, order):
+    from test_plugin_simulators import enable
+    from test_plugin_tasks import prepare, task
+
+    admin, client = visitor(plugin_site("admin")), visitor(plugin_site(llm_config=agent.config))
+    prepare(admin)
+    enable(admin, admin.request("/api/plugins/task", task())[1])
+    upload(client)
+    agent.answer = {"models": ["Reach.npz"], "simulator": "grid-world", "tasks": ["reach"],
+                    "attacks": ["sensor-noise"], "delegate": ["environments"]}
+    if order == "task-last":
+        del agent.answer["tasks"]
+        initial = ask(client, "Test Reach in grid-world with sensor noise. Pick the environment.")
+        assert not initial["proposal"]
+        agent.answer = {"tasks": ["default", "Reach the mark"]}
+    elif order == "both-delegated":
+        del agent.answer["simulator"]
+        agent.answer["delegate"].append("simulator")
+    turn = ask(client, "Try Reach the mark with Reach.npz and sensor noise, choose the environment.")
+    review = turn["proposal"]
+    assert review and not review["partial"], turn["reply"]
+    assert review["preset"]["id"] in ("east", "west")
+    assert review["preset"]["label"] in str(review["assumptions"])
+    assert [p["task"]["id"] if p["task"] else "default" for p in review["pairs"]] == (
+        ["default", "reach"] if order == "task-last" else ["reach"])
+
+
+def test_delegated_simulator_checks_task_in_the_requested_environment(plugin_site, agent, simulators):
+    from test_plugin_simulators import enable, grid, preview_simulator
+    from test_plugin_tasks import prepare, task
+    from test_plugin_uploads import changed
+
+    admin, client = visitor(plugin_site("admin")), visitor(plugin_site(llm_config=agent.config))
+    prepare(admin)
+    enable(admin, admin.request("/api/plugins/task", task())[1])
+    enable(admin, preview_simulator(admin, changed(grid(), name="other-grid"))[1])
+    available = task(simulator="other-grid", environments=["default"])
+    enable(admin, admin.request("/api/plugins/task", available)[1])
+    upload(client)
+    agent.answer = {"models": ["Reach.npz"], "environments": ["Default"], "tasks": ["Reach the mark"],
+                    "attacks": ["sensor-noise"], "delegate": ["simulator"]}
+    turn = ask(client, "Try Reach.npz on Reach the mark in the default environment with sensor noise. "
+                       "Choose the simulator.")
+    assert turn["proposal"] and turn["draft"]["simulator"] == "other-grid", turn["reply"]
+    assert turn["draft"]["environments"] == ["default"] and turn["draft"]["tasks"] == ["reach"]
+    assert "other-grid" in str(turn["proposal"]["assumptions"])
+
+
+def test_delegated_simulator_respects_the_one_run_instruction(plugin_site, agent, simulators):
+    from test_plugin_simulators import install
+    from test_plugin_tasks import prepare
+
+    admin, client = visitor(plugin_site("admin")), visitor(plugin_site(llm_config=agent.config))
+    prepare(admin)
+    install(admin, {"kind": "environment", "id": "east", "label": "East target", "simulator": "mock-sim",
+                    "options": {"instruction": "touch a different spot"}})
+    upload(client)
+    agent.answer = {"models": ["Reach.npz"], "environments": ["East target"], "delegate": ["simulator"],
+                    "attacks": ["sensor-noise"], "instruction": "reach the target", "goal": [1, -.5],
+                    "tolerance": .2}
+    turn = ask(client, "Use Reach.npz on East target with sensor noise. Reach the target at 1 and -0.5 "
+                       "within 0.2. Pick a simulator.")
+    assert turn["proposal"] and turn["draft"]["simulator"] == "grid-world", turn["reply"]
+    assert turn["proposal"]["task"]["success"] == {"kind": "joint-goal", "goal": [1, -.5], "tolerance": .2}
+
+
+def test_later_model_rechecks_delegated_simulator_and_environment(plugin_site, agent):
+    client = visitor(plugin_site(llm_config=agent.config))
+    upload(client)
+    path = Path("models/three_joint_policy.npz")
+    upload(client, path.read_bytes(), path.name)
+    agent.answer = {"models": ["Reach.npz"], "tasks": ["default"], "attacks": ["sensor-noise"],
+                    "delegate": ["simulator", "environments"]}
+    first = ask(client, "Test Reach on the native task with sensor noise. Choose the simulator and environment.")
+    assert first["proposal"] and not first["proposal"]["partial"]
+    agent.answer = {"models": [path.name]}
+    second = ask(client, "Use the three-joint policy instead.")
+    assert second["proposal"] and second["proposal"]["preset"]["id"] == "three-joint-arm", second["reply"]
+    assert "Three-joint arm" in str(second["proposal"]["assumptions"])
+    assert client.request("/api/approve", approval(first["proposal"]))[0] == 409
