@@ -450,7 +450,10 @@ def finish(server, session, body, edit):
         for name in CLEAR[field]:
             session.draft.pop(name, None)
     if "models" in clear or "models" in edit:
-        session.draft.pop("references", None)
+        previous = session.draft.pop("references", {})
+        retained = {key: previous[key] for key in edit.get("models", []) if key in previous}
+        if retained:
+            session.draft["references"] = retained
     if "references" in edit:
         edit["references"] = {**session.draft.get("references", {}), **edit["references"]}
     session.draft.update(edit)

@@ -667,3 +667,29 @@ def test_later_model_rechecks_delegated_simulator_and_environment(plugin_site, a
     assert second["proposal"] and second["proposal"]["preset"]["id"] == "three-joint-arm", second["reply"]
     assert "Three-joint arm" in str(second["proposal"]["assumptions"])
     assert client.request("/api/approve", approval(first["proposal"]))[0] == 409
+
+
+def test_model_edits_keep_only_the_retained_models_verified_reference(plugin_site, agent):
+    from test_workspace_references import BACKDOOR, two_clean_models
+
+    client = visitor(plugin_site(llm_config=agent.config, model_catalog=two_clean_models()))
+    suspect = upload(client, BACKDOOR.read_bytes(), "Suspect.npz")[1]
+    upload(client)
+    agent.answer = {"models": ["Suspect.npz"], "simulator": "mock-sim", "tasks": ["default"],
+                    "attacks": ["sensor-noise", "backdoor-trigger"]}
+    prompt = ask(client, "Test Suspect with noise and backdoor trigger on the default mock-sim task.")
+    assert "Which verified reference" in prompt["reply"]
+    agent.answer = {"references": {"Suspect.npz": "Clean reach"}}
+    first = ask(client, "Use Clean reach.")["proposal"]
+    assert first["reference"]["name"] == "Clean reach"
+    agent.answer = {"models": ["Suspect.npz", "Reach.npz"]}
+    more = ask(client, "Include Reach as well. Keep everything else.")
+    assert more["proposal"], more["reply"]
+    assert more["draft"]["references"] == {suspect["id"]: "Clean reach"}
+    retained, added = more["proposal"]["pairs"]
+    assert retained["reference"]["name"] == "Clean reach" and "backdoor-trigger" in retained["scenarios"]
+    assert not added["reference"] and "backdoor-trigger" in added["excluded"]
+    assert client.request("/api/approve", approval(first))[0] == 409
+    agent.answer = {"models": ["Reach.npz"]}
+    fewer = ask(client, "Now test only Reach.")
+    assert fewer["proposal"] and not fewer["draft"].get("references")
