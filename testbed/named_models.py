@@ -3,6 +3,7 @@ import copy
 import secrets
 from pathlib import Path
 
+from . import plugin_references
 from .end_effector import check_limits
 from .model_process import RECORD_FIELDS, TIME_LIMITS, check_process_spec
 from .plugin_uploads import record
@@ -15,10 +16,10 @@ ADAPTERS = {"vla": "smolvla", "llm-planner": "api-planner"}
 def registrations(source, machines):
     """Read the trusted catalog once at startup. Models themselves need only exist at proposal time."""
     if source is None:
-        return []
+        return [], []
     if isinstance(source, (str, Path)):
         source = record(Path(source).read_text(encoding="utf-8"))
-    if not isinstance(source, dict) or set(source) != {"models"} or not isinstance(source["models"], list):
+    if not isinstance(source, dict) or set(source) - {"models", "references"} or not isinstance(source.get("models"), list):
         raise ValueError("Expected a models list.")
     names = set()
     for item in source["models"]:
@@ -53,7 +54,8 @@ def registrations(source, machines):
                 or family == "llm-planner" and "forbidden_targets" not in limits):
             raise ValueError("Check the registered model's limits.")
         check_limits(limits)
-    return copy.deepcopy(source["models"])
+    models = copy.deepcopy(source["models"])
+    return models, plugin_references.registrations(source.get("references", []), models)
 
 
 def add_to_session(session, catalog):

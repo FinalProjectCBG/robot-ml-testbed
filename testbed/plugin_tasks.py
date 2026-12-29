@@ -86,6 +86,34 @@ def check_task(item):
         raise RequestError(409, "That task already exists.")
 
 
+def one_run_task(details, simulator, environments, entry):
+    if not isinstance(details, dict) or set(details) != {"instruction", "success"}:
+        raise RequestError(400, "Provide an instruction and a measurable goal.")
+    text, rule = details["instruction"], details["success"]
+    if not isinstance(text, str) or not text.strip() or not text.isprintable():
+        raise RequestError(400, "Provide a robot instruction.")
+    if not isinstance(rule, dict) or rule.get("kind") != "joint-goal" or "joint-command" not in entry["capabilities"]:
+        raise RequestError(400, "Choose a supported task or a simulator with a two-joint goal.")
+    check_joint_task({key: value for key, value in rule.items() if key != "kind"})
+    return {"kind": "one-run", "id": "@one-run", "label": "One-run task", "simulator": simulator,
+            "environments": environments, "initial_conditions": {}, "instruction": text, "success": rule}
+
+
+def matching_task(task, known, presets, entry):
+    """Use an existing equivalent task only if its reset works in every requested environment."""
+    for candidate in known:
+        if (candidate["instruction"] != task["instruction"] or candidate["success"] != task["success"]
+                or not set(task["environments"]) <= set(candidate["environments"])):
+            continue
+        try:
+            for name in task["environments"]:
+                reset_options(entry, candidate, presets[name])
+        except IncompatibleTask:
+            continue
+        return candidate
+    return task
+
+
 def task_request(gate, preset, chosen):
     simulator = preset["simulator"]
     request = {"metadata": {"preset": preset}, "environment_options": {simulator: preset["options"]}}

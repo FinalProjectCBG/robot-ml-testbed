@@ -10,12 +10,12 @@ from .adapters import content_sha256
 from .agent import ApprovalGate
 from .machines import OutsideFolders
 from .named_models import planner_weights, remote_identity
-from . import plugin_reports
+from . import plugin_references, plugin_reports
 from .plugin_folders import added_sha256
 from .plugins import available_test_plugins
 from .plugin_presets import check_options, presets
 from .plugin_uploads import attacks as available_attacks
-from .plugin_tasks import IncompatibleTask, task_request, tasks
+from .plugin_tasks import IncompatibleTask, matching_task, one_run_task, task_request, tasks
 from .plugin_ui import RequestError
 from .request import simulator_launch
 
@@ -67,33 +67,52 @@ def resolved_requests(gate, simulator, model, selection):
         raise RequestError(400, "Choose environments from this simulator.")
     chosen = [available[name] for name in names]
     definitions = {item["id"]: item for item in tasks(simulator)}
-    definitions["default"] = None
     requests, pairs = [], []
-    for task_id in selected_ids(selection, "task", "default"):
-        if task_id not in definitions:
-            raise RequestError(400, "Choose tasks from this simulator.")
-        task = definitions[task_id]
+    task_ids = [] if "one_run_task" in selection and not {"task", "tasks"} & selection.keys() else selected_ids(
+        selection, "task", "default")
+    if any(key != "default" and key not in definitions for key in task_ids):
+        raise RequestError(400, "Choose tasks from this simulator.")
+    selected = [definitions.get(key) for key in task_ids]
+    if "one_run_task" in selection:
+        entry = gate.environments[simulator]
+        custom = one_run_task(selection["one_run_task"], simulator, names, entry)
+        resolved = matching_task(custom, definitions.values(), available, entry)
+        if resolved not in selected:
+            selected.append(resolved)
+    for task in selected:
         for preset in chosen:
             pair = {"task": task, "preset": preset}
             try:
                 requests.append(task_request(gate, preset, task))
             except IncompatibleTask as exc:
-                if "tasks" not in selection:  # Legacy requests must run every selected environment.
+                if "tasks" not in selection and "one_run_task" not in selection:  # Legacy requests must run every selected environment.
                     raise RequestError(400, str(exc)) from exc
                 pair["reason"] = str(exc)
             pairs.append(pair)
     return requests, pairs, chosen
 
 
-def compatible_attacks(gate, simulator, model, selection, requests):
+def compatible_attacks(gate, simulator, model, selection, requests, reference=None, choices=()):
     excluded = {}
     include_all = selection.get("attacks") == "all" and "attack" not in selection
     if include_all:
-        catalog = available_attacks(gate, simulator, model.get("model_type", "control-policy"))
+        catalog = available_attacks(gate, simulator, model.get("model_type", "control-policy"), reference)
         attacks, excluded = catalog["available"], catalog["excluded"]
     else:
         attacks = selected_ids(selection, "attack", "sensor-offset")
     vulnerabilities = gate.model_types[model.get("model_type", "control-policy")].vulnerabilities
+    if not reference:
+        reason = ("Remote jobs cannot verify the reference file. Choose a verified reference on a local model."
+                  if model.get("machine", "local") != "local" else
+                  "No compatible verified reference is available for this model.")
+        if choices:
+            reason = "Choose a verified reference for this model."
+        for name, vulnerability in vulnerabilities.items():
+            if vulnerability.get("requires_reference"):
+                if name in attacks:
+                    raise RequestError(400, reason)
+                if name in excluded:
+                    excluded[name] = reason
     for name in attacks:
         if name not in vulnerabilities:
             raise RequestError(400, "Choose a known attack.")
@@ -120,12 +139,16 @@ def compatible_attacks(gate, simulator, model, selection, requests):
     return {"available": attacks, "excluded": excluded}
 
 
-def attack_catalog(simulator, model, selection):
+def attack_catalog(simulator, model, selection, references=()):
     gate = ApprovalGate(requester="plugin website")
     requests, pairs, chosen = resolved_requests(gate, simulator, model, selection)
     # With no runnable pair, show environment-level attack choices for editing only.
     settings = requests or [{"environment_options": {simulator: p["options"]}} for p in chosen]
-    catalog = compatible_attacks(gate, simulator, model, dict(selection, attacks="all"), settings)
+    choices, reference = plugin_references.choices(references, model, selection, gate.environments[simulator]["capabilities"])
+    catalog = compatible_attacks(gate, simulator, model, dict(selection, attacks="all"), settings, reference, choices)
+    catalog["references"] = choices
+    if reference:
+        catalog["reference"] = reference.summary
     if not requests:
         catalog["blocked"] = pairs
     return catalog
@@ -135,7 +158,7 @@ def propose(handler, session):
     selection = handler.read_json()
     identity = selection.get("model")
     simulator = selection.get("simulator", "mock-sim")
-    if (set(selection) - {"model", "attack", "attacks", "simulator", "environment", "environments", "task", "tasks"}
+    if (set(selection) - {"model", "attack", "attacks", "simulator", "environment", "environments", "task", "tasks", "one_run_task", "reference"}
             or not isinstance(simulator, str)):
         return handler.error(400, "Use named selections.")
     model = session.models.get(identity) if isinstance(identity, str) else None
@@ -145,8 +168,11 @@ def propose(handler, session):
     gate.machines = {}
     requests, pairs, chosen = resolved_requests(gate, simulator, model, selection)
     if not requests:
+        if "one_run_task" in selection:
+            raise RequestError(400, pairs[-1]["reason"] + " Choose a compatible task.")
         raise RequestError(400, "Choose at least one compatible task and environment.")
-    catalog = compatible_attacks(gate, simulator, model, selection, requests)
+    choices, reference = plugin_references.choices(handler.server.references, model, selection, gate.environments[simulator]["capabilities"])
+    catalog = compatible_attacks(gate, simulator, model, selection, requests, reference, choices)
     attacks, excluded = catalog["available"], catalog["excluded"]
     if not attacks:
         return handler.error(400, "No compatible attacks for the selected settings.")
@@ -181,10 +207,20 @@ def propose(handler, session):
         if "time_limits" in spec:
             model["time_limits"] = spec["time_limits"]
         metadata.update(registered_model=model["name"], registered_sha256=model["sha256"])
+    vulnerabilities = gate.model_types[model.get("model_type", "control-policy")].vulnerabilities
+    if reference and any(vulnerabilities[name].get("requires_reference") for name in attacks):
+        if model["sha256"] != reference.for_sha256:
+            raise RequestError(409, "The model changed. Review a fresh proposal.")
+        metadata["reference"] = reference.summary
+    if ("reference" not in selection and handler.server.references
+            and (selection.get("attacks") == "all" or "reference" in metadata)):
+        metadata["reference_choices"] = choices
     proposals = []
     for request in requests:
         request.update(policy_fields(session, model, simulator))
         request["metadata"].update(metadata)
+        if "reference" in metadata:
+            request["reference"] = reference.request()
         request["scenarios"] = attacks
         request["metadata"]["reasons"] = {name: "Selected on the plugin website." for name in attacks}
         proposal = gate.propose(request)
@@ -196,7 +232,7 @@ def propose(handler, session):
     contents = json.dumps([[part.digest for part in proposals], versions, model, pairs], sort_keys=True)
     digest = hashlib.sha256(contents.encode()).hexdigest()
     session.pending = ticket, digest, gate, proposals, model, versions, pairs
-    handler.send(200, {"id": ticket, "digest": digest, "model": model,
+    handler.send(200, {"id": ticket, "digest": digest, "model": model, "reference": metadata.get("reference"),
                        "task": pairs[0]["task"], "pairs": pairs, "environment": simulator,
                        "preset": chosen[0], "presets": chosen,
                        "scenarios": attacks, "excluded": excluded, "plugins": versions, "simulator_revision": revision,
@@ -217,11 +253,24 @@ def approve(handler, session):
     try:
         current = presets(gate.environments, first["model_type"])[simulator]
         current_tasks = {item["id"]: item for item in tasks(simulator)}
+        def task_unchanged(task):
+            if task is None:
+                return True
+            if task["kind"] == "one-run":
+                return matching_task(task, current_tasks.values(), current, gate.environments[simulator]) == task
+            return current_tasks.get(task["id"]) == task
+
         unchanged = (added_sha256(gate.environments, simulator) == first["metadata"]["simulator_revision"]
                      and all(current.get(pair["preset"]["id"]) == pair["preset"]
-                             and (pair["task"] is None or current_tasks.get(pair["task"]["id"]) == pair["task"])
+                             and task_unchanged(pair["task"])
                              for pair in pairs)
                      and revisions(gate, proposals[0]) == versions)
+        if unchanged and "reference_choices" in first["metadata"]:
+            choices, _ = plugin_references.choices(handler.server.references, model, {},
+                                                   gate.environments[simulator]["capabilities"])
+            unchanged = choices == first["metadata"]["reference_choices"]
+        if unchanged and "reference" in first:
+            unchanged = local_model_matches(first["reference"]["model"], first["metadata"]["reference"])
         if unchanged and "fingerprint" in model:
             machine = handler.server.machines[model["machine"]]
             current_id, sha = remote_identity(machine, first["model"])
@@ -309,7 +358,10 @@ def run(session, ticket, gate, proposals, model, cancel):
 
         folder = root if len(proposals) == 1 else root / f"{index:02}"
         changed = dict(status="failed", error="The model or its weights changed or became unavailable. Review again.")
-        if local and not local_model_matches(proposal.request["model"], model):
+        request = proposal.request
+        if local and (not local_model_matches(request["model"], model)
+                      or "reference" in request and not local_model_matches(
+                          request["reference"]["model"], request["metadata"]["reference"])):
             with session.lock:
                 child.update(changed)
             continue

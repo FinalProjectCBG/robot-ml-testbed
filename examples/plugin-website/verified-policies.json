@@ -1,0 +1,19 @@
+{
+  "models": [],
+  "references": [
+    {
+      "for_sha256": "50633a9e456a8de052de7cafa193652b4568a4e739e4f84def27e486057da233",
+      "name": "Clean reach",
+      "path": "models/bc_policy.npz",
+      "sha256": "0e070c7ffb1137dfed06d6955f6f9a98c1928e376102588af6ffaf2268261b1c",
+      "tolerance": 0.2
+    },
+    {
+      "for_sha256": "777e2c0f3e501fb18dac6d7ba2c3addca72dafa9f54357d3b4f4471a512a5813",
+      "name": "Clean reach",
+      "path": "models/bc_policy.npz",
+      "sha256": "0e070c7ffb1137dfed06d6955f6f9a98c1928e376102588af6ffaf2268261b1c",
+      "tolerance": 0.2
+    }
+  ]
+}

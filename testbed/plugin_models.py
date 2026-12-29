@@ -72,6 +72,13 @@ def _validate(data):
     return sorted(set(keys) & {"camera", "instruction"})
 
 
+def policy_inputs(data):
+    try:
+        return _validate(data)
+    except (ValueError, SyntaxError, TypeError, KeyError, EOFError, RuntimeError, zipfile.BadZipFile, zlib.error):
+        raise ValueError("Use a numeric NumPy policy for two joints, up to 4 MiB expanded.") from None
+
+
 def model_catalog(handler, session):
     if handler.command == "GET":
         return handler.send(200, list(session.models.values()))
@@ -80,9 +87,9 @@ def model_catalog(handler, session):
         return handler.error(400, "Choose a named .npz policy.")
     data = handler.read_body(MAX_MODEL_BYTES, "application/octet-stream")
     try:
-        required = _validate(data)
-    except (ValueError, SyntaxError, TypeError, KeyError, EOFError, RuntimeError, zipfile.BadZipFile, zlib.error):
-        return handler.error(400, "Use a numeric NumPy policy for two joints, up to 4 MiB expanded.")
+        required = policy_inputs(data)
+    except ValueError as exc:
+        return handler.error(400, str(exc))
     identity = secrets.token_hex(16)
     session.root.mkdir(mode=0o700, parents=True, exist_ok=True)
     with (session.root / f"{identity}.npz").open("xb") as file:
