@@ -92,13 +92,16 @@ def test_self_comparisons_and_incompatible_reference_files_cannot_be_offered(plu
     assert "backdoor-trigger" not in catalog["available"]
 
 
-def test_camera_reference_requires_an_environment_with_a_camera(plugin_site):
+def camera_reference(target=SHA):
     import hashlib
 
     camera = POLICY.with_name("perception_policy.npz")
-    pair = {"name": "Camera", "for_sha256": SHA, "sha256": hashlib.sha256(camera.read_bytes()).hexdigest(),
+    return {"name": "Camera", "for_sha256": target, "sha256": hashlib.sha256(camera.read_bytes()).hexdigest(),
             "path": str(camera), "tolerance": .25}
-    user = visitor(plugin_site(model_catalog={"models": [], "references": [pair]}))
+
+
+def test_camera_reference_requires_an_environment_with_a_camera(plugin_site):
+    user = visitor(plugin_site(model_catalog={"models": [], "references": [camera_reference()]}))
     model = upload(user)[1]["id"]
     for simulator, expected in [("mock-sim", ["Camera"]), ("mujoco", [])]:
         choice = {"model": model, "simulator": simulator, "environment": "default"}
