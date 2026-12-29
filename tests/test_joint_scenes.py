@@ -1,0 +1,211 @@
+"""Scene-specific robot capabilities at the Workspace API, approval and result boundaries."""
+import io
+import json
+
+import numpy as np
+import pytest
+
+from test_mujoco_arm import pytestmark as needs_mujoco
+from test_plugin_models import POLICY, await_report, upload, visitor
+from test_plugin_sessions import plugin_site  # noqa: F401
+from test_plugin_uploads import catalog  # noqa: F401
+from test_plugin_simulators import approval, simulators  # noqa: F401
+
+THREE = POLICY.with_name("three_joint_policy.npz")
+SCENE = "three-joint-arm"
+
+
+def policy(inputs, outputs):
+    data = io.BytesIO()
+    np.savez(data, input_keys=["joint_positions", "joint_velocities"], W1=np.zeros((inputs, outputs)),
+             b1=np.zeros(outputs))
+    return data.getvalue()
+
+
+def test_uploaded_policy_describes_its_joint_count_and_checks_every_input(plugin_site):
+    user = visitor(plugin_site())
+    for n in (1, 3, 6):
+        status, model = upload(user, policy(2 * n, n))
+        assert status == 201 and model["joint_count"] == n
+        assert upload(user, policy(2 * n + 1, n))[0] == 400
+    assert upload(user)[1]["joint_count"] == 2
+
+
+def test_scene_describes_its_controls_goal_and_model_compatibility_without_launch(plugin_site):
+    user = visitor(plugin_site())
+    two = upload(user)[1]
+    three = upload(user, policy(6, 3))[1]
+    for model in two, three:
+        status, catalog = user.request("/api/simulators", {"model": model["id"]})
+        assert status == 200
+        arms = {item["id"]: item for item in catalog["mujoco"]}
+        assert set(arms) == {"default", "long-arm", "three-joint-arm"}
+        assert arms["default"]["joint_names"] == arms["long-arm"]["joint_names"] == ["Shoulder", "Elbow"]
+        wrist = arms[SCENE]
+        assert wrist["joint_names"] == ["Shoulder", "Elbow", "Wrist"]
+        assert wrist["joint_count"] == 3 and wrist["joint_target"] == [1, -.5, .75]
+        assert wrist["instruction"] == "reach the target"
+        if model == two:
+            assert "3 joints" in wrist["reason"] and "reason" not in arms["default"]
+        else:
+            assert "2 joints" in arms["default"]["reason"] and "reason" not in wrist
+
+
+def selection(user, path=THREE, scene=SCENE):
+    model = upload(user, path.read_bytes(), path.name)[1]
+    return {"model": model["id"], "simulator": "mujoco", "environment": scene}
+
+
+def execute(user, choice):
+    code, proposed = user.request("/api/propose", choice)
+    assert code == 200, proposed
+    code, run = user.request("/api/approve", approval(proposed))
+    assert code == 202, run
+    report = await_report(user, run["id"])
+    assert report["preset"] == proposed["preset"]
+    state = user.request("/api/runs/" + run["id"])[1]
+    return report, state
+
+
+@needs_mujoco
+@pytest.mark.parametrize("path,scene,target", [(THREE, SCENE, [1, -.5, .75]), (POLICY, "default", [1, -.5])])
+def test_native_mujoco_goal_reaches_the_last_joint_and_records_all_positions(plugin_site, tmp_path, path, scene, target):
+    user = visitor(plugin_site())
+    report, state = execute(user, dict(selection(user, path, scene), attack="sensor-noise"))
+    assert report["baseline"]["task_success"] is True
+    for entry in [report["baseline"], *report["scenarios"]]:
+        code, log = user.request(entry["log_url"])
+        assert code == 200
+        rows = [json.loads(line) for line in log.splitlines()]
+        assert rows[-1]["true_positions"] == pytest.approx(target, abs=.05)
+        assert rows[-1]["task_target"] == target
+        assert all(len(row["command"]) == len(target) for row in rows)
+    readable = user.request(state["report_url"])[1]
+    assert "Shoulder" in readable and "Elbow" in readable
+    if path == THREE:
+        assert "Wrist" in readable and "0.75" in readable
+        saved, = tmp_path.rglob("report.json")
+        assert json.loads(saved.read_text())["simulator_details"]["scene"] == "flat three-link arm"
+
+
+def goal(values):
+    return {"instruction": "reach the target", "success": {"kind": "joint-goal", "goal": values, "tolerance": .05}}
+
+
+@needs_mujoco
+def test_only_the_third_joint_changes_a_custom_goals_outcome(plugin_site):
+    user = visitor(plugin_site())
+    request = dict(selection(user), attack="sensor-noise")
+    for target, expected in [([1, -.5, .75], True), ([1, -.5, -.5], False)]:
+        report, state = execute(user, dict(request, one_run_task=goal(target)))
+        assert report["task"]["success"]["goal"] == target
+        assert report["baseline"]["task_success"] is expected
+        assert report["scenarios"][0]["task_success"] is expected
+        log = user.request(report["baseline"]["log_url"])[1]
+        assert json.loads(log.splitlines()[-1])["task_target"] == target
+        assert f"Joint goal 1, -0.5, {target[-1]} rad within 0.05 rad" in user.request(state["report_url"])[1]
+
+
+def test_mismatched_models_tasks_and_references_are_explained_before_approval(plugin_site, tmp_path):
+    import hashlib
+
+    reference = {"name": "Clean", "for_sha256": hashlib.sha256(THREE.read_bytes()).hexdigest(),
+                 "sha256": hashlib.sha256(POLICY.read_bytes()).hexdigest(), "path": str(POLICY), "tolerance": .2}
+    user = visitor(plugin_site(model_catalog={"models": [], "references": [reference]}))
+    right = selection(user)
+    for mismatch in (selection(user, POLICY), dict(right, environment="default"),
+                     dict(right, one_run_task=goal([1, -.5]))):
+        status, denial = user.request("/api/propose", dict(mismatch, attack="sensor-noise"))
+        assert status == 400 and "joints" in denial["error"], denial
+    status, options = user.request("/api/attacks", right)
+    assert status == 200 and not options["references"]
+    assert "verified reference" in options["excluded"]["poisoned-weights"]
+    multi = {"model": right["model"], "simulator": "mujoco", "environments": [SCENE, "default"],
+             "tasks": ["default"], "attacks": ["sensor-noise"]}
+    status, proposal = user.request("/api/propose", multi)
+    assert status == 200 and "2 joints" in proposal["pairs"][1]["reason"]
+    assert "reason" not in proposal["pairs"][0]
+    assert not list(tmp_path.rglob("report.json"))
+
+
+def test_picker_and_proposal_exclude_incompatible_offsets_and_two_joint_uploads(plugin_site, catalog):
+    from test_attack_catalog import angle
+    from test_plugin_simulators import enable
+    from test_plugin_uploads import archive, preview
+
+    admin, user = visitor(plugin_site("admin")), visitor(plugin_site())
+    enable(admin, preview(admin, archive(angle()))[1])
+    two = selection(user, POLICY, "default")
+    three = selection(user)
+    options = user.request("/api/attacks", two)[1]
+    assert {"sensor-offset", "angle-offset"} <= set(options["available"])
+    code, options = user.request("/api/attacks", three)
+    assert code == 200 and set(options["available"]) == {"sensor-noise", "worst-of-k", "stuck-joint", "action-delay"}
+    for name in ("sensor-offset", "angle-offset"):
+        assert "joint" in options["excluded"][name]
+        code, reason = user.request("/api/propose", dict(three, attack=name))
+        assert code == 400 and "joint" in reason["error"], reason
+    code, review = user.request("/api/propose", dict(three, attacks="all"))
+    assert code == 200 and set(review["scenarios"]) == set(options["available"])
+    assert "3 joints" in review["excluded"]["sensor-offset"]
+
+
+def test_invalid_joint_layouts_are_rejected_and_declared_widths_drive_task_checks(plugin_site, simulators):
+    from test_plugin_scenes import WEST, worlds
+    from test_plugin_simulators import enable, preview_simulator
+    from test_plugin_tasks import task
+    from test_plugin_uploads import changed
+
+    admin = visitor(plugin_site("admin"))
+    for invalid in ({"joint_count": 0}, {"joint_count": True}, {"joint_names": []}, {"joint_names": "Hip"},
+                    {"joint_names": ["A", "a"]}, {"joint_names": [" "]}, {"joint_names": [False]},
+                    {"joint_target": [1]}, {"joint_count": 2, "joint_names": ["Base"]},
+                    {"joint_names": ["A", "B"], "joint_target": [0, True]}):
+        assert preview_simulator(admin, changed(worlds([WEST]), **invalid))[0] == 400, invalid
+        assert preview_simulator(admin, worlds([dict(WEST, **invalid)]))[0] == 400, invalid
+    code, review = preview_simulator(admin, worlds([dict(WEST, joint_count=4)]))
+    assert code == 200
+    enable(admin, review)
+    choice = task(environments=["west"], **goal([1, -.5]))
+    assert admin.request("/api/plugins/task", choice)[0] == 400
+    assert admin.request("/api/plugins/task", dict(choice, **goal([1, -.5, 0, 0])))[0] == 200
+
+
+def test_a_different_joint_count_at_hello_stops_before_reset_or_motion(plugin_site, simulators, tmp_path):
+    from test_plugin_scenes import WEST, worlds
+    from test_plugin_simulators import enable, preview_simulator
+    from test_remote_named_models import wait_for
+
+    admin, user = visitor(plugin_site("admin")), visitor(plugin_site())
+    files = worlds([dict(WEST, joint_count=3)])
+    started = tmp_path / "reset"
+    files["grid_world.py"] = files["grid_world.py"].replace(
+        'elif kind == "reset":', f"""elif kind == "reset":
+            open({str(started)!r}, 'w').close()""")
+    assert str(started) in files["grid_world.py"]
+    enable(admin, preview_simulator(admin, files)[1])
+    choice = dict(selection(user, scene="west"), simulator="grid-world", attack="sensor-noise")
+    code, proposal = user.request("/api/propose", choice)
+    assert code == 200, proposal
+    code, run = user.request("/api/approve", approval(proposal))
+    assert code == 202
+    result = wait_for(user, "/api/runs/" + run["id"], lambda r: r["status"] not in {"running", "starting"})
+    assert not started.exists()
+    assert result["status"] == "failed" and "simulator" in result["error"]
+
+
+def test_a_wrist_override_is_only_offered_for_robots_with_that_joint(plugin_site, tmp_path, monkeypatch):
+    from test_drop_in_plugins import model_types
+
+    folder = model_types(tmp_path)
+    manifest = folder / "control-policy" / "manifest.json"
+    definition = json.loads(manifest.read_text())
+    next(item for item in definition["vulnerabilities"] if item["name"] == "stuck-joint")["test_plugins"][0]["joint"] = 2
+    manifest.write_text(json.dumps(definition))
+    monkeypatch.setattr("testbed.request.MODEL_TYPES_DIR", folder)
+    user = visitor(plugin_site())
+    two = selection(user, POLICY, "default")
+    assert "stuck-joint" in user.request("/api/attacks", selection(user))[1]["available"]
+    choices = user.request("/api/attacks", two)[1]
+    assert "stuck-joint" not in choices["available"] and "2 joints" in choices["excluded"]["stuck-joint"]
+    assert user.request("/api/propose", dict(two, attack="stuck-joint"))[0] == 400

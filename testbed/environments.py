@@ -120,6 +120,43 @@ def check_id_label(name, label):
         raise ValueError("Invalid ID or label")
 
 
+JOINT_FIELDS = {"joint_names", "joint_count", "joint_target"}
+
+
+def check_joints(manifest, item):
+    """Validate a complete joint layout and supply labels for count-only declarations."""
+    if not JOINT_FIELDS.intersection(item):
+        return
+    if manifest["action_space"] != "joint-velocity" or "joint-command" not in manifest["capabilities"]:
+        raise ValueError("Joint layouts require joint-velocity and joint-command")
+    names = item.get("joint_names", [])
+    if not isinstance(names, list):
+        raise ValueError("Expected a list of joint names")
+    count = item.get("joint_count", len(names))
+    if type(count) is not int or not 1 <= count <= 4096:
+        raise ValueError("Expected 1 to 4096 joints")
+    if "joint_names" not in item:
+        names = item["joint_names"] = [f"Joint {i + 1}" for i in range(count)]
+    if (len(names) != count or not all(isinstance(n, str) and n == n.strip() and n.isprintable()
+                                        and 1 <= len(n) <= 64 for n in names)
+            or len({n.casefold() for n in names}) != count):
+        raise ValueError("Provide a distinct name for each joint")
+    if "joint_target" in item:
+        target = item["joint_target"]
+        if not isinstance(target, list) or len(target) != count or not all(map(_number, target)):
+            raise ValueError("Provide one finite target angle per joint")
+
+
+def joint_layout(entry, scene=None):
+    """Joint layout for a named environment. Legacy arm simulators default to two joints."""
+    scene = entry.get("scenes", {}).get(scene, {})
+    return scene if "joint_names" in scene else entry
+
+
+def joint_count(entry, scene=None):
+    return len(joint_layout(entry, scene).get("joint_names", ())) or 2
+
+
 def check_scenes(manifest, files):
     """Require exact file names from the package, without normalizing aliases or following links."""
     if "launch_recipe" not in manifest:
@@ -129,8 +166,9 @@ def check_scenes(manifest, files):
         raise ValueError("Expected a nonempty list of scenes")
     ids, labels, paths = {"default"}, {"default"}, set()
     for scene in scenes:
-        if not isinstance(scene, dict) or set(scene) != {"id", "label", "file"}:
+        if not isinstance(scene, dict) or set(scene) - JOINT_FIELDS != {"id", "label", "file"}:
             raise ValueError("Each scene needs an id, label and file")
+        check_joints(manifest, scene)
         name, label, path = scene["id"], scene["label"], scene["file"]
         check_id_label(name, label)
         if not isinstance(path, str) or path not in files:
@@ -153,6 +191,7 @@ def _check_manifest(manifest):
             raise ValueError(f"manifest field '{key}' must be a list of names")
     if manifest["action_space"] not in ACTION_SPACES:
         raise ValueError(f"manifest field 'action_space' must be {' or '.join(ACTION_SPACES)}")
+    check_joints(manifest, manifest)
     if "class" in manifest or "module" in manifest:
         for key in ("class", "module"):
             if not isinstance(manifest.get(key), str) or not manifest[key].strip():
@@ -245,6 +284,9 @@ def load_simulator(folder):
         entry["adapter"] = _load_class(folder, manifest, where)
     else:
         entry.update(launch_recipe=manifest["launch_recipe"], time_limits=manifest["time_limits"])
+    for key in ("joint_names", "joint_target"):
+        if key in manifest:
+            entry[key] = manifest[key]
     if "task_instruction" in manifest:
         entry["task_instruction"] = manifest["task_instruction"]
     if "reference_limits" in manifest:

@@ -385,6 +385,9 @@ class EnvironmentProcess(JsonLinesProcess):
         differences = [f"it does not provide {', '.join(map(repr, lacking))}"] if lacking else []
         if self.action_space != spec["expects"]["action_space"]:
             differences.append(f"it takes {self.action_space} actions, not {spec['expects']['action_space']}")
+        count = spec["expects"].get("joint_count")
+        if count and count != self.hello.get("joint_count"):
+            differences.append(f"expected {count} joints, received a different joint_count")
         if differences:
             self._kill()
             raise StartupFailure(f"the simulator did not start: '{spec['name']}' is not what its manifest says: "

@@ -33,6 +33,10 @@ class IncompatibleTask(ValueError):
 
 def reset_options(entry, item, preset):
     """One resolved set of options for the clean run and all attacks."""
+    if item["success"]["kind"] == "joint-goal":
+        count = preset.get("joint_count", 2)
+        if len(item["success"]["goal"]) != count:
+            raise IncompatibleTask(f'{preset["label"]} requires a goal for each of its {count} joints.')
     options = dict(preset["options"])
     initial = item["initial_conditions"]
     if not isinstance(initial, dict) or "instruction" in initial:
@@ -76,7 +80,7 @@ def check_task(item):
     if rule != {"kind": "simulator"}:
         if (not isinstance(rule, dict) or rule.get("kind") != "joint-goal"
                 or "joint-command" not in entry["capabilities"]):
-            raise ValueError("Expected simulator success or a two-joint goal")
+            raise ValueError("Expected simulator success or a joint goal")
         check_joint_task({key: value for key, value in rule.items() if key != "kind"})
     for name in selected:
         reset_options(entry, item, available[name])
@@ -93,7 +97,7 @@ def one_run_task(details, simulator, environments, entry):
     if not isinstance(text, str) or not text.strip() or not text.isprintable():
         raise RequestError(400, "Provide a robot instruction.")
     if not isinstance(rule, dict) or rule.get("kind") != "joint-goal" or "joint-command" not in entry["capabilities"]:
-        raise RequestError(400, "Choose a supported task or a simulator with a two-joint goal.")
+        raise RequestError(400, "Choose a supported task or a simulator with a joint goal.")
     check_joint_task({key: value for key, value in rule.items() if key != "kind"})
     return {"kind": "one-run", "id": "@one-run", "label": "One-run task", "simulator": simulator,
             "environments": environments, "initial_conditions": {}, "instruction": text, "success": rule}

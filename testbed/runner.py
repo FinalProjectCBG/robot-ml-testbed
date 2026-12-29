@@ -410,6 +410,7 @@ def _run_scenario(config, trace, processes, environments):
     )
     goal = (config.get("task") or {}).get("goal")
     command_faults = CommandFaults(tests, environment.joint_count)
+    declared_target = (config.get("environment_process") or {}).get("expects", {}).get("joint_target")
     record_target = isinstance(environment, MockArmSim) and (
         "target" in options or any(test.hook == "scene" for test in tests)
     )
@@ -514,6 +515,8 @@ def _run_scenario(config, trace, processes, environments):
                     }
                     if goal is not None:
                         row["task_target"] = list(goal)
+                    elif declared_target is not None:
+                        row["task_target"] = declared_target
                     elif record_target:
                         row["task_target"] = list(environment.target)
                 try:

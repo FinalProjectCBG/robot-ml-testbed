@@ -46,12 +46,35 @@ def presets(catalog, model_type="control-policy"):
     for item in definitions("environment"):
         if item["simulator"] in choices:
             choices[item["simulator"]][item["id"]] = item
+    for name, available in choices.items():
+        entry = catalog[name]
+        for item in available.values():
+            layout = environments.joint_layout(entry, item["id"])
+            if "joint_names" in layout:
+                item.update(joint_names=layout["joint_names"], joint_count=len(layout["joint_names"]),
+                            instruction=entry.get("task_instruction"))
+                if "joint_target" in layout:
+                    item["joint_target"] = layout["joint_target"]
     return choices
 
 
-def simulator_catalog(model_type="control-policy", required_inputs=()):
+def model_mismatch(preset, joints):
+    expected = preset.get("joint_count", 2)
+    if joints and joints != expected:
+        return f'{preset["label"]} needs {expected} joints. This policy commands {joints}.'
+
+
+def simulator_catalog(model_type="control-policy", required_inputs=(), joint_count=None):
     catalog = environments.load_environments()
-    return {name: [{"id": item["id"], "label": item["label"]} for item in sorted(
+    def choice(item):
+        fields = ("id", "label", "joint_count", "joint_names", "joint_target", "instruction")
+        result = {key: item[key] for key in fields if key in item}
+        reason = model_mismatch(item, joint_count)
+        if reason:
+            result["reason"] = reason
+        return result
+
+    return {name: [choice(item) for item in sorted(
                 entries.values(), key=lambda e: (e["id"] != "default", e["label"].casefold()))]
             for name, entries in presets(catalog, model_type).items()
             if set(required_inputs) <= catalog[name]["capabilities"]}

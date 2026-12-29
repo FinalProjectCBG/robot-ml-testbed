@@ -43,6 +43,7 @@ def example_zip(folder, names):
                     # Keep the installed simulator and its downloadable example side by side.
                     manifest = json.loads(source)
                     manifest["name"] = "mujoco-scenes"
+                    manifest["scenes"] = [scene for scene in manifest["scenes"] if scene["file"] in names]
                     source = json.dumps(manifest, indent=2) + "\n"
                 bundle.writestr(zipfile.ZipInfo(name), source)
     except (OSError, TypeError, ValueError):
@@ -248,7 +249,7 @@ class PluginHandler(BaseHTTPRequestHandler):
                 if not model:
                     return self.error(404, "Select a model from this session.")
             model_type = model.get("model_type", "control-policy")
-            simulators = simulator_catalog(model_type, model.get("required_inputs", ()))
+            simulators = simulator_catalog(model_type, model.get("required_inputs", ()), model.get("joint_count"))
             if self.path == "/api/simulators" and not settings:
                 return self.send(200, simulators)
             simulator = settings.pop("simulator", None) if self.command == "POST" else "mock-sim"
