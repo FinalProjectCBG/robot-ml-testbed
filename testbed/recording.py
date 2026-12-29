@@ -128,7 +128,8 @@ class RecordingEnv:
         self.index = 0
 
     def observe(self):
-        observation = {key: array[self.index] for key, array in self.frames.items()}
+        # A recorded companion trajectory is comparison evidence, never a model input.
+        observation = {key: array[self.index] for key, array in self.frames.items() if key != "baseline_eef_pos"}
         observation["instruction"] = self.instruction
         return observation
 
@@ -148,10 +149,22 @@ class RecordingEnv:
     def objects(self):
         return dict(self.meta.get("objects") or {})
 
+    def _position(self, field):
+        positions = self.frames.get(field)
+        if positions is None or positions.shape[1:] != (3,) or positions.dtype.kind not in "iuf":
+            return None
+        sample = positions[self.index]
+        if not all(math.isfinite(v) for v in sample):
+            return None
+        return [float(v) for v in sample]
+
+    @property
+    def baseline_eef_pos(self):
+        return self._position("baseline_eef_pos")
+
     @property
     def end_effector_position(self):
-        position = self.frames.get("robot0_eef_pos")
-        return [float(v) for v in position[self.index]] if position is not None else None
+        return self._position("robot0_eef_pos")
 
     def idle_action(self):
         return [0.0] * (self.action_size - 1) + [-1.0]

@@ -19,12 +19,13 @@ What the model prints to standard error is kept in a file (see testbed/processes
 import os
 import time
 
+from .adapters import MODEL_SPEC_TEXT_FIELDS
 from .model_wrapper import encode_value
 from .plugins import FaultFailure
 from .processes import JsonLinesProcess, ProcessFailure, StartupFailure, check_recipe, check_time_limits
 
 KIND = "model-process"
-RECORD_FIELDS = ("path", "launch_recipe", "time_limits", "source", "revision")
+RECORD_FIELDS = ("path", "launch_recipe", "time_limits", *MODEL_SPEC_TEXT_FIELDS)
 TIME_LIMITS = ("start_up", "step", "scenario")
 # Where a model on a remote machine lives and where its runs write (testbed/remote_runs.py).
 REMOTE_FIELDS = ("machine", "output_folder")
@@ -104,6 +105,8 @@ class ModelProcess(JsonLinesProcess):
         except (TypeError, ValueError, OverflowError, RecursionError) as error:
             # A simulator or test plugin can supply a value that cannot travel in a JSON line.
             raise FaultFailure("Could not encode the observation for the model process.") from error
+        self.intermediate_outputs = response.get("intermediate_outputs")
+        self.chunk = response.get("chunk")
         return response["action"]
 
 

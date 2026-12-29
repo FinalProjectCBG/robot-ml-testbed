@@ -84,6 +84,18 @@ Follow the [offline website walkthrough](examples/plugin-website/README.md) to p
 
 Use a private local checkout. Each server started with `--plugin-role` gives **every visitor** that role. Moderators can enable trusted attack and simulator code. Admins can also add environments and tasks. Users run tests with the approved plugins. Enabled code runs with the host’s permissions.
 
+## Compare VLA stand-ins offline
+
+From the project root, use the quick-start Python environment and choose a fresh output folder.
+
+```sh
+python scripts/vla_example.py runs/vla-example
+```
+
+Open `runs/vla-example/report.md` and follow **DropVLA** to the first `excursion` trial. The block slips at step 2, the model recovers it at step 3, and the task succeeds. Compare `place`, which releases only at the expected step 8. All results are **Synthetic**. The example needs no model files, credentials, network, container, GPU or hardware.
+
+The [VLA example guide](docs/vla-example.md) explains all five paper views, matched conditions, thresholds, family weights and how to render the saved reports again.
+
 ## Run the arm with MuJoCo
 
 The [MuJoCo request](requests/mujoco.json) selects the [bundled simulator](simulators/mujoco/) by name with `"environment": "mujoco"`. It tests the same control policy on a [flat two-link arm](simulators/mujoco/mujoco_arm.xml) with mass and force-limited motors. It runs headlessly on a CPU. Its links have no collisions or mechanical stops, so the step log can show the arm coasting past a limit. These are simulated motor settings, without calibration to a physical arm.
