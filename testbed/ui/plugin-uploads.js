@@ -396,7 +396,7 @@ window.addEventListener("session-ready", () => {
   }
 
   function refreshEnvironments(previous, selected, draft) {
-    environment.disabled = false;
+    environment.disabled = custom.disabled = false;
     const presets = choices[simulator.value] || [];
     environment.replaceChildren(...presets.map(item => new Option(item.label, item.id)));
     if (presets.some(item => item.id === previous)) environment.value = previous;
@@ -411,7 +411,7 @@ window.addEventListener("session-ready", () => {
     // A model change invalidates every outstanding catalog, task and attack response.
     currentScene = {simulator: simulator.value};
     currentAttacks = null;
-    simulator.disabled = environment.disabled = task.disabled = attack.disabled = true;
+    simulator.disabled = environment.disabled = custom.disabled = task.disabled = attack.disabled = true;
     for (const box of byId("extra-environments").querySelectorAll("input")) box.disabled = true;
     updateAvailability();
     const ids = selectedNames("model");
