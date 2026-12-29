@@ -3,7 +3,10 @@ from plugin_page import select_model_file
 from test_joint_scenes import POLICY, THREE
 from test_mujoco_arm import pytestmark as needs_mujoco
 from test_page_in_chrome import chrome, page  # noqa: F401
+from test_plugin_models import visitor
 from test_plugin_sessions import plugin_site  # noqa: F401
+from test_plugin_simulators import simulators  # noqa: F401
+from test_plugin_tasks import prepare, publish_task, task
 from test_workspace_chat import DEMO, agent, isolated_home  # noqa: F401
 
 
@@ -130,6 +133,70 @@ def test_advanced_retains_an_excluded_chat_group_through_partial_approval(page, 
         page.get_by_role("button", name="Approve and run partial selection").click()
     assert approved.value.request.post_data_json == {"id": manual["id"], "digest": manual["digest"], "partial": True}
     page.get_by_role("link", name="Report", exact=True).wait_for(timeout=20000)
+
+
+def test_advanced_keeps_an_explicit_task_excluded_in_every_selected_environment(page, plugin_site, agent, simulators):
+    admin = visitor(plugin_site("admin"))
+    prepare(admin)
+    publish_task(admin, task())
+    page.set_default_timeout(6000)
+    page.goto(plugin_site(llm_config=agent.config))
+    with page.expect_response("**/api/workspace/chat"):
+        select_model_file(page, POLICY)
+    agent.answer = {"simulator": "grid-world", "environments": ["Default"],
+                    "tasks": ["default", "Reach the mark"], "attacks": ["sensor-noise"]}
+    plan = say(page, "Test sensor noise on grid-world Default with the simulator task and Reach the mark.")["proposal"]
+    assert plan["partial"] and len(plan["pairs"]) == 2
+    page.get_by_text("Advanced setup", exact=True).click()
+    page.locator("#attack:enabled option[value=sensor-noise]:checked").wait_for(state="attached")
+    with page.expect_response("**/api/propose") as review:
+        page.locator("#review-test").click()
+    assert review.value.request.post_data_json["tasks"] == ["default", "reach"]
+    manual = review.value.json()
+    assert manual["partial"] and manual["pairs"][1]["reason"] == plan["pairs"][1]["reason"]
+    page.get_by_role("button", name="Approve and run partial selection").wait_for()
+    agent.answer = {"environments": ["East target"]}
+    fixed = say(page, "Use East target instead.")["proposal"]
+    assert not fixed["partial"] and len(fixed["pairs"]) == 2
+
+
+def test_advanced_does_not_reinstate_named_tasks_replaced_by_a_one_run_task(page, plugin_site, agent, simulators):
+    publish_task(visitor(plugin_site("admin")), task(simulator="mock-sim", environments=["default"]))
+    page.set_default_timeout(6000)
+    page.goto(plugin_site(llm_config=agent.config))
+    with page.expect_response("**/api/workspace/chat"):
+        select_model_file(page, POLICY)
+    agent.answer = {"simulator": "mock-sim", "tasks": ["default", "Reach the mark"], "attacks": ["sensor-noise"]}
+    plan = say(page, "Test noise on both mock-sim's own task and Reach the mark.")["proposal"]
+    assert len(plan["pairs"]) == 2
+    page.locator("#extra-tasks input[value=reach]:checked").wait_for(state="attached")
+    agent.answer = {"clear": ["tasks"], "instruction": "touch the spot", "goal": [1, -.5], "tolerance": .1}
+    custom = say(page, "Replace both tasks with touching the spot at 1, -0.5 within 0.1 radians.")["proposal"]
+    assert len(custom["pairs"]) == 1 and custom["task"]["id"] == "@one-run"
+    page.get_by_text("Advanced setup", exact=True).click()
+    with page.expect_response("**/api/propose") as review:
+        page.locator("#review-test").click()
+    assert "tasks" not in review.value.request.post_data_json
+    assert len(review.value.json()["pairs"]) == 1
+
+
+def test_advanced_requires_revision_of_an_incompatible_chat_simulator(page, plugin_site, agent):
+    page.set_default_timeout(6000)
+    page.goto(plugin_site(llm_config=agent.config))
+    with page.expect_response("**/api/workspace/chat"):
+        select_model_file(page, POLICY.with_name("perception_policy.npz"))
+    agent.answer = {"simulator": "mujoco", "environments": ["Long arm"], "tasks": ["default"],
+                    "attacks": ["sensor-noise"]}
+    blocked = say(page, "Try the camera policy under sensor noise on MuJoCo's Long arm and its default task.")
+    assert not blocked["proposal"] and "camera" in blocked["reply"]
+    page.get_by_text("Advanced setup", exact=True).click()
+    simulator = page.locator("#simulator:enabled")
+    assert simulator.input_value() == "mujoco"
+    assert page.locator("#review-test").is_disabled()
+    simulator.select_option("mock-sim")
+    with page.expect_response("**/api/propose") as review:
+        page.locator("#review-test").click()
+    assert review.value.json()["scenarios"] == ["sensor-noise"]
 
 
 def test_stopping_a_slow_correction_cannot_restore_the_old_or_late_proposal(page, plugin_site, agent):
