@@ -31,9 +31,11 @@ main input[type=file]::file-selector-button { color: var(--accent); margin-right
 #test-review { display: grid; gap: 10px; padding-top: 16px; border-top: 1px solid var(--edge); }
 #scenario-groups { margin: 0; min-width: 0; padding: 10px 14px; border: 1px solid var(--edge); border-radius: 10px; }
 #scenario-groups legend { padding-inline: 4px; font-size: .89rem; font-weight: 600; }
-#attack-types { display: flex; flex-wrap: wrap; gap: 6px 12px; margin-bottom: 7px; }
-#attack-types label { min-height: 32px; background: var(--raised); border-radius: 6px; padding: 5px 10px; }
-#attack-types label:has(:checked) { color: var(--accent); box-shadow: inset 0 0 0 1px currentColor; }
+#pairings { margin-top: 8px; }
+#pairings p { color: var(--warn); }
+#pairings, #attack-types { display: flex; flex-wrap: wrap; gap: 6px 12px; margin-bottom: 7px; }
+#pairings label, #attack-types label { min-height: 32px; background: var(--raised); border-radius: 6px; padding: 5px 10px; }
+#pairings label:has(:checked), #attack-types label:has(:checked) { color: var(--accent); box-shadow: inset 0 0 0 1px currentColor; }
 #attack-types input { flex: none; }
 #scenario-groups p, .outcomes small { color: var(--muted); font-size: .8rem; }
 .outcomes small { display: block; margin-top: 4px; line-height: 1.4; }

@@ -15,7 +15,7 @@ window.addEventListener("session-ready", () => {
 
   function extraChoices(field, selected) {
     const container = byId("extra-" + field.id + "s");
-    const keep = container.dataset.simulator === simulator.value
+    const keep = field === model || container.dataset.simulator === simulator.value
       ? [...container.querySelectorAll("input:checked")].map(box => box.value) : [];
     container.dataset.simulator = simulator.value;
     container.replaceChildren();
@@ -84,6 +84,50 @@ window.addEventListener("session-ready", () => {
     updateAvailability();
   };
 
+  const pairTasks = byId("pair-tasks");
+  const pairings = byId("pairings");
+  pairTasks.onchange = () => { refreshPairings(); updateAvailability(); };
+  pairings.onchange = updateAvailability;
+
+  function refreshPairings() {
+    const models = selectedNames("model");
+    const tasks = selectedNames("task");
+    const enabled = models.length > 1 && tasks.length > 1;
+    byId("pair-options").hidden = !enabled;
+    if (!enabled) pairTasks.checked = false;
+    pairings.hidden = !pairTasks.checked;
+    const previous = [...pairings.querySelectorAll("input")];
+    pairings.replaceChildren();
+    if (pairings.hidden) return;
+    for (const id of models) {
+      const choice = [...model.options].find(option => option.value === id);
+      const duplicate = [...model.options].some(other => other !== choice && other.dataset.name === choice.dataset.name);
+      for (const name of tasks) {
+        const label = document.createElement("label");
+        const box = document.createElement("input");
+        box.type = "checkbox";
+        box.value = name;
+        box.dataset.model = id;
+        box.checked = !previous.length || previous.some(old => old.dataset.model === id && old.value === name && old.checked);
+        const title = [...task.options].find(option => option.value === name).text;
+        label.append(box, (duplicate ? choice.text : choice.dataset.name) + " · " + title);
+        pairings.append(label);
+      }
+    }
+    const help = document.createElement("p");
+    help.textContent = "Select at least one pairing for each model and task.";
+    pairings.append(help);
+  }
+
+  function missingPair() {
+    if (!pairTasks.checked) return false;
+    const selected = [...pairings.querySelectorAll("input:checked")];
+    const missing = selectedNames("model").some(id => !selected.some(box => box.dataset.model === id))
+      || selectedNames("task").some(id => !selected.some(box => box.value === id));
+    pairings.querySelector("p").hidden = !missing;
+    return missing;
+  }
+
   const all = byId("all-attacks");
   all.onchange = updateAvailability;
   function updateAvailability() {
@@ -95,28 +139,68 @@ window.addEventListener("session-ready", () => {
     for (const box of byId("extra-attacks").querySelectorAll("input")) box.disabled = attack.disabled;
     for (const box of byId("extra-tasks").querySelectorAll("input")) box.disabled = task.disabled;
     const review = byId("review-test");
-    review.disabled = review.dataset.busy === "yes" || !model.value || !task.value || task.disabled
+    review.disabled = missingPair() || review.dataset.busy === "yes" || !model.value || !task.value || task.disabled
       || attack.disabled || (!all.checked && !blockedPairs.length && (!conflict.hidden
         || (!selectedNames("attack").some(Boolean) && !groups.querySelector("input:checked"))));
   }
 
+  function referenceChoices(catalog) {
+    const ids = selectedNames("model");
+    const extra = byId("extra-references");
+    extra.replaceChildren();
+    [catalog, ...(catalog.others || [])].forEach((item, i) => {
+      const id = ids[i];
+      const select = i ? document.createElement("select") : reference;
+      select.dataset.model = id;
+      select.replaceChildren(...item.references.map(ref => new Option(ref.name, ref.name)));
+      if (item.references.length > 1) select.prepend(new Option("Choose for comparisons", ""));
+      select.value = item.reference?.name || "";
+      if (!item.references.length) return;
+      const label = i ? document.createElement("label") : reference.labels[0];
+      const name = [...model.options].find(option => option.value === id).text;
+      label.textContent = ids.length > 1 ? "Clean reference for " + name : "Clean reference";
+      if (i) {
+        label.append(select);
+        select.onchange = reference.onchange;
+        extra.append(label);
+      }
+    });
+    reference.parentElement.hidden = !catalog.references.length;
+    extra.hidden = !extra.childElementCount;
+  }
+
+  async function campaignChoices(settings) {
+    const ids = selectedNames("model");
+    const references = selectedReferences();
+    const catalogs = await Promise.all(ids.map(id => api("attacks", {
+      ...settings, model: id || undefined, reference: references[id],
+    })));
+    if (catalogs.length === 1) return catalogs[0];
+    const ready = catalogs.filter(item => !item.blocked);
+    const sources = ready.length ? ready : catalogs;
+    const matches = new Map();
+    for (const item of sources) {
+      for (const match of item.matches) matches.set(match.name, match);
+    }
+    const excluded = Object.assign({}, ...sources.map(item => item.excluded));
+    for (const key of matches.keys()) delete excluded[key];
+    return {...catalogs[0], others: catalogs.slice(1), matches: [...matches.values()], available: [...matches.keys()], excluded,
+      attack_types: Object.assign({}, ...sources.map(item => item.attack_types)),
+      blocked: ready.length ? [] : catalogs.flatMap(item => item.blocked)};
+  }
+
   let currentAttacks;
   async function refreshAttacks(selected) {
+    refreshPairings();
     const tasks = taskSettings();
-    const settings = {simulator: simulator.value, model: model.value || undefined,
-      environments: selectedNames("environment"), reference: reference.value || undefined, ...tasks};
+    const settings = {simulator: simulator.value, environments: selectedNames("environment"), ...tasks};
     currentAttacks = settings;
     attack.disabled = true;
     updateAvailability();
-    const catalog = tasks && task.value ? await api("attacks", settings) : {available: [], excluded: {}};
+    const catalog = tasks && task.value ? await campaignChoices(settings) : {available: [], excluded: {}};
     if (currentAttacks !== settings) return;
     blockedPairs = catalog.blocked || [];
-    if (catalog.references) {
-      reference.replaceChildren(...catalog.references.map(item => new Option(item.name, item.name)));
-      if (catalog.references.length > 1) reference.prepend(new Option("Choose for comparisons", ""));
-      reference.value = catalog.reference?.name || "";
-      reference.parentElement.hidden = !catalog.references.length;
-    }
+    if (catalog.references) referenceChoices(catalog);
     const previous = attack.value;
     const missing = (chosenAttacks || []).filter(name => name && !catalog.available.includes(name));
     scenarioChoices(catalog);
@@ -268,10 +352,24 @@ window.addEventListener("session-ready", () => {
     simulator.disabled = environment.disabled = task.disabled = attack.disabled = true;
     for (const box of byId("extra-environments").querySelectorAll("input")) box.disabled = true;
     updateAvailability();
-    const id = model.value;
-    const catalog = await api("simulators", id ? {model: id} : undefined);
+    const ids = selectedNames("model");
+    const catalogs = await Promise.all(ids.map(id => api("simulators", id ? {model: id} : undefined)));
     if (request !== catalogRequest) return;
-    choices = catalog;
+    choices = catalogs[0];
+    if (ids.length > 1) {
+      for (const name of Object.keys(choices)) {
+        if (!catalogs.every(items => items[name])) {
+          delete choices[name];
+          continue;
+        }
+        for (const item of choices[name]) {
+          item.reason = catalogs.map((catalog, i) => {
+            const reason = catalog[name].find(entry => entry.id === item.id)?.reason;
+            return reason && [...model.options].find(option => option.value === ids[i]).dataset.name + " · " + reason;
+          }).filter(Boolean).join(" ");
+        }
+      }
+    }
     const previous = simulator.value;
     simulator.replaceChildren(...Object.keys(choices).map(name => new Option(name, name)));
     if (choices[previous]) simulator.value = previous;
@@ -285,10 +383,17 @@ window.addEventListener("session-ready", () => {
 
   function failure(error) { feedback(error.message, true); }
   function clearReference() {
+    byId("extra-references").replaceChildren();
+    byId("extra-references").hidden = true;
     reference.replaceChildren();
     reference.parentElement.hidden = true;
   }
-  model.onchange = () => { clearReference(); refresh().catch(failure); };
+  model.onchange = () => {
+    extraChoices(model);
+    clearReference();
+    refresh().catch(failure);
+  };
+  byId("extra-models").onchange = () => refresh().catch(failure);
   byId("review-test").addEventListener("ready", updateAvailability);
   simulator.onchange = () => { clearReference(); refreshEnvironments(); };
   byId("refresh-attacks").onclick = () => refresh().catch(failure);

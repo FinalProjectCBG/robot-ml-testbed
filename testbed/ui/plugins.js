@@ -84,3 +84,24 @@ function scenarioSettings() {
   if (!groups.length) return {attacks};
   return {attacks: attacks.length ? attacks : undefined, attack_types: groups};
 }
+
+function selectedReferences() {
+  const references = {};
+  for (const select of document.querySelectorAll("#reference, #extra-references select")) {
+    if (select.value) references[select.dataset.model] = select.value;
+  }
+  return references;
+}
+
+function campaignSettings() {
+  const models = selectedNames("model");
+  const selection = {models, simulator: byId("simulator").value, environments: selectedNames("environment"),
+    ...taskSettings(), ...scenarioSettings()};
+  const references = selectedReferences();
+  if (Object.keys(references).length) selection.references = references;
+  if (byId("pair-tasks").checked) {
+    selection.pairings = Array.from(byId("pairings").querySelectorAll("input:checked"),
+      box => ({model: box.dataset.model, task: box.value}));
+  }
+  return selection;
+}

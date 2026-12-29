@@ -219,6 +219,12 @@ class PluginHandler(BaseHTTPRequestHandler):
         from . import plugin_runs
         if self.path in ("/api/propose", "/api/campaign") and self.command == "POST":
             return plugin_runs.propose(self, session)
+        if self.path == "/api/campaign/discard" and self.command == "POST":
+            selection = self.read_json()
+            # A delayed edit must never revoke the next proposal.
+            if session.pending and selection == {"id": session.pending[0]}:
+                session.pending = None
+            return self.send(200, {})
         if self.path == "/api/approve" and self.command == "POST":
             return plugin_runs.approve(self, session)
         if self.path.startswith("/api/runs/") and self.path.endswith("/cancel") and self.command == "POST":
