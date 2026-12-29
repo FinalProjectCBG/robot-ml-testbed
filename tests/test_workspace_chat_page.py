@@ -140,3 +140,25 @@ def test_stopping_a_slow_correction_cannot_restore_the_old_or_late_proposal(page
         assert not page.locator("#approve-test").is_visible()
     finally:
         resume.set()
+
+
+def test_advanced_requires_new_values_after_an_incompatible_chat_goal(page, plugin_site, agent):
+    page.set_default_timeout(6000)
+    page.goto(plugin_site(llm_config=agent.config))
+    with page.expect_response("**/api/workspace/chat"):
+        select_model_file(page, POLICY)
+    agent.answer = {"simulator": "mujoco", "environments": ["Default"], "instruction": "reach the target",
+                    "goal": [1, -0.5, 0.75], "tolerance": 0.1, "attacks": ["sensor-noise"]}
+    turn = say(page, "Use MuJoCo default, reach [1, -0.5, 0.75] within 0.1, and test noise")
+    assert not turn["proposal"] and "2 joints" in turn["reply"]
+    page.get_by_text("Advanced setup", exact=True).click()
+    shoulder = page.get_by_label("Shoulder goal")
+    shoulder.wait_for()
+    assert shoulder.input_value() == "" and page.get_by_label("Elbow goal").input_value() == ""
+    assert not page.locator("#review-test").is_enabled()
+    shoulder.fill("0.8")
+    assert not page.locator("#review-test").is_enabled()
+    page.get_by_label("Elbow goal").fill("-0.25")
+    page.locator("#review-test").click()
+    page.locator("#test-review").wait_for()
+    assert "0.8, -0.25" in page.locator("#test-review").inner_text()

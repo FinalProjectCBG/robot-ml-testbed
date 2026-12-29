@@ -309,9 +309,10 @@ window.addEventListener("session-ready", () => {
       const {instruction, success} = draft.one_run_task;
       byId("one-run-instruction").value = instruction || "";
       byId("joint-tolerance").value = success.tolerance ?? "";
-      byId("joint-goals").querySelectorAll("input").forEach((input, i) => {
-        input.value = success.goal?.[i] ?? "";
-      });
+      // A mismatched goal requires a correction. Never carry just the first few angles across.
+      const angles = byId("joint-goals").querySelectorAll("input");
+      const matches = success.goal?.length === angles.length;
+      angles.forEach((input, i) => { input.value = matches ? success.goal[i] : ""; });
     }
     const previous = draft ? draft.tasks?.[0] : currentScene?.simulator === scene.simulator ? task.value : null;
     if (!previous) choseSimulatorTask = false;
