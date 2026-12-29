@@ -1,5 +1,8 @@
 """Account signup through the public HTTP and browser boundaries."""
+import subprocess
+import sys
 import threading
+from contextlib import ExitStack
 
 import pytest
 
@@ -72,39 +75,50 @@ def test_submissions_are_rate_limited_per_account_across_sessions(account_site):
     assert demo_user(base, "jo").request("/api/request-access", {"reason": "Run a test"})[0] == 201
 
 
-def test_offline_demo_shows_the_verified_identity_and_the_private_request_in_chrome(tmp_path):
-    import subprocess
-    import sys
+@pytest.fixture
+def start_demo(tmp_path):
+    """Restart the actual CLI on the same private store, with a new process each time."""
+    args = [sys.executable, "-u", "scripts/account_ui.py", "--offline-demo", "--state-dir", str(tmp_path),
+            "--port", "0"]
+    with ExitStack() as stack:
+        def start():
+            stack.close()
+            server = stack.enter_context(subprocess.Popen(args, stdout=subprocess.PIPE, text=True))
+            stack.callback(server.terminate)
+            line = server.stdout.readline()
+            assert line.startswith("Account website at http://127.0.0.1:")
+            assert "Offline demo" in line
+            return line.split()[3]
+
+        yield start
+
+
+def test_offline_demo_shows_the_verified_identity_and_the_private_request_in_chrome(start_demo):
     sync_api = pytest.importorskip("playwright.sync_api")
     with sync_api.sync_playwright() as playwright:
         try:
             browser = playwright.chromium.launch(channel="chrome", args=["--disable-updater-scheduler"])
         except sync_api.Error as error:
             pytest.skip(f"Google Chrome unavailable: {error}")
-        args = [sys.executable, "-u", "scripts/account_ui.py", "--offline-demo", "--state-dir", str(tmp_path),
-                "--port", "0"]
-        with subprocess.Popen(args, stdout=subprocess.PIPE, text=True) as server:
-            try:
-                line = server.stdout.readline()
-                assert line.startswith("Account website at http://127.0.0.1:")
-                page = browser.new_page(viewport={"width": 1280, "height": 800})
-                page.goto(line.split()[3])
-                assert "Offline demo" in page.locator("header").inner_text()
-                page.locator("#sign-in").click()
-                page.locator("#demo-user").select_option("maya")
-                page.locator("#demo-continue").click()
-                page.get_by_text("maya@example.test", exact=True).wait_for()
-                page.get_by_label("Reason for access").fill("Test my robot in simulation.")
-                page.get_by_role("button", name="Submit request").click()
-                expect = sync_api.expect
-                expect(page.locator("#title")).to_have_text("Request pending")
-                page.get_by_role("button", name="Check status").click()
-                page.reload()
-                expect(page.locator("#title")).to_have_text("Request pending")
-                page.get_by_role("button", name="Sign out").click()
-                expect(page.locator("#sign-in")).to_be_visible()
-                assert "maya@example.test" not in page.locator("body").inner_text()
-                assert page.request.get(line.split()[3] + "/api/account").status == 401
-            finally:
-                server.terminate()
-                browser.close()
+        try:
+            base = start_demo()
+            page = browser.new_page(viewport={"width": 1280, "height": 800})
+            page.goto(base)
+            assert "Offline demo" in page.locator("header").inner_text()
+            page.locator("#sign-in").click()
+            page.locator("#demo-user").select_option("maya")
+            page.locator("#demo-continue").click()
+            page.get_by_text("maya@example.test", exact=True).wait_for()
+            page.get_by_label("Reason for access").fill("Test my robot in simulation.")
+            page.get_by_role("button", name="Submit request").click()
+            expect = sync_api.expect
+            expect(page.locator("#title")).to_have_text("Request pending")
+            page.get_by_role("button", name="Check status").click()
+            page.reload()
+            expect(page.locator("#title")).to_have_text("Request pending")
+            page.get_by_role("button", name="Sign out").click()
+            expect(page.locator("#sign-in")).to_be_visible()
+            assert "maya@example.test" not in page.locator("body").inner_text()
+            assert page.request.get(base + "/api/account").status == 401
+        finally:
+            browser.close()
