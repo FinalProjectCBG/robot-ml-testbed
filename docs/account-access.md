@@ -47,7 +47,7 @@ Check for skipped browser tests. The [Chrome walkthrough](../tests/test_account_
 
 ## AWS readiness and cost limits
 
-**Deployment is on hold.** The personal AWS Free Tier account has a **$0 out-of-pocket budget**. On 29 December 2026, after reconnecting the restricted `robot-student` profile in `us-east-1`, STS verified the caller. A read-only Cognito `ListUserPools` request limited to one result returned `AccessDeniedException`. Pool inventory remains unknown. That denial does not establish whether an existing pool’s public sign-in endpoints work. The profile has no deployment or billing permissions.
+**Deployment is on hold.** The personal AWS Free Tier account has a **$0 out-of-pocket budget**. On 29 December 2026, after the account owner updated permissions for `robot-student`, STS verified the caller and Cognito `ListUserPools` succeeded. The complete response contained **zero user pools in `us-east-1`**. Live sign-in in that region needs a user pool, an app client and a hosted domain. No resources were created and no live registration was tested.
 
 Before any separately authorized live work, recheck the temporary login with `aws sts get-caller-identity --profile robot-student` privately. Keep account identifiers out of reports. An authorized operator with access to the specific pool must verify its settings, regional availability, plan and quotas. The application needs no AWS CLI profile, IAM keys or permission to enumerate pools.
 
