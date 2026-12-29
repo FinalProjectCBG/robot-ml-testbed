@@ -46,6 +46,7 @@ CLEAR = {"simulator": ["simulator"], "models": ["models"], "environments": ["env
          "tasks": ["tasks", "one_run_task"], "pairings": ["pairings"], "references": ["references"],
          "scenarios": ["attacks", "attack_types"]}
 DELEGATED = ("simulator", "environments", "tasks", "scenarios")
+ONE_RUN_FIELDS = {"instruction", "goal", "tolerance"}
 FIELDS = {"delegate": {"type": "array", "items": {"enum": list(DELEGATED)}}, "intent": {"enum": ["update", "answer", "redirect", "cancel", "repeat"]}, "answer": TEXT,
           "references": {"type": "object", "additionalProperties": TEXT},
           "pairings": {"type": "array", "items": {"type": "object", "properties": {"model": TEXT, "task": TEXT},
@@ -112,8 +113,9 @@ def normalize(edit, draft, choices):
         options = [(s, s) for s in choices["simulators"]]
         edit["simulator"] = resolve(edit["simulator"], options, "simulator")
     simulator = edit.get("simulator", draft.get("simulator"))
-    # An explicit task list replaces prior tasks. Resolving earlier labels does not.
-    if "tasks" in edit:
+    # A named list alone replaces prior tasks. A simultaneous one-run edit
+    # keeps its omitted details unless the user explicitly cleared tasks.
+    if "tasks" in edit and not ONE_RUN_FIELDS & edit.keys():
         edit.setdefault("clear", []).append("tasks")
     if simulator:
         if "simulator" not in draft:
@@ -278,9 +280,10 @@ def choose(server, session):
     catalogs = [simulator_catalog(m.get("model_type", "control-policy"), m.get("required_inputs", ()),
                                   m.get("joint_count")) for m in models]
     # A model or task supplied later can rule out a previous assumption. Keep explicit choices.
-    for field in ("simulator", "environments"):
+    for field in DELEGATED:
         if field in session.assumptions and (field in session.delegate or "simulator" not in draft):
-            draft.pop(field, None)
+            for name in CLEAR[field]:
+                draft.pop(name, None)
             session.assumptions.pop(field)
     if "simulator" not in draft and "simulator" in session.delegate and models:
         choices = catalog(session)
@@ -427,9 +430,7 @@ def finish(server, session, body, edit):
         session.pending_link = pending_link
     if pending_link and "models" not in edit:
         clear.append("models")
-    if "simulator" in session.draft and "simulator" in edit and edit["simulator"] != session.draft["simulator"]:
-        clear.append("environments")
-    if {"instruction", "goal", "tolerance"} & edit.keys():
+    if ONE_RUN_FIELDS & edit.keys():
         task = session.draft.get("one_run_task", {}) if "tasks" not in clear else {}
         instruction = edit.pop("instruction", task.get("instruction"))
         success = dict(task.get("success", {}), kind="joint-goal")
@@ -442,6 +443,9 @@ def finish(server, session, body, edit):
     for key in clear:
         session.delegate.discard(key)
     session.delegate.update(edit.pop("delegate", ()))
+    # Keep environment delegation when switching simulators.
+    if "simulator" in session.draft and "simulator" in edit and edit["simulator"] != session.draft["simulator"]:
+        clear.append("environments")
     if "attacks" in edit or "attack_types" in edit:
         clear.append("scenarios")
     for field in [*clear, *edit]:
@@ -450,12 +454,18 @@ def finish(server, session, body, edit):
         for name in CLEAR[field]:
             session.draft.pop(name, None)
     if "models" in clear or "models" in edit:
-        session.draft.pop("references", None)
+        previous = session.draft.pop("references", {})
+        retained = {key: previous[key] for key in edit.get("models", []) if key in previous}
+        if retained:
+            session.draft["references"] = retained
     if "references" in edit:
         edit["references"] = {**session.draft.get("references", {}), **edit["references"]}
     session.draft.update(edit)
-    choose(server, session)
-    reply = question(session.draft)
+    try:
+        choose(server, session)
+        reply = question(session.draft)
+    except RequestError as error:
+        reply = str(error)
     if problem:
         reply = problem + (" " + reply if reply else "")
     if session.pending_link:

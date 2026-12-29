@@ -63,17 +63,15 @@ window.addEventListener("session-ready", () => {
   }
 
   const conflict = byId("attack-conflict");
-  let chosenAttacks;
-  attack.onchange = () => {
-    extraChoices(attack);
+  let chosenAttacks, chosenFor;
+  function chooseAttacks() {
     chosenAttacks = selectedNames("attack");
+    chosenFor = JSON.stringify(currentAttacks);
     conflict.hidden = true;
     updateAvailability();
-  };
-  byId("extra-attacks").onchange = () => {
-    chosenAttacks = selectedNames("attack");
-    updateAvailability();
-  };
+  }
+  attack.onchange = () => { extraChoices(attack); chooseAttacks(); };
+  byId("extra-attacks").onchange = chooseAttacks;
   groups.onchange = () => {
     // A group replaces the suggested first scenario. Explicit names stay selected.
     if (!chosenAttacks) {
@@ -188,6 +186,7 @@ window.addEventListener("session-ready", () => {
     const excluded = Object.assign({}, ...sources.map(item => item.excluded));
     for (const key of matches.keys()) delete excluded[key];
     return {...catalogs[0], others: catalogs.slice(1), matches: [...matches.values()], available: [...matches.keys()], excluded,
+      partial_matches: Object.assign({}, ...sources.map(item => item.partial_matches)),
       attack_types: Object.assign({}, ...sources.map(item => item.attack_types)),
       blocked: ready.length ? [] : catalogs.flatMap(item => item.blocked)};
   }
@@ -211,14 +210,20 @@ window.addEventListener("session-ready", () => {
     if (catalog.references) referenceChoices(catalog);
     const previous = attack.value;
     const missing = (chosenAttacks || []).filter(name => name && !catalog.available.includes(name));
+    // Reconfirm partial coverage after a task or environment edit. A refresh
+    // with the same settings keeps an explicit selection.
+    const scope = JSON.stringify(settings);
+    if (draft) chosenFor = scope;
+    const partial = chosenFor === scope ? [] : (chosenAttacks || []).filter(name => catalog.partial_matches?.[name]);
     scenarioChoices(catalog);
     if (draft) {
       for (const box of groups.querySelectorAll("input")) box.checked = !!draft.attack_types?.includes(box.value);
     }
-    conflict.hidden = !missing.length;
-    if (missing.length) {
-      conflict.textContent = missing.map(name => name + " is unavailable. " + (catalog.excluded[name] || "")).join(" ")
-        + " Choose another attack or select All compatible attacks.";
+    conflict.hidden = !missing.length && !partial.length;
+    if (!conflict.hidden) {
+      const reasons = missing.map(name => name + " is unavailable. " + (catalog.excluded[name] || ""));
+      for (const name of partial) reasons.push(name + " matches only some combinations. " + catalog.partial_matches[name]);
+      conflict.textContent = reasons.join(" ") + " Choose an attack again or select All compatible attacks.";
       const prompt = new Option("Choose an attack", "");
       prompt.disabled = true;
       attack.prepend(prompt);
@@ -227,8 +232,8 @@ window.addEventListener("session-ready", () => {
     else if (catalog.available.includes(selected)) attack.value = selected;
     else if (catalog.available.includes(previous)) attack.value = previous;
     attack.disabled = !catalog.available.length;
-    extraChoices(attack, chosenAttacks);
-    byId("add-attacks").hidden ||= !!missing.length;
+    extraChoices(attack, conflict.hidden ? chosenAttacks : []);
+    byId("add-attacks").hidden ||= !conflict.hidden;
     updateAvailability();
     if (!draft && attack.value !== previous && byId("advanced-setup").open) byId("setup").dispatchEvent(new Event("change"));
     const reasons = Object.entries(catalog.excluded);

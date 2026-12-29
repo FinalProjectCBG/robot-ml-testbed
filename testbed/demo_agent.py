@@ -76,12 +76,17 @@ class ScriptedDemoLLM:
                         for name, value in row.get("outcomes", {}).items()]
             answer = "Recorded outcomes — " + ", ".join(measured) + "." if measured else "No results in this run yet."
             return self._call("workspace_draft", intent="answer", answer=answer)
+        cancel = re.match(r"\s*(?:(?:can|could|would|will) you\s+)?(?:please[,\s]+)?cancel\b", text)
+        if cancel:
+            text = text[cancel.end():].strip(" .?!")
         # The demo only understands its scripted requests. A keyword in another
         # sentence (for example, faults in a tennis match) is not a selection.
-        if not re.fullmatch(r"(?:[\s.,!]|\b(?:test|the|use|try|run|on|in|and|with|have|it|instead|please|"
+        if text and not re.fullmatch(r"(?:[\s.,!]|\b(?:test|the|use|try|run|on|in|and|with|have|it|instead|please|"
                             r"mujoco|three-joint arm|reach the target|all faults|all attacks|all scenarios|"
-                            r"worst-of-k|cancel|this|proposal|review)\b)+", text):
+                            r"worst-of-k|this|proposal|review)\b)+", text):
             return self._call("workspace_draft", intent="redirect")
+        if cancel:
+            return self._call("workspace_draft", intent="cancel")
         choices = {}
         if "mujoco" in text:
             choices["simulator"] = "mujoco"
@@ -94,8 +99,6 @@ class ScriptedDemoLLM:
                 choices["attacks"] = scope
         if "worst-of-k" in text:
             choices["attacks"] = ["worst-of-k"]
-        if text.startswith("cancel"):
-            choices = {"intent": "cancel"}
         return self._call("workspace_draft", **(choices or {"intent": "redirect"}))
 
     def respond(self, system, messages, tools):
