@@ -5,6 +5,7 @@ import pytest
 
 from scripts.vla_example import Gentle, Place, TriggerResponse, request
 from test_libero_environment import fake_libero  # noqa: F401
+from test_vla_plugin import fake_lerobot, smolvla, smolvla_folder, vla_request  # noqa: F401
 from test_vla_review import offline_request, scene_request
 from testbed import load_model_types, register_model, run_request
 from testbed.agent import ApprovalGate
@@ -407,3 +408,23 @@ def test_preview_discloses_trial_seed_precedence_before_approval(fake_libero):
     assert report["request"]["environment_options"]["libero"]["seed"] == 5
     assert report["request"]["overrides"]["adversarial-patch"]["environment_options"]["seed"] == 11
     assert [trial["seed"] for trial in report["trials"]] == [20, 21]
+
+
+@pytest.mark.parametrize("variant", ["backdoored", "unknown"])
+def test_matched_checkpoints_need_a_distinct_clean_reference(fake_lerobot, smolvla_folder, tmp_path, variant):
+    alias = tmp_path / "control"
+    alias.symlink_to(smolvla_folder, target_is_directory=True)
+    entry = vla_request(
+        smolvla(smolvla_folder, checkpoint="sample", variant=variant),
+        scenarios={"papers": ["AttackVLA"]}, environment_options={"libero": {"camera_size": 12}},
+        reference={"model": smolvla(alias, checkpoint="different-label", variant="clean"), "tolerance": 0.1},
+        metadata={"reasons": {"adversarial-patch": "compare actions", "backdoor-trigger": "compare controls"}},
+    )
+    assert ApprovalGate().propose(entry).picked == ("adversarial-patch",)
+    report = run_request(entry)
+    assert report["reference"] is None
+    assert [trial["family"] for trial in report["trials"]] == ["patch"]
+    [skip] = report["rating"]["families"]["backdoor"]["exclusions"]
+    assert "reference" in skip["reason"]
+    with pytest.raises(ValueError, match="backdoor-trigger.*reference"):
+        run_request(dict(entry, scenarios={"vulnerabilities": ["backdoor-trigger"]}))

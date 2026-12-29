@@ -1031,6 +1031,17 @@ def joint_conflict(vulnerability, entry, scene=None, overrides=None):
     return None
 
 
+def _same_checkpoint(subject, reference):
+    """Compare execution inputs, without trusting different labels or declarations."""
+    if not isinstance(subject, dict) or not isinstance(reference, dict):
+        return False
+    if any(subject.get(key) != reference.get(key) for key in ("machine", "adapter", "launch_recipe")):
+        return False
+    if is_remote(subject):
+        return subject["path"] == reference["path"]
+    return Path(subject["path"]).samefile(reference["path"])
+
+
 def _reference_problem(request, model_type):
     """A bad reference disables only the comparisons that need it in a broad paper selection."""
     if "reference" not in request:
@@ -1044,16 +1055,11 @@ def _reference_problem(request, model_type):
         check_model_spec(model, "reference.model")
         _check_loadable(model, model_type, "reference.model")
         subject = request.get("model")
-        if subject is not None and _declaration(request, "model").get("variant") == "backdoored":
-            same = isinstance(model, str) and model == subject
-            if is_model_process(model) and is_model_process(subject):
-                # Variant declarations and timeouts cannot turn one process into two.
-                same = all(model.get(key) == subject.get(key) for key in ("machine", "launch_recipe"))
-                if same:
-                    same = (model["path"] == subject["path"] if is_remote(model)
-                            else Path(model["path"]).samefile(subject["path"]))
-            if same:
-                return "the backdoored model cannot serve as its own known-clean reference"
+        if isinstance(model, str) and model == subject and _declaration(request, "model").get("variant") == "backdoored":
+            return "the backdoored stand-in cannot serve as its own known-clean reference"
+        if isinstance(request.get("scenarios"), dict) and _same_checkpoint(subject, model):
+            label = "backdoored model" if subject.get("variant") == "backdoored" else "model under test"
+            return f"the {label} cannot serve as its own known-clean reference"
         # Inspect local adapter metadata only. Preview never builds a model or starts a process.
         if isinstance(model, dict) and not is_model_process(model) and not is_remote(model):
             identity = getattr(ADAPTERS[model["adapter"]], "identity", None)
