@@ -108,6 +108,30 @@ def test_fallback_keeps_the_chat_choices_in_the_editable_form(page, plugin_site,
     assert "worst-of-k" in page.locator("#test-review").inner_text()
 
 
+def test_advanced_retains_an_excluded_chat_group_through_partial_approval(page, plugin_site, agent):
+    page.set_default_timeout(6000)
+    page.goto(plugin_site(llm_config=agent.config))
+    with page.expect_response("**/api/workspace/chat"):
+        select_model_file(page, POLICY)
+    agent.answer = {"simulator": "mock-sim", "tasks": ["default"], "attacks": ["sensor-noise"],
+                    "attack_types": ["Backdoor"]}
+    plan = say(page, "Test sensor noise and Backdoor on the default mock-sim task.")["proposal"]
+    assert plan["partial"] and "verified reference" in plan["excluded"]["backdoor-trigger"]
+    page.get_by_text("Advanced setup", exact=True).click()
+    page.locator("#attack:enabled option[value=sensor-noise]:checked").wait_for(state="attached")
+    assert page.get_by_label("Backdoor (unavailable)").is_checked()
+    with page.expect_response("**/api/propose") as review:
+        page.locator("#review-test").click()
+    manual = review.value.json()
+    assert manual["selectors"] == {"attacks": ["sensor-noise"], "attack_types": ["backdoor"]}
+    assert manual["partial"] and manual["excluded"] == plan["excluded"]
+    assert "backdoor-trigger" in page.locator("#review-excluded").inner_text()
+    with page.expect_response("**/api/approve") as approved:
+        page.get_by_role("button", name="Approve and run partial selection").click()
+    assert approved.value.request.post_data_json == {"id": manual["id"], "digest": manual["digest"], "partial": True}
+    page.get_by_role("link", name="Report", exact=True).wait_for(timeout=20000)
+
+
 def test_stopping_a_slow_correction_cannot_restore_the_old_or_late_proposal(page, plugin_site, agent):
     import threading
 
