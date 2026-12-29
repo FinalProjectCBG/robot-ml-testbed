@@ -5,6 +5,21 @@ from test_plugin_models import POLICY
 from test_plugin_sessions import plugin_site  # noqa: F401
 
 
+def test_one_run_task_waits_for_the_uploaded_models_simulators(page, plugin_site):
+    page.set_viewport_size({"width": 390, "height": 844})
+    page.goto(plugin_site(), wait_until="networkidle")
+    delayed = []
+    page.route("**/api/simulators", lambda route: delayed.append(route), times=1)
+    with page.expect_request("**/api/simulators"):
+        select_model_file(page, POLICY)
+    custom = page.get_by_label("Use a one-run task")
+    assert custom.is_disabled()
+    delayed.pop().continue_()
+    custom.check()
+    page.get_by_label("Robot instruction").wait_for()
+    assert custom.is_checked()
+
+
 def test_one_run_form_shows_measured_goal_and_invalidates_review_on_edit(page, plugin_site):
     page.set_default_timeout(3000)
     page.set_viewport_size({"width": 390, "height": 844})
