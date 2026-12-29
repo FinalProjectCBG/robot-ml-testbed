@@ -3,11 +3,13 @@ const byId = id => document.getElementById(id);
 const names = {
   bootstrap: "First admin appointed", recover: "Admin access recovered",
   approve: "Approved as User", reject: "Request rejected", reopen: "Request reopened",
+  suspend: "Access suspended", reinstate: "Access reinstated",
+  "email-change": "Verified email changed",
   "lock-authenticator": "Authenticator locked", "restore-authenticator": "Authenticator restored"
 };
 const titleCase = text => text[0].toUpperCase() + text.slice(1);
 const when = seconds => new Date(seconds * 1000).toLocaleString();
-const state = row => row.locked ? "Locked" : titleCase(row.role || row.status);
+const state = row => row.locked ? "Locked" : titleCase(row.status === "approved" ? row.role : row.status);
 let csrf, records, selected;
 
 function element(tag, text) {
@@ -34,7 +36,10 @@ function selectAccount(row) {
   byId("pending").hidden = row.status !== "pending";
   byId("reopen").hidden = row.status !== "rejected";
   byId("permissions").hidden = row.status !== "approved";
-  byId("role").required = row.status === "approved";
+  byId("suspension").hidden = row.status !== "suspended";
+  if (row.status === "suspended") {
+    byId("restore-role").textContent = `The next sign-in restores the ${titleCase(row.role)} role.`;
+  }
   for (const option of byId("role").options) option.disabled = option.value === row.role;
   const history = byId("history");
   history.replaceChildren();
@@ -93,6 +98,10 @@ async function perform(action) {
 byId("decision").onsubmit = event => {
   event.preventDefault();
   const action = event.submitter.id === "change-role" ? "role" : event.submitter.id;
+  if (action === "role" && !byId("role").value) {
+    byId("error").textContent = "Choose a different role.";
+    return;
+  }
   const data = {action, id: selected.id, version: selected.version, note: byId("note").value};
   if (action === "reject") data.explanation = byId("explanation").value;
   if (action === "role") data.role = byId("role").value;
@@ -112,5 +121,6 @@ window.addEventListener("pageshow", event => {
 });
 perform(async () => {
   csrf = (await api("/api/account")).csrf;
+  watchSession(csrf);
   await refresh();
 });

@@ -1,8 +1,10 @@
 """Loopback account website. Separate from the operator's fixed-role server."""
 import hmac
 import html
+import math
 import re
 import secrets
+import shutil
 import sqlite3
 import threading
 import time
@@ -17,8 +19,97 @@ from .plugin_ui import ASSETS, EXAMPLES, PLUGIN_ROLES, PluginHandler, RequestErr
 
 
 PUBLIC = {"/account.js": "text/javascript", "/account.css": "text/css", "/testbed.css": "text/css",
+          "/session-warning.js": "text/javascript", "/session-warning.css": "text/css",
           "/arm.webp": "image/webp"}
 DEMO_USERS = ("maya", "alex", "sam", "jo", "lee")
+IDLE_TIMEOUT = 30 * 60
+MAX_SESSION = 8 * 3600
+
+
+class AccountServer(ThreadingHTTPServer):
+    next_sweep = 0
+
+    def revoke(self, token):
+        with self.session_lock:
+            session = self.sessions.pop(token, None)
+            if session:
+                for cancel in session.cancellations.values():
+                    cancel.set()
+        if session is not None:
+            # Never wait for a client stalled in read_body. Its visit is no
+            # longer reachable and the request will recheck before committing.
+            if not session.lock.acquire(blocking=False):
+                shutil.rmtree(session.root, ignore_errors=True)
+                return
+            try:
+                self.clear_private_data(session)
+            finally:
+                session.lock.release()
+
+    @staticmethod
+    def clear_private_data(session):
+        session.pending = session.review = None
+        session.models.clear()
+        session.runs.clear()
+        shutil.rmtree(session.root, ignore_errors=True)
+
+    def revoke_account(self, account_id):
+        with self.session_lock:
+            tokens = [token for token, visit in self.sessions.items() if visit.account_id == account_id]
+        for token in tokens:
+            self.revoke(token)
+
+    def service_actions(self):
+        # Also observe decisions made through the CLI or another lab listener.
+        now = time.monotonic()
+        if now < self.next_sweep:
+            return
+        self.next_sweep = now + 0.25
+        with self.session_lock:
+            visits = list(self.sessions.items())
+        if not visits:
+            return
+        try:
+            accounts = self.accounts.access_states()
+        except sqlite3.Error:
+            accounts = {}
+        for token, session in visits:
+            try:
+                self.check_session(token, session)
+            except RequestError:
+                continue
+            if not self.valid_access(session, accounts.get(session.account_id)):
+                self.revoke(token)
+
+    @staticmethod
+    def valid_access(session, account):
+        return (account is not None and not account["locked"] and account["revoked_at"] == session.revoked_at
+                and (not session.role or (account["status"] == "approved" and session.role == account["role"]
+                                          and session.version == account["version"])))
+
+    def check_session(self, token, session, *, active=False):
+        with self.session_lock:
+            now = self.clock()
+            if (self.sessions.get(token) is not session or now >= session.expires
+                    or (not session.cancellations and now >= session.idle_until)):
+                self.revoke(token)
+                raise RequestError(401, "Sign in again.")
+            if active:
+                session.idle_until = now + IDLE_TIMEOUT
+            deadline = session.expires if session.cancellations else min(session.idle_until, session.expires)
+            return {"remaining": math.ceil(deadline - now),
+                    "limit": "maximum" if deadline == session.expires else "idle"}
+
+
+def session_page(page):
+    page = page.replace("<head>", """<head>
+<script src="/session-warning.js" defer></script>
+<link rel="stylesheet" href="/session-warning.css">""")
+    return page.replace("</header>", """</header>
+<aside id="session-warning" role="alert" hidden>
+  <span id="session-deadline"></span>
+  <button id="stay-signed-in">Stay signed in</button>
+</aside>""").encode()
 
 
 def account_page(offline_demo, admin=False):
@@ -35,7 +126,7 @@ def account_page(offline_demo, admin=False):
             <label for="demo-user">Demo account</label>
             <select id="demo-user" required><option value="">Select a profile</option>{choices}</select>
             <button id="demo-continue">Continue</button></form>"""
-    return page.replace("{{welcome}}", welcome).replace("{{badge}}", badge).replace("{{profiles}}", profiles).encode()
+    return session_page(page.replace("{{welcome}}", welcome).replace("{{badge}}", badge).replace("{{profiles}}", profiles))
 
 
 def workspace_page(role):
@@ -47,7 +138,7 @@ def workspace_page(role):
         hidden.append("reviewer")
     for section in hidden:
         page = re.sub(f"<!-- {section} -->.*?<!-- /{section} -->", "", page, flags=re.DOTALL)
-    return page.encode()
+    return session_page(page)
 
 
 class AccountHandler(PluginHandler):
@@ -85,15 +176,15 @@ class AccountHandler(PluginHandler):
 
     def sign_in(self, issuer, subject, username, email, authenticated):
         server = self.server
-        account = server.accounts.identify(issuer, subject, username, email)
+        account = server.accounts.identify(issuer, subject, username, email, authenticated)
         if account["locked"]:
             raise RequestError(403, "Contact the operator to verify your authenticator.")
-        if account["revoked_at"] and authenticated <= account["revoked_at"]:
-            raise RequestError(403, "Your access changed. Start a new sign-in.")
         fresh = (account["status"] == "approved" and account["access_changed"] is not None
                  and authenticated > account["access_changed"])
         role = account["role"] if fresh else None
-        session = Session(role, server.root / secrets.token_hex(16), time.monotonic() + 8 * 3600)
+        now = server.clock()
+        session = Session(role, server.root / secrets.token_hex(16), now + MAX_SESSION)
+        session.idle_until = now + IDLE_TIMEOUT
         session.account_id = account["id"]
         session.version = account["version"]
         session.revoked_at = account["revoked_at"]
@@ -112,27 +203,33 @@ class AccountHandler(PluginHandler):
 
     def checked_account(self, session):
         account = self.server.accounts.get(session.account_id)
-        if account["locked"] or session.revoked_at != account["revoked_at"]:
-            raise RequestError(401, "Your access has changed. Sign in again.")
-        if session.role and (account["status"] != "approved" or session.role != account["role"]
-                             or session.version != account["version"]):
+        if not self.server.valid_access(session, account):
             raise RequestError(401, "Your access has changed. Sign in again.")
         return account
 
     def check_workspace(self):
         token, session = self.workspace_session
-        with self.server.session_lock:
-            if self.server.sessions.get(token) is not session or session.expires <= time.monotonic():
-                raise RequestError(401, "Sign in again.")
+        self.server.check_session(token, session)
         self.checked_account(session)
+
+    def send(self, status, result, *args, **kwargs):
+        if self.workspace_session:
+            # Do not hold publication locks across socket writes.
+            self.access.close()
+            if status < 400:
+                self.check_workspace()
+        return super().send(status, result, *args, **kwargs)
 
     def read_body(self, *args, **kwargs):
         data = super().read_body(*args, **kwargs)
         if self.workspace_session:
             # Authorization may have changed while we waited for an upload.
-            self.check_workspace()
             _, session = self.workspace_session
-            if session.role == "admin" and self.path in ("/api/admin/attack-types", "/api/plugins/enable"):
+            publish = session.role == "admin" and self.path in ("/api/admin/attack-types", "/api/plugins/enable")
+            if publish or self.path == "/api/models":
+                self.access.enter_context(self.server.session_lock)
+            self.check_workspace()
+            if publish:
                 # Serialize publication with role changes, including in another server.
                 self.access.enter_context(self.server.accounts.as_admin(session, write=True))
         return data
@@ -170,12 +267,26 @@ class AccountHandler(PluginHandler):
 
         with server.session_lock:
             session = server.sessions.get(cookie.value) if cookie else None
-        if not session or session.expires <= time.monotonic():
+        if not session:
             return self.error(401, "Sign in first.")
-        account = self.checked_account(session)
-        if self.command == "POST" and not hmac.compare_digest(
+        # Check the open page's session on polls too. Another tab may have
+        # replaced the shared browser cookie with a different account.
+        if (self.command == "POST" or self.path == "/api/session-time") and not hmac.compare_digest(
                 session.csrf.encode(), self.headers.get("X-CSRF-Token", "").encode()):
             return self.error(403, "Refresh this page to use the current session.")
+        # Initial catalog requests and progress polling run without user input.
+        passive = (self.path in ("/api/session-time", "/api/attacks", "/api/simulators", "/api/tasks", "/api/attack-types")
+                   or self.command == "GET" and (self.path in ("/api/models", "/api/session")
+                                                or self.path.startswith("/api/runs/")))
+        timing = server.check_session(cookie.value, session, active=not passive)
+        account = self.checked_account(session)
+        if self.path == "/api/session-time":
+            if self.command == "POST":
+                if self.read_json():
+                    return self.error(400, "Session timing is controlled by the server.")
+                self.checked_account(session)
+                timing = server.check_session(cookie.value, session, active=True)
+            return self.send(200, timing)
         if self.command == "GET" and self.path == "/api/account":
             profile = {"username": account["username"], "email": account["email"],
                        "status": account["status"], "csrf": session.csrf}
@@ -197,19 +308,23 @@ class AccountHandler(PluginHandler):
         if self.command == "POST" and self.path == "/api/admin/accounts":
             decision = self.read_json()
             with server.session_lock:
-                if server.sessions.get(cookie.value) is not session or session.expires <= time.monotonic():
-                    return self.error(401, "Sign in again.")
+                server.check_session(cookie.value, session)
                 server.accounts.decide(session, decision)
+                if decision["action"] in ("role", "suspend", "reinstate"):
+                    server.revoke_account(decision["id"])
             return self.send(200, {})
         if self.command == "POST" and self.path == "/api/end-session":
             if self.read_json():
                 return self.error(400, "Sign out takes no settings.")
-            with server.session_lock:
-                server.sessions.pop(cookie.value, None)
+            server.revoke(cookie.value)
             logout = {"logout": server.cognito.logout} if server.cognito else {}
             return self.send(200, logout, cookie="")
         if self.command == "POST" and self.path == "/api/request-access":
-            server.accounts.request_access(session.account_id, self.read_json(), time.time())
+            request = self.read_json()
+            with server.session_lock:
+                server.check_session(cookie.value, session)
+                self.checked_account(session)
+                server.accounts.request_access(session, request, time.time())
             return self.send(201, {"status": "pending"})
         if session.role not in PLUGIN_ROLES:
             return self.error(403, "Account approval required.")
@@ -222,6 +337,9 @@ class AccountHandler(PluginHandler):
             finally:
                 self.workspace_session = None
                 shared_catalog_root.reset(scope)
+                with server.session_lock:
+                    if server.sessions.get(cookie.value) is not session:
+                        server.clear_private_data(session)
 
     def workspace(self, session):
         if self.command == "GET":
@@ -260,19 +378,50 @@ class AccountHandler(PluginHandler):
             return self.authorized(session)
         return self.error(404, "Unknown operation.")
 
+    def approve_preview(self, session, ticket, summary):
+        # Tests can supply an offline worker with no files, jobs or executable
+        # plugin code. Neither website launched by the CLI has this fixture.
+        server = self.server
+        if not server.offline_demo or server.demo_worker is None:
+            return self.error(503, self.worker_block)
+        with server.session_lock:
+            self.check_workspace()
+            session.pending = None
+            cancel = session.cancellations[ticket] = threading.Event()
+            state = session.runs[ticket] = {"status": "running", "results": []}
 
-def make_account_server(state_dir, port=8765, *, offline_demo=False, cognito=None):
+        def run():
+            try:
+                server.demo_worker(summary, cancel)
+                status = "complete"
+            except Exception:
+                status = "failed"
+            with server.session_lock:
+                session.cancellations.pop(ticket, None)
+                session.idle_until = server.clock() + IDLE_TIMEOUT
+                state["status"] = "cancelled" if cancel.is_set() else status
+
+        threading.Thread(target=run, daemon=True).start()
+        return self.send(202, {"id": ticket})
+
+
+def make_account_server(state_dir, port=8765, *, offline_demo=False, cognito=None, clock=time.monotonic,
+                        demo_worker=None):
+    if demo_worker is not None and not offline_demo:
+        raise ValueError("Worker fixtures require the offline demo.")
     if offline_demo == (cognito is not None):
         raise ValueError("Configure Cognito or explicitly choose the offline demo.")
     provider = None if offline_demo else Cognito(cognito)
     accounts = Accounts(state_dir, offline_demo)
-    server = ThreadingHTTPServer(("127.0.0.1", port), AccountHandler)
+    server = AccountServer(("127.0.0.1", port), AccountHandler)
+    server.clock = clock
+    server.demo_worker = demo_worker
     server.cognito = provider
     server.accounts = accounts
     server.references = ()
     server.root = Path(state_dir) / "sessions"
     server.catalog_root = Path(state_dir) / ("demo-catalog" if offline_demo else "lab-catalog")
     server.offline_demo = offline_demo
-    server.session_lock = threading.Lock()
+    server.session_lock = threading.RLock()
     server.sessions = {}
     return server

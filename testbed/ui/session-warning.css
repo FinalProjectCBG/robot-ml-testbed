@@ -1,0 +1,8 @@
+#session-warning:not([hidden]) {
+  position: sticky; top: 0; z-index: 5; display: flex; flex-wrap: wrap; flex: none;
+  align-items: center; justify-content: center; gap: 12px; padding: 12px 20px;
+  background: var(--warn-bg); color: var(--warn); font-size: 15px; line-height: 1.5;
+}
+#session-warning button {
+  background: var(--warn); color: var(--bg); min-height: 36px; font-size: 14px;
+}

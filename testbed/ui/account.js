@@ -17,6 +17,7 @@ function show(title, detail, action, profile) {
   byId("username").textContent = profile?.username || "";
   byId("email").textContent = profile?.email || "";
   csrf = profile?.csrf || "";
+  watchSession(csrf);
 }
 
 async function api(path, body) {
@@ -41,6 +42,8 @@ async function refresh() {
     show("Request pending", "A lab admin will review your request. Check back here for a decision before you enter Workspace.", "check-status", profile);
   } else if (profile.status === "rejected") {
     show("Request rejected", profile.explanation, null, profile);
+  } else if (profile.status === "suspended") {
+    show("Access suspended", "A lab admin must reinstate your access. Sign in again after reinstatement.", null, profile);
   } else if (profile.status === "approved" && !profile.role) {
     show("Access approved", "Sign out and sign in again with your authenticator app to use your new access.", null, profile);
   } else if (profile.status === "approved") {

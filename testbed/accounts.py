@@ -41,14 +41,21 @@ class Accounts:
             with db:
                 yield db
 
-    def identify(self, issuer, subject, username, email):
+    def identify(self, issuer, subject, username, email, authenticated):
         with self.connect() as db:
             db.execute("""INSERT INTO accounts (issuer, subject, username, email)
                           VALUES (?,?,?,?) ON CONFLICT (issuer, subject) DO NOTHING""",
                        (issuer, subject, username, email))
             account = db.execute("SELECT * FROM accounts WHERE issuer=? AND subject=?", (issuer, subject)).fetchone()
+            if account["revoked_at"] and authenticated <= account["revoked_at"]:
+                raise RequestError(403, "Your access changed. Start a new sign-in.")
             if account["email"] != email:
-                raise RequestError(403, "Ask an admin to review your changed email.")
+                target = account["id"]
+                status = "suspended" if account["status"] == "approved" else account["status"]
+                db.execute("UPDATE accounts SET email=? WHERE id=?", (email, target))
+                self.record(db, target, target, "email-change", "Verified email changed.",
+                            status, account["role"], account["explanation"])
+                account = db.execute("SELECT * FROM accounts WHERE id=?", (target,)).fetchone()
             return account
 
     def get(self, account_id):
@@ -57,6 +64,12 @@ class Accounts:
             if account is None:
                 raise RequestError(401, "Sign in again.")
             return account
+
+    def access_states(self):
+        """One snapshot for revoking visits on other listeners and through the CLI."""
+        with self.connect() as db:
+            rows = db.execute("SELECT id, status, role, locked, version, revoked_at FROM accounts")
+            return {row["id"]: row for row in rows}
 
     @contextmanager
     def as_admin(self, session, *, write=False):
@@ -87,12 +100,15 @@ class Accounts:
                 fields.add("explanation")
             if action == "role":
                 fields.add("role")
-            if (set(data) != fields or action not in ("approve", "reject", "reopen", "role")
+            transitions = {"approve": ("pending", "approved"), "reject": ("pending", "rejected"),
+                           "reopen": ("rejected", "pending"), "role": ("approved", "approved"),
+                           "suspend": ("approved", "suspended"), "reinstate": ("suspended", "approved")}
+            if (set(data) != fields or not isinstance(action, str) or action not in transitions
                     or any(type(data[k]) is not int or not 0 <= data[k] < 2**63 for k in ("id", "version"))):
                 raise RequestError(400, "Invalid account decision.")
             row = db.execute("SELECT * FROM accounts WHERE id=? AND version=?",
                              (data["id"], data["version"])).fetchone()
-            expected = {"reopen": "rejected", "role": "approved"}.get(action, "pending")
+            expected, status = transitions[action]
             if row is None or row["status"] != expected or row["locked"]:
                 raise RequestError(409, "This request has changed. Refresh the accounts list.")
             explanation = None
@@ -101,14 +117,13 @@ class Accounts:
                 if not isinstance(explanation, str) or not 1 <= len(explanation.strip()) <= 500:
                     raise RequestError(400, "Give the applicant an explanation of up to 500 characters.")
                 explanation = explanation.strip()
-            status = {"approve": "approved", "reject": "rejected", "reopen": "pending", "role": "approved"}[action]
-            role = "user" if action == "approve" else None
+            role = "user" if action == "approve" else row["role"]
             if action == "role":
                 role = data["role"]
                 if role not in PLUGIN_ROLES or role == row["role"]:
                     raise RequestError(400, "Choose a different role.")
-                if row["role"] == "admin" and not self.has_admin(db, row["id"]):
-                    raise RequestError(409, "The last usable admin must keep access.")
+            if action in ("role", "suspend") and row["role"] == "admin" and not self.has_admin(db, row["id"]):
+                raise RequestError(409, "The last usable admin must keep access.")
             self.record(db, session.account_id, row["id"], action, data["note"], status, role, explanation)
 
     @staticmethod
@@ -147,7 +162,8 @@ class Accounts:
         if not isinstance(note, str) or not 1 <= len(note.strip()) <= 500:
             raise RequestError(400, "Give a reason of up to 500 characters.")
         now = time.time()
-        if action in ("role", "lock-authenticator", "restore-authenticator", "recover"):
+        if action in ("role", "suspend", "reinstate", "email-change", "lock-authenticator",
+                      "restore-authenticator", "recover"):
             db.execute("UPDATE accounts SET revoked_at=? WHERE id=?", (now, target))
         db.execute("""UPDATE accounts SET status=?, role=?, version=version+1, access_changed=?, explanation=?
                       WHERE id=?""", (status, role, now, explanation, target))
@@ -155,7 +171,8 @@ class Accounts:
                       VALUES (?,?,?,?,?,?,?,?)""",
                    (actor, target, action, now, note.strip(), status, role, explanation))
 
-    def request_access(self, account_id, data, now):
+    def request_access(self, session, data, now):
+        account_id = session.account_id
         with self.connect() as db:
             counted = db.execute("""UPDATE accounts SET
                                     attempts=CASE WHEN window_start<=? THEN 1 ELSE attempts+1 END,
@@ -169,6 +186,7 @@ class Accounts:
             raise RequestError(400, "Give a short reason of up to 500 characters.")
         with self.connect() as db:
             updated = db.execute("""UPDATE accounts SET status='pending', requested_at=?, reason=?, version=version+1
-                                    WHERE id=? AND status='applicant'""", (now, reason.strip(), account_id))
+                                    WHERE id=? AND status='applicant' AND locked=0 AND revoked_at IS ?""",
+                                 (now, reason.strip(), account_id, session.revoked_at))
             if updated.rowcount != 1:
                 raise RequestError(409, "This account already has a request.")
