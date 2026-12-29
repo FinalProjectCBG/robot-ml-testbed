@@ -15,11 +15,12 @@ Open **Attack manifest** or **Simulator manifest** beside its upload button to r
 
 The [angle-offset example](../examples/plugin-website/angle-offset/) changes the first joint angle seen by a control policy. Its ZIP contains three files.
 
-**1. `manifest.json` declares the Python entry point and where it acts.** All fields below are required except `version`. Without a version the site displays a revision derived from the file contents.
+**1. `manifest.json` declares the attack type, Python entry point and hook.** The `attack_type` and `version` fields are optional. Without a version the site displays a revision derived from the file contents.
 
 ```json
 {
   "name": "angle-offset",
+  "attack_type": ["sensor-manipulation"],
   "description": "Understate the first joint angle by two radians.",
   "module": "offset.py",
   "class": "AngleOffset",
@@ -32,6 +33,8 @@ The [angle-offset example](../examples/plugin-website/angle-offset/) changes the
 ```
 
 Give each plugin a unique name of 1–80 ASCII letters, digits, hyphens or underscores, starting with a letter or digit. Use a channel the model can read. Use JSON `null` for a hook that has no input channel. List all required simulator capabilities. Keep the name, hook, channel, source and capabilities consistent with the class.
+
+Use `attack_type` in `manifest.json` to declare one or more techniques. A digital patch can declare `"attack_type": ["adversarial-image", "adversarial-patch"]`. **Add plugin → Attack manifest** lists the current IDs. Use each ID once. Omit this field for faults, planner controls and ungrouped attacks. Both the browser and server reject a declaration in `vulnerability.json`. Check the type names and IDs on **Review attack** before enabling the ZIP. The server checks the IDs again when enabling it.
 
 **2. `vulnerability.json` defines which model type can use the scenario and what counts as failure.** Match `name` and `test_plugins[0].plugin` to the manifest name. Match `type` to the hook. Give a source and explain an example outside the literature review in `flag`. The upload must declare a single test plugin and an empty `env_vars` list.
 
@@ -54,8 +57,6 @@ Give each plugin a unique name of 1–80 ASCII letters, digits, hyphens or under
 ```
 
 Use `control-policy`, `vla` or `llm-planner` for the website. Specify `kind` as `attack` or `fault` and `medium` as `digital` or `physical`. Include `simulation` to run from Workspace. The failure description explains the scenario to a reader. The runner measures actual outcomes using its checks.
-
-An attack can suggest one or more techniques with an optional array such as `"attack_type": ["adversarial-image", "adversarial-patch"]`. **Add plugin → Attack manifest** lists the current IDs. Use each ID once. Leave the field out for faults and planner controls. Both the browser and server check the suggestions before review. The server checks again when enabling the ZIP.
 
 **3. [`offset.py`](../examples/plugin-website/angle-offset/offset.py) implements the attack.** Extend [`TestPlugin`](../testbed/plugins.py). Use one of these hooks and implement `realized(self)` to return a boolean indicating whether the attack took effect.
 
@@ -83,9 +84,9 @@ As an admin, open **Add plugin** and choose **Attack catalog**. Search by name o
 
 The catalog loads on request. Only admins can inspect all scenarios, download packages and manage attack types. Moderators can still upload, review and enable their own packages.
 
-Open **Manage attack types** to create a type with a permanent lowercase ID and a display name. Renaming the display name preserves the ID and all memberships. Use the **Attack type** filter to find members. In a scenario’s details, check the applicable types and choose **Save membership**. Clear all boxes and save to ungroup the attack. Reassign or ungroup every member before deleting a type.
+Use the **Attack type** filter to find attacks by technique. The details show the types declared by the package. Changing membership requires a reviewed package with a revised `manifest.json`. Built-in packages get their declarations from the matching `attack_manifests` entry in the model type’s `manifest.json`.
 
-These changes persist in `test_plugins/.attack-types.json` in the checkout. Each assignment replaces the suggestions for that exact package digest. The approved files and downloadable ZIP remain unchanged. A new package revision uses its own suggestions.
+Open **Manage attack types** to create a type with a permanent lowercase ID and a display name. The list persists in `test_plugins/.attack-types.json` in the checkout. Renaming a type preserves its ID, memberships and downloadable ZIPs. A type can be deleted only when no installed or bundled manifest uses it.
 
 The Attack catalog identifies a scenario by its model type and name. For example, both the control policy and stand-in have a `sensor-noise` scenario. The six MuJoCo scenarios comprise five built-ins and the `angle-offset` upload once enabled. An example appears only after it has passed review and its installation trial.
 

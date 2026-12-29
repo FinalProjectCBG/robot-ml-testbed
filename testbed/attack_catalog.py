@@ -46,7 +46,7 @@ def _requirements(binding, plugin, contract):
     return needs + _pairing(binding)
 
 
-def _bundled(binding, contract):
+def _bundled(binding, contract, metadata):
     name = binding["name"]
     text = [name, binding["failure"], *binding["sources"]]
     if "source_note" in binding:
@@ -54,6 +54,8 @@ def _bundled(binding, contract):
     if not all(isinstance(value, str) and value.strip() for value in text):
         raise ValueError("Invalid scenario text")
     manifest = {"name": name, "hook": binding["type"], "channel": None, "required_capabilities": []}
+    if isinstance(metadata, dict) and "attack_type" in metadata:
+        manifest["attack_type"] = metadata["attack_type"]
     files = {}
     plugin = None
     exported = binding
@@ -83,6 +85,28 @@ def _catalog_manifest(folder, fields):
     if folder.parent.is_symlink() or folder.is_symlink() or path.is_symlink() or not path.is_file():
         raise ValueError("Expected a local manifest")
     return read_manifest(folder, fields)
+
+
+def uses_type(slug):
+    """An installed manifest still reserves its types if its code is unavailable."""
+    for root in (request.MODEL_TYPES_DIR, plugins.TEST_PLUGINS_DIR):
+        if root.is_symlink() or not root.is_dir():
+            continue
+        for folder in root.iterdir():
+            try:
+                manifest, _ = _catalog_manifest(folder, ("name",))
+            except ValueError:
+                continue
+            if root == request.MODEL_TYPES_DIR:
+                metadata = manifest.get("attack_manifests", {})
+                records = metadata.values() if isinstance(metadata, dict) else ()
+            else:
+                records = (manifest,)
+            for record in records:
+                ids = record.get("attack_type") if isinstance(record, dict) else None
+                if isinstance(ids, list) and slug in ids:
+                    return True
+    return False
 
 
 def _manifest_identity(folder):
@@ -146,13 +170,16 @@ def _packages():
         counts = Counter(item["name"] for item in model["vulnerabilities"]
                          if isinstance(item, dict) and isinstance(item.get("name"), str))
         reserved.update((family, name) for name in counts)
+        metadata = model.get("attack_manifests", {})
         for binding in model["vulnerabilities"]:
             try:
                 if counts[binding["name"]] != 1:
                     continue
                 # A manually registered folder is not a reviewed ZIP. Never execute or export it.
                 if request._check_vulnerability(binding, family, folder, declared) is None:
-                    yield binding, "built-in", _bundled(binding, contracts.get(family))
+                    binding.pop("attack_type", None)
+                    fields = metadata.get(binding["name"]) if isinstance(metadata, dict) else None
+                    yield binding, "built-in", _bundled(binding, contracts.get(family), fields)
             except (ValueError, KeyError, TypeError, OSError):
                 continue
     yield from _uploads(reserved, contracts)
@@ -160,19 +187,20 @@ def _packages():
 
 def memberships():
     """Return the active type names and exact scenario memberships without package contents."""
-    state = attack_types.read()
+    types = attack_types.read()
     entries = {}
-    for binding, origin, files in _packages():
+    for binding, _, files in _packages():
         digest = files_digest(files)
+        manifest = record(files["manifest.json"])
         entries[binding["model_type"], binding["name"]] = {
-            "digest": digest, "attack_type": attack_types.membership(binding, origin, digest, state),
+            "digest": digest, "attack_type": attack_types.membership(binding, manifest, types),
         }
-    return state["types"], entries
+    return types, entries
 
 
 def catalog():
     """List the current scenario records and the identity of their downloadable contents."""
-    state = attack_types.read()
+    types = attack_types.read()
     entries = []
     settings = ("test_plugins", "scenario", "failure_checks", "planner_request", "requires_reference")
     for binding, origin, files in _packages():
@@ -188,7 +216,7 @@ def catalog():
                                                          | set(binding.get("required_capabilities", []))),
                             requirements=manifest["requirements"] if origin == "built-in" else _pairing(binding),
                             vulnerability=binding, settings_json=settings_json, digest=digest,
-                            attack_type=attack_types.membership(binding, origin, digest, state)))
+                            attack_type=attack_types.membership(binding, manifest, types)))
     return entries
 
 

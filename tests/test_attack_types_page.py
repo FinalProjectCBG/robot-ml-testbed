@@ -1,4 +1,6 @@
 """Check browser-side package validation and optional catalog controls."""
+import json
+
 from test_admin_catalog_page import open_catalog
 from test_attack_catalog import angle
 from test_attack_types import MANAGE
@@ -14,16 +16,23 @@ def test_browser_checks_current_type_ids_before_sending_a_zip(page, plugin_site,
     assert not page.get_by_role("button", name="Attack catalog").count()
     sent = sent_zips(page)
     for invalid in (["nonexistent"], ["backdoor", "backdoor"], "backdoor", [1], None):
-        choose(page, "attack", archive(changed(angle(), "vulnerability.json", attack_type=invalid)))
+        choose(page, "attack", archive(changed(angle(), attack_type=invalid)))
         assert not sent, invalid
         assert all(s in page.locator("#feedback").inner_text()
-                   for s in ("attack_type", "backdoor", "adversarial-patch"))
-    choose(page, "attack", archive(changed(flicker(), "vulnerability.json", attack_type=["backdoor"])))
+                   for s in ("attack_type", "manifest.json", "backdoor", "adversarial-patch"))
+    choose(page, "attack", archive(changed(flicker(), attack_type=["backdoor"])))
     assert not sent and "fault" in page.locator("#feedback").inner_text()
+    choose(page, "attack", archive(changed(angle(), "vulnerability.json", attack_type=["backdoor"])))
+    assert not sent
+    assert all(s in page.locator("#feedback").inner_text()
+               for s in ("attack_type", "vulnerability.json", "manifest.json", "backdoor"))
     admin = visitor(plugin_site("admin"))
     assert admin.request(MANAGE, {"action": "create", "id": "drift", "name": "Drift"})[0] == 200
-    files = changed(angle(), "vulnerability.json", attack_type=["drift", "backdoor"])
+    files = changed(angle(), attack_type=["drift", "backdoor"])
     choose(page, "attack", archive(files))
+    assert "Attack types · Drift (drift), Backdoor (backdoor)" in page.locator("#file-summary").inner_text()
+    page.locator("#source-files").get_by_text("manifest.json", exact=True).click()
+    assert '"attack_type": ["drift", "backdoor"]' in page.locator("#source-files").inner_text()
     page.get_by_role("button", name="Enable attack").click()
     page.get_by_text("Enabled angle-offset.", exact=True).wait_for()
     assert len(sent) == 1
@@ -47,40 +56,25 @@ def test_type_filter_combines_with_other_filters(page, plugin_site, catalog):
     assert not types.input_value()
     assert results.get_by_role("button").count() == 24
 
-def test_assign_and_ungroup_this_revision(page, plugin_site, catalog):
+
+def test_catalog_shows_declared_groups_without_assignment_controls(page, plugin_site, catalog):
     dialog = open_catalog(page, plugin_site("admin"))
     results = dialog.get_by_role("group", name="Scenarios")
     results.get_by_text("worst-of-k", exact=True).click()
     details = dialog.get_by_role("region", name="Scenario details")
-    sensor = details.get_by_role("checkbox", name="Sensor manipulation")
-    assert sensor.count() == 1 and sensor.is_checked()
-    save = details.get_by_role("button", name="Save membership")
-    assert save.is_disabled()
-    sensor.uncheck()
-    backdoor = details.get_by_role("checkbox", name="Backdoor")
-    backdoor.check()
-    save.click()
-    dialog.get_by_text("Saved membership for worst-of-k.", exact=True).wait_for()
-    assert details.get_by_role("heading", name="worst-of-k").is_visible()
-    dialog.get_by_role("button", name="Close").click()
-    page.get_by_role("button", name="Attack catalog").click()
-    dialog.get_by_label("Attack type", exact=True).select_option(label="Backdoor")
-    results.get_by_text("worst-of-k", exact=True).click()
-    assert backdoor.is_checked() and not sensor.is_checked()
+    assert not details.get_by_role("checkbox").count()
+    assert not details.get_by_role("button", name="Save membership").count()
+    assert details.get_by_text("Sensor manipulation", exact=True).is_visible()
+    results.get_by_text("adversarial-patch", exact=True).click()
+    assert details.get_by_text("Adversarial image, Adversarial patch", exact=True).is_visible()
     page.set_viewport_size({"width": 375, "height": 812})
     for pane in (dialog, details):
         assert pane.evaluate("el => el.scrollWidth <= el.clientWidth && el.clientWidth <= window.innerWidth")
-    backdoor.uncheck()
-    save.click()
-    dialog.get_by_text("Ungrouped worst-of-k.", exact=True).wait_for()
-    assert not results.get_by_text("worst-of-k").count()
-    dialog.get_by_role("button", name="Clear filters").click()
-    results.get_by_text("worst-of-k", exact=True).click()
-    assert not details.locator("input:checked").count()
     results.get_by_text("stuck-joint", exact=True).click()
-    assert not save.count()
+    assert "Attack types" not in details.inner_text()
     results.get_by_text("jailbreak-control", exact=True).click()
-    assert not save.count()
+    assert "Attack types" not in details.inner_text()
+
 
 def test_admin_can_maintain_types_without_leaving_the_catalog(page, plugin_site, catalog):
     dialog = open_catalog(page, plugin_site("admin"))
@@ -94,27 +88,25 @@ def test_admin_can_maintain_types_without_leaving_the_catalog(page, plugin_site,
     select = dialog.get_by_label("Existing type")
     assert select.input_value() == "patch-test"
     details = dialog.get_by_role("region", name="Scenario details")
-    details.get_by_role("checkbox", name="Patch test").check()
-    details.get_by_role("button", name="Save membership").click()
-    dialog.get_by_text("Saved membership for sensor-offset.", exact=True).wait_for()
+    assert not details.get_by_role("checkbox").count()
+    select.select_option("sensor-manipulation")
     dialog.get_by_role("button", name="Delete type").click()
-    dialog.get_by_text("Reassign or ungroup all members", exact=False).wait_for()
+    dialog.get_by_text("An attack manifest still uses this type", exact=False).wait_for()
     dialog.get_by_label("New display name").fill("Updated <img>")
     dialog.get_by_role("button", name="Rename type").click()
     dialog.get_by_text("Renamed to Updated <img>.", exact=True).wait_for()
     assert not dialog.locator("img").count()
     dialog.get_by_label("Attack type", exact=True).select_option(label="Updated <img>")
-    assert dialog.get_by_role("group", name="Scenarios").locator("strong").all_inner_texts() == ["sensor-offset"]
-    renamed = details.get_by_role("checkbox", name="Updated <img>")
-    assert renamed.is_checked()
-    renamed.uncheck()
-    details.get_by_role("button", name="Save membership").click()
+    assert dialog.get_by_role("group", name="Scenarios").locator("strong").all_inner_texts() == [
+        "sensor-offset", "worst-of-k"]
+    assert details.get_by_text("Updated <img>", exact=True).is_visible()
+    dialog.get_by_label("Attack type", exact=True).select_option("patch-test")
     dialog.get_by_text("No matching scenarios.").wait_for()
     page.set_viewport_size({"width": 375, "height": 812})
     assert dialog.evaluate("el => el.scrollWidth <= el.clientWidth")
     select.select_option("patch-test")
     dialog.get_by_role("button", name="Delete type").click()
-    dialog.get_by_text("Deleted Updated <img>.", exact=True).wait_for()
+    dialog.get_by_text("Deleted Patch test.", exact=True).wait_for()
     assert not dialog.locator('option[value="patch-test"]').count()
     dialog.get_by_text("24 scenarios", exact=True).wait_for()
     dialog.get_by_role("button", name="Close").click()
@@ -128,7 +120,10 @@ def test_author_guide_lists_current_ids_without_catalog_access(page, plugin_site
     launch.click()
     guide = page.get_by_role("dialog", name="Attack manifest")
     assert "attack_type" in guide.inner_text()
-    guide.get_by_text("sensor-manipulation", exact=False).wait_for()
+    assert json.loads(guide.get_by_label("manifest.json", exact=True).inner_text())["attack_type"] == [
+        "sensor-manipulation"]
+    assert "attack_type" not in json.loads(guide.get_by_label("vulnerability.json", exact=True).inner_text())
+    sync_api.expect(guide.locator("#guide-attack-types")).to_contain_text("sensor-manipulation")
     guide.get_by_role("button", name="Close").click()
     assert admin.request(MANAGE, {"action": "create", "id": "new-technique", "name": "New technique"})[0] == 200
     launch.click()
