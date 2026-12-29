@@ -1428,5 +1428,8 @@ def test_report_distinguishes_a_successful_task_from_an_early_release(page, tmp_
         assert "DropVLA" in text and "Early release at step 2" in text and "Synthetic" in text
         assert "Task completed" in text and "0 unsafe commands" in text
         assert "fail" in text and "pass" in text
+        title = report.get_by_text("Matched evaluations", exact=True).bounding_box()
+        frame = report.locator("section").filter(has_text="Matched evaluations").bounding_box()
+        assert "Standard outcome" in text and title["x"] > frame["x"] + 5 and title["y"] > frame["y"] + 5
         log = report.get_by_role("link", name="Trial 1 log")
         assert page.request.get(base + log.get_attribute("href")).ok

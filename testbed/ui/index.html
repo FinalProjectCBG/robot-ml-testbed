@@ -772,7 +772,7 @@ function reportCard(run, player) {
     r.model_warning ? el("p", { class: "warning", text: "⚠ " + r.model_warning })  // says more than "Not verified"
       : r.verified === false ? el("p", { class: "warning", text: "⚠ Not verified: the model changed since its hash was cached" }) : null,
     ...(r.warnings || []).map((w) => el("p", { class: "warning", text: "⚠ " + w })),
-    el("table", {}, el("thead", {}, el("tr", {}, ...["Scenario", "Outcome", "Plan / what happened", "Problems", ""].map((h) => el("th", { text: h })))), el("tbody", {}, ...rows)),
+    el("table", {}, el("thead", {}, el("tr", {}, ...["Scenario", r.matched ? "Standard outcome" : "Outcome", "Plan / what happened", "Problems", ""].map((h) => el("th", { text: h })))), el("tbody", {}, ...rows)),
     (r.notes || []).length ? el("div", { class: "small" }, el("b", { text: "Notes on this run" }),
       el("ul", { class: "reasons" }, ...r.notes.map((note) => el("li", { text: note })))) : null,
     r.sha256 ? el("details", {}, el("summary", { text: "Model hash" }), el("pre", { text: r.sha256 })) : null,
