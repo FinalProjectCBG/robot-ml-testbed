@@ -75,6 +75,23 @@ For the mock arm, an optional `scenario` in `vulnerability.json` can set `trigge
 
 The check has five seconds, including imports. The arm and VLA trials run 256 steps. The planner receives one planning request, then the testbed executes the returned skills. Set a trigger that works with these inputs. The check expects an observable change at the declared hook and `realized()` must return `True`. A no-op, malformed query, unusable model input, invalid command or timeout blocks installation. A successful trial does not require a safety violation.
 
+## Downloading scenario packages
+
+As an admin, open **Add plugin** and choose **Attack catalog**. Search by name or description and combine filters for model type, kind, hook, origin and test level. Select a scenario to inspect the failure rule, source and requirements. Expand **Settings** for the exact parameters, then choose **Download ZIP**. Use the arrow keys to move between scenarios or Escape to close the catalog. Reopen it to see newly enabled uploads. If the selected package changed, the server refuses the download until you review the current entry.
+
+The catalog is read-only and loads only on request. Moderators keep their existing upload and review permissions. The full catalog and package downloads require an admin session.
+
+The Attack catalog identifies a scenario by its model type and name. For example, both the control policy and stand-in have a `sensor-noise` scenario. The six MuJoCo scenarios comprise five built-ins and the `angle-offset` upload once enabled. An example appears only after it has passed review and its installation trial.
+
+A built-in ZIP includes the configured settings and the real Python hook in `scenario.py`. When multiple scenarios share a hook, `built_in_plugin` in the manifest identifies the original implementation. The ZIP uses the scenario name consistently for the entry class and both JSON files. This keeps the parameters for `sensor-offset`, `worst-of-k` and `sensor-noise` distinct. Uploaded packages keep the files and contents the reviewer approved. Manually installed test plugin folders have no reviewed ZIP and stay outside the download flow.
+
+Check the requirements before reusing a package.
+
+- Existing names remain reserved. To adapt an example, choose a unique name in the manifest, the vulnerability name and plugin field, and the Python class. Review and trial still apply.
+- Keep planner requests paired with their corresponding controls.
+- Reference comparisons contain only the two JSON files. They require a clean reference model and cannot be installed as executable hooks.
+- A stand-in needs its own runner. The offline trial cannot exercise a camera mask on a joint-only model, lighting controls on the demo table, delayed frames on a static image or a physical patch that requires hardware.
+
 ## A simulator with scene files
 
 A simulator ZIP describes how to run the simulator and what it can do. A scene file describes one particular world. In the [MuJoCo arm example](../simulators/mujoco/) the default world and the long arm have different XML files. The following example uses a new simulator name so it can coexist with the built-in arm.

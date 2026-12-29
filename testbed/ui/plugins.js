@@ -22,6 +22,7 @@ async function api(path, body) {
     body: JSON.stringify(body),
   };
   const response = await fetch("/api/" + path, options);
+  if (response.ok && response.headers.get("Content-Type") === "application/zip") return response.blob();
   const result = await response.json();
   if (response.status === 401) ended();
   if (!response.ok) throw Object.assign(new Error(result.error), {status: response.status});

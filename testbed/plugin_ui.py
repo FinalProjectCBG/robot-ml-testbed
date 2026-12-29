@@ -15,6 +15,7 @@ from pathlib import Path
 PLUGIN_ROLES = ("user", "moderator", "admin")
 UI = Path(__file__).resolve().parent / "ui"
 ASSETS = {"plugins.html": "text/html", "plugins.js": "text/javascript", "plugins.css": "text/css",
+          "attack-catalog.js": "text/javascript",
           "plugin-zip.js": "text/javascript", "plugin-uploads.js": "text/javascript", "replay.css": "text/css",
           "replay.js": "text/javascript", "scene.js": "text/javascript", "vendor/three.js": "text/javascript",
           "testbed.css": "text/css", "plugin-models.js": "text/javascript", "plugin-guides.js": "text/javascript"}
@@ -188,6 +189,20 @@ class PluginHandler(BaseHTTPRequestHandler):
             self.authorized(session)
 
     def authorized(self, session):
+        if self.command == "GET" and self.path == "/api/admin/attacks":
+            from .attack_catalog import catalog
+            return self.send(200, catalog())
+        if self.command == "POST" and self.path == "/api/admin/attacks/download":
+            from .attack_catalog import package
+            selection = self.read_json()
+            if set(selection) != {"model_type", "name", "digest"} or not all(
+                    isinstance(value, str) and value for value in selection.values()):
+                return self.error(400, "Select a package in the attack catalog.")
+            try:
+                data = package(**selection)
+            except ValueError:
+                return self.error(409, "Package changed or unavailable. Reopen the catalog to load current entries.")
+            return self.send(200, data, kind="application/zip")
         if self.command == "GET" and self.path in EXAMPLES:
             if session.role not in ("admin", "moderator"):
                 return self.error(403, "Only an admin or moderator can download plugin examples.")

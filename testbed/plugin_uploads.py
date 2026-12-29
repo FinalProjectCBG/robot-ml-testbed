@@ -108,7 +108,7 @@ def ensure_available(name, root, reserved):
         raise RequestError(409, "That plugin or scenario already exists. Choose another name.")
 
 
-def attack_models():
+def attack_models(*, manifest_reader=read_manifest):
     """Public trial contracts from local manifests. Never import a model or plugin for preview."""
     from .attack_trial import EXAMPLES, MODELS
     from .environments import ENVIRONMENTS
@@ -117,13 +117,13 @@ def attack_models():
     available = {}
     for family in MODELS:
         try:
-            model, _ = read_manifest(MODEL_TYPES_DIR / family, ("name", "inputs", "test_levels"))
+            model, _ = manifest_reader(MODEL_TYPES_DIR / family, ("name", "inputs", "test_levels"))
             if model["name"] != family or "simulation" not in model["test_levels"]:
                 continue
             channels = set(model["inputs"])
             channels.update(key for key, value in CHANNEL_INPUTS.items() if value in model["inputs"])
             capabilities = (ENVIRONMENTS["mock-sim"]["capabilities"] if family == "control-policy" else
-                            read_manifest(EXAMPLES / "demo-table", ("name", "capabilities"))[0]["capabilities"])
+                            manifest_reader(EXAMPLES / "demo-table", ("name", "capabilities"))[0]["capabilities"])
             hooks = ["observation", "execution", "scene" if family == "control-policy" else "instruction"]
             available[family] = {"channels": sorted(channels), "hooks": hooks, "test_levels": model["test_levels"],
                                  "capabilities": sorted(capabilities)}
@@ -132,12 +132,11 @@ def attack_models():
     return available
 
 
-def _check_attack(files, manifest):
-    # Validate from labels only. The ordinary loader imports code and calls plugin.validate().
-    from . import plugins
+def validate_attack_contents(files, manifest, *, contracts=None):
+    """Check labels only, without loading code. Installers must also check name availability."""
     from .environments import ENVIRONMENTS
     from .plugin_presets import check_options
-    from .request import MODEL_TYPES_DIR, _check_vulnerability
+    from .request import _check_vulnerability
 
     name, module = manifest["name"], manifest["module"]
     if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_-]{0,79}", name) or module not in files or not module.endswith(".py"):
@@ -160,7 +159,7 @@ def _check_attack(files, manifest):
     declared = Plugins({name: SimpleNamespace(name=name, hook=manifest["hook"])})
     _check_vulnerability(binding, binding["model_type"], "vulnerability.json", plugins=declared)
     family, channel = binding["model_type"], manifest["channel"]
-    contract = attack_models().get(family)
+    contract = (attack_models() if contracts is None else contracts).get(family)
     needs = manifest["required_capabilities"] + binding.get("required_capabilities", [])
     if (not contract or manifest["hook"] not in contract["hooks"]
             or channel is not None and channel not in contract["channels"]
@@ -175,6 +174,15 @@ def _check_attack(files, manifest):
         check_options(ENVIRONMENTS["mock-sim"], options)
     elif options or "trigger" in scenario:
         raise ValueError("The demo table cannot apply reset options or triggers")
+    return binding
+
+
+def _check_attack(files, manifest):
+    from . import plugins
+    from .request import MODEL_TYPES_DIR
+
+    binding = validate_attack_contents(files, manifest)
+    name, family = binding["name"], binding["model_type"]
     model, _ = read_manifest(MODEL_TYPES_DIR / family, ("name",))
     scenarios = [v.get("name") for v in model.get("vulnerabilities", []) if isinstance(v, dict)]
     ensure_available(name, plugins.TEST_PLUGINS_DIR, [*plugins.TEST_PLUGINS, "baseline", *scenarios])

@@ -1,0 +1,202 @@
+"""Read-only scenario packages. Do not discover or execute third-party code here."""
+from collections import Counter
+import inspect
+import io
+import json
+import re
+import zipfile
+
+from . import plugins, request
+from .plugin_folders import Plugins, _same, folder_files, read_manifest
+from .plugin_uploads import ZIP_LIMIT, attack_models, digest as files_digest, record, validate_attack_contents
+
+
+def _module(plugin, name):
+    # Export the real implementation, without registering it again when the ZIP is enabled.
+    if plugin.__module__ != plugins.__name__:
+        raise ValueError("Only built-in implementations can be exported as source")
+    source = inspect.getsource(plugin).removeprefix("@register_test_plugin\n")
+    return ("import math\nimport random\n"
+            "from testbed.plugins import TestPlugin, _copy_observation, _image_keys, _in_window, _int\n\n\n"
+            + source.replace("from .runner import", "from testbed.runner import")
+            + f"\n\nclass Scenario({plugin.__name__}):\n    name = {name!r}\n")
+
+
+def _pairing(binding):
+    pairing = binding.get("planner_request")
+    return [f"Keep paired with {pairing['pair']} for planner comparisons."] if pairing else []
+
+
+def _requirements(binding, plugin, contract):
+    needs = []
+    if binding.get("requires_reference"):
+        needs.append("Data only. Compare the tested model with a clean reference model.")
+    if "simulation" not in binding["test_levels"]:
+        needs.append("Hardware only. The offline installer cannot exercise this scenario.")
+    if not contract:
+        needs.append(f"No offline installation trial for {binding['model_type']} models.")
+    elif plugin and plugin.channel and plugin.channel not in contract["channels"]:
+        needs.append(f"Requires {plugin.channel} input, unavailable in the offline model.")
+    if contract:
+        for capability in binding.get("required_capabilities", []):
+            if capability not in contract["capabilities"]:
+                needs.append(f"Requires {capability}, unavailable in the offline simulator.")
+    if plugin is plugins.FrameDelay:
+        needs.append("Requires changing camera frames. The offline trial uses a static image.")
+    return needs + _pairing(binding)
+
+
+def _bundled(binding, contract):
+    name = binding["name"]
+    text = [name, binding["failure"], *binding["sources"]]
+    if "source_note" in binding:
+        text.append(binding["source_note"])
+    if not all(isinstance(value, str) and value.strip() for value in text):
+        raise ValueError("Invalid scenario text")
+    manifest = {"name": name, "hook": binding["type"], "channel": None, "required_capabilities": []}
+    files = {}
+    plugin = None
+    exported = binding
+    description = binding.get("source_note") or binding["failure"]
+    if binding.get("requires_reference"):
+        manifest.update(description=description, source=", ".join(binding["sources"]))
+    else:
+        settings, = binding["test_plugins"]
+        plugin = plugins.TEST_PLUGINS[settings["plugin"]]
+        if plugin.__doc__:
+            description = plugin.__doc__.splitlines()[0]
+        manifest.update(description=description, source=plugin.source, channel=plugin.channel,
+                        required_capabilities=list(plugin.required_capabilities), built_in_plugin=plugin.name,
+                        module="scenario.py")
+        manifest["class"] = "Scenario"
+        # ZIPs use one name throughout, even if several scenarios call the same built-in hook.
+        exported = dict(binding, test_plugins=[dict(settings, plugin=name)])
+        files["scenario.py"] = _module(plugin, name)
+    manifest["requirements"] = _requirements(binding, plugin, contract)
+    files["manifest.json"] = json.dumps(manifest, indent=2)
+    files["vulnerability.json"] = json.dumps(exported, indent=2, allow_nan=False)
+    return files
+
+
+def _catalog_manifest(folder, fields):
+    path = folder / "manifest.json"
+    if folder.parent.is_symlink() or folder.is_symlink() or path.is_symlink() or not path.is_file():
+        raise ValueError("Expected a local manifest")
+    return read_manifest(folder, fields)
+
+
+def _manifest_identity(folder):
+    # Compare aliases using filesystem metadata only. Never open a manifest through a link.
+    info = (folder / "manifest.json").stat()
+    return info.st_dev, info.st_ino
+
+
+def _uploads(reserved, contracts):
+    root = plugins.TEST_PLUGINS_DIR
+    if not root.is_dir() or root.is_symlink():
+        return
+    # The runner reserves names across all plugin folders before loading any code.
+    counts = Counter(_same(name) for name in plugins.TEST_PLUGINS)
+    candidates = {}
+    aliases = set()
+    for folder in sorted(root.iterdir()):
+        try:
+            if folder.is_symlink() or (folder / "manifest.json").is_symlink():
+                aliases.add(_manifest_identity(folder))
+                continue
+            name = _catalog_manifest(folder, ("name",))[0]["name"]
+        except (ValueError, OSError):
+            continue
+        counts[_same(name)] += 1
+        if re.fullmatch(r"upload-[0-9a-f]{64}", folder.name):
+            candidates[folder] = name
+    for folder, name in candidates.items():
+        try:
+            if counts[_same(name)] != 1 or _manifest_identity(folder) in aliases:
+                continue
+            paths = folder_files(folder)
+            if any(value.startswith("link to ") for value in paths.values()):
+                continue
+            # Preserve CRLF in reviewed files. Path.read_text would translate it.
+            files = {path: (folder / path).read_bytes().decode("utf-8") for path in paths}
+            if folder.name != "upload-" + files_digest(files):
+                continue
+            binding = validate_attack_contents(files, record(files["manifest.json"]), contracts=contracts)
+            if binding["name"] != name or (binding["model_type"], name) in reserved:
+                continue
+            yield binding, "upload", files
+        except (ValueError, KeyError, OSError, TypeError, RecursionError, OverflowError):
+            continue
+
+
+def _packages():
+    if request.MODEL_TYPES_DIR.is_symlink():
+        return
+    contracts = attack_models(manifest_reader=_catalog_manifest)
+    reserved = set()
+    declared = Plugins(plugins.TEST_PLUGINS)
+    for family in request.BUILT_IN_MODEL_TYPES:
+        folder = request.MODEL_TYPES_DIR / family
+        try:
+            model, _ = _catalog_manifest(folder, ("name", "vulnerabilities"))
+        except ValueError:
+            continue
+        if model["name"] != family or not isinstance(model["vulnerabilities"], list):
+            continue
+        counts = Counter(item["name"] for item in model["vulnerabilities"]
+                         if isinstance(item, dict) and isinstance(item.get("name"), str))
+        reserved.update((family, name) for name in counts)
+        for binding in model["vulnerabilities"]:
+            try:
+                if counts[binding["name"]] != 1:
+                    continue
+                # A manually registered folder is not a reviewed ZIP. Never execute or export it.
+                if request._check_vulnerability(binding, family, folder, declared) is None:
+                    yield binding, "built-in", _bundled(binding, contracts.get(family))
+            except (ValueError, KeyError, TypeError, OSError):
+                continue
+    yield from _uploads(reserved, contracts)
+
+
+def catalog():
+    """List the current scenario records and the identity of their downloadable contents."""
+    entries = []
+    settings = ("test_plugins", "scenario", "failure_checks", "planner_request", "requires_reference")
+    for binding, origin, files in _packages():
+        manifest = record(files["manifest.json"])
+        # Format before the browser rounds integers larger than Number.MAX_SAFE_INTEGER.
+        settings_json = json.dumps({key: binding[key] for key in settings if key in binding})
+        entries.append(dict(model_type=binding["model_type"], name=binding["name"], origin=origin,
+                            kind=binding["kind"], test_levels=binding["test_levels"],
+                            description=manifest["description"], source=manifest["source"],
+                            hook=manifest["hook"], channel=manifest["channel"],
+                            required_capabilities=sorted(set(manifest["required_capabilities"])
+                                                         | set(binding.get("required_capabilities", []))),
+                            requirements=manifest["requirements"] if origin == "built-in" else _pairing(binding),
+                            vulnerability=binding, settings_json=settings_json, digest=files_digest(files)))
+    return entries
+
+
+def _zip(files):
+    stored = set()
+    for level in (None, 9):
+        output = io.BytesIO()
+        with zipfile.ZipFile(output, "w") as archive:
+            for path, source in sorted(files.items()):
+                method = zipfile.ZIP_STORED if path in stored else zipfile.ZIP_DEFLATED
+                archive.writestr(zipfile.ZipInfo(path), source, compress_type=method, compresslevel=level)
+        if output.tell() <= ZIP_LIMIT:
+            break
+        # Repacking a reviewed upload can exceed the limit. Retry without inflating tiny files.
+        stored = {item.filename for item in archive.infolist() if item.compress_size > item.file_size}
+    return output.getvalue()
+
+
+def package(model_type, name, digest=None):
+    """Return a reproducible ZIP for a listed scenario, optionally pinning the reviewed digest."""
+    for binding, _, files in _packages():
+        if binding["model_type"] == model_type and binding["name"] == name:
+            if digest is not None and digest != files_digest(files):
+                raise ValueError('Scenario package changed')
+            return _zip(files)
+    raise ValueError("Scenario package unavailable")

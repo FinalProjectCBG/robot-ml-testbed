@@ -9,6 +9,7 @@
 <link rel="stylesheet" href="/plugins.css">
 <script src="/plugin-zip.js" defer></script>
 <script src="/plugin-guides.js" defer></script>
+<script src="/attack-catalog.js" defer></script>
 <script src="/plugin-uploads.js" defer></script>
 <script src="/plugin-models.js" defer></script>
 <script src="/plugins.js" defer></script>
@@ -136,10 +137,40 @@
       </div>
     </div>
     <div id="plugin-choices">
-      <div class="intro">
-        <h2>Add plugin</h2>
-        <p>Choose a file, review its contents, then enable it for everyone.</p>
+      <div class="intro actions">
+        <div>
+          <h2>Add plugin</h2>
+          <p>Choose a file, review its contents, then enable it for everyone.</p>
+        </div>
+        <button id="open-catalog" class="secondary" aria-haspopup="dialog" aria-controls="attack-catalog" hidden>
+          <svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></svg>
+          Attack catalog
+        </button>
       </div>
+      <dialog id="attack-catalog" class="guide" aria-labelledby="catalog-title">
+        <div class="guide-bar">
+          <h3 id="catalog-title">Attack catalog</h3>
+          <button id="close-catalog" class="secondary">Close</button>
+        </div>
+        <div class="catalog-tools">
+          <input type="search" id="catalog-search" aria-label="Search scenarios" placeholder="Search by name or description" autofocus>
+          <div class="catalog-filters">
+            <label>Model type<select id="catalog-model"><option value="">All model types</option></select></label>
+            <label>Kind<select id="catalog-kind"><option value="">All kinds</option></select></label>
+            <label>Hook<select id="catalog-hook"><option value="">All hooks</option></select></label>
+            <label>Origin<select id="catalog-origin"><option value="">All origins</option></select></label>
+            <label>Test level<select id="catalog-level"><option value="">All levels</option></select></label>
+          </div>
+          <div class="actions">
+            <p id="catalog-count" role="status"></p>
+            <button id="clear-catalog" class="guide-link">Clear filters</button>
+          </div>
+        </div>
+        <div class="catalog-body" hidden>
+          <div id="catalog-results" role="group" aria-label="Scenarios"></div>
+          <div id="catalog-details" role="region" aria-label="Scenario details"></div>
+        </div>
+      </dialog>
       <div class="zip-rules">
         <h3>ZIP requirements</h3>
         <p>Up to 2 MiB compressed, 4 MiB unpacked and 64 entries. Use UTF-8 text files only.</p>

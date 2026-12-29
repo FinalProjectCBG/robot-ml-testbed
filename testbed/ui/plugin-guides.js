@@ -1,6 +1,6 @@
 "use strict";
 
-for (const button of document.querySelectorAll("#plugin-choices [aria-haspopup=dialog]")) {
+for (const button of document.querySelectorAll("#plugin-choices .guide-link[aria-haspopup=dialog]")) {
   const guide = document.getElementById(button.getAttribute("aria-controls"));
   button.onclick = () => {
     const example = guide.querySelector("a[download]:not([href])");

@@ -284,3 +284,9 @@ A selectable starting setup owned by one simulator. It can choose a scene or sup
 
 **Task definition**:
 A reusable robot instruction with initial conditions, compatible environments and a measurable success rule.
+
+**Attack catalog**:
+An optional, read-only admin view of scenarios from the vulnerability database, including simulated faults and enabled uploads. A model type and scenario name identify one entry.
+
+**Scenario package**:
+A ZIP with a manifest, the vulnerability record and the implementation for a hook when present. A reference-only comparison needs a reference model and carries no executable hook.
