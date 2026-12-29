@@ -111,6 +111,22 @@ def test_joint_layout_in_a_scene_zip_is_checked_before_transfer(page, plugin_sit
     assert len(sent) == 1
 
 
+def test_joint_names_with_distinct_dotless_i_reach_review(page, plugin_site, simulators):
+    from test_plugin_scenes import WEST, worlds
+    from test_plugin_simulators import preview_simulator
+    from test_plugin_uploads import archive, visitor
+    from test_plugin_zip_page import choose, sent_zips
+
+    url = plugin_site("moderator")
+    files = worlds([dict(WEST, joint_names=["I", "ı"])])
+    assert preview_simulator(visitor(url), files)[0] == 200
+    page.goto(url)
+    sent = sent_zips(page)
+    choose(page, "simulator", archive(files))
+    assert len(sent) == 1, page.locator("#feedback").inner_text()
+    page.get_by_role("button", name="Enable simulator").wait_for()
+
+
 @needs_mujoco
 def test_three_joint_sensor_group_reviews_only_compatible_attacks_and_shows_tip_projection(page, plugin_site):
     page.set_default_timeout(10000)
