@@ -236,6 +236,11 @@ def preview(server, session, selection, *, legacy=False, metadata_only=False):
                        or not {"attacks", "attack_types"} & selection.keys()):
         raise RequestError(400, "Choose a simulator, models, environments, tasks and scenarios.")
     summary, jobs = resolve_campaign(server, session, selection, metadata_only=metadata_only)
+    # The picker also sends defaults for models whose scenarios use no reference.
+    references = selection.pop("references", {})
+    used = {pair["model"]["id"] for pair in summary["pairs"] if pair.get("reference")}
+    if references.keys() & used:
+        selection["references"] = {key: name for key, name in references.items() if key in used}
     ticket = secrets.token_hex(16)
     digest = campaign_digest(selection, summary, jobs)
     session.pending = ticket, digest, copy.deepcopy(selection), summary, jobs

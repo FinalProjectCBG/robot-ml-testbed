@@ -80,7 +80,7 @@ def resolve(name, options, field):
     return found.pop()
 
 
-def normalize(edit, draft, choices):
+def normalize(edit, draft, choices, *, assumed_simulator=False):
     if "models" in edit:
         ready = [name for name in edit["models"]
                  if not re.match(r"https?://(?:www\.)?(?:github\.com|huggingface\.co)/", name, re.I)]
@@ -112,7 +112,10 @@ def normalize(edit, draft, choices):
     if "simulator" in edit:
         options = [(s, s) for s in choices["simulators"]]
         edit["simulator"] = resolve(edit["simulator"], options, "simulator")
-    simulator = edit.get("simulator", draft.get("simulator"))
+    # Bind new names against the candidates in scene_choices, not a replaced or delegated simulator.
+    simulator = edit.get("simulator")
+    if not simulator and not assumed_simulator and "simulator" not in edit.get("clear", []):
+        simulator = draft.get("simulator")
     # A named list alone replaces prior tasks. A simultaneous one-run edit
     # keeps its omitted details unless the user explicitly cleared tasks.
     if "tasks" in edit and not ONE_RUN_FIELDS & edit.keys():
@@ -239,11 +242,12 @@ def begin(session, body):
     context = json.dumps({"catalog": choices, "draft": redact(session.draft), "results": redact(outcomes(session))})
     messages = [*redact(session.history), {"role": "user", "content": body["message"]}]
     draft = session.draft.copy()
+    assumed_simulator = "simulator" in session.assumptions
 
     def interpret(agent):
         try:
             response = agent.respond(SYSTEM + "\n" + context, messages, [TOOL])
-            return normalize(validated(redact(response)), draft, choices)
+            return normalize(validated(redact(response)), draft, choices, assumed_simulator=assumed_simulator)
         except (RuntimeError, ValueError, OverflowError, KeyError, TypeError):
             return None
 
@@ -382,6 +386,28 @@ def choose(server, session):
                 break
 
 
+def retain_comparison_references(session):
+    draft = session.draft
+    if not draft.get("references"):
+        return
+    # Resolve the requested names, groups and scopes before applying simulator restrictions.
+    # A reference used by a previous comparison may be incompatible with a newly chosen scene.
+    families = load_model_types(skip_broken=True)
+    for identity in list(draft["references"]):
+        if identity not in draft.get("models", []):
+            del draft["references"][identity]
+            continue
+        if not {"attacks", "attack_types"} & draft.keys():
+            continue  # An explicit reference can arrive before the scenario choice.
+        family = families[session.models[identity].get("model_type", "control-policy")]
+        requested = plugin_scenarios.resolve(family, draft.get("attacks", []), draft.get("attack_types", []),
+                                             family.vulnerabilities, {})
+        if not any(family.vulnerabilities[name].get("requires_reference") for name in requested["available"]):
+            del draft["references"][identity]
+    if not draft["references"]:
+        del draft["references"]
+
+
 def reference_question(server, session):
     if not server.references:
         return
@@ -494,20 +520,18 @@ def finish(server, session, body, edit):
         clear.append("environments")
     if "attacks" in edit or "attack_types" in edit:
         clear.append("scenarios")
+    elif "scenarios" in clear:
+        clear.append("references")
     for field in [*clear, *edit]:
         session.assumptions.pop(field, None)
     for field in clear:
         for name in CLEAR[field]:
             session.draft.pop(name, None)
-    if "models" in clear or "models" in edit:
-        previous = session.draft.pop("references", {})
-        retained = {key: previous[key] for key in edit.get("models", []) if key in previous}
-        if retained:
-            session.draft["references"] = retained
     if "references" in edit:
         edit["references"] = {**session.draft.get("references", {}), **edit["references"]}
     session.draft.update(edit)
     try:
+        retain_comparison_references(session)
         choose(server, session)
         reply = question(session.draft)
     except RequestError as error:

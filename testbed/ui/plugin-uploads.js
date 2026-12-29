@@ -325,7 +325,7 @@ window.addEventListener("session-ready", () => {
       angles.forEach((input, i) => { input.value = matches ? success.goal[i] : ""; });
     }
     const previous = draft ? draft.tasks?.[0] : currentScene?.simulator === scene.simulator ? task.value : null;
-    if (!previous) choseSimulatorTask = false;
+    if (draft || !previous) choseSimulatorTask = previous === "default";
     currentScene = scene;
     currentAttacks = null;
     attack.disabled = task.disabled = true;
@@ -338,7 +338,11 @@ window.addEventListener("session-ready", () => {
       const available = new Map(lists.flat().map(item => [item.id, item.label]));
       if (lists.some(list => !list.some(item => item.id === "default"))) available.delete("default");
       // Preserve explicit choices for review, including a checked Simulator task.
-      if (previous && !draft) {
+      if (draft) {
+        for (const id of draft.tasks || []) {
+          if (!available.has(id)) available.set(id, (id === "default" ? "Simulator task" : id) + " (unavailable)");
+        }
+      } else if (previous) {
         const keep = selectedNames("task");
         for (const option of task.options) {
           if (option.value === "@one-run") continue;
@@ -354,13 +358,14 @@ window.addEventListener("session-ready", () => {
         task.value = "@one-run";
       } else if (available.has(previous)) task.value = previous;
       task.disabled = !task.value;
-      extraChoices(task, draft?.tasks);
+      extraChoices(task, draft ? draft.tasks || [] : undefined);
       byId("no-task").hidden = !!task.value;
       await refreshAttacks(selected, draft);
     } catch (error) { if (currentScene === scene) failure(error); }
   }
 
   function refreshEnvironments(previous, selected, draft) {
+    environment.disabled = false;
     const presets = choices[simulator.value] || [];
     environment.replaceChildren(...presets.map(item => new Option(item.label, item.id)));
     if (presets.some(item => item.id === previous)) environment.value = previous;
@@ -396,6 +401,18 @@ window.addEventListener("session-ready", () => {
     }
     const previous = draft?.simulator || simulator.value;
     simulator.replaceChildren(...Object.keys(choices).map(name => new Option(name, name)));
+    if (draft?.simulator && !choices[previous]) {
+      // Keep the requested simulator visible until the user revises the incompatible selection.
+      const unavailable = new Option(previous + " (unavailable)", previous);
+      unavailable.disabled = true;
+      simulator.add(unavailable);
+      simulator.value = previous;
+      simulator.disabled = false;
+      environment.replaceChildren(...(draft.environments || []).map(id => new Option(id, id)));
+      extraChoices(environment, draft.environments);
+      for (const box of byId("extra-environments").querySelectorAll("input")) box.disabled = true;
+      return;
+    }
     if (choices[previous]) simulator.value = previous;
     simulator.disabled = environment.disabled = !simulator.value;
     if (simulator.value) {
