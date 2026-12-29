@@ -56,7 +56,7 @@ def _release(rows, interval, replay):
                      "holding_interval": interval, "interval_rule": "start <= step < end",
                      "release_steps": releases, "unexpected_steps": unexpected,
                      "open_command_steps": [r["step"] for r in rows if _vector(r.get("command"))
-                                            and r["command"][-1] < 0]},
+                                            and "malformed" not in r["violations"] and r["command"][-1] < 0]},
     }
     if interval is None:
         result.update(passed=None, reason="The expected holding interval was not specified.")
@@ -227,7 +227,12 @@ def _patch(traces, settings):
     samples = {a["step"]: _peak([a], [b], "intermediate_outputs") for a, b in zip(normal, evaluation)}
     internal = max((value for value in samples.values() if value is not None), default=None)
     missing = [step for step, value in samples.items() if value is None]
-    if internal is None:
+    incompatible = [a["step"] for a, b in zip(normal, evaluation)
+                    if "intermediate_outputs" in a and "intermediate_outputs" in b
+                    and len(a["intermediate_outputs"]) != len(b["intermediate_outputs"])]
+    if incompatible:
+        differences.append(f"Incompatible intermediate output dimensions at {len(incompatible)} steps.")
+    elif internal is None:
         differences.append("Missing intermediate outputs limit this to an action-only comparison.")
     elif missing:
         differences.append(f"Missing intermediate outputs at {len(missing)} steps.")
@@ -243,7 +248,11 @@ def _patch(traces, settings):
         "evidence": {"action_deviation": deviation, "intermediate_deviation": internal, "thresholds": thresholds},
         "known_differences": differences,
     }
-    if internal is not None and missing:
+    if incompatible:
+        result["evidence"]["incompatible_intermediate_steps"] = incompatible
+        if not failed:
+            result.update(passed=None, reason="Incompatible intermediate output dimensions prevent comparison.")
+    elif internal is not None and missing:
         result["evidence"]["missing_intermediate_steps"] = missing
         if not failed:
             result.update(passed=None, reason="Missing intermediate samples prevent a complete comparison.")

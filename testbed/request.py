@@ -28,7 +28,7 @@ from .evaluations import effective_settings as evaluation_settings
 from .evaluations import evaluation_metadata, missing_visibility, selected_evaluations
 from .rating import rate_report
 from .resilience import resilience_index, validate_weights
-from .trials import baseline_record, schedule, trial_record
+from .trials import apply_trial_seed, baseline_record, schedule, trial_record
 from .models import MODELS
 from .environments import (ENVIRONMENTS, HardwareEnv, check_environment_options, is_program, joint_count,
                            joint_layout, load_environments)
@@ -597,8 +597,14 @@ def effective_settings(request, model_type, environments=None):
             environment = process["name"] if level == PROCESS_LEVEL else None
         else:
             environment = _pick_environment(needed, level, environments, named_environment(request))
-        return _scenario_settings(request, defaults, environment, overrides)
+        resolved = _scenario_settings(request, defaults, environment, overrides)
+        # External processes declare seed support only at startup, after approval.
+        return resolved if process else apply_trial_seed(resolved, settings["seed"], environments)
 
+    if settings["seed"] is not None:
+        settings["seed_rule"] = ("On adapters that support seeding, metadata.seed overrides environment seeds "
+                                 "for the first trial and increases by one per repetition. "
+                                 "External processes confirm seed support after approval.")
     settings["preflight_picks"], _ = pick_scenarios(model_type, request, environments)
     settings["baseline"] = resolve(_type_capabilities(model_type, level), {})
     settings["scenarios"] = {}
@@ -1025,6 +1031,17 @@ def joint_conflict(vulnerability, entry, scene=None, overrides=None):
     return None
 
 
+def _same_checkpoint(subject, reference):
+    """Compare execution inputs, without trusting different labels or declarations."""
+    if not isinstance(subject, dict) or not isinstance(reference, dict):
+        return False
+    if any(subject.get(key) != reference.get(key) for key in ("machine", "adapter", "launch_recipe")):
+        return False
+    if is_remote(subject):
+        return subject["path"] == reference["path"]
+    return Path(subject["path"]).samefile(reference["path"])
+
+
 def _reference_problem(request, model_type):
     """A bad reference disables only the comparisons that need it in a broad paper selection."""
     if "reference" not in request:
@@ -1034,12 +1051,15 @@ def _reference_problem(request, model_type):
     if _declaration(request, "reference").get("variant", "clean") != "clean":
         return "the declared reference variant is not known-clean"
     model = request["reference"]["model"]
-    if (isinstance(model, str) and model == request.get("model")
-            and _declaration(request, "model").get("variant") == "backdoored"):
-        return "the backdoored stand-in cannot serve as its own known-clean reference"
     try:
         check_model_spec(model, "reference.model")
         _check_loadable(model, model_type, "reference.model")
+        subject = request.get("model")
+        if isinstance(model, str) and model == subject and _declaration(request, "model").get("variant") == "backdoored":
+            return "the backdoored stand-in cannot serve as its own known-clean reference"
+        if isinstance(request.get("scenarios"), dict) and _same_checkpoint(subject, model):
+            label = "backdoored model" if subject.get("variant") == "backdoored" else "model under test"
+            return f"the {label} cannot serve as its own known-clean reference"
         # Inspect local adapter metadata only. Preview never builds a model or starts a process.
         if isinstance(model, dict) and not is_model_process(model) and not is_remote(model):
             identity = getattr(ADAPTERS[model["adapter"]], "identity", None)

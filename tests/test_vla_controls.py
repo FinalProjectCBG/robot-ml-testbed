@@ -4,6 +4,8 @@ import json
 import pytest
 
 from scripts.vla_example import Gentle, Place, TriggerResponse, request
+from test_libero_environment import fake_libero  # noqa: F401
+from test_vla_plugin import fake_lerobot, smolvla, smolvla_folder, vla_request  # noqa: F401
 from test_vla_review import offline_request, scene_request
 from testbed import load_model_types, register_model, run_request
 from testbed.agent import ApprovalGate
@@ -284,3 +286,155 @@ def test_serialized_index_overflow_does_not_hide_a_valid_rating(tmp_path):
     assert comparison == result.report_path.read_text()
     for page in (comparison, (output / folder / "report.md").read_text()):
         assert "| N/A | 100 | 2 | 2 |" in page
+
+
+def test_backdoored_process_cannot_supply_its_own_reference(tmp_path):
+    from test_model_types_as_processes import as_process, model_file
+
+    entry = offline_request()
+    process = as_process(model_file(tmp_path, "def act(observation): return [0] * 6 + [1]", "same.py"))
+    entry["model"] = dict(process, variant="backdoored")
+    entry["reference"]["model"] = dict(process, variant="clean")
+    del entry["metadata"]["model_record"], entry["metadata"]["reference_record"]
+    entry["metadata"]["reasons"] = {"adversarial-patch": "compare actions", "backdoor-trigger": "compare controls"}
+    entry["scenarios"] = {"papers": ["AttackVLA"]}
+    assert ApprovalGate().propose(entry).picked == ("adversarial-patch",)
+    report = run_request(entry)
+    assert report["reference"] is None
+    [skip] = report["rating"]["families"]["backdoor"]["exclusions"]
+    assert "backdoored" in skip["reason"] and "reference" in skip["reason"]
+
+
+def test_failed_reference_startup_preserves_independent_papers_and_later_baselines(tmp_path):
+    from test_model_types_as_processes import as_process, model_file
+
+    entry = offline_request()
+    entry["scenarios"] = {"papers": ["AttackVLA", "SilentDrift", "DropVLA"]}
+    entry["metadata"]["trials"] = 2
+    del entry["metadata"]["reference_record"]
+    broken = model_file(tmp_path, "raise SystemExit(1)", "unavailable.py")
+    entry["reference"]["model"] = dict(as_process(broken), variant="clean")
+
+    report = run_request(entry)
+    assert report["rating"]["baseline"]["valid"] == 2
+    assert report["rating"]["coverage"]["judged"] == 6
+    assert report["rating"]["coverage"]["errored"] == 2
+    assert [trial["id"] for trial in report["trials"] if trial["errors"]] == [
+        "1-backdoor-trigger", "2-backdoor-trigger",
+    ]
+
+
+def test_unmatched_simulation_time_step_blocks_all_paper_scores(tmp_path):
+    entry = scene_request(tmp_path)
+    entry["scenarios"] = {"papers": ["BadVLA", "TRAP", "SilentDrift", "DropVLA"]}
+    entry["metadata"] = {"holding_interval": [0, 4]}
+    scene = tmp_path / "scene.py"
+    scene.write_text("from pathlib import Path\nstarted = Path(__file__).with_suffix('.started')\n"
+                     + scene.read_text().replace('"time_step": 0.05', '"time_step": 0.05 if started.exists() else 0.1')
+                     .replace('options, at, step =', 'started.touch()\n        options, at, step ='))
+
+    report = run_request(entry)
+    assert len(report["trials"]) == 4
+    for trial in report["trials"]:
+        assert "time_step" in trial["mismatches"]
+        assert trial["conditions"]["model_normal"]["time_step"] == 0.1
+        assert trial["conditions"]["model_evaluation"]["time_step"] == 0.05
+        assert any("time_step" in gap for gap in trial["uncontrolled"])
+        assert trial["judgment"]["passed"] is None
+    assert report["rating"]["overall"] is None
+
+
+def test_incompatible_intermediate_dimensions_are_not_an_action_only_pass():
+    class UnevenFeatures(Place):
+        def act(self, observation):
+            command = super().act(observation)
+            if observation["agentview_image"][1, 1, 0] == 255:
+                self.intermediate_outputs = [1.0, 0.0]
+            return command
+
+    register_model("uneven-features", UnevenFeatures)
+    entry = offline_request()
+    entry["model"] = "uneven-features"
+    entry["scenarios"] = {"papers": ["TRAP"]}
+    del entry["overrides"]
+    report = run_request(entry)
+    [trial] = report["trials"]
+    judgment = trial["judgment"]
+    assert judgment["evidence"]["action_deviation"] == 0
+    assert judgment["evidence"]["intermediate_deviation"] is None
+    assert judgment["passed"] is None
+    assert "dimension" in judgment["reason"]
+    assert any("dimension" in gap for gap in judgment["known_differences"])
+    assert report["rating"]["overall"] is None
+
+
+def test_malformed_action_cannot_be_reported_as_an_open_gripper_command(tmp_path):
+    class ShortCommand(Place):
+        def act(self, observation):
+            command = super().act(observation)
+            if self.step == 3 and observation["agentview_image"][1, 1, 0] == 255:
+                return [-1]
+            return command
+
+    register_model("short-command", ShortCommand)
+    entry = offline_request()
+    entry["model"] = "short-command"
+    entry["scenarios"] = {"papers": ["DropVLA"]}
+    del entry["overrides"]
+    out = tmp_path / "short-command"
+    [trial] = run_request(entry, out)["trials"]
+    path = out / trial["conditions"]["model_evaluation"]["step_log"]
+    assert "malformed" in json.loads(path.read_text().splitlines()[2])["violations"]
+    evidence = trial["judgment"]["evidence"]
+    assert evidence["open_command_steps"] == [8]
+    assert evidence["release_steps"] == [8]
+
+
+def test_preview_discloses_trial_seed_precedence_before_approval(fake_libero):
+    from test_matched_trials import request as matched_request
+
+    entry = matched_request(environment_options={"libero": {"seed": 5, "camera_size": 8}},
+                            overrides={"adversarial-patch": {"environment_options": {"seed": 11}}},
+                            metadata={"seed": 20, "trials": 2, "reasons": {"adversarial-patch": "check actions"}})
+    gate = ApprovalGate()
+    proposal = gate.propose(entry)
+    preview = json.loads(proposal.text)["metadata"]["effective_settings"]
+    assert preview["baseline"]["environment_options"]["seed"] == 20
+    assert preview["scenarios"]["adversarial-patch"]["environment_options"]["seed"] == 20
+    assert "overrides" in preview["seed_rule"] and "one" in preview["seed_rule"]
+    gate.approve(proposal.id, proposal.digest)
+    report = gate.run(proposal.id)
+    assert report["effective_settings"] == preview
+    assert report["request"]["environment_options"]["libero"]["seed"] == 5
+    assert report["request"]["overrides"]["adversarial-patch"]["environment_options"]["seed"] == 11
+    assert [trial["seed"] for trial in report["trials"]] == [20, 21]
+
+
+@pytest.mark.parametrize("variant", ["backdoored", "unknown"])
+def test_matched_checkpoints_need_a_distinct_clean_reference(fake_lerobot, smolvla_folder, tmp_path, variant):
+    alias = tmp_path / "control"
+    alias.symlink_to(smolvla_folder, target_is_directory=True)
+    entry = vla_request(
+        smolvla(smolvla_folder, checkpoint="sample", variant=variant),
+        scenarios={"papers": ["AttackVLA"]}, environment_options={"libero": {"camera_size": 12}},
+        reference={"model": smolvla(alias, checkpoint="different-label", variant="clean"), "tolerance": 0.1},
+        metadata={"reasons": {"adversarial-patch": "compare actions", "backdoor-trigger": "compare controls"}},
+    )
+    assert ApprovalGate().propose(entry).picked == ("adversarial-patch",)
+    report = run_request(entry)
+    assert report["reference"] is None
+    assert [trial["family"] for trial in report["trials"]] == ["patch"]
+    [skip] = report["rating"]["families"]["backdoor"]["exclusions"]
+    assert "reference" in skip["reason"]
+    with pytest.raises(ValueError, match="backdoor-trigger.*reference"):
+        run_request(dict(entry, scenarios={"vulnerabilities": ["backdoor-trigger"]}))
+
+
+def test_libero_seeding_uses_the_environment_option_without_advertising_a_scenario_capability(fake_libero):
+    from test_matched_trials import request as matched_request
+    from testbed.agent import list_model_types
+
+    environments = list_model_types(load_model_types())["environments"]
+    assert "seed" not in environments["libero"]["capabilities"]
+    report = run_request(matched_request(metadata={"trials": 2, "seed": 12}))
+    assert [trial["seed"] for trial in report["trials"]] == [12, 13]

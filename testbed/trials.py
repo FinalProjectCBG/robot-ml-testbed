@@ -26,6 +26,15 @@ def _normal_settings(control):
     return dict(control, environment_options=options.arguments)
 
 
+def apply_trial_seed(run, seed, environments):
+    """Use the same seed precedence for the first-trial preview and every scheduled trial."""
+    environment = environments.get(run["environment"], {})
+    # Registered adapters list their options. Process adapters announce seed support in hello.
+    if seed is not None and "seed" in environment.get("options", environment.get("capabilities", ())):
+        run["environment_options"] = dict(run.get("environment_options", {}), seed=seed)
+    return run
+
+
 def schedule(baseline, configs, settings, environments):
     """Build one runtime batch and link every evaluation to its normal run."""
     batch, indexed, matches = [], [], {}
@@ -36,9 +45,7 @@ def schedule(baseline, configs, settings, environments):
 
         def scheduled(config):
             run = dict(config, matched_trial=number, scheduled_seed=seed)
-            if seed is not None and "seed" in environments[run["environment"]]["capabilities"]:
-                run["environment_options"] = dict(run.get("environment_options", {}), seed=seed)
-            return run
+            return apply_trial_seed(run, seed, environments)
 
         def add(run):
             batch.append(run)
@@ -92,6 +99,7 @@ def baseline_record(config, index, trace, settings):
         "environment": config["environment"],
         "environment_options": options,
         "instruction": first.get("instruction"),
+        "time_step": first.get("time_step"),
         "initial_position": first.get("end_effector_position"),
         "initial_joint_positions": first.get("joint_positions"),
         "initial_held": first.get("held"),
@@ -109,8 +117,9 @@ def trial_record(config, match, conditions, traces, settings):
     for name, cell in conditions.items():
         first = next(iter(traces[name]), {})
         cell.update(instruction=first.get("instruction"), initial_position=first.get("end_effector_position"),
-                    initial_joint_positions=first.get("joint_positions"), initial_held=first.get("held"))
-        for key in ("instruction", "initial_position", "initial_joint_positions", "initial_held"):
+                    initial_joint_positions=first.get("joint_positions"), initial_held=first.get("held"),
+                    time_step=first.get("time_step"))
+        for key in ("instruction", "initial_position", "initial_joint_positions", "initial_held", "time_step"):
             if key in ("initial_held", "initial_joint_positions") and context[key] is None and cell[key] is None:
                 continue
             if cell[key] is None:
