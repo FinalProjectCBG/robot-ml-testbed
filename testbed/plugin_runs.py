@@ -305,7 +305,8 @@ def blocked_combination(row):
     return f'{row["model"]["name"]} · {task} · {reason}'
 
 
-def resolve_campaign(server, session, selection):
+def resolve_campaign(server, session, selection, *, coverage_only=False):
+    """For delegated choices, check the same combinations without contacting hosts or proposing jobs."""
     simulator = selection.get("simulator", "mock-sim")
     strict = "models" in selection
     allowed = {"simulator", "environments", "tasks", "one_run_task", "attacks", "attack_types"}
@@ -337,7 +338,8 @@ def resolve_campaign(server, session, selection):
                 settings.pop("one_run_task", None)
         requests, pairs, chosen = resolved_requests(gate, simulator, model, settings)
         metadata = {"simulator_revision": added_sha256(gate.environments, simulator)}
-        model = checked_model(server, session, gate, model, metadata)
+        if not coverage_only:
+            model = checked_model(server, session, gate, model, metadata)
         models.append(model)
         for pair in pairs:
             pair["model"] = model
@@ -358,6 +360,8 @@ def resolve_campaign(server, session, selection):
             if not pair["scenarios"]:
                 pair["reason"] = catalog["no_match"]
                 continue
+            if coverage_only:
+                continue
             vulnerabilities = gate.model_types[model.get("model_type", "control-policy")].vulnerabilities
             if ("reference" not in settings and server.references
                     and any(vulnerabilities.get(name, {}).get("requires_reference")
@@ -367,6 +371,8 @@ def resolve_campaign(server, session, selection):
             pair.update(plugins=revisions(gate, proposal), reference=request["metadata"].get("reference"),
                         limits=request["limits"])
             jobs.append((gate, proposal, model))
+    if coverage_only:
+        return rows
     if not jobs:
         if len(rows) == 1:
             row = rows[0]
