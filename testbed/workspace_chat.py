@@ -280,9 +280,10 @@ def choose(server, session):
     catalogs = [simulator_catalog(m.get("model_type", "control-policy"), m.get("required_inputs", ()),
                                   m.get("joint_count")) for m in models]
     # A model or task supplied later can rule out a previous assumption. Keep explicit choices.
-    for field in ("simulator", "environments"):
+    for field in DELEGATED:
         if field in session.assumptions and (field in session.delegate or "simulator" not in draft):
-            draft.pop(field, None)
+            for name in CLEAR[field]:
+                draft.pop(name, None)
             session.assumptions.pop(field)
     if "simulator" not in draft and "simulator" in session.delegate and models:
         choices = catalog(session)
@@ -429,8 +430,6 @@ def finish(server, session, body, edit):
         session.pending_link = pending_link
     if pending_link and "models" not in edit:
         clear.append("models")
-    if "simulator" in session.draft and "simulator" in edit and edit["simulator"] != session.draft["simulator"]:
-        clear.append("environments")
     if ONE_RUN_FIELDS & edit.keys():
         task = session.draft.get("one_run_task", {}) if "tasks" not in clear else {}
         instruction = edit.pop("instruction", task.get("instruction"))
@@ -444,6 +443,9 @@ def finish(server, session, body, edit):
     for key in clear:
         session.delegate.discard(key)
     session.delegate.update(edit.pop("delegate", ()))
+    # Keep environment delegation when switching simulators.
+    if "simulator" in session.draft and "simulator" in edit and edit["simulator"] != session.draft["simulator"]:
+        clear.append("environments")
     if "attacks" in edit or "attack_types" in edit:
         clear.append("scenarios")
     for field in [*clear, *edit]:
@@ -459,8 +461,11 @@ def finish(server, session, body, edit):
     if "references" in edit:
         edit["references"] = {**session.draft.get("references", {}), **edit["references"]}
     session.draft.update(edit)
-    choose(server, session)
-    reply = question(session.draft)
+    try:
+        choose(server, session)
+        reply = question(session.draft)
+    except RequestError as error:
+        reply = str(error)
     if problem:
         reply = problem + (" " + reply if reply else "")
     if session.pending_link:

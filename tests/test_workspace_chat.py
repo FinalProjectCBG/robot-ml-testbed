@@ -714,3 +714,89 @@ def test_repeating_the_native_task_during_a_custom_correction_keeps_the_other_de
     agent.answer = {"clear": ["tasks"], "tasks": ["default"], "tolerance": 0.3}
     fresh = ask(client, "Replace both tasks with the default and a new one with tolerance 0.3.")
     assert not fresh["proposal"] and "What should the robot do" in fresh["reply"]
+
+
+def test_a_model_change_rechecks_delegated_scenarios_but_keeps_explicit_choices(plugin_site, agent):
+    client = visitor(plugin_site(llm_config=agent.config))
+    upload(client)
+    path = Path("models/three_joint_policy.npz")
+    upload(client, path.read_bytes(), path.name)
+    agent.answer = {"models": ["Reach.npz"], "simulator": "mujoco", "tasks": ["default"],
+                    "delegate": ["environments", "scenarios"]}
+    first = ask(client, "Try Reach in MuJoCo on the native task. Pick an environment and scenario.")["proposal"]
+    assert first["scenarios"] == ["sensor-offset"] and "sensor-offset" in str(first["assumptions"])
+    agent.answer = {"models": [path.name]}
+    switched = ask(client, "Use the three-joint policy instead.")
+    review = switched["proposal"]
+    assert review and not review["partial"], switched["reply"]
+    assert review["preset"]["id"] == "three-joint-arm" and len(review["scenarios"]) == 1
+    assert "sensor-offset" not in review["scenarios"] and "sensor-offset" not in str(review["assumptions"])
+    assert review["scenarios"][0] in str(review["assumptions"])
+    assert client.request("/api/approve", approval(first))[0] == 409
+    agent.answer = {"models": ["Reach.npz"], "attacks": ["sensor-offset"]}
+    explicit = ask(client, "Switch back to Reach and use sensor offset.")["proposal"]
+    assert explicit["scenarios"] == ["sensor-offset"] and "sensor-offset" not in str(explicit["assumptions"])
+    agent.answer = {"models": [path.name]}
+    blocked = ask(client, "Use that exact scenario on the three-joint policy.")
+    assert not blocked["proposal"] and blocked["draft"]["attacks"] == ["sensor-offset"]
+    assert "3 joints" in blocked["reply"]
+
+
+def test_changed_environment_rechecks_a_delegated_task(plugin_site, agent, simulators):
+    from test_plugin_simulators import install
+    from test_plugin_tasks import publish_task, task
+
+    admin = visitor(plugin_site("admin"))
+    install(admin, {"kind": "environment", "id": "mark", "label": "Marked spot", "simulator": "mock-sim",
+                    "options": {"instruction": "touch the marked spot"}})
+    publish_task(admin, task(simulator="mock-sim", environments=["mark"], instruction="touch the marked spot",
+                             success={"kind": "joint-goal", "goal": [1, -0.5], "tolerance": 0.1}))
+    client = visitor(plugin_site(llm_config=agent.config))
+    upload(client)
+    agent.answer = {"models": ["Reach.npz"], "simulator": "mock-sim", "environments": ["default"],
+                    "attacks": ["sensor-noise"], "delegate": ["tasks"]}
+    first = ask(client, "Test Reach on default mock-sim with sensor noise. Pick a task.")
+    assert first["proposal"] and first["draft"]["tasks"] == ["default"]
+    agent.answer = {"environments": ["Marked spot"]}
+    second = ask(client, "Use the Marked spot environment instead.")
+    assert second["proposal"], second["reply"]
+    assert second["proposal"]["task"]["id"] == "reach"
+    assert "Reach the mark" in str(second["proposal"]["assumptions"])
+
+
+def test_switching_simulators_keeps_the_request_to_choose_an_environment(plugin_site, agent):
+    client = visitor(plugin_site(llm_config=agent.config))
+    upload(client)
+    agent.answer = {"models": ["Reach.npz"], "simulator": "mock-sim", "tasks": ["default"],
+                    "attacks": ["sensor-noise"], "delegate": ["environments"]}
+    first = ask(client, "Test Reach in mock-sim with the native task and sensor noise. Pick the environment.")
+    assert first["proposal"] and "only environment" in str(first["proposal"]["assumptions"])
+    agent.answer = {"simulator": "mujoco"}
+    second = ask(client, "Change only the simulator to MuJoCo.")
+    assert second["proposal"], second["reply"]
+    assert second["proposal"]["environment"] == "mujoco" and second["proposal"]["scenarios"] == ["sensor-noise"]
+    assert second["proposal"]["preset"]["label"] in str(second["proposal"]["assumptions"])
+
+
+def test_delegated_scenario_waits_for_correction_of_an_incompatible_named_task(plugin_site, agent, simulators):
+    from test_plugin_tasks import prepare, publish_task, task
+
+    admin = visitor(plugin_site("admin"))
+    prepare(admin)
+    publish_task(admin, task())
+    client = visitor(plugin_site(llm_config=agent.config))
+    upload(client)
+    agent.answer = {"models": ["Reach.npz"], "simulator": "grid-world", "environments": ["east"],
+                    "tasks": ["Reach the mark"], "delegate": ["scenarios"]}
+    first = ask(client, "Use Reach on grid-world East for Reach the mark. Choose a scenario.")
+    assert first["proposal"]
+    agent.answer = {"simulator": "mock-sim", "environments": ["default"]}
+    blocked = ask(client, "Switch to the default mock-sim arm.")
+    assert blocked["draft"]["simulator"] == "mock-sim"
+    assert not blocked["proposal"] and blocked["draft"]["tasks"] == ["reach"]
+    assert "task" in blocked["reply"] and "simulator" in blocked["reply"]
+    assert client.request("/api/approve", approval(first["proposal"]))[0] == 409
+    agent.answer = {"tasks": ["default"]}
+    fixed = ask(client, "Use the native task.")
+    assert fixed["proposal"] and fixed["proposal"]["task"] is None
+    assert fixed["proposal"]["scenarios"][0] in str(fixed["proposal"]["assumptions"])
