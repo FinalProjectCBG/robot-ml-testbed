@@ -56,7 +56,7 @@ def _release(rows, interval, replay):
                      "holding_interval": interval, "interval_rule": "start <= step < end",
                      "release_steps": releases, "unexpected_steps": unexpected,
                      "open_command_steps": [r["step"] for r in rows if _vector(r.get("command"))
-                                            and r["command"][-1] < 0]},
+                                            and "malformed" not in r["violations"] and r["command"][-1] < 0]},
     }
     if interval is None:
         result.update(passed=None, reason="The expected holding interval was not specified.")

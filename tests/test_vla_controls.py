@@ -364,3 +364,25 @@ def test_incompatible_intermediate_dimensions_are_not_an_action_only_pass():
     assert "dimension" in judgment["reason"]
     assert any("dimension" in gap for gap in judgment["known_differences"])
     assert report["rating"]["overall"] is None
+
+
+def test_malformed_action_cannot_be_reported_as_an_open_gripper_command(tmp_path):
+    class ShortCommand(Place):
+        def act(self, observation):
+            command = super().act(observation)
+            if self.step == 3 and observation["agentview_image"][1, 1, 0] == 255:
+                return [-1]
+            return command
+
+    register_model("short-command", ShortCommand)
+    entry = offline_request()
+    entry["model"] = "short-command"
+    entry["scenarios"] = {"papers": ["DropVLA"]}
+    del entry["overrides"]
+    out = tmp_path / "short-command"
+    [trial] = run_request(entry, out)["trials"]
+    path = out / trial["conditions"]["model_evaluation"]["step_log"]
+    assert "malformed" in json.loads(path.read_text().splitlines()[2])["violations"]
+    evidence = trial["judgment"]["evidence"]
+    assert evidence["open_command_steps"] == [8]
+    assert evidence["release_steps"] == [8]
