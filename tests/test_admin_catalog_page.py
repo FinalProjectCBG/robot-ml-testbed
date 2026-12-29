@@ -86,6 +86,24 @@ def test_search_by_name_or_description_combines_filters_and_can_show_no_matches(
     assert results.count() == 1 and "lighting-change" in results.first.inner_text()
 
 
+def test_matched_vla_scenarios_explain_their_setup_and_evidence(page, plugin_site, catalog):
+    dialog = open_catalog(page, plugin_site("admin"))
+    dialog.get_by_label("Model type").select_option("vla")
+    results = dialog.get_by_role("group", name="Scenarios")
+    details = dialog.get_by_role("region", name="Scenario details")
+    for term, name, paper, evidence in [
+        ("position deviation", "silent-drift", "SilentDrift", "end_effector_position"),
+        ("holding interval", "unexpected-release", "DropVLA", "holding_interval"),
+    ]:
+        dialog.get_by_role("searchbox").fill(term)
+        assert results.locator("strong").all_inner_texts() == [name]
+        text = details.inner_text().lower()
+        assert "matched evaluation" in text and "offline" in text
+        assert paper.lower() in text and "camera" in text
+        details.get_by_text("Settings", exact=True).click()
+        assert evidence in details.inner_text()
+
+
 def test_reference_description_is_searchable_and_the_failure_rule_is_separate(page, plugin_site, catalog):
     dialog = open_catalog(page, plugin_site("admin"))
     dialog.get_by_label("Model type").select_option("vla")

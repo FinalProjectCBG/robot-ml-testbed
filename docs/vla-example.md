@@ -38,6 +38,8 @@ python scripts/render_report.py runs/vla-example/03-excursion/report.json -o run
 
 ## Configure a request
 
+Admins can inspect the nine bundled VLA scenarios in **Add plugin → Attack catalog**. The catalog includes 26 built-in scenarios across all model types. The two added cases, `silent-drift` and `unexpected-release`, share a camera marker and require matched trials. Open **Settings** to see the evidence each case needs. The offline installer cannot score these comparisons.
+
 Use a structured `scenarios` selection in a VLA test request. The [example's request builder](../scripts/vla_example.py) uses `{"all": true}`. The following JSON fragment selects all four families by overlapping criteria. The picker takes their union, executes each distinct case once per repetition and keeps the source links.
 
 ```json

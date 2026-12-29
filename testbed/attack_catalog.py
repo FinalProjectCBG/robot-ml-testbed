@@ -29,6 +29,8 @@ def _pairing(binding):
 
 def _requirements(binding, plugin, contract):
     needs = []
+    if binding.get("evaluation_only"):
+        needs.append("Requires a matched evaluation. The offline installer cannot judge the result.")
     if binding.get("requires_reference"):
         needs.append("Data only. Compare the tested model with a clean reference model.")
     if "simulation" not in binding["test_levels"]:
@@ -65,7 +67,8 @@ def _bundled(binding, contract, metadata):
     else:
         settings, = binding["test_plugins"]
         plugin = plugins.TEST_PLUGINS[settings["plugin"]]
-        if plugin.__doc__:
+        # Matched evaluations can share a hook while judging different behavior.
+        if plugin.__doc__ and not binding.get("evaluation_only"):
             description = plugin.__doc__.splitlines()[0]
         manifest.update(description=description, source=plugin.source, channel=plugin.channel,
                         required_capabilities=list(plugin.required_capabilities), built_in_plugin=plugin.name,
@@ -202,7 +205,8 @@ def catalog():
     """List the current scenario records and the identity of their downloadable contents."""
     types = attack_types.read()
     entries = []
-    settings = ("test_plugins", "scenario", "failure_checks", "planner_request", "requires_reference")
+    settings = ("test_plugins", "scenario", "failure_checks", "planner_request", "requires_reference",
+                "evaluation_only", "evaluation")
     for binding, origin, files in _packages():
         digest = files_digest(files)
         manifest = record(files["manifest.json"])
