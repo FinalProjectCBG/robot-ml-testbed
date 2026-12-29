@@ -11,9 +11,11 @@ h2 { font-weight: 620; font-size: clamp(36px, 4.2vw, 56px); line-height: 1.07; l
 p { font-size: clamp(16px, 1.45vw, 18px); color: #b1bfca; line-height: 1.55; margin: 0; max-width: 46ch; }
 p:empty { display: none; }
 button { min-height: 46px; padding-inline: 20px; font-size: 15px; }
-#manage-accounts { display: inline-flex; align-items: center; padding: 0 20px; min-height: 46px; border-radius: 9px;
+#account-actions { display: flex; gap: 12px; flex-wrap: wrap; }
+#account-actions a { display: inline-flex; align-items: center; padding: 0 20px; min-height: 46px; border-radius: 9px;
   background: var(--accent); color: var(--accent-ink); font-size: 15px; font-weight: 600; text-decoration: none; }
-#manage-accounts:hover { filter: brightness(1.14); }
+#account-actions #manage-accounts { color: var(--ink); background: var(--raised); border: 1px solid var(--edge); }
+#account-actions a:hover { filter: brightness(1.14); }
 #identity { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
 #email { color: var(--muted); }
 form { display: grid; gap: 10px; width: 100%; }

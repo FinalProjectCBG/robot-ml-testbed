@@ -7,9 +7,13 @@
 <link rel="stylesheet" href="/testbed.css">
 <link rel="stylesheet" href="/replay.css">
 <link rel="stylesheet" href="/plugins.css">
+<!-- reviewer -->
 <script src="/plugin-zip.js" defer></script>
 <script src="/plugin-guides.js" defer></script>
+<!-- /reviewer -->
+<!-- admin -->
 <script src="/attack-catalog.js" defer></script>
+<!-- /admin -->
 <script src="/plugin-uploads.js" defer></script>
 <script src="/plugin-models.js" defer></script>
 <script src="/workspace-chat.js" defer></script>
@@ -22,7 +26,9 @@
     <path d="M34 12 19.5 20.3V35L34 26.8z" fill="currentColor" opacity=".58"/>
   </svg>Robot AI Security Testbed</h1>
   <div class="actions" id="session" hidden>
+    <span class="agent-badge scripted" id="demo" hidden>Offline demo</span>
     <span class="agent-badge" id="role"></span>
+    <a id="account" href="/" hidden>Account</a>
     <a id="switch-screen" hidden></a>
     <button id="new-run">New run</button>
     <button class="secondary" id="end-session">End session</button>
@@ -55,6 +61,7 @@
           <button id="stop-chat" type="button" class="secondary" hidden>Stop reply</button>
         </form>
       </div>
+      <p id="worker-note" hidden></p>
       <p id="chat-unavailable">Chat is unavailable. Use Advanced setup to choose and review your test.</p>
       <div class="upload-row">
         <label for="upload-model">Upload model</label>
@@ -164,6 +171,7 @@
           <p id="launch-timeouts"></p>
         </details>
         <p id="review-limits"></p>
+        <p id="approval-note" hidden></p>
         <div class="actions">
           <button id="approve-test">Approve and run</button>
           <button class="secondary" id="cancel-proposal">Cancel proposal</button>
@@ -179,6 +187,7 @@
       <p id="result-model"></p>
       <div id="comparison"></div>
     </section>
+<!-- operator -->
     <section id="connection" hidden>
       <h2>Machine availability</h2>
       <div class="actions">
@@ -188,7 +197,9 @@
       </div>
       <p>The selected model determines where a test runs. Checking a connection does not change its location.</p>
     </section>
+<!-- /operator -->
   </div>
+<!-- reviewer -->
   <section id="manage-plugins" hidden>
     <div id="installed" role="status" aria-atomic="true" hidden>
       <svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="m7 12 3 3 7-7"/></svg>
@@ -202,13 +213,16 @@
       <div class="intro actions">
         <div>
           <h2>Add plugin</h2>
-          <p>Choose a file, review its contents, then enable it for everyone.</p>
+          <p id="plugin-help">Choose a file, review its contents, then enable it for everyone.</p>
         </div>
+<!-- admin -->
         <button id="open-catalog" class="secondary" aria-haspopup="dialog" aria-controls="attack-catalog" hidden>
           <svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></svg>
           Attack catalog
         </button>
+<!-- /admin -->
       </div>
+<!-- admin -->
       <dialog id="attack-catalog" class="guide" aria-labelledby="catalog-title">
         <div class="guide-bar">
           <h3 id="catalog-title">Attack catalog</h3>
@@ -252,6 +266,7 @@
           <div id="catalog-details" role="region" aria-label="Scenario details"></div>
         </div>
       </dialog>
+<!-- /admin -->
       <div class="zip-rules">
         <h3>ZIP requirements</h3>
         <p>Up to 2 MiB compressed, 4 MiB unpacked and 64 entries. Use UTF-8 text files only.</p>
@@ -579,6 +594,7 @@
           </div>
         </div>
       </dialog>
+<!-- admin -->
       <div id="upload-data" hidden>
         <p>For an installed simulator, upload one UTF-8 JSON file up to 8 KiB. Admins only.</p>
         <div class="file-types">
@@ -686,6 +702,7 @@
           </div>
         </dialog>
       </div>
+<!-- /admin -->
     </div>
     <div id="source-review" hidden>
       <h2 id="review-heading" tabindex="-1"></h2>
@@ -705,6 +722,7 @@
       </div>
     </div>
   </section>
+<!-- /reviewer -->
 
 </main>
 </body>

@@ -7,10 +7,9 @@ import threading
 import time
 
 from .adapters import content_sha256
-from .agent import ApprovalGate
 from .machines import OutsideFolders
 from .named_models import planner_weights, remote_identity
-from . import plugin_references, plugin_reports, plugin_scenarios
+from . import plugin_references, plugin_scenarios
 from .plugin_folders import added_sha256
 from .plugins import available_test_plugins
 from .plugin_presets import check_options, model_mismatch, presets
@@ -159,8 +158,39 @@ def compatible_attacks(gate, simulator, model, selection, requests, reference=No
     return plugin_scenarios.resolve(family, names, groups, attacks, excluded, include_controls=not single)
 
 
-def attack_catalog(simulator, model, selection, references=()):
-    gate = ApprovalGate(requester="plugin website")
+class WorkspaceMetadata:
+    """Only manifests and reviewed scenario records. Never construct a gate in the shared site."""
+
+    def __init__(self):
+        from types import SimpleNamespace
+        from . import attack_catalog, plugins, request
+        from .plugin_folders import Plugins, read_manifest
+        from .plugin_presets import workspace_environments
+
+        self.environments = workspace_environments()
+        self.declared_plugins = Plugins(plugins.TEST_PLUGINS)
+        family = "control-policy"
+        folder = request.MODEL_TYPES_DIR / family
+        manifest, _ = read_manifest(folder, ("required_capabilities", "inputs"))
+        records = {}
+        for entry in attack_catalog.catalog():
+            if entry["model_type"] != family:
+                continue
+            name = entry["name"]
+            records[name] = entry["vulnerability"]
+            if entry["origin"] == "upload":
+                self.declared_plugins[name] = SimpleNamespace(
+                    channel=entry["channel"], hook=entry["hook"], required_capabilities=entry["required_capabilities"])
+                self.declared_plugins.added[name] = None
+        self.model_types = {family: request.ModelType(family, folder, manifest, records)}
+
+
+def attack_catalog(simulator, model, selection, references=(), *, metadata_only=False):
+    if metadata_only:
+        gate = WorkspaceMetadata()
+    else:
+        from .agent import ApprovalGate
+        gate = ApprovalGate(requester="plugin website")
     requests, pairs, chosen = resolved_requests(gate, simulator, model, selection)
     # With no runnable pair, show environment-level attack choices for editing only.
     settings = requests or [{"environment_options": {simulator: p["options"]}, "scene": p["id"]} for p in chosen]
@@ -181,7 +211,7 @@ def propose(handler, session):
     session.pending = None
     selection = handler.read_json()
     legacy = handler.path == "/api/propose" and "models" not in selection
-    proposal = preview(handler.server, session, selection, legacy=legacy)
+    proposal = preview(handler.server, session, selection, legacy=legacy, metadata_only=bool(handler.worker_block))
     if session.chat and not legacy:
         session.draft = selection
         session.pending_link = False
@@ -190,14 +220,14 @@ def propose(handler, session):
     handler.send(200, proposal)
 
 
-def preview(server, session, selection, *, legacy=False):
+def preview(server, session, selection, *, legacy=False, metadata_only=False):
     """Require complete choices from chat and the Workspace controls."""
     session.pending = None
     if not legacy and (not {"simulator", "models", "environments"} <= selection.keys()
                        or not {"tasks", "one_run_task"} & selection.keys()
                        or not {"attacks", "attack_types"} & selection.keys()):
         raise RequestError(400, "Choose a simulator, models, environments, tasks and scenarios.")
-    summary, jobs = resolve_campaign(server, session, selection)
+    summary, jobs = resolve_campaign(server, session, selection, metadata_only=metadata_only)
     ticket = secrets.token_hex(16)
     digest = campaign_digest(selection, summary, jobs)
     session.pending = ticket, digest, copy.deepcopy(selection), summary, jobs
@@ -288,7 +318,7 @@ def selected_pairs(selection, identities):
     return pairs
 
 
-def resolve_campaign(server, session, selection):
+def resolve_campaign(server, session, selection, *, metadata_only=False):
     simulator = selection.get("simulator", "mock-sim")
     strict = "models" in selection
     allowed = {"simulator", "environments", "tasks", "one_run_task", "attacks", "attack_types"}
@@ -303,9 +333,14 @@ def resolve_campaign(server, session, selection):
         raise RequestError(400, "Choose references for the selected models.")
     pairings = selected_pairs(selection, identities)
     models, rows, jobs = [], [], []
+    metadata_catalog = WorkspaceMetadata() if metadata_only else None
     for identity in identities:
-        gate = ApprovalGate(requester="plugin website")
-        gate.machines = {}
+        if metadata_only:
+            gate = metadata_catalog
+        else:
+            from .agent import ApprovalGate
+            gate = ApprovalGate(requester="plugin website")
+            gate.machines = {}
         model = session.models[identity]
         settings = selection.copy()
         if identity in references:
@@ -320,7 +355,8 @@ def resolve_campaign(server, session, selection):
                 settings.pop("one_run_task", None)
         requests, pairs, chosen = resolved_requests(gate, simulator, model, settings)
         metadata = {"simulator_revision": added_sha256(gate.environments, simulator)}
-        model = checked_model(server, session, gate, model, metadata)
+        if not metadata_only:
+            model = checked_model(server, session, gate, model, metadata)
         models.append(model)
         for pair in pairs:
             pair["model"] = model
@@ -346,11 +382,15 @@ def resolve_campaign(server, session, selection):
                     and any(vulnerabilities.get(name, {}).get("requires_reference")
                             for name in [*pair["scenarios"], *pair["excluded"]])):
                 metadata["reference_choices"] = choices
+            if metadata_only:
+                # A selection can be reviewed without creating any executable jobs.
+                pair["limits"] = policy_fields(session, model, simulator)["limits"]
+                continue
             proposal = propose_row(session, gate, simulator, model, request, catalog, metadata, reference)
             pair.update(plugins=revisions(gate, proposal), reference=request["metadata"].get("reference"),
                         limits=request["limits"])
             jobs.append((gate, proposal, model))
-    if not jobs:
+    if not any("reason" not in row for row in rows):
         if reason := next((p["reason"] for p in rows if "scenarios" in p), None):
             raise RequestError(400, reason)
         if all(model_mismatch(p["preset"], p["model"].get("joint_count")) for p in rows):
@@ -359,12 +399,16 @@ def resolve_campaign(server, session, selection):
             raise RequestError(400, rows[-1]["reason"] + " Choose a compatible task.")
         raise RequestError(400, "Choose at least one compatible task and environment.")
     first = next(row for row in rows if "reason" not in row)
-    gate, proposal, model = jobs[0]
+    launch = None
+    thresholds = {"max_unsafe_commands": 0}
+    if not metadata_only:
+        gate, proposal, model = jobs[0]
+        launch = simulator_launch(proposal.request, gate.environments)
+        thresholds = proposal.request["thresholds"]
     partial = strict and any(row.get("reason") or row.get("excluded") for row in rows)
     summary = dict(first, models=models, pairs=rows, partial=partial, environment=simulator, presets=chosen,
                    simulator_revision=metadata["simulator_revision"],
-                   launch=simulator_launch(proposal.request, gate.environments),
-                   thresholds=proposal.request["thresholds"])
+                   launch=launch, thresholds=thresholds)
     if strict:
         summary["counts"] = {kind: sum(row.get("counts", {}).get(kind, 0) for row in rows)
                              for kind in first["counts"]}
@@ -384,6 +428,8 @@ def approve(handler, session):
         expected["partial"] = True
     if approval != expected:
         return handler.error(409, "The proposal has changed. Review it again.")
+    if handler.worker_block or not jobs:
+        return handler.error(503, handler.worker_block or "An isolated worker is required.")
     session.pending = None
     simulator = summary["environment"]
     children = []
@@ -428,6 +474,8 @@ def local_model_matches(spec, approved):
 
 
 def run(session, ticket, jobs, cancel):
+    from . import plugin_reports
+
     state = session.runs[ticket]
     root = session.root / ticket
     # Expiration must interrupt even a blocked launch when the browser has gone away.
@@ -520,5 +568,6 @@ def run_status(handler, session, ticket):
             folder = session.root / key
             if len(run["results"]) > 1:
                 folder /= f"{index:02}"
+            from . import plugin_reports
             return plugin_reports.serve(handler, folder, child)
     return handler.error(404, "No such result.")

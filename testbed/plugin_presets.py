@@ -7,13 +7,13 @@ import tempfile
 
 from . import environments
 from .mock_sim import MockArmSim
-from .plugin_ui import RequestError
+from .plugin_ui import RequestError, shared_catalog_root
 from .plugin_uploads import digest, publication, record
 
 
 def _root(kind):
     folder = "task_definitions" if kind == "task" else "environment_presets"
-    return environments.SIMULATORS_DIR.parent / folder
+    return (shared_catalog_root.get() or environments.SIMULATORS_DIR.parent) / folder
 
 
 def definitions(kind):
@@ -28,13 +28,29 @@ def definitions(kind):
             continue
 
 
+def workspace_environments():
+    if shared_catalog_root.get() is None:
+        return environments.load_environments()
+    from .plugin_folders import load_plugin_root
+
+    def declared(folder):
+        return environments.load_simulator(folder, metadata_only=True)
+
+    return load_plugin_root(environments.SIMULATORS_DIR, declared, environments.ENVIRONMENTS)
+
+
 def presets(catalog, model_type="control-policy"):
     """Only show simulators providing the model's required capabilities."""
-    from .request import load_model_types
+    from .request import MODEL_TYPES_DIR, load_model_types
+    from .plugin_folders import read_manifest
 
-    models = load_model_types(skip_broken=True)
     kinds = (model_type,) if model_type else ("control-policy", "vla", "llm-planner")
-    required = [set(models[kind].manifest["required_capabilities"]) for kind in kinds if kind in models]
+    if shared_catalog_root.get() is not None:
+        required = [set(read_manifest(MODEL_TYPES_DIR / kind, ("required_capabilities",))[0]["required_capabilities"])
+                    for kind in kinds]
+    else:
+        models = load_model_types(skip_broken=True)
+        required = [set(models[kind].manifest["required_capabilities"]) for kind in kinds if kind in models]
     choices = {name: {"default": {"id": "default", "label": "Default", "simulator": name, "options": {}}}
                for name, entry in catalog.items()
                if entry["level"] == "simulation" and any(needs <= entry["capabilities"] for needs in required)}
@@ -66,7 +82,7 @@ def model_mismatch(preset, joints):
 
 
 def simulator_catalog(model_type="control-policy", required_inputs=(), joint_count=None):
-    catalog = environments.load_environments()
+    catalog = workspace_environments()
     def choice(item):
         fields = ("id", "label", "joint_count", "joint_names", "joint_target", "instruction")
         result = {key: item[key] for key in fields if key in item}
@@ -112,7 +128,7 @@ def check_environment(item):
     if set(item) != {"kind", "id", "label", "simulator", "options"} or item["kind"] != "environment":
         raise ValueError("Expected an environment")
     check_identity(item)
-    catalog = environments.load_environments()
+    catalog = workspace_environments()
     available = presets(catalog, None).get(item["simulator"])
     if not available:
         raise ValueError("Unknown simulator")
@@ -148,6 +164,8 @@ def enable_data(reviewed):
     if digest(files) != reviewed["digest"]:
         raise ValueError("Changed upload")
     root = _root(kind)
+    if shared_catalog_root.get() is not None:
+        root.parent.mkdir(exist_ok=True, mode=0o700)
     with publication(root):
         _check_data(kind, source)
         with tempfile.TemporaryDirectory(dir=root) as staging:
