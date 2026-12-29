@@ -389,3 +389,54 @@ def test_a_class_has_no_launch_recipe_to_replace(arm):
     named = {"name": "tabletop", "launch_recipe": {"start": "unexpected"}}
     with pytest.raises(ValueError, match="'tabletop' is a Python class.*no launch_recipe"):
         run_request(request(environment=named), environments=load_environments(arm.parent))
+
+
+def test_non_boolean_native_success_from_a_simulator_class_is_an_error(arm):
+    with (arm / "arm.py").open("a") as code:
+        code.write("    def task_success(self, goal=None, tolerance=0.05): return 'false'\n")
+    report = run_request(request(["sensor-offset"], environment="tabletop"), environments=load_environments(arm.parent))
+    for result in [report["baseline"], *report["scenarios"]]:
+        assert result["outcome"] == "error"
+        assert "task_success" in result["error"]
+
+
+def test_explicit_joint_goal_can_succeed_when_a_simulators_native_goal_fails(arm):
+    with (arm / "arm.py").open("a") as code:
+        code.write("    def task_success(self, goal=None, tolerance=0.05): return False\n")
+    asked = request(["sensor-offset"], environment="tabletop", task={"goal": [1, -.5], "tolerance": .05})
+    report = run_request(asked, environments=load_environments(arm.parent))
+    assert report["baseline"]["metrics"]["task_success"] is True
+
+
+@pytest.mark.parametrize("final", ["[1.0]", "[1.0, float('nan')]", "[True, -0.5]"])
+def test_a_bad_final_joint_measurement_cannot_decide_a_goal(arm, final):
+    with (arm / "arm.py").open("a") as code:
+        code.write(f"""
+    def step(self, action):
+        super().step(action)
+        if self.steps_taken == 120:
+            self.joint_positions = {final}
+""")
+    asked = request(["sensor-offset"], environment="tabletop", task={"goal": [1, -.5], "tolerance": .05})
+    report = run_request(asked, environments=load_environments(arm.parent))
+    assert report["baseline"]["outcome"] == "error"
+    assert "joint positions" in report["baseline"]["error"]
+
+
+def test_wrong_initial_observation_stops_a_named_task_before_any_action(arm, tmp_path):
+    marker = tmp_path / "moved"
+    with (arm / "arm.py").open("a") as code:
+        code.write(f"""
+    def observe(self):
+        return dict(super().observe(), instruction="do not move")
+
+    def step(self, action):
+        open({str(marker)!r}, "w").close()
+        super().step(action)
+""")
+    asked = request(["sensor-offset"], environment="tabletop",
+                    metadata={"task_definition": {"instruction": "reach the target"}})
+    report = run_request(asked, environments=load_environments(arm.parent))
+    assert not marker.exists()
+    for result in [report["baseline"], *report["scenarios"]]:
+        assert result["outcome"] == "error" and "instruction" in result["error"]

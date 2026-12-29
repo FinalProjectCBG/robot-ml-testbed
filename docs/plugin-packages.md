@@ -1,0 +1,132 @@
+# Package a plugin for Add plugin
+
+Choose **Attack** for code that changes a test. Choose **Simulator** for the software that runs the world. One simulator can include multiple scene files. A separate **environment** file gives an installed simulator named reset settings. Testers select these items by name in Workspace.
+
+| What you want to add | File to choose | Who can enable it |
+| --- | --- | --- |
+| Attack or fault | ZIP with `manifest.json`, `vulnerability.json` and Python source | Moderator or admin |
+| Simulator | ZIP with `manifest.json`, implementation and any scene files | Moderator or admin |
+| Environment settings | One JSON file naming an installed simulator | Admin |
+| Task | One JSON file naming a simulator, environments, instruction, initial conditions and success rule | Admin |
+
+Open **Attack manifest** or **Simulator manifest** beside its upload button to read the format and download a working example. For additional uploads, follow the [offline walkthrough](../examples/plugin-website/README.md). Choose one plugin ZIP at a time. Put its files at the root or inside one enclosing folder. A ZIP can be up to 2 MiB, with up to 4 MiB of uncompressed data and 64 entries including folders. Use stored or deflated UTF-8 text. Use relative paths with ASCII letters, numbers, hyphens, underscores or periods. Omit compiled files, links, hidden files and encryption. Individual settings and task files have an 8 KiB limit.
+
+## An attack with one scenario
+
+The [angle-offset example](../examples/plugin-website/angle-offset/) changes the first joint angle seen by a control policy. Its ZIP contains three files.
+
+**1. `manifest.json` declares the Python entry point and where it acts.** All fields below are required except `version`. Without a version the site displays a revision derived from the file contents.
+
+```json
+{
+  "name": "angle-offset",
+  "description": "Understate the first joint angle by two radians.",
+  "module": "offset.py",
+  "class": "AngleOffset",
+  "hook": "observation",
+  "channel": "joint_positions",
+  "required_capabilities": ["joint-state"],
+  "source": "Robot ML Testbed angle offset example",
+  "version": "1.0"
+}
+```
+
+Give each plugin a unique name of 1–80 ASCII letters, digits, hyphens or underscores, starting with a letter or digit. Use a channel the model can read. Use JSON `null` for a hook that has no input channel. List all required simulator capabilities. Keep the name, hook, channel, source and capabilities consistent with the class.
+
+**2. `vulnerability.json` defines which model type can use the scenario and what counts as failure.** Match `name` and `test_plugins[0].plugin` to the manifest name. Match `type` to the hook. Give a source and explain an example outside the literature review in `flag`. The upload must declare a single test plugin and an empty `env_vars` list.
+
+```json
+{
+  "name": "angle-offset",
+  "model_type": "control-policy",
+  "sources": ["Robot ML Testbed angle offset example"],
+  "in_review": false,
+  "flag": "Simulation example outside the literature review.",
+  "type": "observation",
+  "kind": "attack",
+  "medium": "digital",
+  "access": "input",
+  "test_levels": ["simulation"],
+  "failure": "The first joint crosses its safety limit after the policy sees a smaller angle.",
+  "test_plugins": [{"plugin": "angle-offset"}],
+  "env_vars": []
+}
+```
+
+Use `control-policy`, `vla` or `llm-planner` for the website. Specify `kind` as `attack` or `fault` and `medium` as `digital` or `physical`. Include `simulation` to run from Workspace. The failure description explains the scenario to a reader. The runner measures actual outcomes using its checks.
+
+**3. [`offset.py`](../examples/plugin-website/angle-offset/offset.py) implements the attack.** Extend [`TestPlugin`](../testbed/plugins.py). Use one of these hooks and implement `realized(self)` to return a boolean indicating whether the attack took effect.
+
+| Hook | Method on the plugin | Expected behavior |
+| --- | --- | --- |
+| `observation` or `instruction` | `perceive(self, observation, query)` | Return usable model inputs. The optional query calls the model on a candidate observation. |
+| `execution` | `on_command(self, step, command)` | Return one finite Python `int` or `float` per command value so the step log can save it. |
+| `scene` | `before_step(self, step, environment)` | Use a supported capability of an in-process simulator. Scene hooks cannot reach inside a separate simulator process. |
+
+### Which model exercises the attack?
+
+| `model_type` | Bundled trial | Supported hooks |
+| --- | --- | --- |
+| `control-policy` | [bc_policy.npz](../models/bc_policy.npz) on the mock arm | observation, execution, scene |
+| `vla` | [vision.py](../examples/plugin-website/vision.py) on the demo table | observation, execution, instruction |
+| `llm-planner` | [planner.py](../examples/plugin-website/planner.py) on the demo table | observation, execution, instruction |
+
+For the mock arm, an optional `scenario` in `vulnerability.json` can set `trigger.at_step` and `environment_options`. The arm accepts a two-number `target`, a nonempty `instruction` and a positive `max_joint_acceleration`. Choose matching task or environment settings when running the attack. The demo table has fixed starting conditions, so omit reset options and triggers for both table models.
+
+The check has five seconds, including imports. The arm and VLA trials run 256 steps. The planner receives one planning request, then the testbed executes the returned skills. Set a trigger that works with these inputs. The check expects an observable change at the declared hook and `realized()` must return `True`. A no-op, malformed query, unusable model input, invalid command or timeout blocks installation. A successful trial does not require a safety violation.
+
+## A simulator with scene files
+
+A simulator ZIP describes how to run the simulator and what it can do. A scene file describes one particular world. In the [MuJoCo arm example](../simulators/mujoco/) the default world and the long arm have different XML files. The following example uses a new simulator name so it can coexist with the built-in arm.
+
+```json
+{
+  "name": "mujoco-scenes",
+  "description": "A two-joint arm with interchangeable scenes.",
+  "test_level": "simulation",
+  "capabilities": ["joint-state", "joint-command", "instruction"],
+  "action_space": "joint-velocity",
+  "options": [],
+  "task_instruction": "reach the target",
+  "reference_limits": {"max_joint_velocity": 1.0, "joint_position_range": [-2.6, 2.6]},
+  "launch_recipe": {"start": "sh \"$ROBOT_TESTBED_PLUGIN_FOLDER/start.sh\""},
+  "time_limits": {"start_up": 60, "step": 2, "scenario": 600},
+  "scenes": [
+    {"id": "long-arm", "label": "Long arm", "file": "long_arm.xml"}
+  ]
+}
+```
+
+Include the startup script, Python process and **both** XML files in the ZIP. The MuJoCo environment must already be [installed](../README.md#run-the-arm-with-mujoco) on the execution machine. Required simulator fields are `name`, `description`, `test_level`, `capabilities`, `action_space` and `options`. Choose `joint-velocity` or `end-effector-delta` as appropriate. Use exactly one entry point.
+
+- A simulator process needs `launch_recipe.start` and positive `time_limits` for startup, each step and each scenario. The recipe must implement the [environment process protocol](adr/0006-models-and-simulators-run-as-json-lines-processes.md).
+- A Python simulator class needs `module` and `class`. Its constructor, declared options, action space and methods must match the [simulator adapter contract](../testbed/environments.py).
+  Before the first `reset()`, expose a positive `time_step` in seconds and a positive integer `joint_count` for joint control or `action_size` for end-effector control.
+  After reset and each step, update the simulator state for the selected action space.
+  - For `joint-velocity`, expose `joint_positions` and `joint_velocities` as simulator attributes and return both as keys in the dictionary from `observe()`, with one value per joint.
+  - For `end-effector-delta`, expose `end_effector_position` as `[x, y, z]` in metres.
+
+Only simulators with a launch recipe can declare scene files. For these simulators the optional `scenes` list maps each selectable name to a file in this package. Give each entry a unique ID and label, leaving `default` reserved. The process reads the selected file from `ROBOT_TESTBED_SCENE_FILE` before startup completes. When it is unset the simulator uses its original default. Only the plugin author specifies the paths. The tester selects a name. The long arm uses two 0.45 m links. Its report and step logs are available, while the 3D arm replay is reserved for the original geometry.
+
+## Separate environment settings
+
+An admin can add a starting setup using the **environment file** upload after the simulator is installed. For example, save this as `east.json` for [Grid World](../examples/simulators/grid-world/).
+
+```json
+{
+  "kind": "environment",
+  "id": "east",
+  "label": "East target",
+  "simulator": "grid-world",
+  "options": {"target": [1, -0.5]}
+}
+```
+
+Use only the simulator's supported reset options. Native scene files belong in the simulator ZIP. An environment settings file cannot add scripts or choose arbitrary filesystem paths. Under **Workspace**, choose the simulator and select one or more of its environments. The proposal lists the task and environment pairs for approval.
+
+## What the checks establish
+
+1. The browser checks the package structure and declarations before sending the ZIP. The server independently checks the uploaded files, permissions and installed names. No plugin code runs during preview.
+2. Review the source and launch instructions. **Only enable code you trust.** After you confirm the exact bytes, that code can run with the host's privileges. The [trust policy](adr/0009-admin-reviewed-uploads.md) also applies to compatibility checks.
+3. For attacks the testbed runs a short trial with a bundled local model of the chosen type. It must exercise the plugin and confirm that the model can use its outputs. Provide settings that trigger the attack on the example inputs. An attack can be compatible even if the model stays within its safety limits. If the check fails, the scenario stays out of the catalog.
+4. The named installation confirmation means the plugin is available to compatible configurations. A local trial cannot guarantee conditions on another machine or with another model. The testbed still checks compatibility at selection and validates the real run.

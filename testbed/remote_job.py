@@ -125,7 +125,7 @@ def _hear_environment(folder, configs, needs, secrets):
         for index, config in enumerate(configs):
             log = folder / step_log_folder(index, config["name"])
             log.mkdir(parents=True, exist_ok=True)
-            _write_json(log / "result.json", {"error": str(failure)})
+            _write_json(log / "result.json", {"error": str(failure), "startup_role": failure.role})
         return None, []
     available = set(declaration["capabilities"])
     if not set(needs) <= available:
@@ -153,7 +153,7 @@ def _terminate(number, frame):
 def run(folder):
     """The job: hash the model, then run every scenario, writing step logs and results as they come."""
     from .environments import load_environments
-    from .processes import ProcessFailure
+    from .processes import ProcessFailure, StartupFailure
     from .request import load_model_types, why_model_missing
     from .runtimes import LocalRuntime
     from .secrets import Redactor
@@ -168,7 +168,15 @@ def run(folder):
     _stage(folder, {"stage": "starting"})
     try:
         if job.get("model_path"):
-            _write_json(folder / "model.json", model_hash(job["model_path"]))
+            from .remote_read import fingerprint, fingerprint_id
+
+            path, expected = job["model_path"], job.get("expected_model")
+            if expected and fingerprint_id(fingerprint(path)) != expected:
+                raise ValueError("The approved model changed before its job started.")
+            identity = model_hash(path)
+            if expected and fingerprint_id(fingerprint(path)) != expected:
+                raise ValueError("The approved model changed while it was being identified.")
+            _write_json(folder / "model.json", identity)
         model_types = load_model_types(skip_broken=True)
         configs = job["configs"]
         indices = range(len(configs))
@@ -194,6 +202,8 @@ def run(folder):
                 error = str(outcome) if isinstance(outcome, ProcessFailure) else (
                     why_model_missing(config, model_types) or repr(outcome))
                 result = {"error": redact(error)}
+                if isinstance(outcome, StartupFailure):
+                    result["startup_role"] = outcome.role
             else:
                 result = {"record": redact(dataclasses.asdict(outcome))}
             _write_json(folder / step_log_folder(indices[index], config["name"]) / "result.json", result)

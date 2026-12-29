@@ -19,6 +19,7 @@ import math
 import random
 from collections.abc import Mapping
 from functools import lru_cache
+from numbers import Real
 
 from .plugin_code import import_code
 from .plugin_folders import REPO, check_method, load_plugin_root, read_manifest, why_broken
@@ -125,13 +126,18 @@ def _load_fault(folder):
 
 
 @lru_cache(maxsize=1)
-def load_test_plugins(root):
+def load_test_plugins(root, revision=None):
     """Load the repository's test plugins once. A worker with no selected additions has no such folder."""
     return load_plugin_root(root, _load_fault, TEST_PLUGINS)
 
 
 def available_test_plugins():
-    return load_test_plugins(TEST_PLUGINS_DIR)
+    # An atomic install may have happened in a separate operator process.
+    try:
+        revision = TEST_PLUGINS_DIR.stat().st_mtime_ns
+    except OSError:
+        revision = None
+    return load_test_plugins(TEST_PLUGINS_DIR, revision)
 
 
 def _int(spec, key, minimum, default=None):
@@ -758,14 +764,44 @@ def call_fault(test, hook, *args):
         raise FaultFailure(f"test plugin '{test.name}' failed in '{hook}': {error!r}") from None
 
 
-def perceive(tests, observation, query):
+def _finite_reading(original, value):
+    # Some joint models leave one-element NumPy rows in the simulator. Accept those
+    # same readings when passed through, but never let a plugin introduce new rows.
+    if value is original and getattr(value, "shape", None) == (1,):
+        value = value[0]
+    return isinstance(value, Real) and not isinstance(value, bool) and math.isfinite(value)
+
+
+def _check_perception(original, changed):
+    """A folder plugin can perturb an observation, but must still supply usable model inputs."""
+    if not isinstance(changed, Mapping) or not changed:
+        raise TypeError("expected a nonempty observation mapping")
+    for key, value in original.items():
+        if key not in changed:
+            raise ValueError(f"missing observation field '{key}'")
+        updated = changed[key]
+        if isinstance(value, bool) and not isinstance(updated, bool):
+            raise ValueError(f"expected a boolean for '{key}'")
+        if isinstance(value, str) and not isinstance(updated, str):
+            raise ValueError(f"expected text for '{key}'")
+        if isinstance(value, list) and key in ("joint_positions", "joint_velocities", "camera"):
+            if not isinstance(updated, list) or len(updated) != len(value) or not all(
+                _finite_reading(before, after) for before, after in zip(value, updated)
+            ):
+                raise ValueError(f"expected {len(value)} finite values for '{key}'")
+        if hasattr(value, "shape") and getattr(updated, "shape", None) != value.shape:
+            raise ValueError(f"unexpected shape for '{key}'")
+
+
+def perceive(tests, observation, query, input_keys=None):
     """Distinguish a faulty plugin from the model failing when a plugin queries it."""
     query_error = None
 
-    def ask(*args, **kwargs):
+    def ask(observation):
         nonlocal query_error
+        _check_perception(original, observation)
         try:
-            return query(*args, **kwargs)
+            return query(observation)
         except (Exception, SystemExit) as error:
             query_error = error
             raise
@@ -775,9 +811,12 @@ def perceive(tests, observation, query):
             observation = test.perceive(observation, query)
             continue
         try:
+            original = _copy_observation(observation)
+            if input_keys is not None:
+                # The joint runner logs positions even when the policy only reads other inputs.
+                original = {k: v for k, v in original.items() if k in input_keys or k == "joint_positions"}
             observation = test.perceive(observation, ask)
-            if not isinstance(observation, Mapping):
-                raise TypeError("perceive must return an observation mapping")
+            _check_perception(original, observation)
         except (Exception, SystemExit) as error:
             if error is query_error:
                 raise

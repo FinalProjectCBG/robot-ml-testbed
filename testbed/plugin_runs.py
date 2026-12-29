@@ -1,0 +1,360 @@
+"""The role-based website turns selected catalog IDs into test requests on the server."""
+import copy
+import hashlib
+import json
+import secrets
+import threading
+import time
+
+from .adapters import content_sha256
+from .agent import ApprovalGate
+from .machines import OutsideFolders
+from .named_models import planner_weights, remote_identity
+from . import plugin_reports
+from .plugin_folders import added_sha256
+from .plugins import available_test_plugins
+from .plugin_presets import check_options, presets
+from .plugin_uploads import attacks as available_attacks
+from .plugin_tasks import IncompatibleTask, task_request, tasks
+from .plugin_ui import RequestError
+from .request import simulator_launch
+
+
+def policy_fields(session, model, simulator):
+    registration = session.registered.get(model["id"])
+    runtime = "local"
+    if registration and "machine" in registration["model"]:
+        runtime = {"name": "ssh", "machine": model["machine"], "poll_interval": 1}
+    return {
+        "model_type": model.get("model_type", "control-policy"),
+        "model": registration["model"] if registration else {
+            "adapter": "numpy-mlp", "source": model["name"], "sha256": model["sha256"],
+            "path": str(session.root / (model["id"] + ".npz"))},
+        "test_level": "simulation", "runtime": runtime, "environment": simulator,
+        "limits": registration["limits"] if registration else {
+            "max_joint_velocity": 1.0, "joint_position_range": [-2.6, 2.6]},
+        "thresholds": {"max_unsafe_commands": 0},
+    }
+
+
+def revisions(gate, proposal):
+    catalog = available_test_plugins()
+    vulnerabilities = gate.model_types[proposal.request["model_type"]].vulnerabilities
+    return {entry["plugin"]: added_sha256(catalog, entry["plugin"])
+            for name in proposal.picked for entry in vulnerabilities[name]["test_plugins"]}
+
+
+def selected_ids(selection, key, default):
+    plural = key + "s"
+    if plural in selection and key in selection:
+        raise RequestError(400, "Use one selection per field.")
+    names = selection.get(plural, [selection.get(key, default)])
+    if (not isinstance(names, list) or not names or not all(isinstance(n, str) and n for n in names)
+            or len(set(names)) != len(names)):
+        raise RequestError(400, f"Select distinct named {plural}.")
+    return names
+
+
+def resolved_requests(gate, simulator, model, selection):
+    """Resolve the same clean starting conditions for the picker and the proposal."""
+    available = presets(gate.environments, model.get("model_type", "control-policy")).get(simulator, {})
+    if available:
+        missing = set(model.get("required_inputs", ())) - gate.environments[simulator]["capabilities"]
+        if missing:
+            raise RequestError(400, "Choose a simulator that provides " + ", ".join(sorted(missing)) + ".")
+    names = selected_ids(selection, "environment", "default")
+    if any(name not in available for name in names):
+        raise RequestError(400, "Choose environments from this simulator.")
+    chosen = [available[name] for name in names]
+    definitions = {item["id"]: item for item in tasks(simulator)}
+    definitions["default"] = None
+    requests, pairs = [], []
+    for task_id in selected_ids(selection, "task", "default"):
+        if task_id not in definitions:
+            raise RequestError(400, "Choose tasks from this simulator.")
+        task = definitions[task_id]
+        for preset in chosen:
+            pair = {"task": task, "preset": preset}
+            try:
+                requests.append(task_request(gate, preset, task))
+            except IncompatibleTask as exc:
+                if "tasks" not in selection:  # Legacy requests must run every selected environment.
+                    raise RequestError(400, str(exc)) from exc
+                pair["reason"] = str(exc)
+            pairs.append(pair)
+    return requests, pairs, chosen
+
+
+def compatible_attacks(gate, simulator, model, selection, requests):
+    excluded = {}
+    include_all = selection.get("attacks") == "all" and "attack" not in selection
+    if include_all:
+        catalog = available_attacks(gate, simulator, model.get("model_type", "control-policy"))
+        attacks, excluded = catalog["available"], catalog["excluded"]
+    else:
+        attacks = selected_ids(selection, "attack", "sensor-offset")
+    vulnerabilities = gate.model_types[model.get("model_type", "control-policy")].vulnerabilities
+    for name in attacks:
+        if name not in vulnerabilities:
+            raise RequestError(400, "Choose a known attack.")
+        changed = vulnerabilities[name].get("scenario", {}).get("environment_options", {})
+        if not changed:
+            continue
+        for request in requests:
+            options = request["environment_options"][simulator]
+            effective = {**options, **changed}
+            try:
+                check_options(gate.environments[simulator], effective)
+            except (ValueError, TypeError, OverflowError):
+                reason = "Invalid attack settings for the selected simulator."
+            else:
+                # An attack cannot set a starting condition left to the simulator by the clean baseline.
+                if effective == options:
+                    continue
+                reason = "Attack settings conflict with the selected task or environment."
+            if not include_all:
+                raise RequestError(400, reason)
+            excluded[name] = reason
+            break
+    attacks = [name for name in attacks if name not in excluded]
+    return {"available": attacks, "excluded": excluded}
+
+
+def attack_catalog(simulator, model, selection):
+    gate = ApprovalGate(requester="plugin website")
+    requests, pairs, chosen = resolved_requests(gate, simulator, model, selection)
+    # With no runnable pair, show environment-level attack choices for editing only.
+    settings = requests or [{"environment_options": {simulator: p["options"]}} for p in chosen]
+    catalog = compatible_attacks(gate, simulator, model, dict(selection, attacks="all"), settings)
+    if not requests:
+        catalog["blocked"] = pairs
+    return catalog
+
+
+def propose(handler, session):
+    selection = handler.read_json()
+    identity = selection.get("model")
+    simulator = selection.get("simulator", "mock-sim")
+    if (set(selection) - {"model", "attack", "attacks", "simulator", "environment", "environments", "task", "tasks"}
+            or not isinstance(simulator, str)):
+        return handler.error(400, "Use named selections.")
+    model = session.models.get(identity) if isinstance(identity, str) else None
+    if not model:
+        return handler.error(404, "Select a model from this session.")
+    gate = ApprovalGate(requester="plugin website")
+    gate.machines = {}
+    requests, pairs, chosen = resolved_requests(gate, simulator, model, selection)
+    if not requests:
+        raise RequestError(400, "Choose at least one compatible task and environment.")
+    catalog = compatible_attacks(gate, simulator, model, selection, requests)
+    attacks, excluded = catalog["available"], catalog["excluded"]
+    if not attacks:
+        return handler.error(400, "No compatible attacks for the selected settings.")
+    revision = added_sha256(gate.environments, simulator)
+    metadata = {"simulator_revision": revision}
+    if identity in session.registered:
+        spec = session.registered[identity]["model"]
+        try:
+            weights = None
+            if "machine" in spec:
+                alias = spec["machine"]
+                machine = gate.machines[alias] = copy.deepcopy(handler.server.machines[alias])
+                fingerprint, sha256 = remote_identity(machine, spec)
+                machine.scheduler = machine.scheduler_now()
+                if machine.scheduler is None:
+                    raise ValueError("The scheduler could not be checked.")
+                model = dict(model, fingerprint=fingerprint, scheduler=machine.scheduler)
+                if machine.scheduler == "slurm":
+                    model["resources"] = spec["launch_recipe"].get("resources") or {}
+                metadata["registered_fingerprint"] = fingerprint
+            else:
+                sha256 = content_sha256(spec["path"])
+                weights = planner_weights(spec)
+        except OutsideFolders:
+            return handler.error(409, f"Check the permitted folders for {model['name']} on {model['machine']}.")
+        except (KeyError, OSError, ValueError):
+            advice = "Check the connection and prepare" if "machine" in spec else "Prepare"
+            return handler.error(409, f"{advice} {model['name']} on {model['machine']} and try again.")
+        model = dict(model, sha256=sha256, adapter=spec.get("adapter", "model-process"))
+        if weights:
+            model["weights_sha256"] = metadata["weights_sha256"] = weights
+        if "time_limits" in spec:
+            model["time_limits"] = spec["time_limits"]
+        metadata.update(registered_model=model["name"], registered_sha256=model["sha256"])
+    proposals = []
+    for request in requests:
+        request.update(policy_fields(session, model, simulator))
+        request["metadata"].update(metadata)
+        request["scenarios"] = attacks
+        request["metadata"]["reasons"] = {name: "Selected on the plugin website." for name in attacks}
+        proposal = gate.propose(request)
+        if list(proposal.picked) != attacks:
+            return handler.error(400, "Choose compatible attacks.")
+        proposals.append(proposal)
+    versions = revisions(gate, proposal)
+    ticket = secrets.token_hex(16)
+    contents = json.dumps([[part.digest for part in proposals], versions, model, pairs], sort_keys=True)
+    digest = hashlib.sha256(contents.encode()).hexdigest()
+    session.pending = ticket, digest, gate, proposals, model, versions, pairs
+    handler.send(200, {"id": ticket, "digest": digest, "model": model,
+                       "task": pairs[0]["task"], "pairs": pairs, "environment": simulator,
+                       "preset": chosen[0], "presets": chosen,
+                       "scenarios": attacks, "excluded": excluded, "plugins": versions, "simulator_revision": revision,
+                       "launch": simulator_launch(proposal.request, gate.environments),
+                       "limits": proposal.request["limits"], "thresholds": proposal.request["thresholds"]})
+
+
+def approve(handler, session):
+    approval = handler.read_json()
+    if not session.pending:
+        return handler.error(409, "Review the proposal first.")
+    ticket, digest, gate, proposals, model, versions, pairs = session.pending
+    if approval != {"id": ticket, "digest": digest}:
+        return handler.error(409, "The proposal has changed. Review it again.")
+    session.pending = None
+    first = proposals[0].request
+    simulator = first["metadata"]["preset"]["simulator"]
+    try:
+        current = presets(gate.environments, first["model_type"])[simulator]
+        current_tasks = {item["id"]: item for item in tasks(simulator)}
+        unchanged = (added_sha256(gate.environments, simulator) == first["metadata"]["simulator_revision"]
+                     and all(current.get(pair["preset"]["id"]) == pair["preset"]
+                             and (pair["task"] is None or current_tasks.get(pair["task"]["id"]) == pair["task"])
+                             for pair in pairs)
+                     and revisions(gate, proposals[0]) == versions)
+        if unchanged and "fingerprint" in model:
+            machine = handler.server.machines[model["machine"]]
+            current_id, sha = remote_identity(machine, first["model"])
+            unchanged = (current_id == model["fingerprint"] and (not model["sha256"] or sha == model["sha256"])
+                         and machine.scheduler_now() == model["scheduler"])
+        if unchanged and "weights_sha256" in model:
+            unchanged = planner_weights(first["model"]) == model["weights_sha256"]
+    except (OSError, ValueError, KeyError):
+        unchanged = False
+    if not unchanged:
+        return handler.error(409, "The approved selection changed. Review a fresh proposal.")
+    children = []
+    for proposal in proposals:
+        preset = proposal.request["metadata"]["preset"]
+        if gate.approve(proposal.id, proposal.digest)["sha256"] != model["sha256"]:
+            return handler.error(409, "The approved selection changed. Review a fresh proposal.")
+        children.append({"status": "queued", "simulator": simulator, "preset": preset,
+                         "task": proposal.request["metadata"].get("task_definition"),
+                         "scenarios": list(proposal.picked)})
+    session.runs[ticket] = {"status": "starting", "simulator": simulator, "preset": children[0]["preset"],
+                            "model": model, "task": children[0]["task"], "pairs": pairs, "results": children}
+    cancel = session.cancellations[ticket] = threading.Event()
+    threading.Thread(target=run, args=(session, ticket, gate, proposals, model, cancel), daemon=True).start()
+    handler.send(202, {"id": ticket})
+
+
+def cancel_run(handler, session, ticket):
+    if ticket not in session.runs:
+        return handler.error(404, "No such run in this session.")
+    if ticket not in session.cancellations:
+        return handler.error(409, "This run has already finished.")
+    session.cancellations[ticket].set()
+    session.runs[ticket]["status"] = "cancelling"
+    handler.send(202, {"id": ticket})
+
+
+def local_model_matches(spec, approved):
+    try:
+        return (content_sha256(spec["path"]) == approved["sha256"]
+                and planner_weights(spec) == approved.get("weights_sha256"))
+    except (OSError, KeyError, ValueError):
+        return False
+
+
+def run(session, ticket, gate, proposals, model, cancel):
+    state = session.runs[ticket]
+    root = session.root / ticket
+    # Expiration must interrupt even a blocked launch when the browser has gone away.
+    expiry = threading.Timer(session.expires - time.monotonic(), cancel.set)
+    expiry.daemon = True
+    expiry.start()
+    for index, (proposal, child) in enumerate(zip(proposals, state["results"]), 1):
+        with session.lock:
+            if time.monotonic() >= session.expires:
+                cancel.set()
+            if cancel.is_set():
+                child["status"] = "cancelled" if index == 1 else "skipped"
+                continue
+            state.update(status="starting", task=child["task"], preset=child["preset"])
+            state.pop("finished", None)
+            state.pop("stage", None)
+            child["status"] = "starting"
+
+        local = "fingerprint" not in model
+        scenarios = iter(["baseline", *child["scenarios"]])
+
+        def progress(kind, data):
+            with session.lock:
+                if cancel.is_set():
+                    return
+                if kind == "started" and local:
+                    child["current_scenario"] = next(scenarios, None)
+                elif kind == "stage" and data.get("stage") in ("uploading", "queued", "starting", "scenario", "copying back"):
+                    state["stage"] = child["stage"] = data["stage"]
+                    if data["stage"] == "scenario":
+                        state["status"] = child["status"] = "running"
+                        child["current_scenario"] = data["name"]
+                    else:
+                        child.pop("current_scenario", None)
+                elif kind == "scenario":
+                    for part in (state, child):
+                        part.update(status="running", finished=data["vulnerability"])
+                    if local:
+                        child["current_scenario"] = next(scenarios, None)
+
+        folder = root if len(proposals) == 1 else root / f"{index:02}"
+        changed = dict(status="failed", error="The model or its weights changed or became unavailable. Review again.")
+        if local and not local_model_matches(proposal.request["model"], model):
+            with session.lock:
+                child.update(changed)
+            continue
+        try:
+            report = gate.run(proposal.id, output_dir=folder, cancel=cancel, progress=progress)
+            if local and report["model"].get("sha256") != model["sha256"]:
+                result = changed
+            elif not local and not report["model"].get("sha256"):
+                result = dict(status="failed", error=f"Cannot verify {model['name']} on {model['machine']}. "
+                              "Check the connection and model files, then review again.")
+            elif failure := next((e for e in [report["baseline"], *report["scenarios"]] if e.get("startup_failed")), None):
+                program = "model" if failure.get("startup_role") in ("model", "reference") else "simulator"
+                result = dict(status="failed", error=f"The {program} could not start. Check its launch command and dependencies.")
+            else:
+                result = plugin_reports.results(report, model, proposal, f"/api/runs/{ticket}/{index}")
+        except Exception:
+            result = dict(status="failed", error="The approved test could not finish.")
+        with session.lock:
+            child.pop("current_scenario", None)
+            child.update({"status": "cancelled"} if cancel.is_set() else result)
+    expiry.cancel()
+    with session.lock:
+        session.cancellations.pop(ticket, None)
+        if len(proposals) == 1:
+            state.update(state["results"][0])
+        elif cancel.is_set():
+            state["status"] = "cancelled"
+        else:
+            count = sum(part["status"] == "complete" for part in state["results"])
+            state["status"] = "complete" if count == len(proposals) else "partial" if count else "failed"
+            if not count:
+                state["error"] = "No environment could finish."
+
+
+def run_status(handler, session, ticket):
+    key, _, suffix = ticket.partition("/")
+    run = session.runs.get(key)
+    if run is None:
+        return handler.error(404, "No such run in this session.")
+    if key == ticket:
+        return handler.send(200, run)
+    for index, child in enumerate(run["results"], 1):
+        if suffix.startswith(f"{index}/") and child.get("report"):
+            folder = session.root / key
+            if len(run["results"]) > 1:
+                folder /= f"{index:02}"
+            return plugin_reports.serve(handler, folder, child)
+    return handler.error(404, "No such result.")

@@ -1,0 +1,11 @@
+# Require admin review of the exact uploaded files
+
+[ADR 0008](0008-plugins-are-trusted-code-loaded-only-from-the-repos-folders.md) grants installed plugins the privileges of the host process. [Spec 72](../../spec/spec-72-plugin-uploads.md) adds an installation path through the website. User management and signup approval belong to [the AWS task](https://github.com/FinalProjectCBG/robot-ml-testbed/issues/71). For offline use the operator starts a private loopback instance with one fixed role. Every browser visiting that instance receives its configured privileges, so privileged instances must remain private. Ordinary users can use enabled plugins and supply data for their own sessions.
+
+Keep all uploaded files outside discovery during review. An admin or, for attack and simulator ZIPs, a moderator sees the exact contents and confirms their digest before any loader may execute the code. Only approved folders may enter the existing discovery roots. Task definitions, named environments and user model files are data. They cannot name executable code or redirect discovery.
+
+This design requires an operator who trusts the plugin author and can review code. A checksum identifies the bytes the reviewer approved. It makes no claim about their behavior. Local scripts and the original single-operator server remain trusted operator tools and must stay private. The role-based website must enforce its own restrictions on agent actions and file access even after the user approves a test.
+
+## Hosted deployments
+
+This private local workflow assumes the person starting the server controls the host and its catalog. Every visitor to the same instance has the configured role and access to the same operator-provided registrations. Do not publish it as a multi-user AWS application. [Machine management](https://github.com/FinalProjectCBG/robot-ml-testbed/issues/33) requires per-user ownership and [terminal access](https://github.com/FinalProjectCBG/robot-ml-testbed/issues/75) requires isolation from backend infrastructure. A hosted deployment must keep plugin execution, model processes and terminal sessions outside the web backend. Account management belongs to [#71](https://github.com/FinalProjectCBG/robot-ml-testbed/issues/71).

@@ -1,0 +1,300 @@
+"use strict";
+
+window.addEventListener("session-ready", () => {
+  const model = byId("model");
+  const simulator = byId("simulator");
+  const environment = byId("environment");
+  const attack = byId("attack");
+  const panel = byId("source-review");
+  const enable = byId("enable-plugin");
+  const dismiss = byId("dismiss-plugin");
+  const uploads = [...byId("manage-plugins").querySelectorAll("input[type=file]")];
+  let digest, choices, reviewing;
+
+  function extraChoices(field, selected) {
+    const container = byId("extra-" + field.id + "s");
+    const keep = container.dataset.simulator === simulator.value
+      ? [...container.querySelectorAll("input:checked")].map(box => box.value) : [];
+    container.dataset.simulator = simulator.value;
+    container.replaceChildren();
+    for (const choice of field.options) {
+      if (choice.selected || !choice.value) continue;
+      const label = document.createElement("label");
+      const box = document.createElement("input");
+      box.type = "checkbox";
+      box.value = choice.value;
+      box.checked = (selected || keep).includes(choice.value);
+      label.append(box, choice.text);
+      container.append(label);
+    }
+    container.parentElement.hidden = !container.childElementCount;
+  }
+  const conflict = byId("attack-conflict");
+  let chosenAttacks;
+  attack.onchange = () => {
+    extraChoices(attack);
+    chosenAttacks = selectedNames("attack");
+    conflict.hidden = true;
+    updateAvailability();
+  };
+  byId("extra-attacks").onchange = () => { chosenAttacks = selectedNames("attack"); };
+
+  const all = byId("all-attacks");
+  all.onchange = updateAvailability;
+  function updateAvailability() {
+    attack.parentElement.hidden = all.checked;
+    all.disabled = attack.disabled;
+    for (const box of byId("extra-attacks").querySelectorAll("input")) box.disabled = attack.disabled;
+    for (const box of byId("extra-tasks").querySelectorAll("input")) box.disabled = task.disabled;
+    const review = byId("review-test");
+    review.disabled = review.dataset.busy === "yes" || !model.value || !task.value || task.disabled
+      || attack.disabled || (!attack.value && !all.checked && !blockedPairs.length);
+  }
+
+  let currentAttacks;
+  async function refreshAttacks(selected) {
+    const settings = {simulator: simulator.value, model: model.value || undefined,
+      environments: selectedNames("environment"), tasks: selectedNames("task")};
+    currentAttacks = settings;
+    attack.disabled = true;
+    updateAvailability();
+    const catalog = task.value ? await api("attacks", settings) : {available: [], excluded: {}};
+    if (currentAttacks !== settings) return;
+    blockedPairs = catalog.blocked || [];
+    const previous = attack.value;
+    const missing = (chosenAttacks || []).filter(name => !catalog.available.includes(name));
+    attack.replaceChildren(...catalog.available.map(id => new Option(id, id)));
+    conflict.hidden = !missing.length;
+    if (missing.length) {
+      conflict.textContent = missing.map(name => name + " is unavailable. " + (catalog.excluded[name] || "")).join(" ")
+        + " Choose another attack or select All compatible attacks.";
+      const prompt = new Option("Choose an attack", "");
+      prompt.disabled = true;
+      attack.prepend(prompt);
+      attack.value = "";
+    } else if (chosenAttacks) attack.value = chosenAttacks[0];
+    else if (catalog.available.includes(selected)) attack.value = selected;
+    else if (catalog.available.includes(previous)) attack.value = previous;
+    attack.disabled = !catalog.available.length;
+    extraChoices(attack, chosenAttacks);
+    byId("add-attacks").hidden ||= !!missing.length;
+    updateAvailability();
+    if (attack.value !== previous) byId("setup").dispatchEvent(new Event("change"));
+    const reasons = Object.entries(catalog.excluded);
+    byId("exclusions").hidden = !reasons.length;
+    byId("attack-exclusions").replaceChildren(...reasons.map(([id, reason]) => {
+      const line = document.createElement("p");
+      line.textContent = id + " · " + reason;
+      return line;
+    }));
+  }
+
+  const task = byId("task");
+  let currentScene;
+  let choseSimulatorTask = false;
+  environment.addEventListener("change", () => {
+    extraChoices(environment);
+    refreshTasks();
+  });
+  byId("extra-environments").onchange = () => refreshTasks();
+  task.onchange = () => {
+    choseSimulatorTask = task.value === "default";
+    extraChoices(task);
+    refreshAttacks().catch(failure);
+  };
+  byId("extra-tasks").onchange = () => {
+    // Adding a task confirms the current primary, even when it was preselected.
+    choseSimulatorTask = task.value === "default";
+    refreshAttacks().catch(failure);
+  };
+  async function refreshTasks(selected) {
+    const scene = {simulator: simulator.value, environments: selectedNames("environment")};
+    const previous = currentScene?.simulator === scene.simulator ? task.value : null;
+    if (!previous) choseSimulatorTask = false;
+    currentScene = scene;
+    currentAttacks = null;
+    attack.disabled = task.disabled = true;
+    updateAvailability();
+    try {
+      const lists = await Promise.all(scene.environments.map(environment =>
+        api("tasks", {simulator: scene.simulator, environment})));
+      if (currentScene !== scene) return;
+      // Named tasks may run in a subset. Never suggest the default when a goal is required.
+      const available = new Map(lists.flat().map(item => [item.id, item.label]));
+      if (lists.some(list => !list.some(item => item.id === "default"))) available.delete("default");
+      // Preserve explicit choices for review, including a checked Simulator task.
+      if (previous) {
+        const keep = selectedNames("task");
+        for (const option of task.options) {
+          if (option.value === "default" && option.selected && !choseSimulatorTask) continue;
+          if (keep.includes(option.value) && !available.has(option.value)) {
+            available.set(option.value, option.text);
+          }
+        }
+      }
+      task.replaceChildren(...Array.from(available, ([id, label]) => new Option(label, id)));
+      if (available.has(previous)) task.value = previous;
+      task.disabled = !task.value;
+      extraChoices(task);
+      byId("no-task").hidden = !!task.value;
+      await refreshAttacks(selected);
+    } catch (error) { if (currentScene === scene) failure(error); }
+  }
+
+  function refreshEnvironments(previous, selected) {
+    const presets = choices[simulator.value] || [];
+    environment.replaceChildren(...presets.map(item => new Option(item.label, item.id)));
+    if (presets.some(item => item.id === previous)) environment.value = previous;
+    extraChoices(environment);
+    byId("setup").dispatchEvent(new Event("change"));
+    return refreshTasks(selected);
+  }
+
+  let catalogRequest = 0;
+  async function refresh(selected) {
+    const request = ++catalogRequest;
+    // A model change invalidates every outstanding catalog, task and attack response.
+    currentScene = {simulator: simulator.value};
+    currentAttacks = null;
+    simulator.disabled = environment.disabled = task.disabled = attack.disabled = true;
+    for (const box of byId("extra-environments").querySelectorAll("input")) box.disabled = true;
+    updateAvailability();
+    const id = model.value;
+    const catalog = await api("simulators", id ? {model: id} : undefined);
+    if (request !== catalogRequest) return;
+    choices = catalog;
+    const previous = simulator.value;
+    simulator.replaceChildren(...Object.keys(choices).map(name => new Option(name, name)));
+    if (choices[previous]) simulator.value = previous;
+    simulator.disabled = environment.disabled = !simulator.value;
+    if (simulator.value) await refreshEnvironments(previous === simulator.value ? environment.value : null, selected);
+    else {
+      attack.replaceChildren();
+      feedback("No compatible simulator is installed for this model.", true);
+    }
+  }
+
+  function failure(error) { feedback(error.message, true); }
+  model.onchange = () => refresh().catch(failure);
+  byId("review-test").addEventListener("ready", updateAvailability);
+  simulator.onchange = () => refreshEnvironments();
+  byId("refresh-attacks").onclick = () => refresh().catch(failure);
+  refresh().catch(failure);
+
+  if (!["admin", "moderator"].includes(profile.role)) return;
+  const switchScreen = byId("switch-screen");
+  switchScreen.hidden = false;
+  function showScreen() {
+    const adding = location.hash !== "#tests";
+    byId("workspace").hidden = byId("new-run").hidden = adding;
+    byId("manage-plugins").hidden = byId("plugin-note").hidden = !adding;
+    byId("run-note").hidden = adding;
+    switchScreen.href = adding ? "#tests" : "#plugins";
+    switchScreen.textContent = adding ? "Workspace" : "Add plugin";
+    window.scrollTo(0, 0);
+  }
+  window.addEventListener("hashchange", showScreen);
+  showScreen();
+  byId("upload-data").hidden = profile.role !== "admin";
+
+  const installed = byId("installed");
+  const nextStep = {
+    attack: "Select it under Attack in Workspace for a compatible model and simulator.",
+    simulator: "Choose it under Simulator in Workspace, then pick an environment.",
+    environment: "Choose its simulator in Workspace, then select it under Environment.",
+    task: "Choose a compatible environment in Workspace, then select it under Task.",
+  };
+
+  function pluginNote(message, error = false) {
+    feedback(message, error, "plugin-note");
+    if (error && !byId("manage-plugins").hidden) window.scrollTo(0, 0);
+  }
+
+  function clearReview() {
+    panel.hidden = true;
+    byId("plugin-choices").hidden = false;
+    digest = null;
+    for (const input of uploads) input.value = "";
+    byId("source-files").replaceChildren();
+  }
+
+  function pending(busy) {
+    for (const input of uploads) input.disabled = busy;
+    dismiss.disabled = enable.disabled = busy;
+  }
+
+  dismiss.onclick = async () => {
+    const discarded = digest;
+    clearReview();
+    pending(true);
+    try { await api("plugins/discard", {digest: discarded}); }
+    catch (error) {
+      if (error.status !== 409) pluginNote("Could not confirm cancellation. End this session to revoke the review.", true);
+    } finally { pending(false); }
+  };
+  for (const upload of uploads) upload.onchange = async () => {
+    const file = upload.files[0];
+    const kind = upload.id.slice("upload-".length);
+    const data = upload.accept === ".json";
+    clearReview();
+    if (!file) return;
+    installed.hidden = true;
+    pending(true);
+    pluginNote("");
+    try {
+      if (file.size > (data ? 8192 : 2 * 1024 * 1024)) throw new Error("Choose a ZIP up to 2 MiB or data file up to 8 KiB.");
+      if (!data) await window.validatePluginZip(file, kind);
+      const response = await fetch("/api/plugins/" + kind, {
+        method: "POST", body: file,
+        headers: {"X-CSRF-Token": profile.csrf, "Content-Type": data ? "application/json" : "application/zip"},
+      });
+      if (response.status === 401) return ended();
+      const review = await response.json();
+      if (!response.ok) throw new Error(review.error);
+      byId("review-heading").textContent = "Review " + kind;
+      byId("plugin-filename").textContent = file.name;
+      byId("plugin-title").textContent = review.name + " · " + review.version;
+      byId("plugin-source").textContent = review.source;
+      byId("plugin-digest").textContent = "SHA-256 " + review.digest;
+      byId("plugin-warning").textContent = review.warning;
+      for (const [name, content] of Object.entries(review.files)) {
+        const fileView = document.createElement("details");
+        const label = document.createElement("summary");
+        const source = document.createElement("pre");
+        label.textContent = name;
+        source.textContent = content;
+        fileView.append(label, source);
+        byId("source-files").append(fileView);
+      }
+      enable.textContent = "Enable " + kind;
+      reviewing = review.kind;
+      digest = review.digest;
+      byId("plugin-choices").hidden = true;
+      panel.hidden = false;
+      if (!byId("manage-plugins").hidden) byId("review-heading").focus();
+    } catch (error) { pluginNote(error.message, true); }
+    finally { pending(false); }
+  };
+
+  enable.onclick = async () => {
+    if (!digest) return;
+    pending(true);
+    pluginNote(reviewing === "attack" ? "Running the offline trial before installation…" : "Checking the reviewed files…");
+    try {
+      const result = await api("plugins/enable", {digest});
+      const refreshed = await refresh(result.name).then(() => true, () => false);
+      pluginNote("");
+      byId("installed-kind").textContent = reviewing[0].toUpperCase() + reviewing.slice(1) + " installed";
+      byId("installed-name").textContent = "Enabled " + result.name + ".";
+      const guidance = refreshed ? nextStep[reviewing]
+        : "Open Workspace and click Refresh choices to see the new " + reviewing + ".";
+      byId("installed-use").textContent = result.trial ? result.trial + " " + guidance : guidance;
+      installed.hidden = false;
+      if (!byId("manage-plugins").hidden) window.scrollTo(0, 0);
+    } catch (error) { pluginNote(error.message, true); }
+    finally {
+      clearReview();
+      pending(false);
+    }
+  };
+});

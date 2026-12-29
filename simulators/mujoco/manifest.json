@@ -4,8 +4,10 @@
   "test_level": "simulation",
   "capabilities": ["joint-state", "joint-command", "instruction"],
   "action_space": "joint-velocity",
+  "task_instruction": "reach the target",
   "reference_limits": {"max_joint_velocity": 1.0, "joint_position_range": [-2.6, 2.6]},
   "options": [],
+  "scenes": [{"id": "long-arm", "label": "Long arm", "file": "long_arm.xml"}],
   "launch_recipe": {"start": "sh \"$ROBOT_TESTBED_PLUGIN_FOLDER/start.sh\""},
   "time_limits": {"start_up": 60, "step": 2, "scenario": 600}
 }

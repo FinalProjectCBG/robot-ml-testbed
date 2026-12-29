@@ -21,6 +21,7 @@ for its environment process (ADR 0006). The picker only uses an added simulator 
 """
 import copy
 import math
+import re
 
 from . import secrets
 from .end_effector import LIMITS as END_EFFECTOR_LIMITS
@@ -28,7 +29,7 @@ from .environment_process import ACTION_SPACES, LEVEL as PROCESS_LEVEL, TIME_LIM
 from .libero_env import OPTIONS as LIBERO_OPTIONS, LiberoEnv
 from .mock_sim import MockArmSim
 from .plugin_code import import_code
-from .plugin_folders import REPO, check_method, check_runtime_section, load_plugin_root, read_manifest
+from .plugin_folders import REPO, check_method, check_runtime_section, folder_files, load_plugin_root, read_manifest
 from .processes import check_recipe, check_time_limits
 from .recording import OPTIONS as RECORDING_OPTIONS, RecordingEnv
 
@@ -110,6 +111,35 @@ register_environment(
     "recording", RecordingEnv, level="video-only",
     capabilities={"joint-state", "camera", "instruction", "end-effector-command", "scene-description"},
     options=RECORDING_OPTIONS)
+
+
+def check_id_label(name, label):
+    """The identity rules shared by named scenes, reset settings and tasks."""
+    if (not isinstance(name, str) or not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,63}", name)
+            or not isinstance(label, str) or not label.isprintable() or label.strip() != label or not 1 <= len(label) <= 100):
+        raise ValueError("Invalid ID or label")
+
+
+def check_scenes(manifest, files):
+    """Require exact file names from the package, without normalizing aliases or following links."""
+    if "launch_recipe" not in manifest:
+        raise ValueError("Named scenes require a simulator program with a launch_recipe")
+    scenes = manifest["scenes"]
+    if not isinstance(scenes, list) or not scenes:
+        raise ValueError("Expected a nonempty list of scenes")
+    ids, labels, paths = {"default"}, {"default"}, set()
+    for scene in scenes:
+        if not isinstance(scene, dict) or set(scene) != {"id", "label", "file"}:
+            raise ValueError("Each scene needs an id, label and file")
+        name, label, path = scene["id"], scene["label"], scene["file"]
+        check_id_label(name, label)
+        if not isinstance(path, str) or path not in files:
+            raise ValueError("Missing scene file in the simulator folder")
+        if name in ids or label.casefold() in labels or path.casefold() in paths:
+            raise ValueError("Scene IDs, labels and files must be unique and cannot replace Default")
+        ids.add(name)
+        labels.add(label.casefold())
+        paths.add(path.casefold())
 
 
 def _check_manifest(manifest):
@@ -204,6 +234,10 @@ def load_simulator(folder):
         raise ValueError(f"{where}: {error}") from error
     entry = {"level": manifest["test_level"], "capabilities": set(manifest["capabilities"]),
              "options": tuple(manifest["options"]), "folder": folder, "action_space": manifest["action_space"]}
+    if "scenes" in manifest:
+        files = {path for path, content in folder_files(folder).items() if not content.startswith("link to ")}
+        check_scenes(manifest, files)
+        entry["scenes"] = {scene["id"]: scene for scene in manifest["scenes"]}
     if "class" in manifest:
         if "docker" in manifest:
             check_runtime_section(folder, {"docker": manifest["docker"]}, where)
@@ -211,6 +245,8 @@ def load_simulator(folder):
         entry["adapter"] = _load_class(folder, manifest, where)
     else:
         entry.update(launch_recipe=manifest["launch_recipe"], time_limits=manifest["time_limits"])
+    if "task_instruction" in manifest:
+        entry["task_instruction"] = manifest["task_instruction"]
     if "reference_limits" in manifest:
         entry["reference_limits"] = manifest["reference_limits"]
     return manifest["name"], entry

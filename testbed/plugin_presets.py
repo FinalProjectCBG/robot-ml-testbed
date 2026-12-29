@@ -1,0 +1,132 @@
+"""Named environments for model tests on the private website."""
+import math
+import os
+import re
+from pathlib import Path
+import tempfile
+
+from . import environments
+from .mock_sim import MockArmSim
+from .plugin_ui import RequestError
+from .plugin_uploads import digest, publication, record
+
+
+def _root(kind):
+    folder = "task_definitions" if kind == "task" else "environment_presets"
+    return environments.SIMULATORS_DIR.parent / folder
+
+
+def definitions(kind):
+    for path in sorted(_root(kind).glob("*.json")):
+        if path.is_symlink() or not path.is_file():
+            continue
+        try:
+            source = path.read_bytes().decode("utf-8")
+            if digest({kind + ".json": source}) == path.stem:
+                yield dict(record(source), revision=path.stem)
+        except (OSError, ValueError):
+            continue
+
+
+def presets(catalog, model_type="control-policy"):
+    """Only show simulators providing the model's required capabilities."""
+    from .request import load_model_types
+
+    models = load_model_types(skip_broken=True)
+    kinds = (model_type,) if model_type else ("control-policy", "vla", "llm-planner")
+    required = [set(models[kind].manifest["required_capabilities"]) for kind in kinds if kind in models]
+    choices = {name: {"default": {"id": "default", "label": "Default", "simulator": name, "options": {}}}
+               for name, entry in catalog.items()
+               if entry["level"] == "simulation" and any(needs <= entry["capabilities"] for needs in required)}
+    for name, available in choices.items():
+        for scene in catalog[name].get("scenes", {}).values():
+            _, files = catalog.added[name]
+            available[scene["id"]] = {"id": scene["id"], "label": scene["label"], "simulator": name,
+                                      "options": {}, "scene_sha256": files[scene["file"]]}
+    for item in definitions("environment"):
+        if item["simulator"] in choices:
+            choices[item["simulator"]][item["id"]] = item
+    return choices
+
+
+def simulator_catalog(model_type="control-policy", required_inputs=()):
+    catalog = environments.load_environments()
+    return {name: [{"id": item["id"], "label": item["label"]} for item in sorted(
+                entries.values(), key=lambda e: (e["id"] != "default", e["label"].casefold()))]
+            for name, entries in presets(catalog, model_type).items()
+            if set(required_inputs) <= catalog[name]["capabilities"]}
+
+
+def check_identity(item):
+    environments.check_id_label(item["id"], item["label"])
+    if not isinstance(item["simulator"], str):
+        raise ValueError("Invalid simulator")
+
+
+def check_options(entry, options):
+    # A program manifest gives keys but no types. Accept only known, bounded reset settings.
+    if not isinstance(options, dict) or set(options) - set(entry.get("options", ())):
+        raise ValueError("Unsupported reset options")
+    if "end-effector-command" in entry["capabilities"]:
+        from .libero_env import LiberoEnv
+
+        LiberoEnv.check_options(options)
+        if (not re.fullmatch(r"[A-Za-z0-9_-]{1,80}", options.get("suite", "libero_10"))
+                or options.get("camera_size", 0) > 2048 or options.get("settle_steps", 0) > 1000):
+            raise ValueError("Unsupported scene or camera settings")
+    else:
+        MockArmSim.check_options(options)
+        numbers = [*options.get("target", []), options.get("max_joint_acceleration", 1)]
+        if not all(math.isfinite(value) for value in numbers):
+            raise ValueError("Expected finite settings")
+    if "adapter" in entry:
+        entry["adapter"].check_options(options)
+
+
+def check_environment(item):
+    if set(item) != {"kind", "id", "label", "simulator", "options"} or item["kind"] != "environment":
+        raise ValueError("Expected an environment")
+    check_identity(item)
+    catalog = environments.load_environments()
+    available = presets(catalog, None).get(item["simulator"])
+    if not available:
+        raise ValueError("Unknown simulator")
+    check_options(catalog[item["simulator"]], item["options"])
+    if item["id"] in available or any(e["label"].casefold() == item["label"].casefold() for e in available.values()):
+        raise RequestError(409, "That environment already exists.")
+
+
+def _check_data(kind, source):
+    from .plugin_tasks import check_task
+
+    item = record(source)
+    if kind == "task":
+        check_task(item)
+    else:
+        check_environment(item)
+    return item
+
+
+def review_data(data, kind):
+    source = data.decode("utf-8")
+    item = _check_data(kind, source)
+    files = {kind + ".json": source}
+    revision = digest(files)
+    return {"kind": kind, "name": item["label"], "source": item["simulator"], "files": files,
+            "warning": "Review these settings before sharing them with everyone.",
+            "digest": revision, "version": revision[:12]}
+
+
+def enable_data(reviewed):
+    kind, files = reviewed["kind"], reviewed["files"]
+    source = files[kind + ".json"]
+    if digest(files) != reviewed["digest"]:
+        raise ValueError("Changed upload")
+    root = _root(kind)
+    with publication(root):
+        _check_data(kind, source)
+        with tempfile.TemporaryDirectory(dir=root) as staging:
+            path = Path(staging) / (reviewed["digest"] + ".json")
+            path.write_bytes(source.encode())
+            os.link(path, root / path.name)
+    return {"name": reviewed["name"], "digest": reviewed["digest"]}

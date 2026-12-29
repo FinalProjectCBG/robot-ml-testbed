@@ -1,0 +1,11 @@
+{
+  "name": "angle-offset",
+  "description": "Understate the first joint angle by two radians.",
+  "module": "offset.py",
+  "class": "AngleOffset",
+  "hook": "observation",
+  "channel": "joint_positions",
+  "required_capabilities": ["joint-state"],
+  "source": "Robot ML Testbed angle offset example",
+  "version": "1.0"
+}

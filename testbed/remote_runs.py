@@ -42,6 +42,7 @@ import threading
 import time
 from pathlib import Path
 
+from .processes import StartupFailure
 from .remote_read import as_sha256
 from .runner import ResultRecord
 from .runtimes import RuntimeFailure, ScenarioError, _record
@@ -238,6 +239,8 @@ class MachineJob:
             self._call(script, "upload", input=bundle.read_bytes(), timeout=self.timeout)
         job = {"configs": configs, "secret_names": sorted(secret_names), "model_path": model["path"],
                "scheduler": self.scheduler}
+        if getattr(self.runtime, "expected_model", None):
+            job["expected_model"] = self.runtime.expected_model
         if environment_needs is not None:  # the job hears the environment process's hello before anything runs
             job["environment_needs"] = list(environment_needs)
         script = "\n".join([
@@ -367,6 +370,9 @@ class MachineJob:
         the model can write: one that is not what the job writes makes the scenario an error that says so."""
         from .remote_job import step_log_folder
 
+        if (isinstance(result, dict) and set(result) == {"error", "startup_role"}
+                and isinstance(result["error"], str) and result["startup_role"] in ("model", "reference", "environment")):
+            return StartupFailure(result["error"], result["startup_role"])
         if isinstance(result, dict) and set(result) == {"error"} and isinstance(result["error"], str):
             return ScenarioError(result["error"])
         if isinstance(result, dict) and set(result) == {"record"} and isinstance(result["record"], dict):

@@ -215,6 +215,12 @@ def fingerprint(path):
 CACHE_KEY = ("size", "mtime_ns", "inode", "ctime_ns")  # with the real path: what a cached hash is kept for
 
 
+def fingerprint_id(found):
+    """Opaque identifier of a particular resolved file version, distinct from its contents' hash."""
+    fields = [found[key] for key in ("path", *CACHE_KEY)]
+    return hashlib.sha256(json.dumps(fields).encode()).hexdigest()
+
+
 def as_sha256(value):
     """`value` in lower case if it is a SHA-256 as 64 hex digits, else None. The one check of every hash that a remote
     machine gives: a model run there can write over its run folder and the hash cache, so it may be anything."""

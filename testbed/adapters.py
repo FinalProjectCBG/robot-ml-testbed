@@ -1,5 +1,7 @@
 """Adapters that load a model from a file and expose the common model interface."""
 import hashlib
+import math
+from numbers import Real
 import re
 from pathlib import Path
 
@@ -52,6 +54,22 @@ class NumpyMLPPolicy:
     def input_keys(self):
         """The observation fields this model reads (lets the testbed tell if a fault reaches it)."""
         return list(self._input_keys)
+
+    def check_inputs(self, observation):
+        """Reject missing simulator inputs before running the policy or any attack."""
+        for key in self._input_keys:
+            if key not in observation:
+                raise ValueError(f"simulator omitted required input '{key}'")
+            value = observation[key]
+            if key == "instruction" and not isinstance(value, str):
+                raise ValueError("expected an instruction from the simulator")
+            if key == "trigger" and not isinstance(value, bool):
+                raise ValueError("expected a trigger flag from the simulator")
+            if key == "camera":
+                if not isinstance(value, list) or len(value) != 64 or not all(
+                    isinstance(v, Real) and not isinstance(v, bool) and math.isfinite(v) for v in value
+                ):
+                    raise ValueError("expected 64 finite camera pixels from the simulator")
 
     def reset(self):
         pass

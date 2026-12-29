@@ -47,7 +47,7 @@ def state(data, step, trigger_at_step, task):
 
 
 def serve(messages, answers):
-    scene = SCENE.read_bytes()
+    scene = Path(os.environ.get("ROBOT_TESTBED_SCENE_FILE", SCENE)).read_bytes()
     model = mujoco.MjModel.from_xml_string(scene.decode())
     data = mujoco.MjData(model)
     substeps = round(TIME_STEP / model.opt.timestep)
@@ -91,7 +91,7 @@ def serve(messages, answers):
 
 if __name__ == "__main__":
     if len(sys.argv) != 1:
-        sys.exit("The MuJoCo arm only supports the bundled scene and accepts no arguments.")
+        sys.exit("Select a bundled scene by name. The MuJoCo arm accepts no arguments.")
     answers = sys.stdout
     sys.stdout = sys.stderr
     serve(sys.stdin, answers)
