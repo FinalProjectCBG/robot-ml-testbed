@@ -862,7 +862,7 @@ def _needed_capabilities(vulnerability, model_type, test_level):
 
 def joint_conflict(vulnerability, entry, scene=None, overrides=None):
     """Use the actual scenario parameters and environment before scheduling a joint test."""
-    if "joint_names" not in joint_layout(entry, scene):
+    if "joint-command" not in entry.get("capabilities", ()):
         return None
     count = joint_count(entry, scene)
     for spec in _apply_overrides(vulnerability, overrides or {})["tests"]:

@@ -2,6 +2,7 @@
 from plugin_page import select_model_file
 from test_joint_scenes import POLICY, THREE
 from test_mujoco_arm import pytestmark as needs_mujoco
+from test_named_models import catalog  # noqa: F401
 from test_page_in_chrome import chrome, page, sync_api  # noqa: F401
 from test_plugin_sessions import plugin_site  # noqa: F401
 from test_plugin_simulators import simulators  # noqa: F401
@@ -103,6 +104,8 @@ def test_joint_layout_in_a_scene_zip_is_checked_before_transfer(page, plugin_sit
         assert not sent
         choose(page, "simulator", archive(worlds([dict(WEST, **invalid)])))
         assert not sent
+    choose(page, "simulator", archive(changed(worlds([WEST]), joint_count=2, task_instruction=False)))
+    assert not sent
     choose(page, "simulator", archive(worlds([dict(WEST, **layout)])))
     page.get_by_role("button", name="Enable simulator").wait_for()
     assert len(sent) == 1
@@ -127,3 +130,18 @@ def test_three_joint_sensor_group_reviews_only_compatible_attacks_and_shows_tip_
     player = page.locator("robot-replay")
     player.locator("canvas").wait_for()
     assert "tip projection" in player.inner_text()
+
+
+def test_simulator_scored_models_do_not_ask_for_joint_goals(page, plugin_site, catalog):
+    page.set_default_timeout(6000)
+    page.goto(plugin_site(model_catalog=catalog))
+    for index in (0, 1):
+        page.get_by_label("Model", exact=True).select_option(index=index)
+        page.get_by_label("Simulator", exact=True).select_option("libero")
+        page.locator("#task:enabled").wait_for()
+        assert not page.get_by_label("Use a one-run task").is_visible()
+        assert not page.locator("#joint-goals input").count()
+    select_model_file(page, POLICY)
+    page.get_by_label("Simulator", exact=True).select_option("mock-sim")
+    page.get_by_label("Use a one-run task").check()
+    assert page.get_by_label("Joint 2 goal").is_visible()

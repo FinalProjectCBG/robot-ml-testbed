@@ -43,7 +43,7 @@ def reset_options(entry, item, preset):
     initial = item["initial_conditions"]
     if not isinstance(initial, dict) or "instruction" in initial:
         raise ValueError("Use the task instruction field")
-    check_options(entry, initial)
+    check_options(entry, initial, preset["id"])
     for key, value in initial.items():
         if key in options and options[key] != value:
             raise IncompatibleTask("Task conflicts with the environment.")
@@ -58,7 +58,7 @@ def reset_options(entry, item, preset):
         if "instruction" not in entry["options"] or item["success"]["kind"] != "joint-goal":
             raise IncompatibleTask("This simulator cannot use the supplied instruction.")
         options["instruction"] = instruction
-    check_options(entry, options)
+    check_options(entry, options, preset["id"])
     return options
 
 
@@ -132,7 +132,10 @@ def task_request(gate, preset, chosen):
     if preset["id"] not in chosen["environments"]:
         raise IncompatibleTask("This task does not support this environment.")
     request["metadata"]["task_definition"] = chosen
-    request["environment_options"][simulator] = reset_options(gate.environments[simulator], chosen, preset)
+    options = reset_options(gate.environments[simulator], chosen, preset)
+    request["environment_options"][simulator] = options
+    if "joint_names" in preset and "target" in options:
+        request["metadata"]["preset"] = dict(preset, joint_target=options["target"])
     if chosen["success"]["kind"] == "joint-goal":
         request["task"] = {key: chosen["success"][key] for key in ("goal", "tolerance")}
     return request
