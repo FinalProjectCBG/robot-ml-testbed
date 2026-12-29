@@ -32,8 +32,10 @@ window.addEventListener("session-ready", () => {
     container.parentElement.hidden = !container.childElementCount;
   }
   const groups = byId("attack-types");
-  function scenarioChoices(catalog) {
-    const checked = new Map([...groups.querySelectorAll("input:checked")].map(box => [box.value, box.dataset.name]));
+  function scenarioChoices(catalog, draft) {
+    const checked = draft
+      ? new Map((draft.attack_types || []).map(id => [id, catalog.attack_types[id] || id]))
+      : new Map([...groups.querySelectorAll("input:checked")].map(box => [box.value, box.dataset.name]));
     const counts = new Map();
     for (const match of catalog.matches || []) {
       for (const key of Object.keys(match.attack_types)) counts.set(key, (counts.get(key) || 0) + 1);
@@ -205,6 +207,8 @@ window.addEventListener("session-ready", () => {
     attack.disabled = true;
     updateAvailability();
     const catalog = tasks && task.value ? await campaignChoices(settings, draft?.references) : {available: [], excluded: {}};
+    // The picker names only groups with matches. Keep excluded selections visible for partial review.
+    if (draft?.attack_types?.some(id => !catalog.attack_types?.[id])) catalog.attack_types = await api("attack-types");
     if (currentAttacks !== settings) return;
     blockedPairs = catalog.blocked || [];
     if (catalog.references) referenceChoices(catalog);
@@ -215,10 +219,7 @@ window.addEventListener("session-ready", () => {
     const scope = JSON.stringify(settings);
     if (draft) chosenFor = scope;
     const partial = chosenFor === scope ? [] : (chosenAttacks || []).filter(name => catalog.partial_matches?.[name]);
-    scenarioChoices(catalog);
-    if (draft) {
-      for (const box of groups.querySelectorAll("input")) box.checked = !!draft.attack_types?.includes(box.value);
-    }
+    scenarioChoices(catalog, draft);
     conflict.hidden = !missing.length && !partial.length;
     if (!conflict.hidden) {
       const reasons = missing.map(name => name + " is unavailable. " + (catalog.excluded[name] || ""));

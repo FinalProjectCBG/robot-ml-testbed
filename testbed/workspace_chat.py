@@ -251,13 +251,13 @@ def begin(session, body):
     return interpret
 
 
-def compatible_environment(draft, env, catalogs):
+def compatible_environment(draft, name, catalogs):
     simulator = draft["simulator"]
-    if not all(any(e["id"] == env["id"] and "reason" not in e for e in c.get(simulator, []))
+    if not all(any(e["id"] == name and "reason" not in e for e in c.get(simulator, []))
                for c in catalogs):
         return False
     if draft.get("tasks"):
-        options = task_catalog({"simulator": simulator, "environment": env["id"]})
+        options = task_catalog({"simulator": simulator, "environment": name})
         if not set(draft["tasks"]) <= {t["id"] for t in options}:
             return False
     custom = draft.get("one_run_task")
@@ -266,12 +266,67 @@ def compatible_environment(draft, env, catalogs):
         entry = catalog[simulator]
         if "joint-command" not in entry["capabilities"]:
             return False
-        preset = presets(catalog, None)[simulator][env["id"]]
+        preset = presets(catalog, None)[simulator][name]
         try:
             reset_options(entry, dict(custom, simulator=simulator, initial_conditions={}), preset)
         except ValueError:
             return False
     return True
+
+
+def scene_choices(session, catalogs):
+    draft = session.draft
+    if "simulator" in draft:
+        choices = {"simulators": simulator_catalog(None)}
+        names = [draft["simulator"]]
+    else:
+        choices = catalog(session)
+        names = dict.fromkeys(name for catalog_for_model in catalogs for name in catalog_for_model)
+    for name in names:
+        try:
+            bound = normalize({"simulator": name}, draft, choices) if "simulator" not in draft else {}
+        except ValueError:
+            continue  # A deferred pairing may belong to another simulator.
+        if "problem" in bound:
+            continue
+        candidate = {**draft, **bound}
+        if "environments" in candidate:
+            yield candidate
+        else:
+            for env in choices["simulators"][name]:
+                yield dict(candidate, environments=[env["id"]])
+
+
+def common_tasks(draft):
+    options = [task_catalog({"simulator": draft["simulator"], "environment": e}) for e in draft["environments"]]
+    return [task for task in options[0] if all(task in items for items in options)]
+
+
+def setup_choices(session, catalogs):
+    for scene in scene_choices(session, catalogs):
+        if "tasks" in session.delegate and not {"tasks", "one_run_task"} & scene.keys():
+            for task in common_tasks(scene):
+                yield dict(scene, tasks=[task["id"]])
+        else:
+            yield scene
+
+
+def best_setup(server, session, catalogs):
+    best, score = None, None
+    for candidate in setup_choices(session, catalogs):
+        if not {"attacks", "attack_types"} & candidate.keys() or task_question(candidate):
+            if all(compatible_environment(candidate, name, catalogs) for name in candidate["environments"]):
+                return candidate
+            continue
+        rows = plugin_runs.resolve_campaign(server, session, candidate, coverage_only=True)
+        if not any("scenarios" in row for row in rows):
+            continue
+        if all(not row.get("reason") and not row.get("excluded") for row in rows):
+            return candidate
+        coverage = (sum("reason" not in row for row in rows), sum(len(row.get("scenarios", ())) for row in rows))
+        if score is None or coverage > score:
+            best, score = candidate, coverage
+    return best
 
 
 def choose(server, session):
@@ -285,22 +340,16 @@ def choose(server, session):
             for name in CLEAR[field]:
                 draft.pop(name, None)
             session.assumptions.pop(field)
-    if "simulator" not in draft and "simulator" in session.delegate and models:
-        choices = catalog(session)
-        for name in catalogs[0]:
-            try:
-                bound = normalize({"simulator": name}, draft, choices)
-            except ValueError:
-                continue  # A deferred pairing may belong to another simulator.
-            if "problem" in bound:
-                continue
-            candidate = {**draft, **bound}
-            available = {env["id"] for env in choices["simulators"][name]
-                         if compatible_environment(candidate, env, catalogs)}
-            if available and set(candidate.get("environments", [])) <= available:
-                draft.update(bound)
-                session.assumptions["simulator"] = f"Selected compatible simulator {name}."
-                break
+    choose_simulator = "simulator" not in draft and "simulator" in session.delegate
+    choose_environment = "environments" not in draft and "environments" in session.delegate
+    choose_task = "tasks" in session.delegate and not {"tasks", "one_run_task"} & draft.keys()
+    setup = None
+    if models and (choose_simulator or ("simulator" in draft and (choose_environment or choose_task))):
+        setup = best_setup(server, session, catalogs)
+        if setup and choose_simulator:
+            # Bind deferred labels now, without accepting an unrequested environment or task.
+            draft.update({key: setup[key] for key in ("simulator", *draft)})
+            session.assumptions["simulator"] = f'Selected compatible simulator {setup["simulator"]}.'
     if "simulator" not in draft:
         return
     simulator = draft["simulator"]
@@ -310,18 +359,15 @@ def choose(server, session):
             env = environments[0]
             draft["environments"] = [env["id"]]
             session.assumptions["environments"] = f'Used {env["label"]}, the only environment for {simulator}.'
-        elif "environments" in session.delegate and models:
-            for env in environments:
-                if compatible_environment(draft, env, catalogs):
-                    draft["environments"] = [env["id"]]
-                    session.assumptions["environments"] = f'Selected {env["label"]} for this test.'
-                    break
+        elif choose_environment and setup:
+            draft["environments"] = setup["environments"]
+            env = next(item for item in environments if item["id"] == draft["environments"][0])
+            session.assumptions["environments"] = f'Selected {env["label"]} for this test.'
     if not draft.get("environments"):
         return
-    if not {"tasks", "one_run_task"} & draft.keys() and "tasks" in session.delegate:
-        options = [task_catalog({"simulator": simulator, "environment": e}) for e in draft["environments"]]
-        for task in options[0]:
-            if all(task in items for items in options):
+    if choose_task:
+        for task in common_tasks(draft):
+            if not setup or setup["tasks"] == [task["id"]]:
                 draft["tasks"] = [task["id"]]
                 session.assumptions["tasks"] = f'Selected the registered task {task["label"]}.'
                 break
