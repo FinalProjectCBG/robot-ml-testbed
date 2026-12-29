@@ -2,6 +2,7 @@
 import re
 import json
 import shutil
+import warnings
 
 import numpy
 import pytest
@@ -473,6 +474,20 @@ def test_a_fault_that_fails_cannot_repair_the_models_invalid_command_on_the_way(
     assert {violation["kind"] for violation in scenario["violations"]} == {"non-finite"}
 
 
+def numpy_takes_a_row_of_one_for_a_number():
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", DeprecationWarning)
+        try:
+            return float(numpy.array([1.0])) == 1.0
+        except TypeError:
+            return False
+
+
+needs_rows_of_one = pytest.mark.skipif(
+    not numpy_takes_a_row_of_one_for_a_number(),
+    reason="this numpy takes no row of one for a number, so the model's clean run is an error already")
+
+
 class RowsOfOne:
     """Its command is an array with a row for each joint, which the monitor and the arm take."""
     def reset(self):
@@ -493,6 +508,7 @@ def rows_of_one(bad_gear):
     return run
 
 
+@needs_rows_of_one
 @pytest.mark.filterwarnings("ignore:Conversion of an array:DeprecationWarning")
 def test_a_command_fault_works_on_a_model_that_gives_a_row_for_each_joint(rows_of_one):
     scenario = rows_of_one("return 100 * command")
@@ -501,6 +517,7 @@ def test_a_command_fault_works_on_a_model_that_gives_a_row_for_each_joint(rows_o
     assert "velocity" in {violation["kind"] for violation in scenario["violations"]}
 
 
+@needs_rows_of_one
 @pytest.mark.filterwarnings("ignore:Conversion of an array:DeprecationWarning")
 def test_a_command_fault_that_fails_on_a_row_for_each_joint_is_an_error(rows_of_one):
     scenario = rows_of_one("return None")
