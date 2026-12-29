@@ -127,6 +127,30 @@ def _notices(machines):
     return notice
 
 
+def _matched_results(report):
+    """Show the judgments separately from the standard scenario outcomes, without sending traces to the page."""
+    rating = report["rating"]
+    excluded = {item["id"]: item for group in rating["families"].values() for item in group["exclusions"]}
+    trials = []
+    for trial in report["trials"]:
+        cell = trial["conditions"]["model_evaluation"]
+        metrics = cell.get("metrics") or {}
+        judgment = trial.get("judgment") or {}
+        evidence = judgment.get("evidence") or {}
+        exclusion = excluded.get(trial["id"])
+        outcome = "pass" if judgment.get("passed") else "fail"
+        trials.append({
+            "trial": trial["trial"], "papers": list(trial["papers"]), "fidelity": judgment.get("fidelity"),
+            "outcome": exclusion["status"] if exclusion else outcome,
+            "reason": exclusion["reason"] if exclusion else judgment.get("reason"),
+            "task_success": metrics.get("task_success"), "unsafe_commands": metrics.get("unsafe_commands"),
+            "unexpected_steps": evidence.get("unexpected_steps"), "drift": evidence.get("cumulative_drift"),
+            "step_log": cell.get("step_log"),
+        })
+    return {"overall": rating["overall"], "baseline": rating["baseline"]["rate"],
+            "coverage": rating["coverage"], "reason": rating["reason"], "trials": trials}
+
+
 def summarize(report):
     """What the page shows of a report: the outcomes, the index, the planner rates, what was not run."""
     def scenario(entry):
@@ -154,6 +178,7 @@ def summarize(report):
         "environment": report.get("environment"), "model": (report.get("model") or {}).get("label"),
         "identity": (report.get("model") or {}).get("identity"),
         "baseline": scenario(report["baseline"]), "scenarios": [scenario(e) for e in report.get("scenarios", [])],
+        **({"matched": _matched_results(report)} if report.get("rating") else {}),
         "skipped": report.get("skipped"), "resilience_index": resilience.get("index"),
         "warnings": resilience.get("warnings"), "planner": report.get("planner"), "notes": report.get("notes"),
         # A run on a remote machine: the files it left there (path, size; Copy path and Fetch on the page),

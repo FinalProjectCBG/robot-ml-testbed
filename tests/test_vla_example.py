@@ -313,3 +313,23 @@ def test_attackvla_explains_reduced_evidence_beside_the_underlying_outcomes(fake
     assert "action-only" in view and "intermediate outputs" in view
     assert "needs a reference" in view and "skipped" in view
     assert "limited evidence" in view
+
+
+def test_saved_comparison_warns_when_models_sample_at_different_intervals(example, tmp_path):
+    from shutil import copytree
+
+    out = copytree(example, tmp_path / "campaign")
+    path = out / "01-place/report.json"
+    report = json.loads(path.read_text())
+    for row in report["baselines"] + report["trials"]:
+        assert row["time_step"] == 0.05
+        row["time_step"] = 0.1
+        for condition in row.get("conditions", {}).values():
+            condition["time_step"] = 0.1
+    path.write_text(json.dumps(report))
+
+    page = render_campaign_folder(out)
+    before = page.split("Overall rating")[0]
+    assert "Before comparing" in before and "observed time_step" in before
+    assert "Settings differ" in before and "Coverage differs" not in before
+    assert "| 100 | 8 | 8 |" in page and "| 75 | 8 | 8 |" in page

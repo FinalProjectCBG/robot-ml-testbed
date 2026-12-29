@@ -53,7 +53,7 @@ def _comparison_fields(report, common):
     settings["reference tolerance"] = request.get("reference", {}).get("tolerance")
     coverage = {family: (_coverage(group), group["exclusions"])
                 for family, group in report["rating"]["families"].items()}
-    for key in ("environment", "environment_options", "seed", "scheduled_seed", "uncontrolled"):
+    for key in ("environment", "environment_options", "seed", "scheduled_seed", "time_step", "uncontrolled"):
         settings[f"observed {key}"] = {(case, json.dumps(r.get(key), sort_keys=True)) for case, r in runs}
     for trial in trials:
         for key, value in trial["conditions"]["model_evaluation"]["settings"].items():

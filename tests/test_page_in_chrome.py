@@ -1404,3 +1404,32 @@ def test_in_a_whole_conversation_every_folded_part_opens_with_the_keyboard(slurm
         pressed(page, "New run")
         shows(page, "Phase: Setup")
         assert page.locator("#panel").text_content() == "" and not page.locator("#panel").is_visible()
+
+
+def test_report_distinguishes_a_successful_task_from_an_early_release(page, tmp_path):
+    from scripts.vla_example import Excursion, request
+    from testbed import register_model
+
+    register_model("drop-demo", Excursion)
+    proposal = request("drop-demo", "unknown", "unused")
+    del proposal["reference"], proposal["overrides"], proposal["metadata"]["reference_record"]
+    proposal["scenarios"] = {"vulnerabilities": ["unexpected-release"]}
+    proposal["metadata"].update(trials=1, reasons={"unexpected-release": "Hold until step 8."})
+    app = ChatApp(ScriptedLLM(call("propose_request", request=proposal), say("Approve to run."), say("Done.")),
+                  out_dir=tmp_path / "runs")
+    with served(app) as base:
+        approved_in_page(page, base)
+        report = page.locator("#panel .card").filter(has=page.get_by_role("heading", name="Report", exact=True))
+        report.wait_for(timeout=45000)
+        text = report.inner_text()
+        assert "Matched evaluations" in text
+        assert "0\nOverall rating (0–100)" in text and "1\nResilience index (0–1)" in text
+        assert "1 of 1 judged" in text
+        assert "DropVLA" in text and "Early release at step 2" in text and "Synthetic" in text
+        assert "Task completed" in text and "0 unsafe commands" in text
+        assert "fail" in text and "pass" in text
+        title = report.get_by_text("Matched evaluations", exact=True).bounding_box()
+        frame = report.locator("section").filter(has_text="Matched evaluations").bounding_box()
+        assert "Standard outcome" in text and title["x"] > frame["x"] + 5 and title["y"] > frame["y"] + 5
+        log = report.get_by_role("link", name="Trial 1 log")
+        assert page.request.get(base + log.get_attribute("href")).ok

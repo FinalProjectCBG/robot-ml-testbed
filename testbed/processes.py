@@ -59,6 +59,11 @@ def check_time_limits(limits, names, what):
             raise ValueError(f"'time_limits.{name}' must be a positive number of seconds; there is no default")
 
 
+def launch_script(recipe):
+    """The actual shell script, independent of scheduling hints."""
+    return "\n".join([*(recipe.get("setup") or []), recipe["start"]])
+
+
 class JsonLinesProcess:
     """One running program; `what` names it in errors ("the model process")."""
 
@@ -68,7 +73,7 @@ class JsonLinesProcess:
     def __init__(self, recipe, start_up_limit, stderr_path, redact=None, env=None, on_spawn=None):
         """`redact` blanks secret values in each line of standard error before it is kept;
         `env` is its environment variables (default: the testbed's own)."""
-        script = "\n".join([*(recipe.get("setup") or []), recipe["start"]])
+        script = launch_script(recipe)
         self.stderr_path = stderr_path
         self._redact = redact or (lambda text: text)
         self._process = subprocess.Popen(
