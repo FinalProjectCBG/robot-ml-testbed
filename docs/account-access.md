@@ -32,7 +32,7 @@ Open the **new** URL in two independent browser profiles, such as a regular wind
 6. **Alex** changes Maya back to **User** with a reason. The open review clears within a few seconds. Maya must sign in again and loses **Add plugin**. Try **Suspend access** and **Reinstate access** with separate notes. Each ends Maya’s sessions. Only Alex can see the private notes.
 7. Sign out, stop the server with Ctrl+C and repeat only the `account_ui.py` command with the same `"$demo"`. At the new URL, sign in as Alex and select **Manage accounts → maya**. Check **Decision history** for the decisions, actor, time and reasons. A new directory starts an independent demo.
 
-Both account modes require an [isolated worker](https://github.com/FinalProjectCBG/robot-ml-testbed/issues/78) for test runs, executable trials and activation. Neither CLI mode supplies one. Admins can manage accounts, attack type names, environment data and task definitions. Keep operator chat, fixed-role `chat_ui.py --plugin-role` servers, machine connections and CLI tools private. Never proxy these tools into the account site.
+Both account modes require an [isolated worker](https://github.com/FinalProjectCBG/robot-ml-testbed/issues/78) for test runs, executable trials and activation. Neither CLI mode supplies one. Admins can manage the [machine pool](machine-pool.md), accounts, attack type names, environment data and task definitions. Keep operator chat, fixed-role `chat_ui.py --plugin-role` servers, machine connections and CLI tools private. Never proxy these tools into the account site.
 
 ## Check the walkthrough offline
 

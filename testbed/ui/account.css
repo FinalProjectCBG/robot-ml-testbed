@@ -14,7 +14,7 @@ button { min-height: 46px; padding-inline: 20px; font-size: 15px; }
 #account-actions { display: flex; gap: 12px; flex-wrap: wrap; }
 #account-actions a { display: inline-flex; align-items: center; padding: 0 20px; min-height: 46px; border-radius: 9px;
   background: var(--accent); color: var(--accent-ink); font-size: 15px; font-weight: 600; text-decoration: none; }
-#account-actions #manage-accounts { color: var(--ink); background: var(--raised); border: 1px solid var(--edge); }
+#account-actions #manage-accounts, #account-actions #manage-pool { color: var(--ink); background: var(--raised); border: 1px solid var(--edge); }
 #account-actions a:hover { filter: brightness(1.14); }
 #identity { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
 #email { color: var(--muted); }

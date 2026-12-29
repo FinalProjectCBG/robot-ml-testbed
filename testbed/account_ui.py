@@ -17,6 +17,7 @@ from pathlib import Path
 
 from .accounts import Accounts
 from .cognito import Cognito
+from .machine_pool import MachinePool
 from .plugin_ui import ASSETS, EXAMPLES, PLUGIN_ROLES, PluginHandler, RequestError, Session, UI, shared_catalog_root
 from .plugin_uploads import publication
 
@@ -305,6 +306,17 @@ class AccountHandler(PluginHandler):
 
     def account_route(self):
         server = self.server
+        if self.command == "POST" and self.path in ("/api/worker/enroll", "/api/worker/check-in"):
+            if any(self.headers.get_all("Cookie", [])):
+                return self.error(403, "Use a separate worker client.")
+            auth = self.headers.get_all("Authorization", [])
+            if self.path == "/api/worker/enroll":
+                if auth:
+                    return self.error(403, "Enrollment requires a one-time code.")
+                return self.send(201, server.pool.enroll(self.read_json()))
+            if len(auth) != 1:
+                return self.error(401, "Worker authentication required.")
+            return self.send(200, server.pool.check_in(auth[0], self.read_json()))
         cookie = SimpleCookie(self.headers.get("Cookie", "")).get(self.cookie_name)
         if self.command == "GET" and server.cognito:
             if self.path == "/auth/login":
@@ -345,7 +357,7 @@ class AccountHandler(PluginHandler):
             return self.error(403, "Refresh this page to use the current session.")
         # Initial catalog requests and progress polling run without user input.
         passive = (self.path in ("/api/session-time", "/api/attacks", "/api/simulators", "/api/tasks", "/api/attack-types")
-                   or self.command == "GET" and (self.path in ("/api/models", "/api/session")
+                   or self.command == "GET" and (self.path in ("/api/models", "/api/session", "/api/admin/pool")
                                                 or self.path.startswith("/api/runs/")))
         timing = server.check_session(cookie.value, session, active=not passive)
         # Local sign-out must still clear private work if the store is offline.
@@ -373,6 +385,24 @@ class AccountHandler(PluginHandler):
             if account["status"] == "rejected":
                 profile["explanation"] = account["explanation"]
             return self.send(200, profile)
+        if self.path in ("/admin/pool", "/admin/pool.js", "/admin/pool.css", "/api/admin/pool"):
+            if session.role != "admin":
+                return self.error(403, "Only an admin can do that.")
+            if self.path == "/admin/pool" and self.command == "GET":
+                page = (UI / "pool.html").read_text()
+                badge = '<span class="agent-badge scripted">Offline demo</span>' if server.offline_demo else ""
+                return self.send(200, session_page(page.replace("{{badge}}", badge)), kind="text/html; charset=utf-8")
+            if self.command == "GET" and self.path in ("/admin/pool.js", "/admin/pool.css"):
+                kind = "text/css" if self.path.endswith(".css") else "text/javascript"
+                return self.send(200, (UI / Path(self.path).name).read_bytes(), kind=kind)
+            if self.path == "/api/admin/pool":
+                if self.command == "GET":
+                    with server.accounts.as_admin(session) as db:
+                        workers = server.pool.inventory(db)
+                    return self.send(200, workers)
+                result = server.pool.manage(session, server.current_session(cookie.value, session), self.read_json())
+                self.private_read = cookie.value, session
+                return self.send(*result)
         if self.command == "GET" and self.path in ("/admin/accounts", "/admin/accounts.js", "/admin/accounts.css"):
             if session.role != "admin":
                 return self.error(403, "Only an admin can do that.")
@@ -490,6 +520,7 @@ def make_account_server(state_dir, port=8765, *, offline_demo=False, cognito=Non
     server.accounts = accounts
     server.references = ()
     try:
+        server.pool = MachinePool(accounts, clock)
         server.root = server.resources.enter_context(private_visits(Path(state_dir) / "sessions", offline_demo))
     except Exception:
         server.server_close()

@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Machine pool · Robot AI Security Testbed</title>
+<link rel="stylesheet" href="/testbed.css">
+<link rel="stylesheet" href="/account.css">
+<link rel="stylesheet" href="/admin/accounts.css">
+<script src="/admin/pool.js" defer></script>
+<link rel="stylesheet" href="/admin/pool.css">
+</head>
+<body>
+<header>
+  <h1><svg aria-hidden="true" viewBox="0 0 36 36" fill="none">
+    <path fill="currentColor" d="M18 1 33 9.5 18 18 3 9.5zM2 12l14.5 8.3V35L2 26.8z"/>
+    <path d="M34 12 19.5 20.3V35L34 26.8z" fill="currentColor" opacity=".58"/>
+  </svg>Robot AI Security Testbed</h1>
+  {{badge}}
+  <a href="/">My account</a>
+  <button id="sign-out">Sign out</button>
+</header>
+<main>
+  <div class="bar">
+    <h2>Machine pool</h2>
+    <button id="refresh">Refresh</button>
+  </div>
+  <p id="error" role="alert"></p>
+  <p id="notice" role="status"></p>
+  <div class="layout">
+    <section>
+      <h3>Enroll a worker</h3>
+      <p>Use a trusted Linux machine. Each worker starts with three executors and a 50 GiB model cache.</p>
+      <form id="enroll" autocomplete="off">
+        <label for="machine-name">Machine name</label>
+        <input id="machine-name" placeholder="Bench 1" maxlength="48" required>
+        <button>Issue code</button>
+      </form>
+      <div id="ticket" hidden>
+        <label for="code">Enrollment code</label>
+        <small id="instructions"></small>
+        <button class="secondary" id="hide">Hide code</button>
+      </div>
+    </section>
+    <div>
+      <div class="eyebrow" id="count"></div>
+      <div id="workers"></div>
+    </div>
+  </div>
+</main>
+<template id="worker">
+  <section>
+    <div class="bar">
+      <h3></h3>
+      <span class="outcome"></span>
+    </div>
+    <div class="utilization"></div>
+    <progress aria-label="Executor utilization"></progress>
+    <p class="warning"></p>
+    <dl class="kv"></dl>
+    <form autocomplete="off">
+      <h4>Capacity limits</h4>
+      <small>Lower limits apply as jobs finish. Leave CPU, RAM or GPU limits blank to use all reported hardware.</small>
+      <div class="limits">
+        <label>Executors<input name="executors" type="number" min="1" required></label>
+        <label>CPU cores<input name="cpu" type="number" min="1"></label>
+        <label>RAM (MiB)<input name="ram_mib" type="number" min="1"></label>
+        <label>GPUs<input name="gpus" type="number" min="0"></label>
+        <label>Model cache (GiB)<input name="cache_gib" type="number" min="1" required></label>
+        <label>Downloads<input name="downloads" type="number" min="1" required></label>
+      </div>
+      <button>Save limits</button>
+    </form>
+    <p class="controls-help"></p>
+    <div class="actions">
+      <button class="secondary" value="pause">Pause</button>
+      <button class="secondary" value="resume">Resume</button>
+      <button class="secondary" value="drain">Drain</button>
+      <button class="danger" value="revoke">Revoke</button>
+      <button class="secondary" value="clean">Confirm cleanup</button>
+      <button class="danger" value="remove">Remove</button>
+    </div>
+  </section>
+</template>
+</body>
+</html>
