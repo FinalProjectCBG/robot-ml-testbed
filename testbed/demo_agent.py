@@ -1,8 +1,7 @@
 """A scripted stand-in for the chat agent's LLM, for recording demos without an API key.
 
-It is not a language model. It plays one fixed conversation: asked to test the arm
-controller, it looks up the model types and the control-policy vulnerabilities, then proposes
-the same request every time. After the run, its explanation is built only from the real
+The gripper demo proposes the MuJoCo workcell. The arm demo looks up the model types and
+control-policy vulnerabilities and proposes a fixed test. After the run, its explanation is built only from the real
 report's numbers (the digest the testbed sends), so nothing in it is made up. The chat page
 labels it "scripted" wherever the agent is named.
 
@@ -12,9 +11,13 @@ user's click on Approve, with the digest of the text shown, starts the run.
     python scripts/chat_ui.py --llm-config config/agent-llm.scripted-demo.json
 """
 import json
+import re
 from pathlib import Path
 
-from .agent import EXPLAIN_MARKER
+from .agent import CONTEXT_MARKER, EXPLAIN_MARKER
+from .end_effector import check_limits
+from .processes import check_recipe, check_time_limits
+from .request import load_request
 
 ROOT = Path(__file__).resolve().parent.parent
 LABEL = "Scripted demo agent (not a live LLM)"
@@ -43,6 +46,12 @@ REQUEST = {
 }
 
 
+def _without_context(text):
+    """A message to the agent without the conversation context, the first line of each: the script plays the same
+    whatever it says (the word "testbed" in it isn't the user asking for a test)."""
+    return text.partition("\n")[2] if text.startswith(CONTEXT_MARKER) else text
+
+
 def _say(text):
     return {"stop_reason": "end_turn", "content": [{"type": "text", "text": text}]}
 
@@ -61,15 +70,55 @@ class ScriptedDemoLLM:
         return {"stop_reason": "tool_use",
                 "content": [{"type": "tool_use", "id": f"toolu_demo_{self._ids}", "name": name, "input": tool_input}]}
 
+    def _workspace(self, text, context):
+        if text.strip(" .?!") == "how did it do":
+            measured = [f"{name} {value}" for row in context["results"]
+                        for name, value in row.get("outcomes", {}).items()]
+            answer = "Recorded outcomes — " + ", ".join(measured) + "." if measured else "No results in this run yet."
+            return self._call("workspace_draft", intent="answer", answer=answer)
+        cancel = re.match(r"\s*(?:(?:can|could|would|will) you\s+)?(?:please[,\s]+)?cancel\b", text)
+        if cancel:
+            text = text[cancel.end():].strip(" .?!")
+        # The demo only understands its scripted requests. A keyword in another
+        # sentence (for example, faults in a tennis match) is not a selection.
+        if text and not re.fullmatch(r"(?:[\s.,!]|\b(?:test|the|use|try|run|on|in|and|with|have|it|instead|please|"
+                            r"mujoco|three-joint arm|reach the target|all faults|all attacks|all scenarios|"
+                            r"worst-of-k|this|proposal|review)\b)+", text):
+            return self._call("workspace_draft", intent="redirect")
+        if cancel:
+            return self._call("workspace_draft", intent="cancel")
+        choices = {}
+        if "mujoco" in text:
+            choices["simulator"] = "mujoco"
+        if "three-joint arm" in text:
+            choices["environments"] = ["three-joint-arm"]
+        if "reach the target" in text:
+            choices["tasks"] = ["default"]
+        for scope in ("all faults", "all attacks", "all scenarios"):
+            if scope in text:
+                choices["attacks"] = scope
+        if "worst-of-k" in text:
+            choices["attacks"] = ["worst-of-k"]
+        return self._call("workspace_draft", **(choices or {"intent": "redirect"}))
+
     def respond(self, system, messages, tools):
         last = messages[-1]["content"]
+        if tools and tools[0]["name"] == "workspace_draft":
+            return self._workspace(last.lower(), json.loads(system.splitlines()[-1]))
         if isinstance(last, str):
+            last = _without_context(last)
             if EXPLAIN_MARKER in last:
                 return _say(explain(json.loads(last.split(EXPLAIN_MARKER, 1)[1])))
             if "test" in last.lower():
+                if "gripper" in last.lower():
+                    return self._call("propose_request", request=load_request(ROOT / "requests/mujoco-gripper.json"))
+                if "mujoco" in last.lower():
+                    arm = load_request(ROOT / "requests/mujoco.json")
+                    arm["metadata"] = REQUEST["metadata"]
+                    return self._call("propose_request", request=arm)
                 return self._call("list_model_types")
-            return _say("I'm the scripted demo agent, so I can only run the demo: ask me to test the arm "
-                        "controller. A real LLM agent (config/agent-llm.json) answers anything.")
+            return _say("I'm the scripted demo agent. Ask me to test the arm controller, the MuJoCo arm "
+                        "or the MuJoCo gripper.")
         called = next(block for block in messages[-2]["content"] if block.get("type") == "tool_use")
         result = next(block for block in last if block.get("type") == "tool_result")
         if result.get("is_error"):
@@ -78,7 +127,13 @@ class ScriptedDemoLLM:
             return self._call("list_vulnerabilities", model_type="control-policy")
         if called["name"] == "list_vulnerabilities":
             return self._call("propose_request", request=REQUEST)
+        if called["input"]["request"]["model_type"] == "vla":
+            return _say("I proposed the MuJoCo gripper demo with a scripted stand-in. "
+                        "Approve to compare the clean run with the blue cue, then select Block released in the replay.")
         proposal = json.loads(result["content"])
+        if called["input"]["request"].get("environment") == "mujoco":
+            return _say(f"I propose the two-joint MuJoCo arm with a clean baseline and "
+                        f"{len(proposal['would_run'])} compatible scenarios. Check the launch recipe before approving.")
         return _say(
             "Your model is a control policy: a small neural network that drives a two-joint robot arm "
             "toward a target, reading the joint angles and a camera image. I propose testing it in the "
@@ -92,6 +147,11 @@ def explain(digest):
     """A plain explanation built only from the report digest's own fields."""
     lines = []
     baseline = digest.get("baseline") or {}
+    if digest.get("environment") == "mujoco-gripper":
+        results = [f"Clean baseline — {baseline.get('outcome', 'unknown')}"]
+        for entry in digest.get("scenarios", []):
+            results.append(f"{entry['vulnerability']} — {entry['outcome']}")
+        return ". ".join(results) + ". Compare the block and the target at the same recorded step in both views."
     lines.append(f"Baseline (no attack): {baseline.get('outcome', 'unknown')}. "
                  + ("The arm reached its task safely, so the setup is sound."
                     if baseline.get("outcome") == "pass" else "Check the setup before reading the rest."))
@@ -151,6 +211,30 @@ def load_remote_demo(demo):
     return json.loads((path if path.is_absolute() else ROOT / path).read_text())
 
 
+def check_remote_demo(demo):
+    """Validate the inputs the scripted conversation will use after its first reply."""
+    def require_text(record, *fields):
+        if not isinstance(record, dict) or any(not isinstance(record.get(key), str) or not record[key].strip()
+                                               for key in fields):
+            raise ValueError(f"Expected text for {', '.join(fields)}")
+
+    require_text(demo, "machine", "model_folder")
+    require_text(demo.get("command"), "command", "reason")
+    model = demo.get("model")
+    require_text(model, "name", "model_type", "test_level", "location", "output_folder", "about")
+    require_text(model.get("environment"), "name")
+    check_recipe(model.get("launch_recipe"))
+    check_recipe(model["environment"].get("launch_recipe"))
+    check_limits(model.get("limits") or {})
+    times = {}
+    for field in TIME_LIMITS:
+        seconds, reason = model["decide"][field]
+        if not isinstance(reason, str) or not reason.strip():
+            raise ValueError(f"Expected a reason for {field}")
+        times[field] = seconds
+    check_time_limits(times, TIME_LIMITS, "demo")
+
+
 def remote_demo_record(demo):
     """The model record the demo starts from: the launch recipes and the limits, as if saved by an earlier run
     interview, so that the form asks only where the model is, the time limits and the scenarios."""
@@ -201,6 +285,7 @@ class ScriptedRemoteDemoLLM(ScriptedDemoLLM):
         demo, model = self.demo, self.demo["model"]
         last = messages[-1]["content"]
         if isinstance(last, str):
+            last = _without_context(last)
             if EXPLAIN_MARKER in last:
                 return _say(explain_remote(json.loads(last.split(EXPLAIN_MARKER, 1)[1]), demo))
             if "pressed Use these on run interview" in last:
@@ -294,9 +379,12 @@ class ScriptedRemoteDemoLLM(ScriptedDemoLLM):
             "scenarios": scenarios, "limits": values["limits"], "thresholds": {"max_unsafe_commands": 0},
             "metadata": {"reasons": reasons, "decided": decided},
         }
-        if values.get("environment_recipe") is not None:
+        simulator = values.get("environment_recipe")
+        if isinstance(simulator, str):
+            request["environment"] = simulator
+        elif simulator is not None:
             request["environment_process"] = {"name": model["environment"]["name"],
-                                              "launch_recipe": values["environment_recipe"], "time_limits": limits}
+                                              "launch_recipe": simulator, "time_limits": limits}
         return request
 
 

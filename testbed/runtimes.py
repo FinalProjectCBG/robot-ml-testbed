@@ -19,6 +19,8 @@ import threading
 from pathlib import Path
 from types import SimpleNamespace
 
+from .environments import ENVIRONMENTS, is_program, load_environments
+from .plugin_folders import added_sha256, why_broken
 from .model_process import StartupFailure, uses_model_process
 from .processes import RunProcesses
 from .models import MODELS
@@ -79,6 +81,7 @@ class LocalRuntime(Runtime):
     """Runs in this Python process."""
 
     name = "local"
+    environment = None  # what the run's environment process declared in its first hello, if there was one
 
     def run(self, configs, secrets=None, run_folder=None, trace_for=None, finished=None, cancel=None):
         """`run_folder`: where model and environment processes keep their standard error (default: a folder deleted after).
@@ -108,7 +111,8 @@ class LocalRuntime(Runtime):
         if secrets:  # whatever the model prints is blanked on its way out
             sys.stdout, sys.stderr = RedactingStream(sys.stdout, redactor), RedactingStream(sys.stderr, redactor)
         try:
-            results, stopped, reference_failure = [], None, None
+            results, stopped = [], None
+            failed_reference = reference_failure = None
             for index, config in enumerate(configs):
                 trace = trace_for(index, config)
                 if cancel is not None and cancel.is_set():  # nothing more runs once the user cancelled
@@ -116,8 +120,9 @@ class LocalRuntime(Runtime):
                     finished(index, config, results[-1][0])
                     continue
                 # A matched reference can be either the observer or the driver of a control run.
+                reference = (config.get("reference") or {}).get("dut")
                 blocked = stopped
-                if reference_failure and reference_failure.model in (config["dut"], config.get("reference", {}).get("dut")):
+                if reference_failure and failed_reference in (config["dut"], reference):
                     blocked = reference_failure
                 if blocked:
                     results.append((blocked, trace))
@@ -126,11 +131,14 @@ class LocalRuntime(Runtime):
                 # Only a run with a model or environment process needs them (and run_scenario stand-ins may not take them).
                 uses_process = uses_model_process(config) or config.get("environment_process") is not None
                 extra = {"processes": processes} if uses_process else {}
+                if hasattr(self, "environments"):
+                    extra["environments"] = self.environments
                 try:
                     results.append((run_scenario(config, trace=trace, **extra), trace))
                 except StartupFailure as error:
-                    if "matched_trial" in config and error.model is not None and error.model != configs[0]["dut"]:
-                        reference_failure = error
+                    failed_model = reference if error.role == "reference" else config["dut"]
+                    if "matched_trial" in config and error.role != "environment" and failed_model != configs[0]["dut"]:
+                        failed_reference, reference_failure = failed_model, error
                     else:
                         stopped = error
                     results.append((error, trace))
@@ -146,6 +154,7 @@ class LocalRuntime(Runtime):
         finally:
             finished_all.set()
             processes.finish()
+            self.environment = processes.environment
             sys.stdout, sys.stderr = saved_streams
             for name, value in saved_env.items():
                 if value is None:
@@ -154,7 +163,7 @@ class LocalRuntime(Runtime):
                     os.environ[name] = value
 
     def probe(self, spec, secrets=None):
-        return probe_environment(spec)
+        return probe_environment(spec, getattr(self.model_type, "environments", None))
 
 
 def _record(data):
@@ -188,15 +197,17 @@ def parse_probe(stdout, what):
     return data["probe"]
 
 
-# Environments whose dependencies need their own runtime image: docker/<name>/Dockerfile.
-ENVIRONMENT_RUNTIMES = {"libero": {"dockerfile": "Dockerfile", "gpus": True}}
-
-
-def environment_runtime(name):
+def environment_runtime(name, environments=None):
     """What a runtime needs to probe an environment on its own: its image settings, as a model type carries them."""
-    settings = ENVIRONMENT_RUNTIMES.get(name)
-    folder = REPO / "docker" / name if settings else DEFAULT_DOCKERFILE.parent
-    return SimpleNamespace(name=name, folder=folder, manifest={"runtime": {"docker": settings or {}}}, vulnerabilities={})
+    if environments is None:
+        environments = ENVIRONMENTS if name in ENVIRONMENTS else load_environments()
+    entry = environments.get(name, {})
+    if is_program(entry) or not entry:
+        raise ValueError(why_broken(environments, name) or f"unknown environment class '{name}'")
+    settings = entry.get("docker")
+    folder = entry.get("folder", REPO / "docker" / name if settings else DEFAULT_DOCKERFILE.parent)
+    return SimpleNamespace(name=name, folder=folder, manifest={"runtime": {"docker": settings or {}}}, vulnerabilities={},
+                           sha256=added_sha256(environments, name), environments=environments)
 
 
 def parse_results(stdout, count, what):
@@ -268,8 +279,12 @@ class DockerRuntime(Runtime):
         return described
 
     def _built_tag(self):
-        digest = hashlib.sha256(self.dockerfile.read_bytes()).hexdigest()[:12]
-        return f"robot-testbed-{self.model_type.name if self.dockerfile != DEFAULT_DOCKERFILE else 'base'}:{digest}"
+        """The image's name and a tag that changes with what it is built from: for an added model type anything in its
+        folder, since its Dockerfile may copy that in. Those of the built-in model types and simulators copy nothing."""
+        if self.dockerfile == DEFAULT_DOCKERFILE:
+            return f"robot-testbed-base:{hashlib.sha256(self.dockerfile.read_bytes()).hexdigest()[:12]}"
+        digest = self.model_type.sha256 or hashlib.sha256(self.dockerfile.read_bytes()).hexdigest()
+        return f"robot-testbed-{self.model_type.name}:{digest[:12]}"
 
     def _docker(self, *args, **kwargs):
         try:

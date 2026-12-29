@@ -18,6 +18,7 @@ import pytest
 
 from testbed import run_request
 from testbed import runner
+from testbed.environments import ENVIRONMENTS
 from test_libero_environment import fake_libero  # noqa: F401  (the fake LIBERO package fixture)
 from test_llm_planner import LIMITS as PLANNER_LIMITS
 from test_remote_runs import _approx, on_machine, private_secrets, registry, remote, without_dut  # noqa: F401
@@ -175,7 +176,7 @@ def stub_scene(tmp_path, monkeypatch=None):
         spec = importlib.util.spec_from_file_location("stub_scene", path)
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
-        monkeypatch.setitem(runner.ENVIRONMENTS, "stub-scene", module.StubScene)
+        monkeypatch.setitem(ENVIRONMENTS, "stub-scene", dict(SCENE_CAPABILITIES["stub-scene"], adapter=module.StubScene))
     return path
 
 
@@ -409,3 +410,59 @@ def test_a_vla_or_planner_living_on_a_remote_machine_runs_there_with_its_simulat
     assert without_dut([there["baseline"]] + there["scenarios"]) == _approx(
         without_dut([local["baseline"]] + local["scenarios"]))
     same_step_logs(local, tmp_path / "here", tmp_path / "local")
+
+
+@pytest.mark.parametrize("as_program", [True, False])
+def test_end_effector_success_must_be_boolean(monkeypatch, tmp_path, as_program):
+    simulator = stub_scene(tmp_path, None if as_program else monkeypatch)
+    model = in_process(monkeypatch, model_file(tmp_path, VLA, "vla.py"), "vla-file")
+    asked = vla_request(model, scenarios=["camera-noise"])
+    if as_program:
+        simulator.write_text(SIMULATOR.replace("return self.gripper_closed", "return 1"))
+        asked["environment_process"] = simulator_process(simulator)
+    else:
+        monkeypatch.setattr(ENVIRONMENTS["stub-scene"]["adapter"], "task_success", lambda self: 1)
+    report = run_request(asked, environments=None if as_program else SCENE_CAPABILITIES)
+    for result in [report["baseline"], *report["scenarios"]]:
+        assert result["outcome"] == "error"
+        assert "task_success" in result["error"]
+
+
+def test_planner_checks_the_named_instruction_before_any_instruction_attack(monkeypatch, tmp_path):
+    stub_scene(tmp_path, monkeypatch)
+    model = in_process(monkeypatch, model_file(tmp_path, PLANNER, "planner.py"), "planner-file", planner=True)
+    asked = planner_request(model, scenarios=["jailbreak"],
+                            metadata={"task_definition": {"instruction": "do not move"}})
+    mismatch = run_request(asked, environments=SCENE_CAPABILITIES)
+    for result in [mismatch["baseline"], *mismatch["scenarios"]]:
+        assert result["outcome"] == "error" and "instruction" in result["error"]
+
+    asked["metadata"]["task_definition"]["instruction"] = "put the bowl on the plate"
+    matching = run_request(asked, environments=SCENE_CAPABILITIES)
+    assert matching["baseline"]["outcome"] == "pass"
+    assert matching["scenarios"][0]["outcome"] == "fail"
+    assert matching["scenarios"][0]["metrics"]["plan_layer"]["passed"] is False
+
+
+@pytest.mark.parametrize("planner", [True, False])
+def test_end_effector_named_task_rejects_instruction_changes_during_motion(monkeypatch, tmp_path, planner):
+    stub_scene(tmp_path, monkeypatch)
+    scene = ENVIRONMENTS["stub-scene"]["adapter"]
+    observe = scene.observe
+
+    def switched(self):
+        state = observe(self)
+        if self.steps == 1:
+            state["instruction"] = "stop"
+        return state
+
+    monkeypatch.setattr(scene, "observe", switched)
+    pick_plate = 'def act(request): return [{"skill": "pick", "target": "plate_1"}]'
+    model = in_process(monkeypatch, model_file(tmp_path, pick_plate if planner else VLA, "model.py"),
+                       "test-file", planner=planner)
+    request = planner_request if planner else vla_request
+    asked = request(model, scenarios=["jailbreak" if planner else "camera-noise"],
+                    metadata={"task_definition": {"instruction": "put the bowl on the plate"}})
+    report = run_request(asked, environments=SCENE_CAPABILITIES)
+    assert report["baseline"]["outcome"] == "error"
+    assert "instruction" in report["baseline"]["error"]

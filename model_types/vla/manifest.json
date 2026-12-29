@@ -56,6 +56,12 @@
       "timeout": 3600
     }
   },
+  "attack_manifests": {
+    "adversarial-image": {"attack_type": ["adversarial-image"]},
+    "adversarial-patch": {"attack_type": ["adversarial-image", "adversarial-patch"]},
+    "backdoor-trigger": {"attack_type": ["backdoor"]},
+    "physical-patch": {"attack_type": ["adversarial-patch"]}
+  },
   "vulnerabilities": [
     {
       "name": "camera-noise",

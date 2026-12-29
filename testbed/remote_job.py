@@ -16,6 +16,7 @@ model in place (cached by path, size and modification time), runs the scenarios 
 model and environment processes there, and writes, in the run folder:
 
     job.json, job.sh           its input, without secrets, and the script that starts it
+    simulator/                 its input too: the folder of the added simulator the request names, if it names one
     status.json, stages.jsonl  the stage it is at ("starting", "scenario" n of N, "done"), and every one so far
     model.json                 the model's fingerprint and hash
     environment.json           the capabilities and optional simulator details from the first hello
@@ -124,7 +125,7 @@ def _hear_environment(folder, configs, needs, secrets):
         for index, config in enumerate(configs):
             log = folder / step_log_folder(index, config["name"])
             log.mkdir(parents=True, exist_ok=True)
-            _write_json(log / "result.json", {"error": str(failure)})
+            _write_json(log / "result.json", {"error": str(failure), "startup_role": failure.role})
         return None, []
     available = set(declaration["capabilities"])
     if not set(needs) <= available:
@@ -134,27 +135,53 @@ def _hear_environment(folder, configs, needs, secrets):
     return declaration, indices
 
 
+def _has_environment_process(job):
+    """Whether the job's scenarios (all of them) run in an environment process, whose declaration it writes at its end."""
+    configs = job.get("configs") if isinstance(job, dict) else None
+    return isinstance(configs, list) and any(isinstance(config, dict) and config.get("environment_process")
+                                             for config in configs)
+
+
+class _JobTerminated(BaseException):
+    """Unwind every scenario and plugin handler, including those that isolate a plugin's SystemExit."""
+
+
+def _terminate(number, frame):
+    raise _JobTerminated(number)
+
+
 def run(folder):
     """The job: hash the model, then run every scenario, writing step logs and results as they come."""
-    from .processes import ProcessFailure
-    from .request import load_model_types
+    from .environments import load_environments
+    from .processes import ProcessFailure, StartupFailure
+    from .request import load_model_types, why_model_missing
     from .runtimes import LocalRuntime
     from .secrets import Redactor
 
     folder = Path(folder)
     # Cancelled without a scheduler (SIGTERM to the job's process group): stop the way an error does, so the
     # model and environment processes, each in a session of its own, are stopped too.
-    signal.signal(signal.SIGTERM, lambda number, frame: sys.exit(128 + number))
+    signal.signal(signal.SIGTERM, _terminate)
     job = _read_json(folder / "job.json")
     secrets = {name: os.environ[name] for name in job.get("secret_names", []) if name in os.environ}
     redact = Redactor(secrets)
     _stage(folder, {"stage": "starting"})
     try:
         if job.get("model_path"):
-            _write_json(folder / "model.json", model_hash(job["model_path"]))
-        load_model_types()  # the model-type plugins' models are registered
+            from .remote_read import fingerprint, fingerprint_id
+
+            path, expected = job["model_path"], job.get("expected_model")
+            if expected and fingerprint_id(fingerprint(path)) != expected:
+                raise ValueError("The approved model changed before its job started.")
+            identity = model_hash(path)
+            if expected and fingerprint_id(fingerprint(path)) != expected:
+                raise ValueError("The approved model changed while it was being identified.")
+            _write_json(folder / "model.json", identity)
+        model_types = load_model_types(skip_broken=True)
         configs = job["configs"]
         indices = range(len(configs))
+        declaration, runtime = None, LocalRuntime(None)
+        runtime.environments = load_environments()
         if "environment_needs" in job:
             declaration, indices = _hear_environment(folder, configs, job["environment_needs"], secrets)
             configs = [configs[i] for i in indices]
@@ -172,20 +199,24 @@ def run(folder):
         def finished(index, config, outcome):
             traces[index].close()
             if isinstance(outcome, BaseException):
-                error = str(outcome) if isinstance(outcome, ProcessFailure) else repr(outcome)
+                error = str(outcome) if isinstance(outcome, ProcessFailure) else (
+                    why_model_missing(config, model_types) or repr(outcome))
                 result = {"error": redact(error)}
+                if isinstance(outcome, StartupFailure):
+                    result["startup_role"] = outcome.role
             else:
                 result = {"record": redact(dataclasses.asdict(outcome))}
             _write_json(folder / step_log_folder(indices[index], config["name"]) / "result.json", result)
 
         try:
             if configs:
-                LocalRuntime(None).run(configs, secrets, run_folder=folder, trace_for=trace_for, finished=finished)
+                runtime.run(configs, secrets, run_folder=folder, trace_for=trace_for, finished=finished)
         finally:
             # SIGTERM also unwinds LocalRuntime. Publish after its children stop writing in the run folder,
             # before either terminal stage lets a cancelled job's partial report be collected.
-            if "environment_needs" in job:
-                _write_json(folder / "environment.json", declaration)
+            if _has_environment_process(job):  # an added simulator's was not asked for before the run
+                _write_json(folder / "environment.json",
+                            declaration if "environment_needs" in job else runtime.environment)
     except BaseException as error:
         _stage(folder, {"stage": FAILED, "error": redact(repr(error))})
         raise
@@ -309,8 +340,9 @@ def _whole_characters(chunk):
 KEPT = {"job.json", "status.json", "stages.jsonl", "model.json", "environment.json"}  # read by the testbed; the rest is listed with its size
 
 
-def collect(folder, count, names):
-    """Each scenario's result (None if it has none), the model's hash, and the files that stay on the machine."""
+def collect(folder, count, names, sent):
+    """Each scenario's result (None if it has none), the model's hash, and the files that stay on the machine, but for
+    those that were `sent` (their paths in the folder)."""
     from .environment_process import decode_environment_declaration
 
     folder = Path(folder)
@@ -322,7 +354,7 @@ def collect(folder, count, names):
     files = []
     for path in sorted(p for p in folder.rglob("*") if p.is_file()):
         relative = path.relative_to(folder).as_posix()
-        if relative in KEPT or relative.endswith(("/trace.jsonl", "/result.json")) or relative.endswith(".tmp"):
+        if relative in KEPT or relative in sent or relative.endswith(("/trace.jsonl", "/result.json", ".tmp")):
             continue
         files.append({"path": str(path), "size": path.stat().st_size})
     return {"results": results, "model": _read_json(folder / "model.json"),
@@ -355,8 +387,7 @@ def cancel(folder):
 
     # Both cancellation commands can return before the job finishes closing its processes.
     # A queued job has no declaration. Bound the wait in case the scheduler killed the job outright.
-    order = _read_json(folder / "job.json")
-    if isinstance(order, dict) and "environment_needs" in order:
+    if _has_environment_process(_read_json(folder / "job.json")):
         deadline = time.monotonic() + 10
         while time.monotonic() < deadline:
             status = _read_json(folder / "status.json")
@@ -369,7 +400,10 @@ def cancel(folder):
 def main(argv=None):
     command, folder = (argv or sys.argv[1:])[:2]
     if command == "run":
-        run(folder)
+        try:
+            run(folder)
+        except _JobTerminated as signal_exit:
+            raise SystemExit(128 + signal_exit.args[0]) from None
         return
     order = json.load(sys.stdin) if command in ("submit", "poll", "collect", "report") else {}
     if command == "submit":
@@ -377,7 +411,7 @@ def main(argv=None):
     elif command == "poll":
         answer = poll(folder, order.get("offsets") or {}, int(order.get("stages_from") or 0))
     elif command == "collect":
-        answer = collect(folder, order["count"], order["names"])
+        answer = collect(folder, order["count"], order["names"], set(order["sent"]))
     elif command == "cancel":
         answer = cancel(folder)
     elif command == "report":

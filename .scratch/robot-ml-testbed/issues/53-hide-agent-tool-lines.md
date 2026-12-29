@@ -40,4 +40,6 @@
 ## Status
 Built and reviewed; waiting for the user's review.
 
+Changed by ticket 57 (2026-12-24, [spec 32](../../../spec/spec-32-simplify-chat-ui.md), D1): this ticket kept the wrapped line ("Runs there exactly as", decision B04) in sight on command and Fetch cards. It is now folded behind "Show exactly what runs", before the command runs and after; the agent's exact command and the time limit stay in sight. The tool lines stay hidden, as decided here. Settled by Dekel; spec 32 (Q1) asks shshalom to approve it.
+
 GitHub issue: https://github.com/shay7210/robot-ml-testbed/issues/58

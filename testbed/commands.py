@@ -2,8 +2,8 @@
 
 The agent's `propose_command` tool only records a proposal: the machine, the exact command text and the
 agent's reason. The user sees them on a command approval card and clicks Run once or Reject. Running needs
-the digest of the machine and text the card showed, so an edited command runs nothing; one approval runs
-the command once.
+the digest of the machine and the full line that runs there, which the card holds folded, so an edited
+command runs nothing; one approval runs the command once.
 """
 import hashlib
 import posixpath
@@ -44,7 +44,8 @@ class CommandProposal:
     machine: str
     command: str  # the exact text the agent proposed, shown to the user
     reason: str
-    line: str  # the exact line that runs there, also shown: the command inside its remote time limit
+    line: str  # the exact line that runs there, folded on the card: the command inside its remote time limit
+    time_limit: int  # the time limit of that line, in seconds
     digest: str  # sha256 of the machine's name and the line: approving means approving these
     folders: tuple = ()  # the machine's allowed folders when it was proposed
     state: str = "waiting"  # waiting, then running and ran (or failed, if it could not be run); or rejected; or replaced
@@ -121,9 +122,10 @@ def paths_outside(command, folders):
 class CommandApprovals:
     """The agent's proposed commands. Only the user's approval (`take`) lets one run."""
 
-    def __init__(self, machines):
+    def __init__(self, machines, earlier=0):
         self.machines = machines
         self.proposals = {}
+        self.earlier = earlier  # how many commands earlier conversations had: numbers go on, so none is used twice
 
     def propose(self, machine, command, reason, fetch=None):
         """Keep a proposed command for the user to see. Raises ValueError naming the problem.
@@ -142,9 +144,10 @@ class CommandApprovals:
         for older in self.proposals.values():  # only the newest command can run: an approval means the card on screen
             if older.state == "waiting":
                 older.state = "replaced"
-        line = self.machines[machine].limited(command, FETCH_TIMEOUT if fetch is not None else TIMEOUT)
-        proposal = CommandProposal(id=f"C{len(self.proposals) + 1}", machine=machine, command=command, reason=reason,
-                                   line=line, digest=command_digest(machine, line),
+        time_limit = FETCH_TIMEOUT if fetch is not None else TIMEOUT
+        line = self.machines[machine].limited(command, time_limit)
+        proposal = CommandProposal(id=f"C{self.earlier + len(self.proposals) + 1}", machine=machine, command=command, reason=reason,
+                                   line=line, time_limit=time_limit, digest=command_digest(machine, line),
                                    folders=tuple(self.machines[machine].allowed_folders()), fetch=fetch)
         self.proposals[proposal.id] = proposal
         return proposal

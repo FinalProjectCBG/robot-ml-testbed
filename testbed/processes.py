@@ -28,7 +28,9 @@ class ProcessFailure(Exception):
 class StartupFailure(ProcessFailure):
     """The process never became ready. Do not retry it for a later scenario."""
 
-    model = None  # Environment failures prevent the whole run.
+    def __init__(self, message, role="environment"):
+        super().__init__(message)
+        self.role = role
 
 
 def check_recipe(recipe):
@@ -37,6 +39,11 @@ def check_recipe(recipe):
         raise ValueError(f"'launch_recipe' must be an object with {', '.join(RECIPE_FIELDS)}")
     if not (isinstance(recipe.get("start"), str) and recipe["start"].strip()):
         raise ValueError("'launch_recipe.start' must be the command that starts it")
+    setup = recipe.get("setup") or []
+    if not (isinstance(setup, list) and all(isinstance(line, str) for line in setup)):
+        raise ValueError("'launch_recipe.setup' must be a list of shell lines")
+    if not isinstance(recipe.get("resources") or {}, dict):
+        raise ValueError("'launch_recipe.resources' must be an object, e.g. {\"gpus\": 1}")
 
 
 def check_time_limits(limits, names, what):
@@ -48,7 +55,7 @@ def check_time_limits(limits, names, what):
         raise ValueError(f"'time_limits' has unknown fields: {', '.join(sorted(unknown))}")
     for name in names:
         value = limits.get(name)
-        if not (isinstance(value, (int, float)) and not isinstance(value, bool) and value > 0):
+        if not (isinstance(value, (int, float)) and not isinstance(value, bool) and 0 < value <= threading.TIMEOUT_MAX):
             raise ValueError(f"'time_limits.{name}' must be a positive number of seconds; there is no default")
 
 
@@ -58,10 +65,10 @@ class JsonLinesProcess:
     what = "the process"
     _decode_hello = staticmethod(json.loads)
 
-    def __init__(self, recipe, start_up_limit, stderr_path, redact=None, env=None):
+    def __init__(self, recipe, start_up_limit, stderr_path, redact=None, env=None, on_spawn=None):
         """`redact` blanks secret values in each line of standard error before it is kept;
         `env` is its environment variables (default: the testbed's own)."""
-        script = "\n".join([*recipe.get("setup", []), recipe["start"]])
+        script = "\n".join([*(recipe.get("setup") or []), recipe["start"]])
         self.stderr_path = stderr_path
         self._redact = redact or (lambda text: text)
         self._process = subprocess.Popen(
@@ -73,6 +80,8 @@ class JsonLinesProcess:
         self._reader.start()
         self._stderr_keeper = threading.Thread(target=self._keep_stderr, daemon=True)
         self._stderr_keeper.start()
+        if on_spawn:
+            on_spawn(self)
         try:
             self.hello = self._ask({"kind": "hello"}, start_up_limit, "start-up")
         except ProcessFailure as failure:
@@ -172,12 +181,22 @@ class RunProcesses:
         self.root = Path(folder) if folder is not None else None
         self._redact = redact
         self._started = 0
+        self._starting = None  # process waiting for its hello
         self._running = {}  # (role, record) -> running process
+        self.environment = None  # what the first environment process to start declared in its hello
         self.stopped = False  # the run was cancelled: no process starts any more
         self._stopping = threading.Lock()  # stop_all and a process just started never miss each other
 
+    def _on_spawn(self, process):
+        with self._stopping:
+            if not self.stopped:
+                self._starting = process
+                return
+        process._kill()
+        raise ProcessFailure("the run was cancelled while the process was starting")
+
     def get(self, spec, scenario, role, start):
-        """The running process for this record, started with `start(spec, stderr_path, redact)` if there is none."""
+        """The running process for this record, started with `start(spec, stderr_path, redact, on_spawn=...)` if there is none."""
         key = (role, json.dumps(spec, sort_keys=True))
         if self.stopped:
             raise ProcessFailure("the run was cancelled by the user: no process starts any more")
@@ -190,11 +209,15 @@ class RunProcesses:
             self._started += 1
             name = re.sub(r"[^A-Za-z0-9._-]", "-", scenario)
             try:
-                started = start(spec, folder / f"{self._started:02d}-{name}.stderr.log", self._redact)
+                started = start(spec, folder / f"{self._started:02d}-{name}.stderr.log", self._redact,
+                                on_spawn=self._on_spawn)
             except StartupFailure as error:
-                if role in ("model", "reference"):
-                    error.model = spec
-                raise
+                raise StartupFailure(str(error), role) from None
+            finally:
+                with self._stopping:
+                    self._starting = None
+            if role == "environment" and self.environment is None:
+                self.environment = started.declaration()
             with self._stopping:
                 if not self.stopped:
                     self._running[key] = started
@@ -209,6 +232,8 @@ class RunProcesses:
         with self._stopping:
             self.stopped = True
             running = list(self._running.values())
+            if self._starting is not None:
+                running.append(self._starting)
         for process in running:
             process._kill()
 

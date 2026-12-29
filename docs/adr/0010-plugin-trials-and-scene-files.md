@@ -1,0 +1,5 @@
+# Check attacks after trust approval and keep scene files with their simulator
+
+The [upload flow](0009-admin-reviewed-uploads.md) can validate metadata without importing a plugin. A correctly declared attack can still fail when given an observation. After the operator approves the reviewed bytes, the installer runs a bounded compatibility trial against a bundled offline example for the declared model type. Only a successful trial makes the scenario available. This keeps the user's model and remote machines out of installation. Conditional plugins must demonstrate their behavior in that trial. The check cannot guarantee compatibility with every future input or make trusted code safe.
+
+A scene file can control a simulator from its first step, including which robot it loads. Put such files inside the reviewed simulator package so the approval covers code and scenes together. Resolve a named choice against the installed simulator before it starts. Separate environment settings stay data-only. A tester can neither supply a filesystem path nor change a launch command by choosing a scene.

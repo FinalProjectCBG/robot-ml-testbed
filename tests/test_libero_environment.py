@@ -16,7 +16,8 @@ from pathlib import Path
 import pytest
 
 from testbed import load_model_types, run_request
-from testbed.request import ENVIRONMENT_CAPABILITIES, pick_scenarios
+from testbed.environments import ENVIRONMENTS
+from testbed.request import pick_scenarios
 from testbed.runtimes import RUNTIMES, LocalRuntime, ScenarioError, environment_runtime
 from test_ssh_runtime import remote  # noqa: F401  (the fake remote machine fixture)
 
@@ -139,6 +140,8 @@ def fake_libero(tmp_path, monkeypatch):
     for name, text in FAKE_LIBERO.items():
         (root / name).parent.mkdir(parents=True, exist_ok=True)
         (root / name).write_text(text)
+    # LiberoEnv defaults to EGL. Restore the worker's previous renderer after this fake scene.
+    monkeypatch.setenv("MUJOCO_GL", os.environ.get("MUJOCO_GL", "egl"))
     monkeypatch.syspath_prepend(str(root))
     for name in [m for m in sys.modules if m == "libero" or m.startswith("libero.")]:
         monkeypatch.delitem(sys.modules, name)
@@ -152,7 +155,7 @@ def probe(spec, runtime=None):
 
 
 def test_libero_declares_its_capabilities():
-    libero = ENVIRONMENT_CAPABILITIES["libero"]
+    libero = ENVIRONMENTS["libero"]
 
     assert libero["level"] == "simulation"
     assert {"camera", "instruction", "end-effector-command"} <= set(libero["capabilities"])
@@ -244,7 +247,9 @@ def test_bad_libero_settings_and_actions_are_rejected(fake_libero, options, step
         env.step(steps_action)
 
 
-def test_without_libero_installed_the_probe_says_which_runtime_to_use():
+def test_without_libero_installed_the_probe_says_which_runtime_to_use(monkeypatch):
+    # This failing probe sets the same headless default before it discovers the missing package.
+    monkeypatch.setenv("MUJOCO_GL", os.environ.get("MUJOCO_GL", "egl"))
     sys.modules.pop("libero", None)
     if any(Path(p, "libero").exists() for p in sys.path if p):
         pytest.skip("a real libero package is installed here")

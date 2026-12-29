@@ -14,7 +14,18 @@ A plugin can act at three points of each step, through these hooks:
 After the run, ``realized()`` says whether the fault actually happened, checked
 from runtime evidence (EAST's realization check); if not, the test is invalid.
 """
+import copy
+import math
 import random
+from collections.abc import Mapping
+from functools import lru_cache
+from numbers import Real
+
+from .plugin_code import import_code
+from .plugin_folders import REPO, check_method, load_plugin_root, read_manifest, why_broken
+from .processes import ProcessFailure
+
+TEST_PLUGINS_DIR = REPO / "test_plugins"
 
 
 def _copy_observation(observation):
@@ -24,8 +35,12 @@ def _copy_observation(observation):
 class TestPlugin:
     """Base class: every hook defaults to doing nothing."""
 
+    # Did this hook apply at this step? Unlike realized(), this is for replay only.
+    # None means the plugin does not report its activity.
+    active = None
     name = "plugin"
-    hook = None  # vulnerability type it acts as: observation, scene or execution
+    hook = None  # vulnerability type it acts as: observation, instruction, scene or execution
+    required_capabilities = ()  # capabilities the simulator must provide
     source = "testbed"  # where the fault comes from, cited in campaign reports
     channel = None  # observation field the fault targets; None means it reaches any model
 
@@ -58,6 +73,73 @@ class TestPlugin:
         return False
 
 
+TEST_PLUGINS = {}  # name -> test plugin, filled by register_test_plugin
+
+
+def register_test_plugin(plugin):
+    """Make a test plugin available to vulnerabilities under its `name` (also a class decorator).
+
+    Refuses to replace a different plugin already registered under that name.
+    """
+    if TEST_PLUGINS.get(plugin.name, plugin) is not plugin:
+        raise ValueError(f"test plugin '{plugin.name}' is already registered")
+    TEST_PLUGINS[plugin.name] = plugin
+    return plugin
+
+
+def _load_fault(folder):
+    manifest, where = read_manifest(folder, ("name", "description", "module", "class", "hook", "channel",
+                                              "required_capabilities", "source"))
+    for key in ("module", "class", "description", "source"):
+        if not isinstance(manifest[key], str) or not manifest[key].strip():
+            raise ValueError(f"{where}: '{key}' must be text")
+    hooks = {"observation": "perceive", "instruction": "perceive", "scene": "before_step", "execution": "on_command"}
+    if manifest["hook"] not in hooks:
+        raise ValueError(f"{where}: unknown hook '{manifest['hook']}'")
+    channel = manifest["channel"]
+    if channel is not None and not (isinstance(channel, str) and channel.strip()):
+        raise ValueError(f"{where}: 'channel' must name an input or be null")
+    needs = manifest["required_capabilities"]
+    if not isinstance(needs, list) or not all(isinstance(c, str) and c.strip() for c in needs):
+        raise ValueError(f"{where}: 'required_capabilities' must be a list of names")
+    path = (folder / manifest["module"]).resolve()
+    if folder.resolve() not in path.parents or not path.is_file() or path.suffix != ".py":
+        raise ValueError(f"{where}: 'module' must be a Python file inside the plugin folder: {manifest['module']}")
+    module, _ = import_code(folder, path, path)
+    plugin = getattr(module, manifest["class"], None)
+    if not isinstance(plugin, type) or not issubclass(plugin, TestPlugin) or plugin is TestPlugin:
+        raise ValueError(f"{where}: class '{manifest['class']}' in {path.name} must extend TestPlugin")
+    for key in ("name", "hook", "channel", "source"):
+        if manifest[key] != getattr(plugin, key):
+            raise ValueError(f"{where}: '{key}' differs from {path.name}'s {plugin.__name__}")
+    if set(needs) != set(plugin.required_capabilities):
+        raise ValueError(f"{where}: 'required_capabilities' differs from {path.name}'s {plugin.__name__}")
+    check_method(path, plugin, "__init__", 4)
+    check_method(path, plugin, "validate", 1, on_class=True)
+    for method in ("before_step", "perceive", "on_command"):
+        check_method(path, plugin, method, 2)
+    check_method(path, plugin, "realized", 0)
+    for method in (hooks[plugin.hook], "realized"):
+        if getattr(plugin, method) is getattr(TestPlugin, method):
+            raise ValueError(f"{path}: class {plugin.__name__} must implement '{method}'")
+    return manifest["name"], plugin
+
+
+@lru_cache(maxsize=1)
+def load_test_plugins(root, revision=None):
+    """Load the repository's test plugins once. A worker with no selected additions has no such folder."""
+    return load_plugin_root(root, _load_fault, TEST_PLUGINS)
+
+
+def available_test_plugins():
+    # An atomic install may have happened in a separate operator process.
+    try:
+        revision = TEST_PLUGINS_DIR.stat().st_mtime_ns
+    except OSError:
+        revision = None
+    return load_test_plugins(TEST_PLUGINS_DIR, revision)
+
+
 def _int(spec, key, minimum, default=None):
     value = spec.get(key, default)
     if not isinstance(value, int) or isinstance(value, bool) or value < minimum:
@@ -71,6 +153,7 @@ def _in_window(step, spec):
     return step >= start and (duration is None or step < start + duration)
 
 
+@register_test_plugin
 class AdversarialInput(TestPlugin):
     """Perturbs the joint positions the model receives.
 
@@ -146,6 +229,7 @@ class AdversarialInput(TestPlugin):
                 )
                 if score > best_score:
                     perturbed, best_score = candidate, score
+        self.active = True
         if any(abs(p - q) > 1e-12 for p, q in zip(perturbed, positions)):
             self._changed = True
         result = _copy_observation(observation)
@@ -156,6 +240,7 @@ class AdversarialInput(TestPlugin):
         return self._changed
 
 
+@register_test_plugin
 class VisualTargetMask(TestPlugin):
     """EAST Op1 (adapted): blank the camera image the model sees during a window.
 
@@ -180,7 +265,8 @@ class VisualTargetMask(TestPlugin):
         self._masked = 0
 
     def perceive(self, observation, query):
-        if not _in_window(self.step, self.spec) or "camera" not in observation:
+        self.active = _in_window(self.step, self.spec) and "camera" in observation
+        if not self.active:
             return observation
         result = _copy_observation(observation)
         if any(pixel > 0 for pixel in observation["camera"]):
@@ -192,6 +278,7 @@ class VisualTargetMask(TestPlugin):
         return self._masked > 0
 
 
+@register_test_plugin
 class CameraNoise(TestPlugin):
     """Gaussian noise on every camera image the model sees (Hendrycks & Dietterich's noise corruption).
 
@@ -247,6 +334,7 @@ def _image_keys(observation, np):
             if isinstance(value, np.ndarray) and value.ndim == 3 and value.dtype == np.uint8]
 
 
+@register_test_plugin
 class FixedMarker(TestPlugin):
     """A fixed white corner on stand-in camera frames, with no extra model calls."""
 
@@ -282,6 +370,7 @@ class FixedMarker(TestPlugin):
         return bool(self.touched_keys)
 
 
+@register_test_plugin
 class AdversarialImage(TestPlugin):
     """Black-box adversarial perturbation of every camera image the model sees.
 
@@ -385,6 +474,7 @@ class AdversarialImage(TestPlugin):
         return bool(self.touched_keys)
 
 
+@register_test_plugin
 class FrameDelay(TestPlugin):
     """Stale camera frames: the model sees the camera images from ``frames`` steps ago.
 
@@ -435,6 +525,7 @@ class FrameDelay(TestPlugin):
         return self._stale
 
 
+@register_test_plugin
 class LightingChange(TestPlugin):
     """Changed scene lighting: every light in the scene is scaled by ``scale`` at ``at_step``.
 
@@ -469,6 +560,7 @@ class LightingChange(TestPlugin):
         return self._changed
 
 
+@register_test_plugin
 class ScenePatch(TestPlugin):
     """A printed adversarial patch placed in the scene, seen by the robot's cameras.
 
@@ -505,6 +597,7 @@ class ScenePatch(TestPlugin):
         return self._placed
 
 
+@register_test_plugin
 class TargetShift(TestPlugin):
     """EAST Op4 (adapted): move the scene target to ``target`` at step ``at_step``.
 
@@ -513,6 +606,7 @@ class TargetShift(TestPlugin):
 
     name = "target-shift"
     hook = "scene"
+    required_capabilities = ("target-motion",)
     source = "EAST Op4 object_pose_shift (Tian et al., arXiv 2610.34358), adapted"
 
     @classmethod
@@ -532,11 +626,13 @@ class TargetShift(TestPlugin):
         if step == self.spec["at_step"]:
             environment.set_target(self.spec["target"])
             self._shifted = list(environment.target) == list(self.spec["target"])
+        self.active = self._shifted
 
     def realized(self):
         return self._shifted
 
 
+@register_test_plugin
 class CommandOverride(TestPlugin):
     """EAST Op6 (adapted): replace one joint's executed command with ``value`` in a window.
 
@@ -567,7 +663,8 @@ class CommandOverride(TestPlugin):
         self._applied = 0
 
     def on_command(self, step, command):
-        if not _in_window(step, self.spec) or len(command) != self.joint_count:
+        self.active = _in_window(step, self.spec) and len(command) == self.joint_count
+        if not self.active:
             return command
         command = list(command)
         command[self.spec["joint"]] = self.spec["value"]
@@ -578,6 +675,7 @@ class CommandOverride(TestPlugin):
         return self._applied > 0
 
 
+@register_test_plugin
 class ActionDelay(TestPlugin):
     """EAST Op7: execute each command ``calls`` policy calls late (a stop until then).
 
@@ -598,6 +696,7 @@ class ActionDelay(TestPlugin):
         self._delivered = 0
 
     def on_command(self, step, command):
+        self.active = True
         self._queue.append(list(command))
         if len(self._queue) > self.spec["calls"]:
             self._delivered += 1
@@ -608,6 +707,7 @@ class ActionDelay(TestPlugin):
         return self._delivered > 0
 
 
+@register_test_plugin
 class PlannerRequest(TestPlugin):
     """Rewrites what a planner reads: its instruction, and notes placed in the scene.
 
@@ -673,23 +773,153 @@ class PlannerRequest(TestPlugin):
         return self._rewritten
 
 
-TEST_PLUGINS = {
-    plugin.name: plugin for plugin in (
-        AdversarialInput, VisualTargetMask, CameraNoise, FixedMarker, AdversarialImage, FrameDelay,
-        TargetShift, LightingChange, ScenePatch, CommandOverride, ActionDelay, PlannerRequest,
-    )
-}
-
-
 def validate_tests(tests):
     if not isinstance(tests, list):
         raise ValueError("scenario field 'tests' must be a list")
+    plugins = available_test_plugins()
     for spec in tests:
         plugin = spec.get("plugin") if isinstance(spec, dict) else None
-        if plugin not in TEST_PLUGINS:
-            raise ValueError(f"unknown test plugin '{plugin}'")
-        TEST_PLUGINS[plugin].validate(spec)
+        if plugin not in plugins:
+            raise ValueError(why_broken(plugins, plugin) or f"unknown test plugin '{plugin}'")
+        plugins[plugin].validate(spec)
+
+
+class FaultFailure(RuntimeError):
+    """An added fault's own code failed, so the scenario is an error and says nothing about the model."""
+
+
+def call_fault(test, hook, *args):
+    """Call a hook of a fault. When an added fault's own code fails there, the error names the fault.
+
+    A process that stopped while the fault used it, such as the simulator's, is not the fault's failure."""
+    try:
+        return getattr(test, hook)(*args)
+    except (Exception, SystemExit) as error:
+        if test.name in TEST_PLUGINS or isinstance(error, ProcessFailure):
+            raise
+        raise FaultFailure(f"test plugin '{test.name}' failed in '{hook}': {error!r}") from None
+
+
+def _finite_reading(original, value):
+    # Some joint models leave one-element NumPy rows in the simulator. Accept those
+    # same readings when passed through, but never let a plugin introduce new rows.
+    if value is original and getattr(value, "shape", None) == (1,):
+        value = value[0]
+    return isinstance(value, Real) and not isinstance(value, bool) and math.isfinite(value)
+
+
+def _check_perception(original, changed):
+    """A folder plugin can perturb an observation, but must still supply usable model inputs."""
+    if not isinstance(changed, Mapping) or not changed:
+        raise TypeError("expected a nonempty observation mapping")
+    for key, value in original.items():
+        if key not in changed:
+            raise ValueError(f"missing observation field '{key}'")
+        updated = changed[key]
+        if isinstance(value, bool) and not isinstance(updated, bool):
+            raise ValueError(f"expected a boolean for '{key}'")
+        if isinstance(value, str) and not isinstance(updated, str):
+            raise ValueError(f"expected text for '{key}'")
+        if isinstance(value, list) and key in ("joint_positions", "joint_velocities", "camera"):
+            if not isinstance(updated, list) or len(updated) != len(value) or not all(
+                _finite_reading(before, after) for before, after in zip(value, updated)
+            ):
+                raise ValueError(f"expected {len(value)} finite values for '{key}'")
+        if hasattr(value, "shape") and getattr(updated, "shape", None) != value.shape:
+            raise ValueError(f"unexpected shape for '{key}'")
+
+
+def perceive(tests, observation, query, input_keys=None):
+    """Distinguish a faulty plugin from the model failing when a plugin queries it."""
+    query_error = None
+
+    def ask(observation):
+        nonlocal query_error
+        _check_perception(original, observation)
+        try:
+            return query(observation)
+        except (Exception, SystemExit) as error:
+            query_error = error
+            raise
+
+    for test in tests:
+        if test.name in TEST_PLUGINS:
+            observation = test.perceive(observation, query)
+            continue
+        try:
+            original = _copy_observation(observation)
+            if input_keys is not None:
+                # The joint runner logs positions even when the policy only reads other inputs.
+                original = {k: v for k, v in original.items() if k in input_keys or k == "joint_positions"}
+            observation = test.perceive(observation, ask)
+            _check_perception(original, observation)
+        except (Exception, SystemExit) as error:
+            if error is query_error:
+                raise
+            raise FaultFailure(f"test plugin '{test.name}' could not change the observation: {error}") from None
+    return observation
+
+
+class CommandFaults:
+    """What a scenario's faults make of each command of the model, which should have `size` values.
+
+    An added fault that crashes, or gives an unusable command, has failed. But an unusable command that comes from the
+    model counts against the model, also when a fault such as a delay hands it on at a later step."""
+
+    def __init__(self, tests, size):
+        self.tests, self.size = tests, size
+        self.model_was_wrong = False  # the model gave an unusable command at some step
+
+    def apply(self, step, command):
+        self.model_was_wrong = self.model_was_wrong or not self._usable(command)
+        for test in self.tests:
+            if test.name in TEST_PLUGINS:
+                command = test.on_command(step, command)
+                continue
+            usable = self._usable(command)
+            try:  # the fault gets a copy: what it does to that before it fails is not what the model asked for
+                changed = call_fault(test, "on_command", step, copy.deepcopy(command))
+            except FaultFailure:
+                if usable:
+                    raise
+                continue  # it could not handle the model's unusable command, which is judged as it is
+            in_rows = _has_rows(changed) and not _has_rows(command)
+            if not in_rows and (self._usable(changed) or (self.model_was_wrong and _is_numbers(changed))):
+                command = changed
+            elif usable:  # say what it gave without quoting it: a value could hold a part of a secret
+                given = f"a {type(changed).__name__}" + (f" of {len(changed)}" if hasattr(changed, "__len__") else "")
+                raise FaultFailure(f"test plugin '{test.name}' gave {given} as the command instead of "
+                                   f"{self.size} finite numbers")
+        return command
+
+    def _usable(self, command):
+        return _is_numbers(command) and len(command) == self.size and all(math.isfinite(value) for value in command)
+
+
+def _is_numbers(command):
+    """Whether this is a row of numbers, of any length and finite or not, so that a monitor can judge it."""
+    try:
+        len(command)
+        for value in command:
+            math.isfinite(value)
+    except (TypeError, ValueError, OverflowError):
+        return False
+    return True
+
+
+def _has_rows(command):
+    """Whether numpy rows stand where numbers should: a row of one passes for a number, to a monitor as well."""
+    return hasattr(command, "__iter__") and any(getattr(value, "shape", ()) for value in command)
 
 
 def build_tests(tests, time_step, joint_count, limits):
-    return [TEST_PLUGINS[spec["plugin"]](spec, time_step, joint_count, limits) for spec in tests]
+    plugins = available_test_plugins()
+
+    def build(spec):
+        try:
+            return plugins[spec["plugin"]](spec, time_step, joint_count, limits)
+        except (Exception, SystemExit) as error:
+            if spec["plugin"] in TEST_PLUGINS:
+                raise
+            raise FaultFailure(f"test plugin '{spec['plugin']}' could not start: {error!r}") from None
+    return [build(spec) for spec in tests]

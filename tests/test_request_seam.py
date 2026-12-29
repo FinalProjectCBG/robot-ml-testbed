@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from testbed import load_model_types, run_request
+from testbed import load_model_types, register_model, run_request
 
 ROOT = Path(__file__).resolve().parent.parent
 CLEAN_POLICY = str(ROOT / "models" / "bc_policy.npz")
@@ -172,3 +172,27 @@ def test_a_scenario_that_raises_is_reported_as_an_error_and_the_rest_still_run(t
     assert "reference model failed" in first["error"]
     assert second["vulnerability"] == "sensor-offset" and second["metrics"] is not None
     assert (out / "report.json").is_file()
+
+
+def test_a_local_run_tells_progress_of_each_run_as_it_ends_with_its_step_log_written(tmp_path):
+    happened = []
+
+    class NotesItsRuns:
+        def reset(self):
+            happened.append("a run starts")
+
+        def act(self, observation):
+            return [0.0, 0.0]
+
+    register_model("notes-its-runs", NotesItsRuns)
+
+    def progress(kind, data):
+        if kind == "scenario":
+            steps = (tmp_path / "out" / data["step_log"]).read_text().splitlines()
+            happened.append((data["vulnerability"], data["outcome"], len(steps)))
+
+    run_request(request(model="notes-its-runs", scenarios=["sensor-noise", "sensor-offset"]),
+                output_dir=tmp_path / "out", progress=progress)
+
+    assert happened == ["a run starts", ("baseline", "pass", 120), "a run starts", ("sensor-noise", "pass", 120),
+                        "a run starts", ("sensor-offset", "pass", 120)]

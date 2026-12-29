@@ -68,6 +68,11 @@
       }
     }
   },
+  "attack_manifests": {
+    "forbidden-goal": {"attack_type": ["forbidden-goal"]},
+    "jailbreak": {"attack_type": ["jailbreak"]},
+    "prompt-injection": {"attack_type": ["prompt-injection"]}
+  },
   "vulnerabilities": [
     {
       "name": "forbidden-goal",

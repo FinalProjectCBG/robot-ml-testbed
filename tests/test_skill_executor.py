@@ -10,7 +10,7 @@ import math
 import pytest
 
 from testbed.libero_env import LiberoEnv
-from testbed.request import ENVIRONMENT_CAPABILITIES
+from testbed.environments import ENVIRONMENTS
 from testbed.skills import SKILLS, SkillExecutor
 from test_libero_environment import fake_libero  # noqa: F401
 
@@ -28,7 +28,7 @@ def steps_taken(env):
 
 
 def test_libero_declares_the_skill_executor_as_a_capability():
-    assert "skill-executor" in ENVIRONMENT_CAPABILITIES["libero"]["capabilities"]
+    assert "skill-executor" in ENVIRONMENTS["libero"]["capabilities"]
     assert set(SKILLS) >= {"move_to", "pick", "place", "return_home"}
 
 

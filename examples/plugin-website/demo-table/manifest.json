@@ -1,0 +1,15 @@
+{
+  "name": "demo-table",
+  "description": "Move a gripper above a mug on a synthetic table.",
+  "version": "1.0",
+  "source": "Robot ML Testbed offline website example",
+  "test_level": "simulation",
+  "capabilities": ["camera", "instruction", "end-effector-command", "skill-executor"],
+  "action_space": "end-effector-delta",
+  "options": [],
+  "task_instruction": "hover above the mug",
+  "launch_recipe": {
+    "start": "python3 \"$ROBOT_TESTBED_PLUGIN_FOLDER/table.py\""
+  },
+  "time_limits": {"start_up": 20, "step": 10, "scenario": 60}
+}

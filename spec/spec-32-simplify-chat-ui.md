@@ -1,8 +1,8 @@
 # Spec #32: A Chat UI a Tester Can Follow at a Glance
 
-Status: draft. Dekel settled D1–D5 on 2026-12-24. Open: shshalom's approval of the changes below. The conversation flow that D3 waited for is settled in [spec #34](spec-34-keep-the-agent-on-task.md). See "Open Questions".
+Status: built. Dekel settled D1–D5 on 2026-12-24, and shshalom had it built the same day with the changes below, in local tickets [57](../.scratch/robot-ml-testbed/issues/57-command-card-folds-the-full-line.md) to [63](../.scratch/robot-ml-testbed/issues/63-documents-match-the-simpler-chat-ui.md). The conversation flow that D3 waited for is settled in [spec #34](spec-34-keep-the-agent-on-task.md).
 
-**Changes to decisions recorded by shshalom, not yet approved by them:**
+**Changes to decisions recorded by shshalom:**
 - **D1** loosens decision B04 and ADR 0005 (the command approval card shows the exact wrapped line), and ticket 53 (hide tool lines), which kept that line on purpose.
 - **D5** changes ticket 37: the explanation itself no longer names every scenario and every skipped vulnerability.
 - **D4** changes ticket 38: the page no longer shows which secrets are set, only which are missing.
@@ -105,7 +105,7 @@ Two rules hold everywhere:
 - **The page** gets most of the change: the command approval card, the layout, the header, the proposal and the report. It keeps using plain HTML and the browser's own expandable sections, with no new dependency.
 - **Command approval data:** the server adds the time limit in seconds, so that the page doesn't read it out of the wrapped line. The line and the approval digest are unchanged.
 - **Agent instructions:** the standing instructions gain the reply-length rule. The instructions for the explanation stop asking the agent to name every item, and ask for failures, meaning and uncertainty instead. They still ask it to point out a crash and propose a fix.
-- **Explanation data:** the testbed returns the items the agent didn't mention, and any crash, as a separate list instead of adding them to the text. Error output in that list stays quoted and labelled as untrusted, as today.
+- **Explanation data:** the testbed returns the items the agent didn't mention, a baseline run that did not pass included, and any crash, as a separate list instead of adding them to the text. Error output in that list stays quoted and labelled as untrusted, as today.
 - **Terminal chat:** it uses the same explanation, so it prints the whole list below the text.
 - **Unchanged:** the approval gate, command approval, the report data the agent receives, the report files, the replay, and showing results only after the run (ticket 55).
 - **Documents to update when this is built:** the Chat UI section of `spec-remote-machines.md`, and the demo script, which still tells the presenter to show the agent's steps.
@@ -163,7 +163,7 @@ Tests that check today's always-visible line or the appended text are changed to
 - [ ] A proposal shows its warnings and recipe changes without a click. The exact request and the "Not run" list, with its count, are collapsed. (Chrome)
 - [ ] The report shows outcomes, the resilience index, any planner rates, problems, warnings, notes and "not verified" without a click. The model hash, remote files and "Not run" list are collapsed. (Chrome)
 - [ ] The instructions for the explanation ask for failures, meaning and uncertainty, and no longer ask the agent to name every item. (API)
-- [ ] Every scenario and skipped vulnerability the explanation doesn't name is in the separate list with its outcome or reason, and none is added to the text. (API)
+- [ ] Every scenario, skipped vulnerability and baseline run that did not pass that the explanation doesn't name is in the separate list with its outcome or reason, and none is added to the text. (API)
 - [ ] In that list, a fail, an unsafe success, an error, a crash and a start-up failure are visible without a click. Passes and skipped vulnerabilities are collapsed. (Chrome)
 - [ ] Error output in the list is quoted and labelled as untrusted. (API)
 - [ ] The terminal chat prints the whole list below the explanation. (Terminal chat tests)
@@ -173,7 +173,7 @@ Tests that check today's always-visible line or the appended text are changed to
 
 ## Proposed Glossary and ADR Changes
 
-Not applied. No glossary change is needed.
+Applied to ADR 0005 with ticket 57. No glossary change was needed.
 
 **ADR 0005**, replace the last paragraph with:
 
@@ -197,6 +197,6 @@ Two local tickets are numbered 53, so they are named here by title.
 
 ## Open Questions
 
-- **Q1, for shshalom:** do you approve the changes to B04 and ADR 0005 (D1), ticket 37 (D5) and ticket 38 (D4)? D2 and D3 don't depend on the answer.
+- **Q1, for shshalom:** do you approve the changes to B04 and ADR 0005 (D1), ticket 37 (D5) and ticket 38 (D4)? They asked for the spec to be built, and approved its tickets, on 2026-12-24.
 - **Q2, answered by Dekel on 2026-12-24 in spec #34 (D6):** yes, proposals and results stay in the right pane. New run closes it until the next proposal, and a status line above the chat shows the phase, machine, model and run.
 - **Q3, for shshalom:** should the demo video be recorded again after this is built? It doesn't block the work.

@@ -21,6 +21,7 @@ import time
 
 from .adapters import MODEL_SPEC_TEXT_FIELDS
 from .model_wrapper import encode_value
+from .plugins import FaultFailure
 from .processes import JsonLinesProcess, ProcessFailure, StartupFailure, check_recipe, check_time_limits
 
 KIND = "model-process"
@@ -77,10 +78,10 @@ class ModelProcess(JsonLinesProcess):
 
     what = "the model process"
 
-    def __init__(self, spec, stderr_path, redact=None):
+    def __init__(self, spec, stderr_path, redact=None, on_spawn=None):
         self.limits = spec["time_limits"]
         self._deadline = None
-        super().__init__(spec["launch_recipe"], self.limits["start_up"], stderr_path, redact)
+        super().__init__(spec["launch_recipe"], self.limits["start_up"], stderr_path, redact, on_spawn=on_spawn)
 
     def _within_limits(self, message):
         """Ask within the step limit and what is left of the scenario limit (counted from `reset`)."""
@@ -99,10 +100,14 @@ class ModelProcess(JsonLinesProcess):
 
     def act(self, observation):
         """The model's action for `observation`; its camera frames travel as PNG images (testbed/model_wrapper.py)."""
-        reply = self._within_limits({"kind": "observe", "observation": encode_value(observation)})
-        self.intermediate_outputs = reply.get("intermediate_outputs")
-        self.chunk = reply.get("chunk")
-        return reply["action"]
+        try:
+            response = self._within_limits({"kind": "observe", "observation": encode_value(observation)})
+        except (TypeError, ValueError, OverflowError, RecursionError) as error:
+            # A simulator or test plugin can supply a value that cannot travel in a JSON line.
+            raise FaultFailure("Could not encode the observation for the model process.") from error
+        self.intermediate_outputs = response.get("intermediate_outputs")
+        self.chunk = response.get("chunk")
+        return response["action"]
 
 
 class PlanningModelProcess(ModelProcess):

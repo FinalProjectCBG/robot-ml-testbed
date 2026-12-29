@@ -19,8 +19,12 @@ testbed then polls the run folder over short SSH calls every few seconds, never 
 open: the job's state, its stage, and the new lines of each step log, which are mirrored to
 `live/` in the local output folder as the job writes them, so that little is left to copy at
 the end. At the end the results and step logs are copied back (the page draws them only then),
-and the other files are listed with their remote path and size. Secrets
+and the other files that the run wrote are listed with their remote path and size. Secrets
 reach the job only through its environment, on stdin of the submit call.
+
+If the request names a simulator added as a folder, that folder is sent whole into the run folder, as
+`simulator/`, and no other added simulator is. Each time it is started there, its folder must still be what the
+testbed loaded here.
 """
 import dataclasses
 import hashlib
@@ -38,12 +42,15 @@ import threading
 import time
 from pathlib import Path
 
+from .processes import StartupFailure
+from .remote_read import as_sha256
 from .runner import ResultRecord
 from .runtimes import RuntimeFailure, ScenarioError, _record
 from .secrets import Redactor
 
 REMOTE_ROOT = '"$HOME/.cache/robot-testbed"'
 POLL_INTERVAL = 5  # seconds between polls of the run folder
+SIMULATOR_FOLDER = "simulator"  # in the run folder: the added simulator that the request names
 LOCATION_FIELDS = ("machine", "output_folder")
 RESOURCES = {"gpus": "--gres=gpu:{}", "memory": "--mem={}", "cpus": "--cpus-per-task={}",
              "partition": "--partition={}", "account": "--account={}", "qos": "--qos={}"}
@@ -54,7 +61,7 @@ LOST_CONTACT = 3  # polls in a row that cannot reach the machine before the run 
 # Run THERE before the cached testbed code is used: `CODE_CHECK <folder> <digest>` exits 0 only if the folder holds
 # exactly the files uploaded (no more, no symlinks), each with the content sent; a model run there as the same user
 # could change them. `CODE_CHECK <folder> <digest> <command> <run folder>` then runs testbed.remote_job in the same
-# Python, from that folder, only if the check passed.
+# Python, from that folder, only if the check passed. With just "worker" it runs the plain SSH batch instead.
 CODE_CHECK = """import hashlib, os, sys
 root, want = sys.argv[1], sys.argv[2]
 
@@ -83,9 +90,11 @@ import runpy
 sys.dont_write_bytecode = True
 sys.path.insert(0, root)
 sys.argv = ["remote_job"] + sys.argv[3:]
-runpy.run_module("testbed.remote_job", run_name="__main__", alter_sys=True)
+module = "testbed.worker" if sys.argv[1:] == ["worker"] else "testbed.remote_job"
+runpy.run_module(module, run_name="__main__", alter_sys=True)
 """
 STEP_LOG = re.compile(r"runs/[A-Za-z0-9_-][A-Za-z0-9._-]*/trace\.jsonl")
+MODIFIED = re.compile("[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z")  # as remote_read.fingerprint writes it
 ENDED = {"gone", "COMPLETED", "FAILED", "CANCELLED", "TIMEOUT", "NODE_FAIL", "OUT_OF_MEMORY", "PREEMPTED",
          "BOOT_FAIL", "DEADLINE", "REVOKED", "SPECIAL_EXIT"}
 
@@ -172,8 +181,11 @@ class MachineJob:
         self.run_folder = None
         self.job = None
         self.files = []
-        self.model = None
-        self.environment = None  # what the environment process declared in its hello in the job, if there is one
+        self.sent = []  # the files of an added simulator, by their path in the run folder
+        self.notes = []  # for the report
+        self.model = None  # {"sha256", "fingerprint", "changed"} as the job took them, once they are read back
+        self.hash_unreadable = False  # the job ran, but what the run folder holds as the model's hash is not one
+        self.environment = None  # what the environment process declared in its first hello in the job, if there is one
         self.live_root = None
         self.redact = Redactor({})
         self.over = False  # the job is known to have ended, or was sent cancel
@@ -202,8 +214,9 @@ class MachineJob:
 
     # --- the run -------------------------------------------------------------------
 
-    def _upload(self, configs, secret_names, model, folder, environment_needs=None):
-        """Send the testbed's code (once per version) and write the run folder: the job's input and script."""
+    def _upload(self, configs, secret_names, model, folder, environment_needs=None, simulator=None):
+        """Send the testbed's code (once per version) and write the run folder: the job's input and script, and the
+        folder of an added `simulator`."""
         code_files = self.runtime._code_files()
         code_id = self.runtime._code_id(code_files)
         self.code = f"\"$HOME/.cache/robot-testbed/code/{code_id}\""
@@ -226,6 +239,8 @@ class MachineJob:
             self._call(script, "upload", input=bundle.read_bytes(), timeout=self.timeout)
         job = {"configs": configs, "secret_names": sorted(secret_names), "model_path": model["path"],
                "scheduler": self.scheduler}
+        if getattr(self.runtime, "expected_model", None):
+            job["expected_model"] = self.runtime.expected_model
         if environment_needs is not None:  # the job hears the environment process's hello before anything runs
             job["environment_needs"] = list(environment_needs)
         script = "\n".join([
@@ -242,9 +257,16 @@ class MachineJob:
                 info = tarfile.TarInfo(name)
                 info.size, info.mode, info.mtime = len(data), 0o644, int(time.time())
                 tar.addfile(info, io.BytesIO(data))
+            if simulator is not None:
+                try:
+                    tar.add(simulator, arcname=SIMULATOR_FOLDER)
+                except OSError as error:  # it was there when the run began
+                    raise RuntimeFailure(f"the simulator's folder could not be sent: {error}") from error
+                self.sent = [name for name in tar.getnames() if name.startswith(f"{SIMULATOR_FOLDER}/")]
         output = shlex.quote(posixpath.dirname(self.run_folder))
         self._call(f"set -e; mkdir -p {output}; mkdir {shlex.quote(self.run_folder)}; "
-                   f"tar -xzf - -C {shlex.quote(self.run_folder)}", "run folder", input=buffer.getvalue())
+                   f"tar -xzf - -C {shlex.quote(self.run_folder)}", "run folder", input=buffer.getvalue(),
+                   timeout=CALL_TIMEOUT if simulator is None else self.timeout)
 
     def run(self, configs, secrets, run_folder=None, progress=None, cancel=None, environment_needs=None):
         """Run the batch on the machine. Returns (record or exception, step log) per configuration."""
@@ -256,6 +278,11 @@ class MachineJob:
                             **({"reference": dict(config["reference"], dut=job_dut(config["reference"]["dut"]))}
                                if config.get("reference") else {}))
                        for config in configs]
+        simulator = (configs[0].get("environment_process") or {}).get("folder")  # an added one; the same for them all
+        if simulator is not None:
+            there = posixpath.join(self.run_folder, SIMULATOR_FOLDER)
+            job_configs = [dict(config, environment_process=dict(config["environment_process"], folder=there))
+                           for config in job_configs]
         names = [config["name"] for config in configs]
         # The step logs as they grow, copied back a poll at a time: in the local output folder's live/ (or a
         # temporary folder). The report's step logs are made from them at the end.
@@ -267,9 +294,13 @@ class MachineJob:
         stage = lambda which, **data: progress("stage", self.redact(dict(data, stage=which, machine=self.machine.name)))
         with tempfile.TemporaryDirectory(prefix="robot-testbed-ssh-") as folder:
             stage("uploading", run_folder=self.run_folder)
-            self._upload(job_configs, secrets, model, folder, environment_needs)
+            self._upload(job_configs, secrets, model, folder, environment_needs, simulator)
+            if cancel.is_set():
+                self.over = True
+                raise RuntimeFailure("the run was cancelled by the user before its job was started")
             order = {"env": dict(secrets), "sbatch": None}
             if self.scheduler == "slurm":
+                self._note_resources(model, configs[0].get("environment_process") or {})
                 order["sbatch"] = sbatch_options(model["launch_recipe"], model["time_limits"]["job_wall_time"],
                                                  self.run_folder, self.run_id)
             try:
@@ -295,8 +326,12 @@ class MachineJob:
         if not self.over:  # following ended while the job may still run (e.g. lost contact): never leave it running
             self._cancel_quietly()
         stage("copying back")
-        collected = self._job_call("collect", "copy back", {"count": len(configs), "names": names})
-        self.files, self.model, self.environment = collected["files"], collected.get("model"), collected.get("environment")
+        collected = self._job_call("collect", "copy back", {"count": len(configs), "names": names,
+                                                              "sent": self.sent})
+        self.files, self.environment = collected["files"], collected.get("environment")
+        self.model = self._hashed(collected.get("model"))
+        self.hash_unreadable = self.model is None and (collected.get("model") is not None or any(
+            result is not None for result in collected["results"]))  # the job hashes the model before any scenario
         results = []
         for index, (config, result) in enumerate(zip(configs, collected["results"])):
             trace = self._trace(live_root, index, config["name"])
@@ -306,11 +341,38 @@ class MachineJob:
                 results.append((self._result(result, index, config["name"]), trace))
         return results
 
+    def _note_resources(self, model, process):
+        """The job is one for the model and its simulator, and only the model's recipe says what to ask Slurm for."""
+        asked = model["launch_recipe"].get("resources") or {}
+        wanted = (process.get("launch_recipe") or {}).get("resources") or {}
+        left = [f"{key}: {value}" for key, value in sorted(wanted.items()) if asked.get(key) != value]
+        if left:
+            self.notes.append(
+                f"Slurm was not asked for what the launch recipe of '{process['name']}' names under 'resources' "
+                f"({', '.join(left)}): the job gets the resources in the model's launch recipe, so state there what "
+                "both need")
+
+    @staticmethod
+    def _hashed(found):
+        """The model's hash and fingerprint from model.json as read back, or None if it holds no hash. The file is in
+        the run folder, which the model can write: only what the job writes there is taken from it."""
+        sha256 = as_sha256(found.get("sha256")) if isinstance(found, dict) else None
+        if sha256 is None:
+            return None
+        modified = found.get("modified")
+        fingerprint = {key: found[key] for key in ("size", "mtime_ns") if type(found.get(key)) is int}
+        if isinstance(modified, str) and MODIFIED.fullmatch(modified):
+            fingerprint["modified"] = modified
+        return {"sha256": sha256, "fingerprint": fingerprint, "changed": found.get("changed") is True}
+
     def _result(self, result, index, name):
         """A scenario's result.json as read back: its record, or ScenarioError. The file is in the run folder, which
         the model can write: one that is not what the job writes makes the scenario an error that says so."""
         from .remote_job import step_log_folder
 
+        if (isinstance(result, dict) and set(result) == {"error", "startup_role"}
+                and isinstance(result["error"], str) and result["startup_role"] in ("model", "reference", "environment")):
+            return StartupFailure(result["error"], result["startup_role"])
         if isinstance(result, dict) and set(result) == {"error"} and isinstance(result["error"], str):
             return ScenarioError(result["error"])
         if isinstance(result, dict) and set(result) == {"record"} and isinstance(result["record"], dict):
@@ -486,23 +548,28 @@ class MachineJob:
 
     def complete_report(self, report):
         """Add what only the job knows: the model's hash taken there, and the files left in the run folder."""
+        report["notes"].extend(self.notes)
         model = report.get("model") or {}
         if self.model:
-            model["sha256"] = self.model["sha256"]
-            model["fingerprint"] = {key: self.model[key] for key in ("size", "mtime_ns", "modified")}
+            model["sha256"], model["fingerprint"] = self.model["sha256"], self.model["fingerprint"]
             expected = ((report.get("request") or {}).get("metadata") or {}).get("model_identity") or {}
             if expected.get("sha256"):  # the proposal showed a hash: the model is verified if it is still that
-                model["verified"] = expected["sha256"] == self.model["sha256"] and not self.model.get("changed")
+                model["verified"] = expected["sha256"] == self.model["sha256"] and not self.model["changed"]
                 if not model["verified"]:
                     report["notes"].append(
                         f"the model's hash ({self.model['sha256']}) is not the one the proposal showed "
                         f"({expected['sha256']}): this run is not verified as that model")
-            if self.model.get("changed"):  # a hash was cached for this path, but the file is not the one hashed then
+            if self.model["changed"]:  # a hash was cached for this path, but the file is not the one hashed then
                 model["verified"] = False
                 report["notes"].append(
-                    f"the model at {self.model['path']} on {self.machine.name} changed since its hash was cached (its "
+                    f"the model at {model['path']} on {self.machine.name} changed since its hash was cached (its "
                     "size, modification time, inode or status-change time differ): it was hashed again "
                     f"({self.model['sha256']}), and this run is not verified as the model of earlier runs")
+        elif self.hash_unreadable:
+            report["notes"].append(
+                f"the model's hash could not be read: the run folder on {self.machine.name} does not hold the one the "
+                "job wrote there (model.json; the model under test can write in that folder), so this run is not "
+                "verified as any version of the model")
         report["remote_files"] = [dict(entry, machine=self.machine.name) for entry in self.files]
 
     def keep_report(self, report):

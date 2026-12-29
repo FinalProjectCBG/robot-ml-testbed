@@ -7,8 +7,12 @@ import pytest
 from testbed import run_request
 from testbed.render import render_report
 from test_environment_process import ROOT, step_log
+from test_plugin_sessions import plugin_site  # noqa: F401
+from test_plugin_simulators import simulators  # noqa: F401
+from test_remote_runs import local_model, on_machine, registry, remote, remote_model  # noqa: F401
 
 EXAMPLE = ROOT / "requests" / "mujoco-arm.json"
+NAMED_ARM = ROOT / "requests" / "mujoco.json"
 PYTHON = ROOT / ".venv-mujoco" / "bin" / "python"
 pytestmark = pytest.mark.skipif(
     not PYTHON.is_file() or subprocess.run(
@@ -418,3 +422,105 @@ def test_control_policy_can_require_and_read_the_instruction_but_cannot_require_
     required.append("camera")
     with pytest.raises(ValueError, match="no environment.*camera"):
         run_request(request, model_types=plugins)
+
+
+def test_naming_the_bundled_simulator_runs_the_same_scene_without_a_launch_recipe(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    report = run_request(NAMED_ARM, output_dir=tmp_path / "run")
+
+    assert report["environment"] == "mujoco"
+    assert report["baseline"]["outcome"] == "pass", report["baseline"]
+    assert report["baseline"]["metrics"]["task_success"] is True
+    offset = next(s for s in report["scenarios"] if s["vulnerability"] == "sensor-offset")
+    assert offset["outcome"] == "fail"
+    assert offset["metrics"]["overran_bound"] is True
+    assert any(s["vulnerability"] == "target-shift" for s in report["skipped"]["no_environment"])
+    plugin, = report["plugins"]
+    assert plugin["kind"] == "simulator" and plugin["name"] == "mujoco" and len(plugin["sha256"]) == 64
+    assert report["simulator_details"]["scene_sha256"] == (
+        "0dbc187abf4caaa2380d8b6f0a83c96fd3cc05e96c7a37d4458e5aa78f6e83b6"
+    )
+
+
+def test_named_arm_brings_the_scene_to_a_remote_job_with_only_mujoco_installed(tmp_path, remote):  # noqa: F811
+    from testbed import load_request
+
+    (remote.home / ".venv-mujoco").symlink_to(ROOT / ".venv-mujoco", target_is_directory=True)
+    request = load_request(NAMED_ARM)
+    request["scenarios"] = ["sensor-offset"]
+    here = run_request(dict(request, model=local_model()), output_dir=tmp_path / "here")
+    there = run_request(dict(request, runtime=on_machine(), model=remote_model(tmp_path / "jobs")),
+                        machines=registry(tmp_path, scheduler="none"), output_dir=tmp_path / "there")
+
+    assert there["baseline"]["outcome"] == "pass", there["baseline"]
+    assert there["plugins"] == here["plugins"]
+    assert there["simulator_details"] == here["simulator_details"]
+    assert there["scenarios"][0]["outcome"] == "fail"
+    assert step_log(tmp_path / "there", there["scenarios"][0]) == step_log(tmp_path / "here", here["scenarios"][0])
+
+
+def test_one_approval_runs_the_reviewed_default_and_long_arm_xml(plugin_site, simulators, tmp_path):
+    import hashlib
+    from test_plugin_models import upload, visitor
+    from test_plugin_simulators import approval, enable, preview_simulator
+    from test_plugin_uploads import changed
+    from test_remote_named_models import wait_for
+
+    (tmp_path / ".venv-mujoco").symlink_to(ROOT / ".venv-mujoco", target_is_directory=True)
+    files = {path.name: path.read_text() for path in (ROOT / "simulators" / "mujoco").iterdir()
+             if path.suffix in {".xml", ".py", ".sh", ".json"}}
+    admin, user = visitor(plugin_site("admin")), visitor(plugin_site())
+    status, review = preview_simulator(admin, changed(files, name="mujoco-scenes"))
+    assert status == 200, review
+    enable(admin, review)
+    selection = {"model": upload(user)[1]["id"], "simulator": "mujoco-scenes",
+                 "environments": ["default", "long-arm"], "attack": "sensor-offset"}
+    status, proposal = user.request("/api/propose", selection)
+    assert status == 200, proposal
+    assert [p["label"] for p in proposal["presets"]] == ["Default", "Long arm"]
+    assert proposal["simulator_revision"] == review["digest"]
+    assert not list(tmp_path.rglob("report.json"))
+    status, run = user.request("/api/approve", approval(proposal))
+    assert status == 202
+    state = wait_for(user, "/api/runs/" + run["id"], lambda r: r["status"] not in ("starting", "running"))
+    assert state["status"] == "complete", state
+    default, long_arm = state["results"]
+    assert default["replay_url"] and "replay_url" not in long_arm  # viewer geometry matches only the short links
+    paths = sorted(tmp_path.rglob("report.json"))
+    assert len(paths) == 2
+    steps = []
+    for path, xml, name, damping in [(paths[0], "mujoco_arm.xml", "flat two-link arm", 0.1),
+                                     (paths[1], "long_arm.xml", "long two-link arm", 0.4)]:
+        report = json.loads(path.read_text())
+        details = report["simulator_details"]
+        assert details["name"] == "MuJoCo" and details["scene"] == name
+        assert details["scene_sha256"] == hashlib.sha256(review["files"][xml].encode()).hexdigest()
+        assert details["physics"]["damping"] == damping
+        assert report["baseline"]["outcome"] != "error" and report["scenarios"][0]["outcome"] != "error"
+        steps.append(step_log(path.parent, report["baseline"])[1]["true_positions"])
+    assert steps[0] != steps[1]
+
+
+from test_plugin_uploads import catalog as installed_attacks  # noqa: F401
+
+
+def test_six_demo_packages_match_the_real_arm_results_and_step_logs(tmp_path, installed_attacks):
+    from testbed import attack_catalog
+    from testbed.plugin_uploads import archive_files, enable, review
+    from test_attack_catalog import angle
+    from test_plugin_uploads import archive
+
+    enable(review(archive(angle())))
+    output = tmp_path / 'arm'
+    report = run_request(NAMED_ARM, output_dir=output)
+    assert report["baseline"]["outcome"] == "pass"
+    assert [(s["vulnerability"], s["outcome"]) for s in report["scenarios"]] == [
+        ("sensor-offset", "fail"), ("worst-of-k", "pass"), ("sensor-noise", "pass"),
+        ("stuck-joint", "pass"), ("action-delay", "pass"), ("angle-offset", "fail")]
+    for scenario in report["scenarios"]:
+        files = archive_files(attack_catalog.package("control-policy", scenario["vulnerability"]))
+        manifest = json.loads(files["manifest.json"])
+        tests = json.loads(files["vulnerability.json"])["test_plugins"]
+        tests[0]["plugin"] = manifest.get("built_in_plugin", manifest["name"])
+        assert tests == scenario["settings"]["tests"]
+        assert any(step["phase"] == "model" for step in step_log(output, scenario))

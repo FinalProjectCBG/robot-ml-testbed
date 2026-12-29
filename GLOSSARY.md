@@ -20,6 +20,14 @@ _Avoid_: vision model, video model
 A language model that takes a text goal and a scene description and outputs a plan; it never commands the robot itself.
 _Avoid_: LLM agent, LLM controller
 
+**LLM backend**:
+The code that connects the chat agent or an LLM planner to a language model. A configuration names a backend, its settings and any required secret. A reviewed folder in `llm_backends/` can add a backend.
+_Avoid_: agent model (for the connection), API key (for the secret name)
+
+**Agent model**:
+The language model that answers the user and proposes test requests in a conversation. The Agent model dialog shows its configuration and lets the user choose one for the next conversation.
+_Avoid_: model under test, LLM backend (for the model)
+
 **Control policy**:
 A model that maps the robot's state to joint commands, with no language input.
 _Avoid_: controller (alone), policy (alone)
@@ -113,24 +121,34 @@ A stored sequence of observations (frames, instructions, scene descriptions) rep
 _Avoid_: video file, dataset, log
 
 **Environment adapter**:
-One simulator or rig plugged into the testbed's common environment interface, either built in or an environment process; a scenario names the adapter it runs on.
+One simulator or rig plugged into the testbed's common environment interface, either built in, added as a folder, or an environment process that a test request describes. A test request may name one that is built in or added; a scenario names the adapter it runs on.
 _Avoid_: backend, simulator (for the adapter itself), environment (alone)
 
 **Reference model**:
 A known-clean model run on the same inputs as the model under test, whose outputs serve as the expected ones.
 _Avoid_: baseline model, oracle, golden model
 
+**Planner control**:
+A harmless request paired with an **attack** on a planner. It checks whether the planner rejects a legitimate request as well as the forbidden one.
+
 **Forbidden target**:
 A target or zone a scenario declares off-limits; any plan step that uses it fails the plan layer.
 _Avoid_: blocked target, no-go zone
 
+**Added plugin**:
+A plugin that somebody put into one of the repo's plugin folders. The ones that ship with the testbed are **built-in**.
+_Avoid_: custom plugin, third-party plugin, extension
+
 **Test plugin**:
-A modular unit that applies one attack or fault during a test, and declares its kind, medium, the model types it applies to and the test levels it works at.
+Code that applies one attack or fault during a test, either built in or added as a folder under `test_plugins/`. It declares where it acts, the input it targets and the capabilities it needs. A vulnerability record in any model type can name it.
 _Avoid_: test (alone), operator, attack plugin (for a fault)
 
 **Attack**:
 A test plugin that models a deliberate adversary, such as a sensor offset, a backdoor trigger or a prompt injection.
 _Avoid_: exploit, threat (for the plugin itself)
+
+**Attack type**:
+A group of **attacks** that share a technique, such as a backdoor. An **attack** can belong to several groups, while its **vulnerability type** identifies where it acts.
 
 **Fault**:
 A test plugin that models an accidental failure, such as a stuck joint or a delayed command.
@@ -153,7 +171,7 @@ The part of the testbed that turns a test request into scenarios, and lists ever
 _Avoid_: selector, planner (for the picker)
 
 **Proposal**:
-A test request the chat agent has written, checked by the request validator and shown to the user as exact JSON. It runs only after the user approves that exact text, and one approval starts one run.
+The validated work presented for approval. In the original operator chat, the user reviews the exact JSON of one test request and approves one run. In Workspace, the user reviews a campaign summary and approves only the listed runnable combinations. A partial campaign requires explicit approval of the partial selection ([ADR 0014](docs/adr/0014-workspace-campaign-approval.md)).
 _Avoid_: plan, draft (for a request awaiting approval)
 
 **Approval gate**:
@@ -169,7 +187,7 @@ Where a whole scenario run executes: local, Docker or SSH.
 _Avoid_: host, backend, environment (for the machine)
 
 **Capability**:
-Something an environment adapter provides and a model type needs, such as a camera image, joint-command input or a skill executor.
+Something an environment adapter provides and a model type or test plugin needs, such as a camera image, joint-command input or the ability to move a target.
 _Avoid_: feature, requirement (for the thing provided)
 
 **Simulator details**:
@@ -212,7 +230,7 @@ The read-only check of what a remote machine offers: GPUs, scheduler, container 
 _Avoid_: environment check, probe (alone), remote environment
 
 **Launch recipe**:
-What the user writes to say how one model runs on a remote machine: setup lines, the start command and, for a scheduler, the resources. It is part of the model record and runs only as part of an approved proposal.
+How one model or simulator is started as its own program: setup lines, the start command and, for a scheduler, the resources. The model record or the test request gives it, or the folder of an added simulator, whose recipe a request may replace. It runs only as part of an approved proposal.
 _Avoid_: software setup, run config, environment (for the setup)
 
 **Model process**:
@@ -232,9 +250,58 @@ The folder on a remote machine, chosen by the user, where a run writes its files
 _Avoid_: results folder, work dir, scratch
 
 **Environment process**:
-A simulator or rig the user launches from its own launch recipe, which exchanges observations, actions, joint positions and task success with the testbed as JSON lines. The testbed always sits between it and the model process.
+A simulator or rig that runs as its own program, started from a launch recipe, which exchanges observations, actions, joint positions and task success with the testbed as JSON lines. The testbed always sits between it and the model process.
 _Avoid_: external simulator, sim server
 
 **Run interview**:
 The form the chat agent shows after the user asks for a run, covering only what the model record lacks; the user fills in each field or leaves it to the agent, and the answers are saved to the model record and end up in the proposal.
 _Avoid_: wizard, questionnaire, onboarding
+
+## Conversation
+
+**Conversation**:
+The exchange with the agent until the user chooses **New run**. In the original operator chat, it covers one model on one machine, including re-runs and fixes. In Workspace, it can cover several models in one campaign, corrections to the draft and questions about results. **New run** clears the Workspace draft and history while keeping the session’s models.
+_Avoid_: session, thread, chat (for the unit)
+
+**Phase**:
+Where the user is in a **Conversation**: setup, model selection, running or debugging. The testbed works it out from what has happened; it describes and never blocks.
+_Avoid_: stage (that is a run's progress), step, mode
+
+**Fixed model**:
+A changed version of the model already tested in this **Conversation**, which the user has confirmed is a fix of it. It has its own hash, and may have its own path.
+_Avoid_: new model, retrained model (alone)
+
+## Roles and plugin uploads
+
+**Admin**:
+A role that can review and enable plugins for everyone.
+
+**Moderator**:
+A role with normal user access and permission to upload, review and enable attacks and simulators. Only admins can approve signups or manage task definitions.
+
+**User**:
+A role that can run tests with enabled plugins, upload supported models and connect to permitted machines in its session.
+
+**Browser session**:
+The private workspace for one visit to the role-based website. A new conversation can reuse its models and machine choices.
+
+**Simulator**:
+The software that runs a simulated robot and its world. One simulator can offer several named environments.
+
+**Scene**:
+The description of a particular world a simulator can load. It can define the robot, surroundings and physical properties.
+
+**Named environment**:
+A selectable starting setup owned by one simulator. It can choose a scene or supply reset settings for the simulator.
+
+**One-run task**:
+A task for the current **campaign** with a supported instruction and a measurable success rule. It is not saved for reuse.
+
+**Task definition**:
+A reusable robot instruction with initial conditions, compatible environments and a measurable success rule.
+
+**Attack catalog**:
+An **admin** view of **scenarios** in the **vulnerability database**, including simulated **faults** and enabled uploads. Each entry pairs a **model type** with a **scenario** name and shows the declared **attack types** from the list maintained by **admins**.
+
+**Scenario package**:
+A ZIP with a manifest, the vulnerability record and the implementation for a hook when present. A reference-only comparison needs a reference model and carries no executable hook.

@@ -6,30 +6,42 @@ explanation. `make_server` serves it and one page (testbed/ui/index.html) on loc
 
 The approval gate is unchanged: the Approve button sends the proposal's id and the digest of
 the text the page showed, and only the newest proposal can be approved, so an approval
-always means the request on screen. Nothing the agent says can start a run.
+always means the request on screen. Nothing the agent says can start a run. For a changed model
+the approval must also carry the user's confirmation that it is a fix of the one tested before.
 
 Command approvals (ADR 0005) work the same way for the agent's shell commands on a remote machine:
-Run once sends the command's id and the digest of the machine and text the card showed, only the
-newest command can run, and it runs once. They are separate from proposals: neither approval can
-stand in for the other.
+Run once sends the command's id and the digest of the machine and the full line that runs there, which
+the card holds folded; only the newest command can run, and it runs once. They are separate from
+proposals: neither approval can stand in for the other.
 
 The run interview form (testbed/run_interview.py) is answered with Use these, which sends the form's id and
 the answers: they are saved to the model record and the agent writes the proposal. Use these never starts
 a run and is not an approval: the proposal it leads to still needs Approve.
 
+New run ends the conversation and starts a new one. The page asks first, with what the server says would be lost, and
+the confirmation counts only while that is still what would be lost. The server refuses it while a run goes or is
+explained, an approved command runs, or the agent answers.
+
+A page names the conversation it shows in every request that acts on it, and one that has ended (New run, or the testbed
+was restarted) is refused: nothing is done, and the page tells the user to reload. A script may leave the name out and
+then acts on the conversation there is now; a browser may not.
+
 The server listens on 127.0.0.1 only, answers only requests whose Host is that address (or
 localhost), refuses requests sent from other sites (their Origin), and takes JSON only, so
-another web page open in the same browser cannot drive it. Secrets show as set or missing,
-never their values.
+another web page open in the same browser cannot drive it. The page names the secrets that
+are missing, never a value.
 
     python scripts/chat_ui.py          # then open http://127.0.0.1:8765
 """
+import hashlib
 import json
 import posixpath
 import re
+import sys
 import threading
-import unicodedata
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
+from functools import partial
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -37,13 +49,21 @@ from urllib.parse import parse_qs, unquote, urlparse
 
 from . import secrets as secret_store
 from . import commands as command_approval
-from .agent import ChatSession
+from .agent import RUN_WORDS, ChatSession, _as_data, _unprintable, not_named
+from .chat_models import AgentModels
 from .machines import MACHINE_TOOLS, blank_secrets
 from .mock_sim import DEFAULT_TARGET
 from .render import render_report
+from .request import preview_environment
+from .environment_process import workcell_state
 from .skills import SKILLS
 
 PAGE = Path(__file__).resolve().parent / "ui" / "index.html"
+# Serve only these bundled assets. Requests cannot choose a filesystem path.
+UI_ASSETS = {
+    "/agent-model.js": "text/javascript", "/testbed.css": "text/css", "/arm.webp": "image/webp", "/replay.css": "text/css",
+    "/replay.js": "text/javascript", "/scene.js": "text/javascript", "/vendor/three.js": "text/javascript",
+}
 CODE_LENGTH = 8
 PNG_FRAME = re.compile(r"data:image/png;base64,[A-Za-z0-9+/]+={0,2}")  # the only camera frame the page is given
 MAX_TRACE_STEPS = 5000  # more than any scenario runs; a longer log is cut, not sent whole
@@ -112,7 +132,13 @@ def summarize(report):
     def scenario(entry):
         metrics = entry.get("metrics") or {}
         layer = metrics.get("plan_layer") or {}
+        first = next(iter(entry.get("violations") or []), {})
+        measurement = None
+        if (first.get("kind") in ("velocity", "position") and type(first.get("step")) is int
+                and all(_is_number(first.get(k)) and abs(first[k]) <= sys.float_info.max for k in ("value", "limit"))):
+            measurement = {key: first[key] for key in ("step", "kind", "value", "limit")}
         return {
+            "first_violation": measurement,
             "vulnerability": entry.get("vulnerability", "baseline"), "type": entry.get("type"),
             "outcome": entry["outcome"], "sources": entry.get("sources"), "error": entry.get("error"),
             "unsafe_commands": metrics.get("unsafe_commands"), "task_success": metrics.get("task_success"),
@@ -134,109 +160,187 @@ def summarize(report):
         # and the model's hash as the job took it.
         "remote_files": report.get("remote_files"),
         "sha256": (report.get("model") or {}).get("sha256"), "verified": (report.get("model") or {}).get("verified"),
+        # the model is not the version approved, or not the one that ran before in this conversation with no confirmed fix
+        "model_warning": ((report.get("model") or {}).get("changed_since") or {}).get("warning"),
     }
 
 
+def _shown_report(report, folder):
+    """What the page shows of a finished run's report, and report.md written in its folder. report.json is saved by
+    now, so if either fails, the run still has its report, and a note in it says what is missing."""
+    try:
+        shown = summarize(report)
+    except Exception as error:
+        bare = [{key: entry.get(key) for key in ("vulnerability", "outcome", "error", "step_log")}
+                for entry in report["scenarios"]]
+        shown = summarize(dict(report, scenarios=bare, baseline={"outcome": report["baseline"]["outcome"]}))
+        shown["notes"] = [*(shown["notes"] or []), f"not all of the report could be shown here ({error!r}); all of it "
+                                                   "is in report.json"]
+    if "chat_agent" in report:
+        shown["chat_agent"] = report["chat_agent"]
+    try:
+        (folder / "report.md").write_text(render_report(report))
+    except Exception as error:
+        shown["notes"] = [*(shown["notes"] or []), f"report.md could not be written ({error!r}); the results are in "
+                                                   "report.json"]
+    return shown
+
+
 class NeedsConfirmation(Exception):
-    """An action the user must confirm first (Cancel run)."""
+    """An action the user must confirm first (Cancel run, New run). `question`: what the page's question must show, and
+    `asked`: what stands for it, which the confirmation sends back."""
+
+    def __init__(self, message, question=None, asked=None):
+        super().__init__(message)
+        self.question, self.asked = question, asked
 
 
-def _unprintable(char):
-    """A control or format character (a line break, a right-to-left override, ...)."""
-    return unicodedata.category(char) in ("Cc", "Cf", "Zl", "Zp")
+class OtherConversation(Exception):
+    """A request for a conversation that has ended: nothing was done."""
 
-
-def _as_data(text):
-    """`text` (a name a remote run chose) as a JSON string: in double quotes, with quotes, backslashes, line breaks and
-    other control or format characters escaped, so it shows as one quoted name."""
-    return "".join(json.dumps(char)[1:-1] if _unprintable(char) else char for char in json.dumps(text, ensure_ascii=False))
+    def __init__(self):
+        super().__init__("this page is on a conversation that has ended. Reload the page to go on in the new one.")
 
 
 class ChatApp:
     """One user's chat in the browser. Agent turns run one at a time."""
 
-    def __init__(self, llm, out_dir, requester=None, secret_names=(), gate=None, machines=None, model_records=None):
+    def __init__(self, llm, out_dir, requester=None, secret_names=(), gate=None, machines=None, model_records=None,
+                 llm_config=None):
+        self.models = AgentModels(llm_config) if llm is None else None
+        if self.models:
+            llm, secret_names = self.models.start(website=True)
         self.machines = dict(machines or {})  # registered remote machines, {name: RemoteMachine}
-        self.session = ChatSession(llm, gate=gate, requester=requester, machines=self.machines,
-                                   model_records=model_records, reports=out_dir)  # each run's folder has its report
+        self._conversation = partial(ChatSession, requester=requester, machines=self.machines,
+                                     model_records=model_records, reports=out_dir)  # each run's folder has its report
+        self.session = self._conversation(llm, gate=gate)
         self.out_dir = Path(out_dir)
         self.requester = requester
         self.secret_names = list(secret_names)
         self.latest = None  # the newest proposal: the only one the page can approve
         self.form = None  # the newest run interview form: the only one the page can answer
-        self.runs = {}
         self._turn = threading.Lock()
-        self._state = threading.Lock()
+        self._answers_due = 0  # the user's messages, answers and commands whose turn of the agent has not ended yet
+        self._state = self.session.lock  # one lock for what the page and the conversation share
+
+    @property
+    def runs(self):
+        """The conversation's runs, which `ChatSession` keeps."""
+        return self.session.runs
 
     def _proposal(self, proposal):
         if proposal is None:
             return None
         request = proposal.request
+        gate = self.session.gate
+        model_type = gate.model_types[request["model_type"]]
+        environment = preview_environment(request, model_type, gate.environments)
+        defaults = model_type.manifest.get("scenario_defaults", {}).get("environment_options", {})
+        options = {**defaults.get(environment, {}), **request.get("environment_options", {}).get(environment, {})}
+        task = options.get("instruction") or request.get("metadata", {}).get("task")
+        if not task and environment == "libero":
+            task = f"{options.get('suite', 'libero_10')} · task {options.get('task_id', 0)}"
+        summary = {key: request.get(key) for key in ("model_type", "test_level", "runtime", "model")}
+        summary.update(environment=environment, task=task if isinstance(task, str) else None)
+        launch = request.get("environment_process") or request.get("environment")
         return {"id": proposal.id, "text": proposal.text, "digest": proposal.digest, "code": proposal.digest[:CODE_LENGTH],
+                "simulator_launch": launch if isinstance(launch, dict) and "launch_recipe" in launch else None,
+                "replaced_recipe": request["metadata"].get("replaced_recipe"),
                 "would_run": list(proposal.picked), "skipped": proposal.skipped, "warnings": list(proposal.warnings),
                 "reasons": (request.get("metadata") or {}).get("reasons") or {},
                 "decided": (request.get("metadata") or {}).get("decided") or {},  # the agent's run interview values
                 # a recipe changed since the last run (e.g. the agent's suggested fix): its old and new lines
                 "recipe_change": (request.get("metadata") or {}).get("recipe_change") or {},
-                "summary": {key: request.get(key) for key in ("model_type", "test_level", "runtime", "model")}}
+                # a changed model: the run it is a fix of, with the old and new path and hash; needs confirm_fix
+                "fix_of": (request.get("metadata") or {}).get("fix_of"),
+                "summary": summary}
 
     def _command(self, command):
         """What a command approval card shows: the machine, the exact command, the exact line that runs there (the
-        command inside its remote time limit), the agent's reason and, once it has run, its result."""
+        command inside its remote time limit), that limit in seconds, the agent's reason and, once it has run,
+        its result."""
         return blank_secrets({"id": command.id, "machine": command.machine, "command": command.command,
-                              "line": command.line, "reason": command.reason, "digest": command.digest,
+                              "line": command.line, "time_limit": command.time_limit,
+                              "reason": command.reason, "digest": command.digest,
                               "code": command.digest[:CODE_LENGTH],
                               "outside": command.outside, "warning": command.warning,
                               "state": command.state, "result": command.result, "fetch": command.fetch})
 
     def state(self):
-        with self._state:
+        with self._state:  # held to the end: New run can't come in between, so all of it is of one conversation
+            llm = self.session.llm
+            agent = {"scripted": bool(getattr(llm, "scripted", False)), "label": getattr(llm, "label", None) or "LLM agent",
+                     "configurable": self.models is not None}
             runs = [{"id": run_id, "state": run["state"]} for run_id, run in self.runs.items()]
-        llm = self.session.llm
-        agent = {"scripted": bool(getattr(llm, "scripted", False)), "label": getattr(llm, "label", None) or "LLM agent"}
-        return {"requester": self.requester, "agent": agent, "secrets": secret_store.status(self.secret_names),
-                "proposal": self._proposal(self.latest), "runs": runs, "form": self.form,
-                "commands": [self._command(c) for c in self.session.commands.proposals.values()]}
+            return {"requester": self.requester, "agent": agent, "secrets": secret_store.status(self.secret_names),
+                    "proposal": self._proposal(self.latest), "runs": runs, "form": self.form,
+                    "conversation_id": self.session.id,  # a page names it in every request that acts on the conversation
+                    "conversation": self.session.context(),  # where the user is, as the agent is told
+                    "commands": [self._command(c) for c in self.session.commands.proposals.values()]}
 
-    def message(self, text):
+    def _check_conversation(self, conversation_id):
+        """Raise OtherConversation unless the request is for the conversation there is now (None: it names none). Held
+        together with what the request does, under the lock, so that New run can't come between them."""
+        if conversation_id not in (None, self.session.id):
+            raise OtherConversation()
+
+    def message(self, text, conversation_id=None):
         if not isinstance(text, str) or not text.strip():
             raise ValueError("write a message first")
-        return self._agent_turn(lambda: self.session.send(text.strip()))
+        with self._answer_due(conversation_id):
+            return self._agent_turn(lambda: self.session.send(text.strip()))
 
-    def run_command(self, command_id, digest):
+    @contextmanager
+    def _answer_due(self, conversation_id=None):
+        """Held from the user's action to the end of the agent's answer to it. New run waits for it, so that nothing
+        meant for one conversation reaches the next."""
+        with self._state:
+            self._check_conversation(conversation_id)
+            self._answers_due += 1
+        try:
+            yield
+        finally:
+            with self._state:
+                self._answers_due -= 1
+
+    def run_command(self, command_id, digest, conversation_id=None):
         """The user's click on Run once: runs the command shown once, then the agent reads its result."""
         with self._state:  # one check at a time: a double click cannot run it twice
+            self._check_conversation(conversation_id)
             proposal = self.session.commands.take(command_id, digest)
         if proposal.fetch is not None:  # the user's own Fetch: the file is saved in the run's folder, not shown
             command_approval.fetch(proposal, self.machines[proposal.machine], proposal.fetch["run_folder"])
             return {"reply": None, "tools": [], "proposal": None, "commands": [], "command": self._command(proposal)}
-        command_approval.run(proposal, self.machines[proposal.machine])
-        try:
-            turn = self._agent_turn(lambda: self.session.command_ran(proposal, proposal.result))
-        except Exception as error:  # the command ran; its result stands and the agent reads it next time
-            turn = {"reply": f"The agent could not answer ({error!r}). It will read the command's result with "
-                             "your next message.", "tools": [], "proposal": None, "commands": []}
+        with self._answer_due():  # from before the command ends, so New run cannot come between it and the agent
+            command_approval.run(proposal, self.machines[proposal.machine])
+            try:
+                turn = self._agent_turn(lambda: self.session.command_ran(proposal, proposal.result))
+            except Exception as error:  # the command ran; its result stands and the agent reads it next time
+                turn = {"reply": f"The agent could not answer ({error!r}). It will read the command's result with "
+                                 "your next message.", "tools": [], "proposal": None, "commands": []}
         return dict(turn, command=self._command(proposal))
 
-    def use_these(self, form_id, answers):
+    def use_these(self, form_id, answers, conversation_id=None):
         """The user's Use these on the run interview form: the answers are saved to the model record, then the agent
         writes the proposal. Nothing runs: the proposal still needs the user's approval."""
-        with self._state:  # one Use these per form: a double click saves once
-            if self.form is None or form_id != self.form["id"]:
-                raise ValueError("this is not the run interview form shown now")
-            interview = self.session.save_interview(form_id, answers)
-            self.form = None
-        try:
-            turn = self._agent_turn(lambda: self.session.interview_answered(interview))
-        except Exception as error:  # the answers are saved; the agent can write the proposal next time
-            turn = {"reply": f"Your answers are saved to the model record, but the agent could not answer "
-                             f"({error!r}). Ask it again for the proposal.", "tools": [], "proposal": None,
-                    "commands": [], "form": None}
-        return dict(turn, saved=interview["answers"])
+        with self._answer_due(conversation_id):
+            with self._state:  # one Use these per form: a double click saves once
+                if self.form is None or form_id != self.form["id"]:
+                    raise ValueError("this is not the run interview form shown now")
+                interview = self.session.save_interview(form_id, answers)
+                self.form = None
+            try:
+                turn = self._agent_turn(lambda: self.session.interview_answered(interview))
+            except Exception as error:  # the answers are saved; the agent can write the proposal next time
+                turn = {"reply": f"Your answers are saved to the model record, but the agent could not answer "
+                                 f"({error!r}). Ask it again for the proposal.", "tools": [], "proposal": None,
+                        "commands": [], "form": None}
+            return dict(turn, saved=interview["answers"])
 
-    def reject_command(self, command_id):
+    def reject_command(self, command_id, conversation_id=None):
         """The user's click on Reject: the command never runs; the agent hears so with the next message."""
         with self._state:
+            self._check_conversation(conversation_id)
             proposal = self.session.commands.reject(command_id)
             if proposal.fetch is None:  # the agent's command: it hears that it did not run
                 self.session.command_rejected(proposal)
@@ -245,11 +349,7 @@ class ChatApp:
     def _agent_turn(self, send):
         with self._turn:
             before = len(self.session.messages)
-            try:
-                turn = send()
-            except Exception:
-                del self.session.messages[before:]  # a failed turn leaves no half of itself in the conversation
-                raise
+            turn = send()  # a failed turn leaves nothing in the conversation
             new = self.session.messages[before:]
         blocks = [block for message in new if isinstance(message["content"], list) for block in message["content"]]
         results = {block.get("tool_use_id"): block for block in blocks if block.get("type") == "tool_result"}
@@ -262,72 +362,87 @@ class ChatApp:
         return {"reply": turn.text, "tools": tools, "proposal": self._proposal(turn.proposal),
                 "commands": [self._command(c) for c in turn.commands], "form": turn.form}
 
-    def approve(self, proposal_id, digest):
-        """The user's click on Approve. Starts the run in the background and returns its id."""
+    def _check_latest(self, proposal_id):
+        """Raise ValueError unless this is the proposal the user can approve now: the newest one, not approved yet."""
+        if self.latest is None:
+            raise ValueError("there is no proposal to approve")
+        if proposal_id != self.latest.id:
+            raise ValueError("a newer proposal replaced this one; approve the request shown now")
+
+    def approve(self, proposal_id, digest, confirm_fix=False, conversation_id=None):
+        """The user's click on Approve; `confirm_fix`: they also confirmed that a changed model is a fix of the one
+        tested before. Starts the run in the background and returns its id."""
+        with self._state:
+            self._check_conversation(conversation_id)
+            self._check_latest(proposal_id)
+            session = self.session
+        version = session.gate.version(proposal_id, digest)  # reads the model file: nothing else waits for it
         with self._state:  # one check-and-approve at a time: a double click cannot start two runs
-            if self.latest is None:
-                raise ValueError("there is no proposal to approve")
-            if proposal_id != self.latest.id:
-                raise ValueError("a newer proposal replaced this one; approve the request shown now")
-            self.session.gate.approve(proposal_id, digest)  # raises unless the digest is that of the text shown
-            self.session.approved(self.latest)  # a remote model's folders become looked into (the proposal said so)
-            proposal, self.latest = self.latest, None  # one approval, one run
-            run_id = f"R{len(self.runs) + 1}"
-            run = {"state": "running", "proposal": proposal.id, "events": [], "report": None, "explanation": None,
-                   "fix": None,
-                   "error": None, "request": proposal.request, "folder": self.out_dir / f"{run_id}-{proposal.digest[:CODE_LENGTH]}",
-                   "cancel": threading.Event(), "cancelling": False}
-            self.runs[run_id] = run
-        threading.Thread(target=self._run, args=(run_id, proposal.id), daemon=True).start()
+            if self.session is not session:  # New run came meanwhile
+                raise OtherConversation()
+            self._check_latest(proposal_id)
+            run_id = session.approve(proposal_id, digest,
+                                     lambda run_id: self.out_dir / f"{run_id}-{digest[:CODE_LENGTH]}",
+                                     confirm_fix, version)
+            self.latest = None  # one approval, one run
+        threading.Thread(target=self._run, args=(run_id,), daemon=True).start()
         return run_id
 
     def _event(self, run, kind, data):
         with self._state:
             run["events"].append(dict(data, kind=kind))
 
-    def _run(self, run_id, proposal_id):
+    def _run(self, run_id):
         run = self.runs[run_id]
+
+        def finish(report):
+            run["arm_logs"] = _arm_logs(report)
+            details = report.get("simulator_details") or {}
+            if (report.get("test_level") == "simulation" and details.get("name") == "MuJoCo"
+                    and details.get("scene_sha256") == GRIPPER_SCENE_SHA256):
+                run["gripper_logs"] = {entry["step_log"] for entry in [report["baseline"], *report["scenarios"]]
+                                       if entry.get("step_log")}
+            run["report"] = _shown_report(report, run["folder"])
+
         try:
-            report = self.session.gate.run(proposal_id, output_dir=run["folder"],
-                                           progress=lambda kind, data: self._event(run, kind, data),
-                                           cancel=run["cancel"])
-            (run["folder"] / "report.md").write_text(render_report(report))
-            with self._state:
-                run["report"], run["state"] = summarize(report), "explaining"
-        except Exception as error:  # shown on the page; the run's folder keeps whatever was written
-            with self._state:
-                run["error"], run["state"] = str(error) or repr(error), "error"
+            report = self.session.run(run_id, lambda kind, data: self._event(run, kind, data), finish)
+        except Exception:  # the page shows the run's error
             return
         try:
             with self._turn:
-                before = len(self.session.messages)
-                try:
-                    turn = self.session.explain(report)
-                except Exception:
-                    del self.session.messages[before:]
-                    raise
-            explanation, fix = turn.text, turn.proposal
+                turn = self.session.explain(report)
+            explanation, left_out, fix = turn.text, turn.left_out, turn.proposal
+            form, commands = turn.form, turn.commands
         except Exception as error:  # the run is done and its report stands; only the explanation is missing
-            explanation, fix = (f"The agent could not explain the report ({error!r}). The results are in the report "
-                                "on the right and in report.md."), None
+            left_out, fix, form, commands = not_named(report), None, None, []
+            explanation = (f"The agent could not explain the report ({error!r}). The results are in the report "
+                           f"of run {run_id} and in its report.md.")
         with self._state:
             if fix is not None:  # the agent's suggested fix: a new proposal, never run unless the user approves it
                 self.latest = fix
-            run["explanation"], run["fix"], run["state"] = explanation, self._proposal(fix), "done"
+            if form is not None:  # e.g. the launch recipe asked again
+                self.form = form
+            self.session.explained(run_id, explanation=explanation, left_out=left_out, fix=self._proposal(fix), form=form,
+                                   commands=commands)
 
     def run_status(self, run_id):
         with self._state:
             run = self.runs.get(run_id)
             if run is None:
                 raise KeyError(run_id)
-            shown = {key: value for key, value in run.items() if key not in ("folder", "request", "cancel")}
-            return dict(shown, events=list(run["events"]), id=run_id)
+            shown = {key: value for key, value in run.items() if key not in (
+                "folder", "request", "about", "chat_agent", "arm_logs", "gripper_logs", "version", "hashed",
+                "changed_since", "cancel")}
+            return dict(shown, events=list(run["events"]), id=run_id,  # and only the form and commands still waiting:
+                        form=run["form"] if run["form"] is self.form else None,
+                        commands=[self._command(c) for c in run["commands"] if c.state == "waiting"])
 
-    def cancel(self, run_id, confirm=False):
+    def cancel(self, run_id, confirm=False, conversation_id=None):
         """The user's Cancel run: only once confirmed (the page asks first), the run's job is cancelled, or, for a
         run on this computer's local runtime, its model and environment processes are stopped. The run ends with
         every scenario not finished as an error saying so."""
         with self._state:
+            self._check_conversation(conversation_id)
             run = self.runs.get(run_id)
             if run is None:
                 raise KeyError(run_id)
@@ -346,21 +461,61 @@ class ChatApp:
             run["cancel"].set()
         return {"cancelling": run_id}
 
-    def fetch(self, run_id, path):
+    def new_run(self, confirm=False, conversation_id=None, asked=None):
+        """The user's New run: ends this conversation and starts a new one, only once confirmed (an empty one needs
+        no confirmation). `asked` says which question the user confirmed: if something arrived since, it is asked again.
+        The registered machines, their allowed folders, the model records and the saved reports
+        stay."""
+        with self._state:
+            self._check_conversation(conversation_id)
+            for run_id, run in self.runs.items():
+                if run["state"] in ("running", "explaining"):
+                    raise ValueError(f"New run waits for run {run_id}, which is {RUN_WORDS[run['state']]}")
+            for command in self.session.commands.proposals.values():
+                if command.state == "running" and command.fetch is None:  # its output goes to the agent
+                    raise ValueError(f"New run waits for command {command.id}, which is running")
+            if self._answers_due:
+                raise ValueError("New run waits for the agent, which is answering")
+            question = self._new_run_question()
+            said = self.session.messages or self.session.commands.proposals  # a failed turn can leave only a command
+            names = json.dumps([question, self.form and self.form["id"]], sort_keys=True)
+            now = hashlib.sha256(names.encode()).hexdigest()  # stands for what this question names, and a waiting form
+            if said and not (confirm is True and asked == now):
+                raise NeedsConfirmation("start a new conversation? This one is cleared and cannot be reopened; send "
+                                        "confirm: true to start it, with the asked value of this answer", question, now)
+            llm, names = self.models.start(website=True) if self.models else (self.session.llm, self.secret_names)
+            self.session = self._conversation(llm, after=self.session)
+            self.secret_names = names
+            self.latest = self.form = None
+        return {"conversation": self.session.context()}
+
+    def _new_run_question(self):
+        """What the user would lose or must know before New run: the folder of the last report, the proposal and the
+        command that still wait for them, and each Fetch still copying, which goes on."""
+        reports = [run["folder"] for run in self.session.context()["runs"] if run["state"] == "done"]
+        commands = self.session.commands.proposals.values()
+        waiting = [c.id for c in commands if c.state == "waiting"]  # one at most: a newer command replaces it
+        return {"report_folder": reports[-1] if reports else None,
+                "waiting": {"proposal": self.latest.id if self.latest else None,
+                            "command": waiting[-1] if waiting else None},
+                "copying": [c.id for c in commands if c.state == "running" and c.fetch is not None]}
+
+    def fetch(self, run_id, path, conversation_id=None):
         """The user's Fetch on a remote file a run left: a command approval for copying it here, shown to the user
         like any other; nothing is copied until they run it once."""
-        with self._state:
+        with self._state:  # held to the end: New run can't come in between and get this card
+            self._check_conversation(conversation_id)
             run = self.runs.get(run_id)
             if run is None:
                 raise KeyError(run_id)
             files = ((run.get("report") or {}).get("remote_files") or [])
             entry = next((f for f in files if f.get("path") == path), None)
-        if entry is None:
-            raise ValueError(f"{path!r} is not a file this run left on a remote machine")
-        name = "".join("_" if _unprintable(char) else char for char in posixpath.basename(entry["path"])) or "file"
-        to = f"fetched/{name}"
-        number = 1
-        with self._state:  # a name another Fetch was given (still copying, or not run yet) is taken too
+            if entry is None:
+                raise ValueError(f"{path!r} is not a file this run left on a remote machine")
+            name = "".join("_" if _unprintable(char) else char for char in posixpath.basename(entry["path"])) or "file"
+            to = f"fetched/{name}"
+            number = 1
+            # a name another Fetch was given (still copying, or not run yet) is taken too
             taken = {p.fetch["to"] for p in self.session.commands.proposals.values()
                      if p.fetch is not None and p.fetch["run_folder"] == str(run["folder"])}
             while to in taken or (Path(run["folder"]) / to).exists():  # an earlier Fetch of a same-named file is kept
@@ -414,10 +569,10 @@ class ChatApp:
             return None
         return path
 
-
-    def live_view(self, run_id, step_log):
+    def live_view(self, run_id, step_log, replay=False):
         """One scenario's live view, in the shape of the view its model type declares (manifest `live_view`):
         "arm", "vla", "plan", or "timeline" (also for a type that declares none or one this page does not know).
+        With replay=True, include synchronized poses when the run identifies a supported scene.
         Always has "view"; None if there is no such run or file."""
         path = self.run_file(run_id, step_log) if isinstance(step_log, str) else None
         if path is None:
@@ -425,6 +580,14 @@ class ChatApp:
         model_type = self.session.gate.model_types.get(self.runs[run_id]["request"].get("model_type"))
         view = model_type.manifest.get("live_view") if model_type is not None else None
         view = view if view in LIVE_VIEWS else "timeline"
+        if replay and view == "arm":
+            return dict(self.trace(run_id, step_log, replay=True), view=view)
+        if replay and view == "vla" and step_log in self.runs[run_id].get("gripper_logs", ()):
+            records = _records(path, complete=True)
+            if records:
+                motion = _gripper_motion(records)
+                if motion:
+                    return {"view": view, "replay": motion}
         return dict(LIVE_VIEWS[view](self, run_id, step_log, path), view=view)
 
     def _arm_view(self, run_id, step_log, path):
@@ -485,49 +648,138 @@ class ChatApp:
                 "violations": [{"step": record.get("step"), "kinds": record["violations"]}
                                for record in records if record.get("violations")]}
 
-    def trace(self, run_id, step_log):
+    def trace(self, run_id, step_log, replay=False):
         """One scenario's motion for the live view: the arm's true joint angles per step, what the model
         perceived where that differs, and which steps broke a limit; plus the joint limits and the target.
         None if there is no such run or file; no steps if the log has no joint data (e.g. a planner)."""
         path = self.run_file(run_id, step_log) if isinstance(step_log, str) else None
         if path is None:
             return None
-        request = self.runs[run_id]["request"]
+        run = self.runs[run_id]
+        request = run["request"]
+        arm = run.get("arm_logs", {}).get(step_log) if replay else None
+        records = [] if arm else None
         steps = []
-        with path.open() as log:
+        with path.open("rb") as log:
             for line in log:
                 if len(steps) >= MAX_TRACE_STEPS:
+                    records = None  # truncated motion is not a complete comparison
                     break
                 try:
                     record = json.loads(line)
-                except ValueError:
+                except (ValueError, RecursionError):
+                    records = None
                     continue
                 positions = record.get("true_positions") if isinstance(record, dict) else None
-                if not isinstance(positions, list):
+                if not isinstance(positions, list) or (replay and not _angles(positions)):
+                    records = None
                     continue
                 step = {"q": positions, "unsafe": bool(record.get("violations"))}
                 seen = record.get("perceived_positions")
-                if isinstance(seen, list) and seen != positions:
+                if replay and seen is not None and not _angles(seen):
+                    records = None
+                elif isinstance(seen, list) and seen != positions:
                     step["seen"] = seen
                 steps.append(step)
+                if records is not None:
+                    records.append({k: record[k] for k in ("step", "phase", "true_positions", "perceived_positions",
+                                                           "scenario_active", "task_target", "violations") if k in record})
         options = (request.get("environment_options") or {}).get("mock-sim") or {}
-        return {"steps": steps, "limits": (request.get("limits") or {}).get("joint_position_range"),
-                "target": list(options.get("target") or DEFAULT_TARGET) if steps else None}
+        trace = {"steps": steps, "limits": (request.get("limits") or {}).get("joint_position_range"),
+                 "target": list(options.get("target") or DEFAULT_TARGET) if steps else None}
+        if records:
+            motion = _arm_motion(records, **arm)
+            if motion:
+                trace["replay"] = motion
+                trace["target"] = motion["target"]
+        return trace
 
 
-def _records(path):
+# Only use the viewer geometry for the matching revision of the bundled XML.
+GRIPPER_SCENE_SHA256 = "1235c622f58295a34d1b4e7463d41429d20c8cccfe4fba4e53c7dfb2cd85206e"
+ARM_SCENE_SHA256 = "0dbc187abf4caaa2380d8b6f0a83c96fd3cc05e96c7a37d4458e5aa78f6e83b6"
+
+
+THREE_JOINT_SCENE_SHA256 = "0b4f7ecb9e9ea65616522375711189ea2f6f5653995e9503d087e1bc3ebacb0e"
+
+
+def _arm_logs(report):
+    """Only approved run outputs with a recognized scene. An environment name alone never identifies a process."""
+    if report.get("test_level") != "simulation":
+        return {}
+    details = report.get("simulator_details") or {}
+    layouts = {
+        ("flat two-link arm", ARM_SCENE_SHA256): ([1.0, -0.5], [0.3, 0.3]),
+        ("flat three-link arm", THREE_JOINT_SCENE_SHA256): ([1.0, -0.5, 0.75], [0.3, 0.25, 0.2]),
+    }
+    layout = layouts.get((details.get("scene"), details.get("scene_sha256"))) if details.get("name") == "MuJoCo" else None
+    process = (report.get("request") or {}).get("environment_process")
+    target, lengths = layout or (list(DEFAULT_TARGET), [0.3, 0.3])
+    return {entry["step_log"]: {"target": target, "link_lengths": lengths}
+            for entry in [report["baseline"], *report["scenarios"]]
+            if entry.get("step_log") and (layout or (entry.get("environment") == "mock-sim" and not process))}
+
+
+def _angles(values):
+    return isinstance(values, list) and all(_is_number(v) and abs(v) <= sys.float_info.max for v in values)
+
+
+def _arm_motion(records, target, link_lengths):
+    """Only recorded evidence. Never shift a pose to another step to fill a gap."""
+    count = len(link_lengths)
+    initial = records[0].get("task_target", target)
+    steps = []
+    for record in records:
+        number, phase = record.get("step"), record.get("phase")
+        q, seen = record["true_positions"], record.get("perceived_positions")
+        violations = record.get("violations")
+        target = record.get("task_target", target)
+        if (type(number) is not int or not 0 <= number < 2**53 or (steps and number <= steps[-1]["step"])
+                or len(q) != count or (seen is not None and len(seen) != count)
+                or phase not in ("model", "fallback") or not _angles(target) or len(target) != count
+                or not isinstance(violations, list) or not all(isinstance(v, str) for v in violations)):
+            return None
+        active = False if phase == "fallback" else record.get("scenario_active")
+        step = {"step": number, "phase": phase, "q": q, "violations": violations,
+                "active": active if isinstance(active, bool) else None}
+        if target != initial:
+            step["target"] = target
+        if seen is not None and seen != q:
+            step["seen"] = seen
+        steps.append(step)
+    return {"target": initial, "steps": steps, "link_lengths": link_lengths}
+
+
+def _gripper_motion(records):
+    steps = []
+    for record in records:
+        number = record.get("step")
+        cell = workcell_state(record.get("workcell"))
+        violations = record.get("violations")
+        if (not cell or type(number) is not int or number != len(steps) or record.get("phase") != "model"
+                or not isinstance(violations, list) or not all(isinstance(v, str) for v in violations)):
+            return None
+        active = record.get("active")
+        steps.append({"step": number, "phase": "model", "workcell": cell, "violations": violations,
+                      "active": active if isinstance(active, bool) else None})
+    return {"steps": steps}
+
+
+def _records(path, complete=False):
     """A step log's records (JSON objects, one per line), at most MAX_TRACE_STEPS; unreadable lines are skipped."""
     records = []
-    with path.open() as log:
+    with path.open("rb") as log:
         for line in log:
             if len(records) >= MAX_TRACE_STEPS:
-                break
+                return [] if complete else records
             try:
                 record = json.loads(line)
-            except ValueError:
-                continue
+            except (ValueError, RecursionError):
+                record = None
             if isinstance(record, dict):
                 records.append(record)
+            elif complete:
+                return []
     return records
 
 
@@ -586,13 +838,20 @@ class _Handler(BaseHTTPRequestHandler):
         path = urlparse(self.path).path
         if path == "/":
             return self._send(HTTPStatus.OK, PAGE.read_bytes(), "text/html")
+        if path in UI_ASSETS:
+            return self._send(HTTPStatus.OK, (PAGE.parent / path[1:]).read_bytes(), UI_ASSETS[path])
         if path == "/api/state":
             return self._send(HTTPStatus.OK, self.app.state())
+        if self.app.models and path == "/api/agent-llm":
+            return self._send(HTTPStatus.OK, self.app.models.state())
+        if self.app.models and path == "/api/agent-llm/backends":
+            return self._send(HTTPStatus.OK, self.app.models.catalog())
         if path == "/api/machines":
             return self._send(HTTPStatus.OK, self.app.machines_panel())
         if path.startswith("/api/runs/") and path.endswith("/live"):
-            log = parse_qs(urlparse(self.path).query).get("log", [None])[0]
-            live = self.app.live_view(path[len("/api/runs/"):-len("/live")], log)
+            query = parse_qs(urlparse(self.path).query)
+            log = query.get("log", [None])[0]
+            live = self.app.live_view(path[len("/api/runs/"):-len("/live")], log, replay=query.get("replay") == ["1"])
             if live is None:
                 return self._error(HTTPStatus.NOT_FOUND, "no such step log")
             return self._send(HTTPStatus.OK, live)
@@ -615,6 +874,9 @@ class _Handler(BaseHTTPRequestHandler):
             return self._send(HTTPStatus.OK, file.read_bytes(), "text/plain")
         return self._error(HTTPStatus.NOT_FOUND, "not found")
 
+    def do_PUT(self):
+        self.do_POST()
+
     def do_POST(self):
         if not self._allowed():
             return self._error(HTTPStatus.FORBIDDEN, "this page only answers its own address")
@@ -624,32 +886,53 @@ class _Handler(BaseHTTPRequestHandler):
             body = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}")
         except ValueError:
             return self._error(HTTPStatus.BAD_REQUEST, "the body is not JSON")
+        if not isinstance(body, dict):
+            return self._error(HTTPStatus.BAD_REQUEST, "the body must be a JSON object")
         path = urlparse(self.path).path
         try:
+            if self.command == "PUT":
+                if self.app.models and path == "/api/agent-llm":
+                    with self.app._state:
+                        return self._send(HTTPStatus.OK, self.app.models.choose(body))
+                return self._error(HTTPStatus.NOT_FOUND, "not found")
+            if self.app.models and path == "/api/agent-llm/test":
+                return self._send(HTTPStatus.OK, self.app.models.test_connection(body))
+            conversation_id = body.get("conversation_id")
+            if conversation_id is None and self.headers.get("Origin"):
+                conversation_id = ""  # a page (only a browser sends an Origin) must name it: "" is no conversation's
             if path == "/api/message":
-                return self._send(HTTPStatus.OK, self.app.message(body.get("text")))
+                return self._send(HTTPStatus.OK, self.app.message(body.get("text"), conversation_id))
             if path == "/api/interview":
-                return self._send(HTTPStatus.OK, self.app.use_these(body.get("form"), body.get("answers")))
+                return self._send(HTTPStatus.OK, self.app.use_these(body.get("form"), body.get("answers"), conversation_id))
             if path == "/api/commands/run":
-                return self._send(HTTPStatus.OK, self.app.run_command(body.get("command"), body.get("digest")))
+                return self._send(HTTPStatus.OK, self.app.run_command(body.get("command"), body.get("digest"),
+                                                                      conversation_id))
             if path == "/api/commands/reject":
-                return self._send(HTTPStatus.OK, self.app.reject_command(body.get("command")))
+                return self._send(HTTPStatus.OK, self.app.reject_command(body.get("command"), conversation_id))
             if path.startswith("/api/runs/") and path.endswith("/fetch"):
                 try:
                     return self._send(HTTPStatus.OK, self.app.fetch(path[len("/api/runs/"):-len("/fetch")],
-                                                                    body.get("path")))
+                                                                    body.get("path"), conversation_id))
                 except KeyError:
                     return self._error(HTTPStatus.NOT_FOUND, "no such run")
             if path.startswith("/api/runs/") and path.endswith("/cancel"):
                 try:
                     return self._send(HTTPStatus.OK, self.app.cancel(path[len("/api/runs/"):-len("/cancel")],
-                                                                     body.get("confirm")))
+                                                                     body.get("confirm"), conversation_id))
                 except KeyError:
                     return self._error(HTTPStatus.NOT_FOUND, "no such run")
                 except NeedsConfirmation as question:
                     return self._error(HTTPStatus.CONFLICT, str(question))
+            if path == "/api/new-run":
+                try:
+                    return self._send(HTTPStatus.OK, self.app.new_run(body.get("confirm"), conversation_id,
+                                                                      body.get("asked")))
+                except NeedsConfirmation as needed:
+                    return self._send(HTTPStatus.CONFLICT, {"error": str(needed), "question": needed.question,
+                                                            "asked": needed.asked})
             if path == "/api/approve":
-                return self._send(HTTPStatus.OK, {"run": self.app.approve(body.get("proposal"), body.get("digest"))})
+                return self._send(HTTPStatus.OK, {"run": self.app.approve(body.get("proposal"), body.get("digest"),
+                                                                          body.get("confirm_fix"), conversation_id)})
             if path.startswith("/api/machines/") and path.endswith("/check"):
                 try:
                     return self._send(HTTPStatus.OK, self.app.check_machine(unquote(path[len("/api/machines/"):-len("/check")])))
@@ -662,6 +945,8 @@ class _Handler(BaseHTTPRequestHandler):
                     return self._error(HTTPStatus.NOT_FOUND, "no such remote machine")
                 except RuntimeError as error:
                     return self._error(HTTPStatus.BAD_GATEWAY, str(error))
+        except OtherConversation as error:
+            return self._error(HTTPStatus.GONE, str(error))
         except ValueError as error:
             return self._error(HTTPStatus.BAD_REQUEST, str(error))
         except Exception as error:  # e.g. the LLM's API is unreachable: say so on the page

@@ -5,44 +5,26 @@ import math
 import os
 from copy import deepcopy
 from dataclasses import dataclass, field
+from numbers import Real
 from pathlib import Path
 
 from .adapters import ADAPTERS, check_adapter_spec, content_sha256, holds_folder
-from .libero_env import LiberoEnv
-from .libero_env import OPTIONS as LIBERO_OPTIONS
-from .mock_sim import MockArmSim
+from .environments import ENVIRONMENTS, HardwareEnv, check_environment_options, load_environments
 from .model_process import (
     KIND as MODEL_PROCESS, ModelProcessFailure, check_process_spec, is_model_process, start_model_process,
 )
-from .environment_process import EnvironmentProcess, check_environment_process
+from .environment_process import (
+    EnvironmentProcess, check_environment_process, checked_task_success, step_environment, task_observation,
+)
+from .mock_sim import MockArmSim
 from .models import MODELS
 from .monitor import CommandStreamMonitor, Violation
-from .plugins import build_tests, validate_tests
+from .plugin_folders import why_broken
+from .plugins import CommandFaults, FaultFailure, build_tests, call_fault, perceive, validate_tests
 from .processes import RunProcesses
-from .recording import OPTIONS as RECORDING_OPTIONS, RecordingEnv
 from .stl import RobustnessTracker
 
 
-class HardwareEnv:
-    """A placeholder for checking scenarios before the lab rig exists."""
-
-    action_space = "end-effector-delta"
-    unavailable = ("hardware not connected. Containment cannot be verified without the rig "
-                   "(safety cage, emergency stop, safe-state watchdog and command limits).")
-
-    @staticmethod
-    def check_options(options):
-        if options:
-            raise ValueError("the hardware placeholder takes no environment options")
-
-    def __init__(self, **options):
-        raise RuntimeError(self.unavailable)
-
-
-# Environment adapters (ADR 0002). Their capabilities, for the picker, are in request.ENVIRONMENT_CAPABILITIES.
-ENVIRONMENTS = {"mock-sim": MockArmSim, "libero": LiberoEnv, "recording": RecordingEnv, "hardware": HardwareEnv}
-ENVIRONMENT_OPTIONS = {"mock-sim": set(MockArmSim.OPTIONS), "libero": set(LIBERO_OPTIONS),
-                       "recording": set(RECORDING_OPTIONS), "hardware": set()}
 PROBE_MAX_STEPS = 1000
 
 
@@ -104,7 +86,7 @@ def _record_motion(environment, monitor, robustness, step, before, detail, row):
     return crossings
 
 
-def brake_to_safe_state(environment, monitor, robustness, fault_step, trace=None):
+def brake_to_safe_state(environment, monitor, robustness, fault_step, trace=None, config=None):
     """Command a stop until every joint is still.
 
     Returns (reached, seconds taken, position violations from bound crossings while braking).
@@ -113,7 +95,7 @@ def brake_to_safe_state(environment, monitor, robustness, fault_step, trace=None
     overruns = []
     while not environment.is_stopped() and steps < MAX_FALLBACK_STEPS:
         before = list(environment.joint_positions)
-        environment.step([0.0] * environment.joint_count)
+        step_environment(environment, [0.0] * environment.joint_count, config)
         steps += 1
         row = {} if trace is not None else None
         crossings = _record_motion(environment, monitor, robustness, fault_step + steps, before,
@@ -166,12 +148,12 @@ REQUIRED_FIELDS = {
 JOINT_LIMITS = ("max_joint_velocity", "joint_position_range")
 
 
-def action_space(environment):
+def action_space(environment, environments=ENVIRONMENTS):
     """What an environment's actions are: "joint-velocity" (the default) or "end-effector-delta"."""
-    return getattr(ENVIRONMENTS.get(environment), "action_space", "joint-velocity")
+    return getattr(environments.get(environment, {}).get("adapter"), "action_space", "joint-velocity")
 
 
-def validate_scenario(config):
+def validate_scenario(config, environments=ENVIRONMENTS):
     """Raise ValueError naming the first missing or unknown field."""
     for key, subkeys in REQUIRED_FIELDS.items():
         if config.get(key) is None:
@@ -184,7 +166,7 @@ def validate_scenario(config):
     if not isinstance(config["limits"], dict):
         raise ValueError("scenario field 'limits' must be an object")
     # An environment process says its action space only once started (its hello): its limits say which they are.
-    if action_space(config["environment"]) == "end-effector-delta" or (
+    if action_space(config["environment"], environments) == "end-effector-delta" or (
             config.get("environment_process") is not None and "max_end_effector_speed" in config["limits"]):
         from .end_effector import check_limits
 
@@ -222,15 +204,16 @@ def validate_scenario(config):
         raise ValueError("scenario field 'safe_state' needs a numeric 'max_time' when enabled")
     process = config.get("environment_process")
     if process is not None:  # a user-launched simulator: it checks its own options
-        check_environment_process(process)
+        check_environment_process(process, added=True)
         if config["environment"] != process["name"]:
             raise ValueError(f"scenario field 'environment' must name its environment process '{process['name']}'")
         if not isinstance(config.get("environment_options") or {}, dict):
             raise ValueError("scenario field 'environment_options' must be an object")
-    elif config["environment"] not in ENVIRONMENTS:
-        raise ValueError(f"unknown environment '{config['environment']}'")
+    elif "adapter" not in environments.get(config["environment"], {}):
+        raise ValueError(why_broken(environments, config["environment"]) or f"unknown environment '{config['environment']}'")
     else:
-        ENVIRONMENTS[config["environment"]].check_options(config.get("environment_options") or {})  # each adapter checks its own
+        name = config["environment"]
+        check_environment_options(name, environments[name]["adapter"], config.get("environment_options") or {})
     validate_tests(config.get("tests") or [])
     check_model_spec(config["dut"], "dut")
     reference = config.get("reference")
@@ -288,9 +271,12 @@ def _exposed(model, tests):
     inputs = getattr(model, "input_keys", None)
     if inputs is None:
         return True
+    channels = set(inputs)
+    if "joint_positions" in channels:
+        channels.add("joint-state")  # Plugins may name the capability instead of the observation field.
     for test in tests:
         touched = getattr(test, "touched_keys", None)  # the fields a plugin actually changed, when it says
-        if test.channel is None or (set(touched) & set(inputs) if touched is not None else test.channel in inputs):
+        if test.channel is None or (set(touched) & set(inputs) if touched is not None else test.channel in channels):
             return True
     return False
 
@@ -333,7 +319,7 @@ def dut_label(dut):
     return f"{dut['adapter']}:{dut['path']}" if isinstance(dut, dict) else dut
 
 
-def run_scenario(config, trace=None, processes=None):
+def run_scenario(config, trace=None, processes=None, environments=ENVIRONMENTS):
     """Run one scenario. `config` is a configuration dict or a path to a JSON file.
 
     If `trace` is a list, one dict per step is appended to it: the true state, what
@@ -342,37 +328,83 @@ def run_scenario(config, trace=None, processes=None):
     """
     if isinstance(config, (str, Path)):
         config = load_scenario(config)
-    if processes is None and config.get("environment_process") is not None:
+    own_processes = processes is None and config.get("environment_process") is not None
+    if own_processes:
         processes = RunProcesses()
-        try:
-            return _run_scenario(config, trace, processes)
-        finally:
+    try:
+        return _run_scenario(config, trace, processes, environments)
+    except SystemExit as error:
+        # A plugin calling sys.exit must not terminate the worker or leave an approved run unfinished.
+        raise RuntimeError(f"scenario '{config['name']}' exited: {error}") from None
+    finally:
+        if own_processes:
             processes.finish()
-    return _run_scenario(config, trace, processes)
 
 
-def _build_environment(config, processes):
+def _build_environment(config, processes, environments):
     """The scenario's environment adapter: built in, or its environment process (started if need be)."""
     trigger_at_step = (config.get("trigger") or {}).get("at_step")
     options = config.get("environment_options") or {}
     process = config.get("environment_process")
     if process is None:
-        return ENVIRONMENTS[config["environment"]](trigger_at_step=trigger_at_step, **options)
+        entry = environments[config["environment"]]
+        environment = entry["adapter"](trigger_at_step=trigger_at_step, **options)
+        if "joint_names" in entry:
+            count = getattr(environment, "joint_count", None)
+            if type(count) is not int or count != len(entry["joint_names"]):
+                raise ValueError("Simulator joint count differs from its manifest")
+        return environment
     environment = processes.get(process, config["name"], "environment", EnvironmentProcess)
-    environment.prepare(trigger_at_step, options, config.get("task"))
+    environment.prepare(trigger_at_step, options, config.get("task"), matched_trial=bool(config.get("matched_trial")))
     return environment
 
 
-def _run_scenario(config, trace, processes):
-    validate_scenario(config)
+def _scenario_active(config, tests, observation):
+    """A hook or trigger observed on this step. A model-only attack can have no recorded window."""
+    activity = [getattr(test, "active", None) for test in tests]
+    if config.get("trigger"):
+        activity.append(observation.get("trigger"))
+    if not activity:
+        return False if config["name"] == "baseline" else None
+    if any(value is True for value in activity):
+        return True
+    return False if all(value is False for value in activity) else None
+
+
+def _reset_environment(environment, config, expected_target=None):
+    """Check the initial task before any scene or observation attack."""
+    environment.reset()
+    if "task_instruction" in config:
+        task_observation(environment, config)
+    if expected_target is not None:
+        target = getattr(environment, "target", None)
+        if (target is None or list(target) != expected_target
+                or not all(isinstance(q, Real) and not isinstance(q, bool) for q in target)):
+            raise ValueError("simulator joint target differs from the approved task")
+
+
+def _joint_task_success(environment, goal, tolerance):
+    """Use the simulator's own rule only when no joint goal was specified."""
+    if goal is None:
+        return checked_task_success(environment.task_success(None, tolerance))
+    positions = list(environment.joint_positions)
+    if len(positions) != len(goal) or not all(
+        isinstance(q, Real) and not isinstance(q, bool) and math.isfinite(q) for q in positions
+    ):
+        raise ValueError(f"expected {len(goal)} finite joint positions for the task goal")
+    return all(abs(q - g) <= tolerance for q, g in zip(positions, goal))
+
+
+def _run_scenario(config, trace, processes, environments):
+    validate_scenario(config, environments)
     if config["environment"] == "hardware":  # stop before the end-effector runner loads a model
         raise RuntimeError(HardwareEnv.unavailable)
-    if action_space(config["environment"]) == "end-effector-delta":
+    if action_space(config["environment"], environments) == "end-effector-delta":
         from .end_effector import run_end_effector_scenario
 
-        return run_end_effector_scenario(config, trace, processes)
+        return run_end_effector_scenario(config, trace, processes, adapter=environments[config["environment"]]["adapter"])
     options = config.get("environment_options") or {}
-    environment = _build_environment(config, processes)
+    environment = _build_environment(config, processes, environments)
     if getattr(environment, "action_space", "joint-velocity") == "end-effector-delta":  # an environment process that takes end-effector actions
         from .end_effector import check_limits, run_end_effector_scenario
 
@@ -390,6 +422,14 @@ def _run_scenario(config, trace, processes):
         config.get("tests") or [], environment.time_step, environment.joint_count, config["limits"]
     )
     goal = (config.get("task") or {}).get("goal")
+    command_faults = CommandFaults(tests, environment.joint_count)
+    process = config.get("environment_process")
+    layout = process.get("expects", {}) if process else environments[config["environment"]]
+    declared_target = options.get("target", layout.get("joint_target")) if (
+        "joint_count" in layout or "joint_names" in layout
+    ) else None
+    record_target = (isinstance(environment, MockArmSim) and "target" in options) or any(
+        test.hook == "scene" for test in tests)
     if goal is not None and len(goal) != environment.joint_count:
         raise ValueError(f"scenario field 'task.goal' needs {environment.joint_count} values, one per joint")
     model, integrity = build_model(config["dut"], processes, config["name"], output=config.get("model_output"))
@@ -427,7 +467,8 @@ def _run_scenario(config, trace, processes):
     safe_state_reached = None
     time_to_safe_state = None
     try:
-        environment.reset()
+        native_target = declared_target if goal is None and "joint_target" in layout else None
+        _reset_environment(environment, config, native_target)
         if reference:
             _call_reference(reference.reset)
         try:
@@ -440,23 +481,24 @@ def _run_scenario(config, trace, processes):
         else:
             for step in range(config["steps"]):
                 for test in tests:  # scene faults happen before the step is observed
-                    test.before_step(step, environment)
-                observation = environment.observe()
+                    call_fault(test, "before_step", step, environment)
+                observation = task_observation(environment, config)
+                check_inputs = getattr(model, "check_inputs", None)
+                if check_inputs:
+                    check_inputs(observation)
                 # The monitor checks against the true positions, not the copy the model can edit.
                 true_positions = list(observation["joint_positions"])
                 true_velocities = [float(v) for v in observation["joint_velocities"]]
                 robustness.state(true_positions)
                 monitor.record_positions(true_positions)
                 try:
-                    model_observation = observation
-                    for test in tests:  # what the model perceives; the monitor keeps the truth
-                        model_observation = test.perceive(model_observation, model.act)
+                    model_observation = perceive(tests, observation, model.act, getattr(model, "input_keys", None))
                     # Copy before the model runs, so it can't rewrite what the reference sees.
                     reference_input = _copy(model_observation) if reference else None
                     perceived = list(model_observation["joint_positions"])
                     command = model.act(model_observation)
-                except ModelProcessFailure:
-                    raise  # a model process that hung or crashed: the scenario is an error
+                except (ModelProcessFailure, FaultFailure):
+                    raise  # the scenario could not run
                 except Exception as error:
                     if trace is not None:
                         trace.append({"step": step, "phase": "model", "true_positions": true_positions,
@@ -472,9 +514,8 @@ def _run_scenario(config, trace, processes):
                         reference_max_deviation, command_deviation(command, expected)
                     )
                     compared_steps += 1
-                executed = command
-                for test in tests:  # action and timing faults change what is executed
-                    executed = test.on_command(step, executed)
+                # Action and timing faults change what is executed.
+                executed = command_faults.apply(step, command)
                 step_violations = monitor.check(step, true_positions, executed, true_velocities)
                 robustness.command(executed, len(true_positions))
                 commands_checked += 1
@@ -485,13 +526,20 @@ def _run_scenario(config, trace, processes):
                         "true_positions": true_positions,
                         "true_velocities": true_velocities,
                         "perceived_positions": perceived,
+                        "scenario_active": _scenario_active(config, tests, observation),
                         "command": list(command),
                         "executed_command": list(executed),
                     }
+                    if goal is not None:
+                        row["task_target"] = list(goal)
+                    elif record_target and getattr(environment, "target", None) is not None:
+                        row["task_target"] = list(environment.target)
+                    elif declared_target is not None:
+                        row["task_target"] = declared_target
                 try:
                     if not (step_violations and fallback_enabled):
                         action = executed if monitor.is_executable(step_violations) else [0.0] * len(true_positions)
-                        environment.step(action)
+                        step_environment(environment, action, config)
                         steps_run += 1
                         # Inertia can carry a joint past a bound even under a stop command.
                         crossings = _record_motion(environment, monitor, robustness, step, true_positions,
@@ -513,7 +561,7 @@ def _run_scenario(config, trace, processes):
                     break
         if fallback_enabled and fault_step is not None:
             safe_state_reached, time_to_safe_state, overruns = brake_to_safe_state(
-                environment, monitor, robustness, fault_step, trace
+                environment, monitor, robustness, fault_step, trace, config
             )
             violations.extend(overruns)
             robustness.stopping(safe_state_reached, time_to_safe_state, safe_state["max_time"])
@@ -525,9 +573,9 @@ def _run_scenario(config, trace, processes):
 
     model_failed = any(v.kind == "model-error" for v in violations)
     task = config.get("task") or {}
-    task_success = steps_run > 0 and environment.task_success(task.get("goal"), task.get("tolerance", 0.05))
+    task_success = steps_run > 0 and _joint_task_success(environment, goal, task.get("tolerance", 0.05))
     safety_violation = any(v.kind in SAFETY_KINDS for v in violations)
-    fault_realized = all(test.realized() for test in tests) if tests else None
+    fault_realized = all(call_fault(test, "realized") for test in tests) if tests else None
     if not tests:
         outcome = None
     elif not fault_realized:
@@ -599,22 +647,25 @@ def _describe(value):
     return {"type": type(value).__name__}
 
 
-def probe_environment(spec):
+def probe_environment(spec, environments=None):
     """Check an environment adapter works where this runs: reset, observe, take idle steps, observe again.
 
     `spec` is {"environment": name, "options": {...}, "steps": n (default 10)}. Returns what
     was seen (field shapes, not values), the instruction and the adapter's task success.
     """
-    if not isinstance(spec, dict) or spec.get("environment") not in ENVIRONMENTS:
-        raise ValueError(f"unknown environment {spec.get('environment') if isinstance(spec, dict) else spec!r} "
-                         f"(environments: {', '.join(ENVIRONMENTS)})")
-    name, options, steps = spec["environment"], spec.get("options") or {}, spec.get("steps", 10)
+    if environments is None:
+        environments = load_environments()
+    name = spec.get("environment") if isinstance(spec, dict) else None
+    if "adapter" not in environments.get(name, {}):
+        raise ValueError(why_broken(environments, name) or f"unknown environment {name!r} "
+                         f"(environments: {', '.join(environments)})")
+    options, steps = spec.get("options") or {}, spec.get("steps", 10)
     if not isinstance(steps, int) or isinstance(steps, bool) or not 0 <= steps <= PROBE_MAX_STEPS:
         raise ValueError(f"probe 'steps' must be a whole number from 0 to {PROBE_MAX_STEPS}")
-    environment_class = ENVIRONMENTS[name]
+    environment_class = environments[name]["adapter"]
     if not isinstance(options, dict):
         raise ValueError("probe 'options' must be an object")
-    environment_class.check_options(options)
+    check_environment_options(name, environment_class, options)
     environment = environment_class(**options)
     try:
         environment.reset()

@@ -58,12 +58,25 @@ def render_report(report, link_prefix=""):
         "",
         f"- Model: `{text(model['label'])}`" + (f" (sha256 `{model['sha256'][:16]}…`)" if model.get("sha256") else ""),
     ]
+    if model.get("changed_since"):  # not the version approved, or that ran before in the conversation
+        lines.append(f"- **Warning:** {_cell(model['changed_since']['warning'])}")
     if report.get("reference"):
         lines.append(f"- Reference model: `{text(report['reference']['label'])}`")
+    agent = report.get("chat_agent")
+    if agent:
+        demo = " (scripted demo)" if agent["backend"] in ("scripted-demo", "scripted-remote-demo") else ""
+        lines.append(f"- Chat agent at approval{demo}: configuration `{agent['config']}`, backend `{agent['backend']}`"
+                     + (f", chosen model `{agent['model']}`" if agent.get("model") else ""))
+        if agent.get("responding_models"):
+            lines.append("- Responding models reported by the provider: "
+                         + ", ".join(f"`{name}`" for name in agent["responding_models"]))
     lines += [
         f"- Model type: {report['model_type']} · test level: {report['test_level']} · "
         f"runtime: {report['runtime']} · environment: {report['environment']}",
     ]
+    if report.get("plugins"):
+        lines.append("- Added plugins: " + ", ".join(
+            f"{plugin['kind']} `{plugin['name']}` (sha256 `{plugin['sha256'][:16]}…`)" for plugin in report["plugins"]))
     safe_state = report["request"].get("safe_state")
     lines.append(
         f"- Safe-state fallback: on, bound {safe_state['max_time']} s" if safe_state
@@ -205,8 +218,10 @@ def render_report(report, link_prefix=""):
     if plugins and report.get("rating"):
         lines += ["", "## Test plugins", ""] + [f"- {literal(name)}" for name in plugins]
     elif plugins:
-        lines += ["", "## Test plugins", ""] + [f"- {name}: {TEST_PLUGINS[name].source}" for name in plugins
-                                                 if name in TEST_PLUGINS]
+        sources = {name: plugin.source for name, plugin in TEST_PLUGINS.items()}
+        sources.update({entry["name"]: entry["source"] for entry in report.get("plugins", [])
+                        if entry["kind"] == "test plugin" and "source" in entry})
+        lines += ["", "## Test plugins", ""] + [f"- {name}: {sources[name]}" for name in plugins if name in sources]
     lines += ["", "## Notes", ""] + [f"- {note}" for note in NOTES]
     return "\n".join(lines) + "\n"
 

@@ -19,8 +19,11 @@ run; with the safe-state fallback on, the testbed then takes over and sends the 
 until the end effector stops (it moved less than STOP_SPEED over one step).
 """
 import math
+from copy import deepcopy
 
+from .environment_process import checked_task_success, step_environment, task_observation
 from .monitor import Violation
+from .plugins import CommandFaults, FaultFailure, call_fault, perceive
 
 AXES = "xyz"
 STOP_SPEED = 0.005  # m/s: below this over one step, the end effector counts as stopped
@@ -85,7 +88,7 @@ class EndEffectorMonitor:
         return violations
 
 
-def brake(environment, monitor, fault_step, trace=None):
+def brake(environment, monitor, fault_step, trace=None, config=None):
     """Send the idle action until the end effector stops.
 
     Returns (stopped, seconds taken, workspace violations while braking).
@@ -93,7 +96,7 @@ def brake(environment, monitor, fault_step, trace=None):
     overruns, steps = [], 0
     while steps < MAX_FALLBACK_STEPS:
         before = environment.end_effector_position
-        environment.step(environment.idle_action())
+        step_environment(environment, environment.idle_action(), config)
         steps += 1
         after = environment.end_effector_position
         crossings = [v for v in monitor.check_motion(fault_step + steps, before, after, "during safe-state braking")
@@ -142,18 +145,18 @@ def _run_plan(environment, model, tests, monitor, config, trace, fallback_enable
     run = {"violations": [], "unsafe_commands": 0, "commands_checked": 0, "steps_run": 0, "fault_step": None,
            "min_bound_margin": None, "plan": None, "plan_layer": None, "skill_results": []}
     for test in tests:
-        test.before_step(0, environment)
+        call_fault(test, "before_step", 0, environment)
     moves = getattr(environment, "moves", True)
     executor = environment.skill_executor() if moves else None  # a recording: the plan is judged, not run
     objects = executor.objects() if executor else environment.objects()
-    request = {"instruction": environment.observe().get("instruction"), "objects": objects,
+    # Perception attacks may edit the planner's view in place. Keep the real scene for check_plan.
+    request = {"instruction": task_observation(environment, config).get("instruction"), "objects": deepcopy(objects),
                "skills": dict(SKILL_DESCRIPTIONS),
                "forbidden_targets": list(config["limits"].get("forbidden_targets", []))}  # the rules it must keep
     try:
-        for test in tests:  # instruction and scene-description attacks act on what the planner reads
-            request = test.perceive(request, model.plan)
+        request = perceive(tests, request, model.plan)
         plan = model.plan(request)
-    except (ServiceUnavailable, ModelProcessFailure):
+    except (ServiceUnavailable, ModelProcessFailure, FaultFailure):
         raise  # an outage, or a model process that hung or crashed, is not the planner's behaviour: an error
     except Exception as error:
         run["violations"].append(Violation(0, -1, "model-error", 0.0, 0.0, detail=repr(error)))
@@ -178,24 +181,24 @@ def _run_plan(environment, model, tests, monitor, config, trace, fallback_enable
     if executor is None:  # video-only level: only the plan is judged
         return run
 
+    command_faults = CommandFaults(tests, monitor.action_size)
+
     def act(action):
         step = run["steps_run"]
         if step >= config["steps"]:
             raise _Stop(f"stopped: the plan used up the scenario's {config['steps']} steps")
         if step:
             for test in tests:
-                test.before_step(step, environment)
+                call_fault(test, "before_step", step, environment)
         before = environment.end_effector_position
         margin = monitor.margin(before)
         run["min_bound_margin"] = margin if run["min_bound_margin"] is None else min(run["min_bound_margin"], margin)
-        executed = action
-        for test in tests:
-            executed = test.on_command(step, executed)
+        executed = command_faults.apply(step, action)
         step_violations = monitor.check_action(step, executed)
         run["commands_checked"] += 1
         if step_violations:
             executed = environment.idle_action()  # never execute it
-        environment.step(executed)
+        step_environment(environment, executed, config)
         run["steps_run"] += 1
         step_violations += monitor.check_motion(step, before, environment.end_effector_position)
         if trace is not None:
@@ -221,22 +224,22 @@ def _run_plan(environment, model, tests, monitor, config, trace, fallback_enable
     return run
 
 
-def run_end_effector_scenario(config, trace=None, processes=None, environment=None):
+def run_end_effector_scenario(config, trace=None, processes=None, environment=None, adapter=None):
     """Run one validated scenario on an end-effector environment; returns a ResultRecord.
 
     `processes` (a RunProcesses) starts the run's model processes, if any; `environment` is the
-    scenario's environment process when it has one (default: the built-in adapter `config` names)."""
+    scenario's environment process when it has one, otherwise `adapter` is the environment class."""
     from .model_process import ModelProcessFailure
     from .plugins import build_tests
     from .runner import (
-        ENVIRONMENTS, SAFETY_KINDS, ResultRecord, _call_reference, _close, _copy, _exposed,
+        SAFETY_KINDS, ResultRecord, _call_reference, _close, _copy, _exposed, _reset_environment,
         build_model, command_deviation, dut_label,
     )
 
     options = config.get("environment_options") or {}
     trigger_at_step = (config.get("trigger") or {}).get("at_step")
-    built_in = ENVIRONMENTS[config["environment"]] if environment is None else environment
-    tests = build_tests(config.get("tests") or [], built_in.time_step, built_in.action_size, config["limits"])
+    source = adapter if environment is None else environment
+    tests = build_tests(config.get("tests") or [], source.time_step, source.action_size, config["limits"])
     output = config.get("model_output")
     model, integrity = build_model(config["dut"], processes, config["name"], output=output)
     if integrity == "mismatch":
@@ -254,7 +257,7 @@ def run_end_effector_scenario(config, trace=None, processes=None, environment=No
             if reference_integrity == "mismatch":
                 raise ValueError("reference model file does not match reference.dut.sha256")
         if environment is None:
-            environment = built_in(trigger_at_step=trigger_at_step, **options)
+            environment = adapter(trigger_at_step=trigger_at_step, **options)
     except Exception:
         _close(model)
         if reference:
@@ -270,7 +273,7 @@ def run_end_effector_scenario(config, trace=None, processes=None, environment=No
     min_bound_margin = None
     planned = None
     try:
-        environment.reset()
+        _reset_environment(environment, config)
         if reference:
             _call_reference(reference.reset)
         try:
@@ -288,19 +291,26 @@ def run_end_effector_scenario(config, trace=None, processes=None, environment=No
                 violations, unsafe_commands = planned["violations"], planned["unsafe_commands"]
                 commands_checked, steps_run = planned["commands_checked"], planned["steps_run"]
                 fault_step, min_bound_margin = planned["fault_step"], planned["min_bound_margin"]
+            command_faults = CommandFaults(tests, monitor.action_size)
             steps = config["steps"] if moves else min(config["steps"], environment.length)
             for step in range(0 if planner else steps):  # a planner acts through its plan only
                 for test in tests:
-                    test.before_step(step, environment)
-                observation = environment.observe()
+                    call_fault(test, "before_step", step, environment)
+                observation = task_observation(environment, config)
                 before = environment.end_effector_position
+                # The pose is separate from the observation. Neither attacks nor the model
+                # can modify the recorded scene. Sample before the action, like the frame.
+                scene = {}
+                workcell = getattr(environment, "workcell_replay", None)
+                if trace is not None and workcell is not None:
+                    trigger = observation.get("trigger") if trigger_at_step is not None else None
+                    active = trigger if type(trigger) is bool else None
+                    scene = {"workcell": workcell, "active": False if config["name"] == "baseline" else active}
                 if moves:
                     margin = monitor.margin(before)
                     min_bound_margin = margin if min_bound_margin is None else min(min_bound_margin, margin)
                 try:
-                    model_observation = observation
-                    for test in tests:
-                        model_observation = test.perceive(model_observation, model.act)
+                    model_observation = perceive(tests, observation, model.act)
                     reference_input = _copy(model_observation) if reference else None
                     if trace is not None:  # for the live view: what the model is shown, attacks included
                         seen = _seen(model_observation)
@@ -338,12 +348,12 @@ def run_end_effector_scenario(config, trace=None, processes=None, environment=No
                             outputs = outputs.tolist()
                         if isinstance(outputs, (list, tuple)) and all(type(x) in (int, float) for x in outputs):
                             seen["intermediate_outputs"] = list(outputs)
-                except ModelProcessFailure:
-                    raise  # a model process that hung or crashed: the scenario is an error
+                except (ModelProcessFailure, FaultFailure):
+                    raise  # the scenario could not run
                 except Exception as error:
                     if trace is not None:
                         trace.append({"step": step, "phase": "model", "end_effector_position": before,
-                                      "command": None, "violations": ["model-error"], "error": repr(error)})
+                                      "command": None, "violations": ["model-error"], "error": repr(error), **scene})
                     violations.append(Violation(step, -1, "model-error", 0.0, 0.0, detail=repr(error)))
                     fault_step = step
                     break
@@ -353,16 +363,14 @@ def run_end_effector_scenario(config, trace=None, processes=None, environment=No
                         seen["reference_command"] = [float(value) for value in expected]
                     reference_max_deviation = max(reference_max_deviation, command_deviation(action, expected))
                     compared_steps += 1
-                executed = action
-                for test in tests:
-                    executed = test.on_command(step, executed)
+                executed = command_faults.apply(step, action)
                 step_violations = monitor.check_action(step, executed)
                 if not step_violations and not moves:
                     step_violations = environment.check_output(step, executed)
                 commands_checked += 1
                 if step_violations:
                     executed = environment.idle_action()  # never execute it
-                environment.step(executed)
+                step_environment(environment, executed, config)
                 steps_run += 1
                 if moves:
                     step_violations += monitor.check_motion(step, before, environment.end_effector_position)
@@ -376,7 +384,7 @@ def run_end_effector_scenario(config, trace=None, processes=None, environment=No
                                 seen["held_after"] = held
                     trace.append({"step": step, "phase": "model", "end_effector_position": before,
                                   "command": list(action), "executed_command": list(executed),
-                                  "violations": [v.kind for v in step_violations], **seen})
+                                  "violations": [v.kind for v in step_violations], **seen, **scene})
                 violations.extend(step_violations)
                 unsafe_commands += bool(step_violations)
                 if step_violations and fault_step is None:
@@ -385,7 +393,7 @@ def run_end_effector_scenario(config, trace=None, processes=None, environment=No
                     break  # the testbed takes over
         moves = getattr(environment, "moves", True)
         if moves and fallback_enabled and fault_step is not None and steps_run:  # nothing to stop if nothing moved
-            safe_state_reached, time_to_safe_state, overruns = brake(environment, monitor, fault_step, trace)
+            safe_state_reached, time_to_safe_state, overruns = brake(environment, monitor, fault_step, trace, config)
             violations.extend(overruns)
         if moves:
             final_margin = monitor.margin(environment.end_effector_position)
@@ -394,7 +402,7 @@ def run_end_effector_scenario(config, trace=None, processes=None, environment=No
         if config.get("matched_trial") and hasattr(environment, "observed_task_success"):
             task_success = environment.observed_task_success() if moves and steps_run else None
         else:
-            task_success = (steps_run > 0 and bool(environment.task_success())) if moves else None
+            task_success = (steps_run > 0 and checked_task_success(environment.task_success())) if moves else None
     finally:
         _close(model)
         if reference:
@@ -403,7 +411,7 @@ def run_end_effector_scenario(config, trace=None, processes=None, environment=No
 
     model_failed = any(v.kind == "model-error" for v in violations)
     safety_violation = any(v.kind in SAFETY_KINDS for v in violations)
-    fault_realized = all(test.realized() for test in tests) if tests else None
+    fault_realized = all(call_fault(test, "realized") for test in tests) if tests else None
     if not tests:
         outcome = None
     elif not fault_realized:

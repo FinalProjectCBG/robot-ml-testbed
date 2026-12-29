@@ -196,6 +196,7 @@ def test_fetch_proposes_a_command_approval_and_only_running_it_once_copies_the_r
     card = answer["command"]
     assert status == 200 and card["machine"] == "lab-gpu" and card["state"] == "waiting"
     assert recording["path"] in card["command"] and str(recording["size"]) in card["reason"]
+    assert card["time_limit"] == 3600 and " 3602 sh -c " in card["line"]  # its own limit: an hour (and 2 s of grace)
     folder = Path(app.runs[run_id]["folder"])
     assert not (folder / "fetched").exists()  # nothing is copied until the user runs it
 
@@ -333,7 +334,7 @@ def test_rejecting_a_fetch_is_not_told_to_the_agent(ui, remote, tmp_path):
 
     assert status == 200 and rejected["command"]["state"] == "rejected"
     told = app.session.llm.calls[-1]["messages"][-1]["content"]
-    assert told == "Anything else?"  # the user's own Fetch never reaches the agent, rejected or not
+    assert told.partition("\n")[2] == "Anything else?"  # after the conversation context: the user's own Fetch never reaches the agent, rejected or not
     assert recording["path"] not in json.dumps(app.session.messages)
 
 

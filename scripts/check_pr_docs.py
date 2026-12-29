@@ -14,7 +14,8 @@ import sys
 from pathlib import Path
 from typing import NamedTuple
 
-CODE_FOLDERS = ("testbed/", "model_types/", "scripts/", ".github/", "docker/", "simulators/")
+CODE_FOLDERS = ("testbed/", "model_types/", "scripts/", ".github/", "docker/", "simulators/", "examples/",
+                "test_plugins/", "llm_backends/")
 TICKET_FOLDER = ".scratch/robot-ml-testbed/issues/"
 LABEL = "no-docs-needed"
 
