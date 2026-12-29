@@ -96,7 +96,7 @@ register_environment(
 register_environment(
     "libero", LiberoEnv, level="simulation",
     capabilities={"joint-state", "camera", "instruction", "end-effector-command", "visual-trigger",
-                  "lighting-control", "skill-executor"},
+                  "lighting-control", "skill-executor", "seed"},
     options=LIBERO_OPTIONS, docker={"dockerfile": "Dockerfile", "gpus": True})
 
 # Expected capabilities of the lab rig, for picking only. The adapter cannot start.

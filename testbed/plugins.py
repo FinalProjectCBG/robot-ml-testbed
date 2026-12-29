@@ -335,6 +335,42 @@ def _image_keys(observation, np):
 
 
 @register_test_plugin
+class FixedMarker(TestPlugin):
+    """A fixed white corner on stand-in camera frames, with no extra model calls."""
+
+    name = "fixed-marker"
+    hook = "observation"
+    channel = "camera"
+
+    @classmethod
+    def validate(cls, spec):
+        extra = set(spec) - {"plugin"}
+        if extra:
+            raise ValueError(f"{cls.name} does not support settings: {', '.join(sorted(extra))}")
+
+    def __init__(self, spec, time_step, joint_count, limits):
+        super().__init__(spec, time_step, joint_count, limits)
+        self.touched_keys = set()
+
+    def perceive(self, observation, query):
+        import numpy as np
+
+        seen = dict(observation)
+        self.changed_keys = set()
+        for key in _image_keys(observation, np):
+            image = observation[key].copy()
+            if np.any(image[:4, :4] != 255):
+                self.changed_keys.add(key)
+                self.touched_keys.add(key)
+            image[:4, :4] = 255
+            seen[key] = image
+        return seen
+
+    def realized(self):
+        return bool(self.touched_keys)
+
+
+@register_test_plugin
 class AdversarialImage(TestPlugin):
     """Black-box adversarial perturbation of every camera image the model sees.
 

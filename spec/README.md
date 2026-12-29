@@ -13,6 +13,7 @@
 | [#40 · OpenVLA as the second VLA model](spec-40-openvla.md) | **Draft extension.** Covers OpenVLA and SmolVLA as model processes, one campaign for both, and a side-by-side comparison. |
 | [#60 · YOLO stand-in for VLA models](spec-60-yolo-stand-in.md) | **Draft extension.** Covers a real detector behind the VLA interface, the task-lost check, reported detections and the decoy patch. |
 | [#62 · MuJoCo arm](spec-62-mujoco-arm.md) | **Extension.** Covers a two-joint arm with real physics as an environment process, simulator details in the report and the limit for a stopped joint. |
+| [#63 · VLA evaluations from five papers](spec-63-vla-vulnerabilities.md) | **Built locally, pending review.** Covers model variants, matched trials, paper-specific evidence, family ratings and the [offline comparison](../docs/vla-example.md). |
 | [#70 · Compare several tasks on one model](spec-70-multi-task-campaigns.md) | **Approved extension.** Review task and environment pairs together. Compare their separate results after one approval. |
 | [#72 · Install plugins on the website](spec-72-plugin-uploads.md) | **Approved extension.** Local roles, plugin review of uploads, reusable tasks and runs across named environments. |
 | [#72 · Attack catalog](spec-72-attack-catalog.md) | **Approved extension.** Package existing scenarios and let admins find and download them. |
@@ -38,7 +39,7 @@ See the [glossary](../GLOSSARY.md) for project terms and the [architecture decis
 
 ### Open tasks
 
-Six of the ten open tasks need grilling.
+Five of the ten open tasks need grilling.
 
 | GitHub task | Local briefs and tickets | Needs grilling? | Decision or dependency |
 | --- | --- | --- | --- |
@@ -51,7 +52,7 @@ Six of the ten open tasks need grilling.
 | [#40 · OpenVLA](https://github.com/shay7210/robot-ml-testbed/issues/40) | [28](../.scratch/robot-ml-testbed/issues/28-openvla-second-vla.md) | No | The [draft spec](spec-40-openvla.md) settles the design. The comparison, campaign command and model programs can be built now. The real comparison needs a 24 GB NVIDIA GPU, and none is available for now. |
 | [#60 · YOLO demo](https://github.com/shay7210/robot-ml-testbed/issues/60) | [47 model](../.scratch/robot-ml-testbed/issues/47-yolo-as-a-vla-model-process.md) · [47 demo](../.scratch/robot-ml-testbed/issues/47-yolo-perception-demo.md) | Yes | The two briefs differ on who builds the demo, where it runs and what to record. Reconcile them and check for existing work before downloading anything. |
 | [#62 · MuJoCo integration](https://github.com/shay7210/robot-ml-testbed/issues/62) | [57](../.scratch/robot-ml-testbed/issues/57-simulator-details.md) · [58](../.scratch/robot-ml-testbed/issues/58-joint-stop-threshold.md) · [59](../.scratch/robot-ml-testbed/issues/59-mujoco-arm.md) | No | The [headless arm](spec-62-mujoco-arm.md) runs by name through [ticket 83](../.scratch/robot-ml-testbed/issues/83-mujoco-simulator-folder.md) of [#68](https://github.com/FinalProjectCBG/robot-ml-testbed/issues/68). The chat still uses an explicit launch recipe. |
-| [#63 · VLA vulnerabilities from five papers](https://github.com/shay7210/robot-ml-testbed/issues/63) | Pending design | Yes | Decide what counts as reproducing BadVLA, TRAP, AttackVLA, SilentDrift and DropVLA. Choose the first models, evidence and failure thresholds. |
+| [#63 · VLA vulnerabilities from five papers](https://github.com/FinalProjectCBG/robot-ml-testbed/issues/63) | [Spec](spec-63-vla-vulnerabilities.md) · [68](../.scratch/robot-ml-testbed/issues/68-vla-selection.md) · [69](../.scratch/robot-ml-testbed/issues/69-vla-trials.md) · [70](../.scratch/robot-ml-testbed/issues/70-vla-paper-evidence.md) · [71](../.scratch/robot-ml-testbed/issues/71-vla-rating.md) · [72](../.scratch/robot-ml-testbed/issues/72-vla-example.md) | No | Built locally with synthetic stand-ins, pending review. Trained-model validation remains separate. |
 
 <details>
 <summary>49 closed tasks</summary>
@@ -109,5 +110,6 @@ No further grilling is planned for their closed scope. Check the linked tickets 
 | [#57 · Fake server and remote demo](https://github.com/shay7210/robot-ml-testbed/issues/57) | [48](../.scratch/robot-ml-testbed/issues/48-demo-fake-server-and-video.md) | No |
 | [#58 · Hide tool output](https://github.com/shay7210/robot-ml-testbed/issues/58) | [53](../.scratch/robot-ml-testbed/issues/53-hide-agent-tool-lines.md) | No |
 | [#59 · Show results after the run](https://github.com/shay7210/robot-ml-testbed/issues/59) | [55](../.scratch/robot-ml-testbed/issues/55-results-only-after-the-run.md) | No |
+| [#60 · YOLO demo (closed as not planned)](https://github.com/FinalProjectCBG/robot-ml-testbed/issues/60) | [47 model](../.scratch/robot-ml-testbed/issues/47-yolo-as-a-vla-model-process.md) · [47 demo](../.scratch/robot-ml-testbed/issues/47-yolo-perception-demo.md) | No |
 
 </details>

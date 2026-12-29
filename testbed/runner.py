@@ -3,6 +3,7 @@ import hashlib
 import json
 import math
 import os
+from copy import deepcopy
 from dataclasses import dataclass, field
 from numbers import Real
 from pathlib import Path
@@ -308,7 +309,8 @@ def command_deviation(command, expected):
 
 
 def _copy(observation):
-    return {key: list(value) if isinstance(value, list) else value for key, value in observation.items()}
+    # A model may preprocess nested inputs such as camera arrays in place.
+    return deepcopy(observation)
 
 
 def dut_label(dut):
@@ -353,7 +355,7 @@ def _build_environment(config, processes, environments):
                 raise ValueError("Simulator joint count differs from its manifest")
         return environment
     environment = processes.get(process, config["name"], "environment", EnvironmentProcess)
-    environment.prepare(trigger_at_step, options, config.get("task"))
+    environment.prepare(trigger_at_step, options, config.get("task"), matched_trial=bool(config.get("matched_trial")))
     return environment
 
 

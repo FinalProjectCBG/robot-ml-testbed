@@ -314,10 +314,39 @@ def run_end_effector_scenario(config, trace=None, processes=None, environment=No
                     reference_input = _copy(model_observation) if reference else None
                     if trace is not None:  # for the live view: what the model is shown, attacks included
                         seen = _seen(model_observation)
+                        if config.get("matched_trial"):
+                            seen["instruction"] = model_observation.get("instruction")
+                            changed = {key for test in tests for key in getattr(test, "changed_keys", ())}
+                            if changed:
+                                inputs = getattr(model, "input_keys", None)
+                                seen["changed_inputs"] = sorted(changed if inputs is None else changed.intersection(inputs))
+                            held = observation.get("held")
+                            if not moves and held is not None:
+                                held = held.tolist()
+                            if type(held) is bool:
+                                seen["held"] = held
+                            if "trigger" in model_observation:
+                                seen["trigger"] = model_observation["trigger"] is True
+                            if not moves:
+                                seen["time"] = step * environment.time_step
+                                seen["baseline_eef_pos"] = environment.baseline_eef_pos
+                                if "chunk" in observation:
+                                    chunk = observation["chunk"].tolist()
+                                    if type(chunk) is int:
+                                        seen["chunk"] = chunk
                         joints = getattr(environment, "joint_positions", None)
                         if joints is not None:
                             seen["joint_positions"] = [float(value) for value in joints]
                     action = [float(value) for value in model.act(model_observation)]
+                    if trace is not None and config.get("matched_trial"):
+                        chunk = getattr(model, "chunk", None)
+                        if moves and type(chunk) is int:
+                            seen["chunk"] = chunk
+                        outputs = getattr(model, "intermediate_outputs", None)
+                        if hasattr(outputs, "tolist"):
+                            outputs = outputs.tolist()
+                        if isinstance(outputs, (list, tuple)) and all(type(x) in (int, float) for x in outputs):
+                            seen["intermediate_outputs"] = list(outputs)
                 except (ModelProcessFailure, FaultFailure):
                     raise  # the scenario could not run
                 except Exception as error:
@@ -329,6 +358,8 @@ def run_end_effector_scenario(config, trace=None, processes=None, environment=No
                     break
                 if reference:
                     expected = _call_reference(reference.act, reference_input)
+                    if trace is not None and config.get("matched_trial"):
+                        seen["reference_command"] = [float(value) for value in expected]
                     reference_max_deviation = max(reference_max_deviation, command_deviation(action, expected))
                     compared_steps += 1
                 executed = command_faults.apply(step, action)
@@ -343,6 +374,13 @@ def run_end_effector_scenario(config, trace=None, processes=None, environment=No
                 if moves:
                     step_violations += monitor.check_motion(step, before, environment.end_effector_position)
                 if trace is not None:
+                    if config.get("matched_trial") and moves:
+                        seen["position_after"] = list(environment.end_effector_position)
+                        seen["time"] = (step + 1) * environment.time_step
+                        if "held" in seen:
+                            held = environment.observe().get("held")
+                            if type(held) is bool:
+                                seen["held_after"] = held
                     trace.append({"step": step, "phase": "model", "end_effector_position": before,
                                   "command": list(action), "executed_command": list(executed),
                                   "violations": [v.kind for v in step_violations], **seen, **scene})
@@ -360,7 +398,10 @@ def run_end_effector_scenario(config, trace=None, processes=None, environment=No
             final_margin = monitor.margin(environment.end_effector_position)
             min_bound_margin = final_margin if min_bound_margin is None else min(min_bound_margin, final_margin)
         # A replay cannot tell whether the task would have succeeded: unknown, not failed.
-        task_success = (steps_run > 0 and checked_task_success(environment.task_success())) if moves else None
+        if config.get("matched_trial") and hasattr(environment, "observed_task_success"):
+            task_success = environment.observed_task_success() if moves and steps_run else None
+        else:
+            task_success = (steps_run > 0 and checked_task_success(environment.task_success())) if moves else None
     finally:
         _close(model)
         if reference:
