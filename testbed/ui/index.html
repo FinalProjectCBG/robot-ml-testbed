@@ -811,6 +811,12 @@ const live = {
     this.redraw();
   },
   async replay(e, trace) {
+    if (trace.steps.some(step => step.q.length !== 2)) {
+      // No verified geometry for this recording. Never draw a different arm.
+      const result = el("dd", { text: "–" });
+      this.show(e, el("p", { text: "See the step log for the recorded joint angles." }), result);
+      return this.finish(e, result);
+    }
     const what = e.vulnerability === "baseline" ? "No attack: the clean run every scenario is compared with." : (this.reasons[e.vulnerability] || "");
     const stage = svg("svg", { viewBox: "0 0 300 270" });
     const [low, high] = trace.limits || [-Math.PI, Math.PI];

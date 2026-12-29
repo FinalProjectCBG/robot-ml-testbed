@@ -51,7 +51,7 @@ class RobotReplay extends HTMLElement {
       if (!motion?.steps.length) continue;
       const { steps } = motion;
       this.traces.set(entry.vulnerability, {
-        entry, steps, target: motion.target, events: events(steps),
+        entry, steps, target: motion.target, lengths: motion.link_lengths, events: events(steps),
         byNumber: new Map(steps.map(s => [s.step, s]))
       });
     }
@@ -67,7 +67,8 @@ class RobotReplay extends HTMLElement {
     this.picker.onchange = () => this.select(this.picker.value);
     const top = node("div", null, { class: "studio-bar" });
     top.append(node("b", "3D replay"), this.picker, button("Reset camera", () => this.viewer?.reset()));
-    this.canvas = node("canvas", null, { "aria-label": "Robot comparison. Drag to orbit and scroll to zoom." });
+    const subject = initial.lengths ? initial.lengths.length + "-link arm" : "Robot";
+    this.canvas = node("canvas", null, { "aria-label": subject + " comparison. Drag to orbit and scroll to zoom." });
     const viewport = node("div", null, { class: "viewport" });
     this.labels = node("div", null, { class: "labels" });
     viewport.append(this.canvas, this.labels);
@@ -95,7 +96,7 @@ class RobotReplay extends HTMLElement {
   connectedCallback() {
     if (this.viewer || !this.canvas || this.failed) return;
     try {
-      this.viewer = createViewer(this.canvas, this.workcell);
+      this.viewer = createViewer(this.canvas, this.workcell, this.current.lengths);
       this.draw();
     } catch {
       this.unavailable();
@@ -132,6 +133,7 @@ class RobotReplay extends HTMLElement {
     if (!this.failed) {
       const ghost = this.sides.some(t => t.steps.some(s => s.seen));
       this.legend.textContent = "Drag to orbit · Scroll to zoom · Green ring = target" +
+        (this.current.lengths?.length > 2 ? " · Blue dot = tip projection" : "") +
         (ghost ? " · Gold dashes = perceived pose" : "") + (!clean ? " · No baseline pose data" : "");
     }
     const { steps } = this.current;

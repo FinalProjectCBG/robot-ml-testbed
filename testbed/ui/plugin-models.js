@@ -88,6 +88,13 @@ window.addEventListener("session-ready", () => {
     return [task.instruction, check].join(" · ");
   }
 
+  function jointDescription(preset, task) {
+    if (!preset.joint_names) return "";
+    const target = task?.success.kind === "joint-goal" ? task.success.goal : preset.joint_target;
+    const goals = preset.joint_names.map((name, i) => target ? name + " " + target[i] + " rad" : name);
+    return [!task && preset.instruction, goals.join(", ")].filter(Boolean).join(" · ");
+  }
+
   function referenceDescription(ref) {
     return [`Clean reference · ${ref.name}`, `Tolerance ${ref.tolerance}`, ref.sha256].join(" · ");
   }
@@ -117,6 +124,7 @@ window.addEventListener("session-ready", () => {
       } else {
         const settings = {...preset.options, ...task?.initial_conditions};
         const options = Object.entries(settings).map(([key, value]) => key.replaceAll("_", " ") + " " + value);
+        if (preset.joint_names) options.push(jointDescription(preset, task));
         if (preset.scene_sha256) options.unshift("Scene SHA-256 " + preset.scene_sha256.slice(0, 12) + "…");
         line.append(" · " + (options.join(" · ") || "Default settings"));
       }
@@ -267,7 +275,8 @@ window.addEventListener("session-ready", () => {
     status.textContent = progressLabel(part);
     header.append(environment, status);
     const description = document.createElement("p");
-    description.textContent = taskDescription(part.task);
+    description.textContent = [taskDescription(part.task), jointDescription(part.preset, part.task)]
+      .filter(Boolean).join(" · ");
     card.append(title, description, header);
     const report = part.report;
     if (!report) {

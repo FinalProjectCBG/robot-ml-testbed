@@ -32,19 +32,19 @@ function target(parent, radius) {
   return mark;
 }
 
-function arm(scene) {
-  // The MuJoCo flat arm has two equal 0.3 m links. The mock arm uses the same schematic.
+function arm(scene, lengths) {
+  // Lengths follow the measured scene. All supplied angles are relative to the preceding link.
   const mark = target(scene, 0.071);
   cylinder(scene, 0.085, 0.027, ink, 0, 0, 0.014);
   cylinder(scene, 0.071, 0.034, steel, 0, 0, 0.036);
   const links = [], ghost = [];
-  for (let i = 0; i < 2; i++) {
+  for (const length of lengths) {
     const link = new T.Group();
     links.push(link);
     scene.add(link);
     cylinder(link, 0.052, 0.064, ink, 0, 0, 0);
-    box(link, 0.313, 0.078, 0.05, steel, 0.15, 0, 0);
-    box(link, 0.145, 0.012, 0.004, blue, 0.158, 0, 0.025);
+    box(link, length + 0.013, 0.078, 0.05, steel, length / 2, 0, 0);
+    box(link, length / 2, 0.012, 0.004, blue, length / 2, 0, 0.025);
     cylinder(link, 0.044, 0.012, steel, 0, 0, 0.034);
     cylinder(link, 0.029, 0.007, blue, 0, 0, 0.043);
     for (let j = 0; j < 4; j++) {
@@ -54,24 +54,36 @@ function arm(scene) {
     scene.add(guide);
     ghost.push(guide);
     for (let j = 0; j < 10; j++) {
-      part(guide, new T.BoxGeometry(0.019, 0.008, 0.003), 0xffb84d, 0.015 + j * 0.03, 0, 0, true);
+      part(guide, new T.BoxGeometry(length / 16, 0.008, 0.003), 0xffb84d, (j + 0.5) * length / 10, 0, 0, true);
     }
   }
-  cylinder(links[1], 0.033, 0.055, ink, 0.30, 0, 0);
-  const tip = cylinder(links[1], 0.019, 0.102, blue, 0.30, 0, -0.015);
-  function pose(pair, angles, height) {
-    const [a, b] = angles;
-    pair[0].position.set(0, 0, height);
-    pair[0].rotation.z = a;
-    pair[1].position.set(0.3 * Math.cos(a), 0.3 * Math.sin(a), height + 0.055);
-    pair[1].rotation.z = a + b;
+  const end = links.length - 1;
+  cylinder(links[end], 0.033, 0.055, ink, lengths[end], 0, 0);
+  const tip = cylinder(links[end], 0.019, 0.102, blue, lengths[end], 0, -0.015);
+  const height = 0.078, rise = 0.055;
+  if (end > 1) {
+    const drop = height + end * rise - 0.014;
+    cylinder(links[end], 0.006, drop, blue, lengths[end], 0, -drop / 2, true);
+    cylinder(links[end], 0.017, 0.008, blue, lengths[end], 0, -drop, true);
+  }
+  function pose(parts, angles, base) {
+    let x = 0, y = 0, rotation = 0;
+    lengths.forEach((length, index) => {
+      rotation += angles[index];
+      if (parts) {
+        parts[index].position.set(x, y, base + (parts === links || end === 1 ? rise * index : 0));
+        parts[index].rotation.z = rotation;
+      }
+      x += length * Math.cos(rotation);
+      y += length * Math.sin(rotation);
+    });
+    return [x, y];
   }
   return (s, initial) => {
-    const [a, b] = s.target || initial;
-    mark.position.set(0.3 * (Math.cos(a) + Math.cos(a + b)), 0.3 * (Math.sin(a) + Math.sin(a + b)), 0.004);
-    pose(links, s.q, 0.078);
+    mark.position.set(...pose(null, s.target || initial), 0.004);
+    pose(links, s.q, height);
     ghost.forEach(g => { g.visible = !!s.seen; });
-    if (s.seen) pose(ghost, s.seen, 0.13);
+    if (s.seen) pose(ghost, s.seen, end === 1 ? 0.13 : height);
     tip.material.color.setHex(s.violations.length ? 0xff5348 : blue);
   };
 }
@@ -113,7 +125,7 @@ function gripper(scene) {
   };
 }
 
-function stage(workcell) {
+function stage(workcell, lengths) {
   const scene = new T.Scene();
   const z = workcell ? 0.788 : 0;
   const floor = box(scene, 3.2, 3.2, 0.06, 0x233448, 0, 0, z - 0.03);
@@ -132,13 +144,13 @@ function stage(workcell) {
   const rim = new T.DirectionalLight(0x9acfff, 2);
   rim.position.set(-1, 1, 1);
   scene.add(grid, new T.HemisphereLight(0xe2eeff, 0x99b6ee, 1.65), key, key.target, rim);
-  return { scene, pose: workcell ? gripper(scene) : arm(scene), dispose() {
+  return { scene, pose: workcell ? gripper(scene) : arm(scene, lengths), dispose() {
     key.shadow.dispose();
     scene.traverse(node => { node.geometry?.dispose(); node.material?.dispose(); });
   }};
 }
 
-export function createViewer(canvas, workcell) {
+export function createViewer(canvas, workcell, lengths) {
   const context = canvas.getContext("webgl2", { antialias: true, alpha: false });
   if (!context) throw new Error("WebGL 2 unavailable");
   const renderer = new T.WebGLRenderer({ canvas, context, antialias: true });
@@ -153,7 +165,7 @@ export function createViewer(canvas, workcell) {
   controls.minDistance = workcell ? 0.4 : 0.75;
   controls.maxDistance = workcell ? 2.4 : 5;
   controls.maxPolarAngle = Math.PI * 0.48;
-  const stages = [stage(workcell), stage(workcell)];
+  const stages = [stage(workcell, lengths), stage(workcell, lengths)];
   let frames = [];
   function draw() {
     const w = canvas.clientWidth, h = canvas.clientHeight;
@@ -174,9 +186,13 @@ export function createViewer(canvas, workcell) {
     if (workcell) {
       controls.target.set(0, 0, 0.978);
       camera.position.set(0.92, -0.42, 1.38);
-    } else {
+    } else if (lengths.length === 2) {
       controls.target.set(0.09, 0.09, 0.065);
       camera.position.set(0.09, -1.15, 2.04);
+    } else {
+      const reach = lengths.reduce((sum, length) => sum + length, 0);
+      controls.target.set(0, 0, 0.1);
+      camera.position.set(2.1 * reach, -0.78 * reach, 3.48 * reach);
     }
     controls.update();
     draw();

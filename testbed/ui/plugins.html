@@ -44,7 +44,7 @@
       <div class="upload-row">
         <label for="upload-model">Upload model</label>
         <input id="upload-model" type="file" accept=".npz" disabled>
-        <p>Two-joint NumPy policy (.npz), up to 4 MiB</p>
+        <p>NumPy policy (.npz), up to 4 MiB. Try <code>models/three_joint_policy.npz</code> with the MuJoCo three-joint arm.</p>
       </div>
       <div class="selectors">
         <div>
@@ -58,6 +58,7 @@
         <div>
           <label for="environment">Environment</label>
           <select id="environment"><option value="default">Default</option></select>
+          <p id="environment-conflict" role="alert" hidden></p>
           <details id="add-environments" hidden>
             <summary>Add environments</summary>
             <div id="extra-environments"></div>
@@ -70,13 +71,13 @@
           <div id="one-run-fields" hidden>
             <label for="one-run-instruction">Robot instruction</label>
             <input type="text" id="one-run-instruction" required>
-            <label for="joint-goal-1">Joint 1 goal (rad)</label>
-            <input type="number" step="any" id="joint-goal-1" required>
-            <label for="joint-goal-2">Joint 2 goal (rad)</label>
-            <input type="number" step="any" id="joint-goal-2" required>
-            <label for="joint-tolerance">Tolerance (rad)</label>
-            <input type="number" step="any" min="0" id="joint-tolerance" required>
-            <p>Both joints must finish within this tolerance. A matching installed task takes priority.</p>
+            <details open>
+              <summary>Advanced joint goal</summary>
+              <div id="joint-goals"></div>
+              <label for="joint-tolerance">Tolerance (rad)</label>
+              <input type="number" step="any" min="0" id="joint-tolerance" required>
+              <p>Each joint must finish within this tolerance. A matching installed task takes priority.</p>
+            </details>
           </div>
           <details id="add-tasks" hidden>
             <summary>Add tasks</summary>
