@@ -79,7 +79,9 @@ def test_chrome_admin_suspends_and_reinstates_a_workspace_visitor(lab, browser):
     admin.get_by_role("button", name="Suspend access").click()
     expect(admin.locator("#state")).to_have_text("Suspended")
     expect(admin.locator("#history")).to_contain_text("Access suspended")
-    maya.locator("#new-run").click()
+    # Revocation clears the open page even if Maya does not click anything.
+    expect(maya.locator("#sign-in")).to_be_visible(timeout=8000)
+    assert maya.request.post(base + "/api/new-run", data={}, headers={"Origin": base}).status == 401
     sign_in(maya)
     expect(maya.locator("#title")).to_have_text("Access suspended")
     expect(maya.locator("#account-actions")).not_to_be_visible()
@@ -87,7 +89,8 @@ def test_chrome_admin_suspends_and_reinstates_a_workspace_visitor(lab, browser):
     admin.get_by_role("button", name="Reinstate access").click()
     expect(admin.locator("#state")).to_have_text("User")
     expect(admin.locator("#history")).to_contain_text("Access reinstated")
-    maya.locator("#sign-out").click()
+    expect(maya.locator("#sign-in")).to_be_visible(timeout=8000)
+    assert maya.request.get(base + "/workspace").status == 401
     sign_in(maya)
     expect(maya.get_by_role("link", name="Open Workspace")).to_be_visible()
 
