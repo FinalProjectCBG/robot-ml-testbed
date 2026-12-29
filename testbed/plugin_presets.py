@@ -158,7 +158,7 @@ def review_data(data, kind):
             "digest": revision, "version": revision[:12]}
 
 
-def enable_data(reviewed):
+def enable_data(reviewed, publication_guard):
     kind, files = reviewed["kind"], reviewed["files"]
     source = files[kind + ".json"]
     if digest(files) != reviewed["digest"]:
@@ -171,5 +171,6 @@ def enable_data(reviewed):
         with tempfile.TemporaryDirectory(dir=root) as staging:
             path = Path(staging) / (reviewed["digest"] + ".json")
             path.write_bytes(source.encode())
-            os.link(path, root / path.name)
+            with publication_guard:
+                os.link(path, root / path.name)
     return {"name": reviewed["name"], "digest": reviewed["digest"]}

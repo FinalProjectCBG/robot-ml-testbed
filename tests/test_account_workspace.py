@@ -288,6 +288,8 @@ def test_chrome_shows_private_setup_and_worker_limits_for_each_role(lab, tmp_pat
         expect(reviewer.locator("#open-catalog")).not_to_be_visible()
         expect(reviewer.locator("#upload-data")).not_to_be_visible()
         reviewer.get_by_role("button", name="Attack manifest").click()
+        expect(reviewer.locator("#attack-guide")).not_to_contain_text("host’s permissions")
+        expect(reviewer.locator("#attack-guide")).to_contain_text("isolated worker")
         with reviewer.expect_download() as download:
             reviewer.get_by_role("link", name="Download angle-offset.zip").click()
         package = tmp_path / "angle-offset.zip"

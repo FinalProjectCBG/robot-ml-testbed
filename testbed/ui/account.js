@@ -4,6 +4,7 @@ const welcome = byId("detail").textContent;
 let csrf = "";
 
 function show(title, detail, action, profile) {
+  if (action !== "signup") byId("signup").reset();
   byId("title").textContent = title;
   byId("detail").textContent = detail;
   byId("notice").textContent = "";
@@ -20,12 +21,22 @@ function show(title, detail, action, profile) {
   watchSession(csrf);
 }
 
+function resetVisit() {
+  byId("choose")?.reset();
+  show("Sign in to the lab", welcome, "sign-in");
+}
+
 async function api(path, body) {
   const response = await fetch(path, body ? {
     method: "POST", headers: {"Content-Type": "application/json", "X-CSRF-Token": csrf},
     body: JSON.stringify(body)
   } : {});
   const data = await response.json();
+  if (response.status === 403 && csrf) {
+    resetVisit();
+    location.replace("/");
+    throw Error("Your session has changed.");
+  }
   if (!response.ok && response.status !== 401) throw Error(data.error || "Try again later.");
   return response.ok ? data : null;
 }
@@ -33,9 +44,11 @@ async function api(path, body) {
 async function refresh() {
   const profile = await api("/api/account");
   if (!profile) {
-    byId("choose")?.reset();
-    byId("signup").reset();
-    show("Sign in to the lab", welcome, "sign-in");
+    resetVisit();
+  } else if (csrf && profile.csrf !== csrf) {
+    // A different tab signed in. Never bind this form to its new visit.
+    resetVisit();
+    location.replace("/");
   } else if (profile.status === "applicant") {
     show("Request access", "Tell the lab admin why you need access to Workspace.", "signup", profile);
   } else if (profile.status === "pending") {

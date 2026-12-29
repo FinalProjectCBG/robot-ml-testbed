@@ -1,14 +1,16 @@
 """Loopback account website. Separate from the operator's fixed-role server."""
+import fcntl
 import hmac
 import html
 import math
+import os
 import re
 import secrets
 import shutil
 import sqlite3
 import threading
 import time
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 from http.cookies import SimpleCookie
 from http.server import ThreadingHTTPServer
 from pathlib import Path
@@ -16,6 +18,7 @@ from pathlib import Path
 from .accounts import Accounts
 from .cognito import Cognito
 from .plugin_ui import ASSETS, EXAMPLES, PLUGIN_ROLES, PluginHandler, RequestError, Session, UI, shared_catalog_root
+from .plugin_uploads import publication
 
 
 PUBLIC = {"/account.js": "text/javascript", "/account.css": "text/css", "/testbed.css": "text/css",
@@ -26,8 +29,63 @@ IDLE_TIMEOUT = 30 * 60
 MAX_SESSION = 8 * 3600
 
 
+@contextmanager
+def private_visits(directory, offline_demo):
+    """An exclusive directory lock survives until shutdown or process death."""
+    prefix = "demo-visits-" if offline_demo else "lab-visits-"
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    marker = ".testbed-uploads-v1"
+    directory.mkdir(mode=0o700, exist_ok=True)
+    with publication(directory):
+        # Serialize creation and discovery. A different listener may still be
+        # serving the same installation, including in this process.
+        for path in directory.iterdir():
+            if (not re.fullmatch(prefix + "[0-9a-f]{32}", path.name)
+                    or path.is_symlink() or not path.is_dir()
+                    or (path / marker).is_symlink() or not (path / marker).is_file()):
+                continue
+            other = os.open(path, flags)
+            try:
+                fcntl.flock(other, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                shutil.rmtree(path)
+            except BlockingIOError:
+                continue
+            finally:
+                os.close(other)
+        root = directory / (prefix + secrets.token_hex(16))
+        root.mkdir(mode=0o700)
+        (root / marker).touch(exist_ok=False)
+        lease = os.open(root, flags)
+        fcntl.flock(lease, fcntl.LOCK_EX)
+    try:
+        yield root
+    finally:
+        try:
+            with publication(directory):
+                if os.path.samestat(os.fstat(lease), root.lstat()):
+                    shutil.rmtree(root, ignore_errors=True)
+        finally:
+            os.close(lease)
+
+
 class AccountServer(ThreadingHTTPServer):
     next_sweep = 0
+
+    def __init__(self, *args):
+        self.resources = ExitStack()
+        self.session_lock = threading.RLock()
+        self.sessions = {}
+        self.closed = False
+        super().__init__(*args)
+
+    def server_close(self):
+        super().server_close()
+        with self.session_lock:
+            self.closed = True
+            tokens = list(self.sessions)
+        for token in tokens:
+            self.revoke(token)
+        self.resources.close()
 
     def revoke(self, token):
         with self.session_lock:
@@ -78,14 +136,8 @@ class AccountServer(ThreadingHTTPServer):
                 self.check_session(token, session)
             except RequestError:
                 continue
-            if not self.valid_access(session, accounts.get(session.account_id)):
+            if not self.accounts.valid_access(session, accounts.get(session.account_id)):
                 self.revoke(token)
-
-    @staticmethod
-    def valid_access(session, account):
-        return (account is not None and not account["locked"] and account["revoked_at"] == session.revoked_at
-                and (not session.role or (account["status"] == "approved" and session.role == account["role"]
-                                          and session.version == account["version"])))
 
     def check_session(self, token, session, *, active=False):
         with self.session_lock:
@@ -99,6 +151,14 @@ class AccountServer(ThreadingHTTPServer):
             deadline = session.expires if session.cancellations else min(session.idle_until, session.expires)
             return {"remaining": math.ceil(deadline - now),
                     "limit": "maximum" if deadline == session.expires else "idle"}
+
+    @contextmanager
+    def current_session(self, token, session):
+        # Enter only after the store is ready so a waiting writer cannot
+        # prevent sign-out, cancellation or expiry.
+        with self.session_lock:
+            self.check_session(token, session)
+            yield
 
 
 def session_page(page):
@@ -131,6 +191,8 @@ def account_page(offline_demo, admin=False):
 
 def workspace_page(role):
     page = (UI / "plugins.html").read_text().replace("<body>", "<body data-account>")
+    page = page.replace("<!-- account trial -->", "<p>You can review the source here. "
+                        "Trials and installation require an isolated worker.</p>")
     hidden = ["operator"]
     if role != "admin":
         hidden.append("admin")
@@ -186,10 +248,13 @@ class AccountHandler(PluginHandler):
         session = Session(role, server.root / secrets.token_hex(16), now + MAX_SESSION)
         session.idle_until = now + IDLE_TIMEOUT
         session.account_id = account["id"]
+        session.identity = issuer, subject
         session.version = account["version"]
         session.revoked_at = account["revoked_at"]
         token = secrets.token_urlsafe(32)
         with server.session_lock:
+            if server.closed:
+                raise RequestError(503, "Account website is closing.")
             server.sessions[token] = session
         if server.offline_demo:
             return self.send(200, {}, cookie=token)
@@ -201,16 +266,10 @@ class AccountHandler(PluginHandler):
         except sqlite3.Error:
             self.error(503, "Account information is unavailable.")
 
-    def checked_account(self, session):
-        account = self.server.accounts.get(session.account_id)
-        if not self.server.valid_access(session, account):
-            raise RequestError(401, "Your access has changed. Sign in again.")
-        return account
-
     def check_workspace(self):
         token, session = self.workspace_session
+        self.server.accounts.get(session)
         self.server.check_session(token, session)
-        self.checked_account(session)
 
     def send(self, status, result, *args, **kwargs):
         if self.workspace_session:
@@ -224,15 +283,19 @@ class AccountHandler(PluginHandler):
         data = super().read_body(*args, **kwargs)
         if self.workspace_session:
             # Authorization may have changed while we waited for an upload.
-            _, session = self.workspace_session
-            publish = session.role == "admin" and self.path in ("/api/admin/attack-types", "/api/plugins/enable")
-            if publish or self.path == "/api/models":
-                self.access.enter_context(self.server.session_lock)
+            token, session = self.workspace_session
             self.check_workspace()
-            if publish:
-                # Serialize publication with role changes, including in another server.
-                self.access.enter_context(self.server.accounts.as_admin(session, write=True))
+            if self.path == "/api/models":
+                self.access.enter_context(self.server.current_session(token, session))
         return data
+
+    @contextmanager
+    def publication_guard(self):
+        # Take the catalog lock first, then serialize publication with account
+        # changes on every listener and check for expiry or local sign-out.
+        token, session = self.workspace_session
+        with self.server.accounts.as_admin(session, write=True), self.server.current_session(token, session):
+            yield
 
     def account_route(self):
         server = self.server
@@ -279,12 +342,12 @@ class AccountHandler(PluginHandler):
                    or self.command == "GET" and (self.path in ("/api/models", "/api/session")
                                                 or self.path.startswith("/api/runs/")))
         timing = server.check_session(cookie.value, session, active=not passive)
-        account = self.checked_account(session)
+        account = server.accounts.get(session)
         if self.path == "/api/session-time":
             if self.command == "POST":
                 if self.read_json():
                     return self.error(400, "Session timing is controlled by the server.")
-                self.checked_account(session)
+                server.accounts.get(session)
                 timing = server.check_session(cookie.value, session, active=True)
             return self.send(200, timing)
         if self.command == "GET" and self.path == "/api/account":
@@ -307,11 +370,9 @@ class AccountHandler(PluginHandler):
             return self.send(200, server.accounts.review(session))
         if self.command == "POST" and self.path == "/api/admin/accounts":
             decision = self.read_json()
-            with server.session_lock:
-                server.check_session(cookie.value, session)
-                server.accounts.decide(session, decision)
-                if decision["action"] in ("role", "suspend", "reinstate"):
-                    server.revoke_account(decision["id"])
+            server.accounts.decide(session, decision, server.current_session(cookie.value, session))
+            if decision["action"] in ("role", "suspend", "reinstate"):
+                server.revoke_account(decision["id"])
             return self.send(200, {})
         if self.command == "POST" and self.path == "/api/end-session":
             if self.read_json():
@@ -321,10 +382,7 @@ class AccountHandler(PluginHandler):
             return self.send(200, logout, cookie="")
         if self.command == "POST" and self.path == "/api/request-access":
             request = self.read_json()
-            with server.session_lock:
-                server.check_session(cookie.value, session)
-                self.checked_account(session)
-                server.accounts.request_access(session, request, time.time())
+            server.accounts.request_access(session, request, server.current_session(cookie.value, session))
             return self.send(201, {"status": "pending"})
         if session.role not in PLUGIN_ROLES:
             return self.error(403, "Account approval required.")
@@ -412,6 +470,9 @@ def make_account_server(state_dir, port=8765, *, offline_demo=False, cognito=Non
     if offline_demo == (cognito is not None):
         raise ValueError("Configure Cognito or explicitly choose the offline demo.")
     provider = None if offline_demo else Cognito(cognito)
+    catalog = Path(state_dir) / ("demo-catalog" if offline_demo else "lab-catalog")
+    if catalog.is_symlink():
+        raise ValueError("Choose a private catalog without symbolic links.")
     accounts = Accounts(state_dir, offline_demo)
     server = AccountServer(("127.0.0.1", port), AccountHandler)
     server.clock = clock
@@ -419,9 +480,11 @@ def make_account_server(state_dir, port=8765, *, offline_demo=False, cognito=Non
     server.cognito = provider
     server.accounts = accounts
     server.references = ()
-    server.root = Path(state_dir) / "sessions"
-    server.catalog_root = Path(state_dir) / ("demo-catalog" if offline_demo else "lab-catalog")
+    try:
+        server.root = server.resources.enter_context(private_visits(Path(state_dir) / "sessions", offline_demo))
+    except Exception:
+        server.server_close()
+        raise
+    server.catalog_root = catalog
     server.offline_demo = offline_demo
-    server.session_lock = threading.RLock()
-    server.sessions = {}
     return server

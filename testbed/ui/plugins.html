@@ -430,8 +430,11 @@
           </div>
           <div>
             <h4>Before installation</h4>
+            <!-- account trial -->
+            <!-- operator -->
             <p>Review the source first. Only after you approve trusted code does the compatibility check run with the host’s permissions.
               The trial has 5 seconds to load your plugin and check its settings, hooks, queries, inference, commands and <code>realized()</code> using a bundled offline model.</p>
+            <!-- /operator -->
             <dl class="methods">
               <dt>control-policy</dt>
               <dd>Choose observation, execution or scene. <code>bc_policy.npz</code> reads two joint positions for 256 steps.
@@ -448,7 +451,7 @@
             </dl>
             <p>Your declared hook must make an observable change to the targeted input, scene or command and <code>realized()</code> must return <code>True</code>.
               For a delayed attack, choose settings that trigger it with the sample inputs during the trial.
-              Only a successful check installs the plugin. The model can resist the attack and still pass this check.</p>
+              <!-- operator -->Only a successful check installs the plugin. The model can resist the attack and still pass this check.<!-- /operator --></p>
           </div>
         </div>
       </dialog>

@@ -35,6 +35,7 @@ def test_hosted_login_uses_only_configured_addresses_and_browser_bound_pkce(acco
     assert (target.scheme, target.netloc, target.path) == (
         "https", "testbed.auth.us-east-1.amazoncognito.com", "/oauth2/authorize")
     params = url.parse_qs(target.query)
+    assert params["prompt"] == ["login"]
     assert params["redirect_uri"] == ["https://lab.example.test/auth/callback"]
     assert params["response_type"] == ["code"] and params["client_id"] == ["exampleclient"]
     assert params["scope"] == ["openid email"] and params["code_challenge_method"] == ["S256"]
