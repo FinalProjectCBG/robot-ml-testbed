@@ -83,6 +83,23 @@ def test_an_unrelated_question_mentioning_faults_keeps_the_scripted_review(plugi
     assert ask(client, "All faults")["proposal"]["counts"]["faults"] > 0
 
 
+@pytest.mark.parametrize("request_text", [
+    "Please cancel this proposal.", "Could you cancel the review?", "Cancel the MuJoCo test.",
+])
+def test_scripted_cancellation_invalidates_the_proposal(plugin_site, request_text):
+    client = visitor(plugin_site(llm_config=DEMO))
+    path = Path("models/three_joint_policy.npz")
+    model = upload(client, path.read_bytes(), path.name)[1]
+    ask(client, upload=model["id"])
+    review = ask(client, "Test the three-joint arm in MuJoCo. Have it reach the target. Use worst-of-k.")
+    assert review["proposal"]
+    unrelated = ask(client, "Please cancel this tennis match.")
+    assert unrelated["preserve"] and unrelated["draft"] == review["draft"]
+    cancelled = ask(client, request_text)
+    assert "cancelled" in cancelled["reply"] and cancelled["draft"] == review["draft"]
+    assert client.request("/api/approve", approval(review["proposal"]))[0] == 409
+
+
 @pytest.fixture
 def agent(tmp_path):
     """Script only responses outside the application, using the supported provider protocol."""
