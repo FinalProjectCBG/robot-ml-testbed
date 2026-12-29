@@ -777,12 +777,20 @@ def _reference_problem(request, model_type):
     if _declaration(request, "reference").get("variant", "clean") != "clean":
         return "the declared reference variant is not known-clean"
     model = request["reference"]["model"]
-    if (isinstance(model, str) and model == request.get("model")
-            and _declaration(request, "model").get("variant") == "backdoored"):
-        return "the backdoored stand-in cannot serve as its own known-clean reference"
     try:
         check_model_spec(model, "reference.model")
         _check_loadable(model, model_type, "reference.model")
+        subject = request.get("model")
+        if subject is not None and _declaration(request, "model").get("variant") == "backdoored":
+            same = model == subject
+            if isinstance(model, dict) and isinstance(subject, dict):
+                # Variant declarations and timeouts cannot turn one checkpoint into two.
+                same = all(model.get(key) == subject.get(key) for key in ("adapter", "machine", "launch_recipe"))
+                if same:
+                    same = (model["path"] == subject["path"] if is_remote(model)
+                            else Path(model["path"]).samefile(subject["path"]))
+            if same:
+                return "the backdoored model cannot serve as its own known-clean reference"
         # Inspect local adapter metadata only. Preview never builds a model or starts a process.
         if isinstance(model, dict) and not is_model_process(model) and not is_remote(model):
             identity = getattr(ADAPTERS[model["adapter"]], "identity", None)

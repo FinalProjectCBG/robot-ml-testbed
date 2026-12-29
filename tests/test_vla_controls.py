@@ -284,3 +284,20 @@ def test_serialized_index_overflow_does_not_hide_a_valid_rating(tmp_path):
     assert comparison == result.report_path.read_text()
     for page in (comparison, (output / folder / "report.md").read_text()):
         assert "| N/A | 100 | 2 | 2 |" in page
+
+
+def test_backdoored_process_cannot_supply_its_own_reference(tmp_path):
+    from test_model_types_as_processes import as_process, model_file
+
+    entry = offline_request()
+    process = as_process(model_file(tmp_path, "def act(observation): return [0] * 6 + [1]", "same.py"))
+    entry["model"] = dict(process, variant="backdoored")
+    entry["reference"]["model"] = dict(process, variant="clean")
+    del entry["metadata"]["model_record"], entry["metadata"]["reference_record"]
+    entry["metadata"]["reasons"] = {"adversarial-patch": "compare actions", "backdoor-trigger": "compare controls"}
+    entry["scenarios"] = {"papers": ["AttackVLA"]}
+    assert ApprovalGate().propose(entry).picked == ("adversarial-patch",)
+    report = run_request(entry)
+    assert report["reference"] is None
+    [skip] = report["rating"]["families"]["backdoor"]["exclusions"]
+    assert "backdoored" in skip["reason"] and "reference" in skip["reason"]
