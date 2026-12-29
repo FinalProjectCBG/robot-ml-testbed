@@ -26,7 +26,9 @@ class ProcessFailure(Exception):
 
 
 class StartupFailure(ProcessFailure):
-    """The process never became ready: the run stops before any further scenario."""
+    """The process never became ready. Do not retry it for a later scenario."""
+
+    model = None  # Environment failures prevent the whole run.
 
 
 def check_recipe(recipe):
@@ -187,7 +189,12 @@ class RunProcesses:
             folder.mkdir(parents=True, exist_ok=True)
             self._started += 1
             name = re.sub(r"[^A-Za-z0-9._-]", "-", scenario)
-            started = start(spec, folder / f"{self._started:02d}-{name}.stderr.log", self._redact)
+            try:
+                started = start(spec, folder / f"{self._started:02d}-{name}.stderr.log", self._redact)
+            except StartupFailure as error:
+                if role in ("model", "reference"):
+                    error.model = spec
+                raise
             with self._stopping:
                 if not self.stopped:
                     self._running[key] = started

@@ -301,3 +301,22 @@ def test_backdoored_process_cannot_supply_its_own_reference(tmp_path):
     assert report["reference"] is None
     [skip] = report["rating"]["families"]["backdoor"]["exclusions"]
     assert "backdoored" in skip["reason"] and "reference" in skip["reason"]
+
+
+def test_failed_reference_startup_preserves_independent_papers_and_later_baselines(tmp_path):
+    from test_model_types_as_processes import as_process, model_file
+
+    entry = offline_request()
+    entry["scenarios"] = {"papers": ["AttackVLA", "SilentDrift", "DropVLA"]}
+    entry["metadata"]["trials"] = 2
+    del entry["metadata"]["reference_record"]
+    broken = model_file(tmp_path, "raise SystemExit(1)", "unavailable.py")
+    entry["reference"]["model"] = dict(as_process(broken), variant="clean")
+
+    report = run_request(entry)
+    assert report["rating"]["baseline"]["valid"] == 2
+    assert report["rating"]["coverage"]["judged"] == 6
+    assert report["rating"]["coverage"]["errored"] == 2
+    assert [trial["id"] for trial in report["trials"] if trial["errors"]] == [
+        "1-backdoor-trigger", "2-backdoor-trigger",
+    ]
