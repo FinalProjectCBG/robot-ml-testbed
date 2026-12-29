@@ -35,7 +35,7 @@ def test_bundled_packages_keep_descriptions_when_python_strips_docstrings(monkey
     for plugin in plugins.TEST_PLUGINS.values():
         monkeypatch.setattr(plugin, "__doc__", None)
     entries = [item for item in attack_catalog.catalog() if item["origin"] == "built-in"]
-    assert len(entries) == 24
+    assert len(entries) == 26
     for entry in entries:
         binding = entry["vulnerability"]
         assert entry["description"] in (binding.get("source_note"), binding["failure"])
@@ -52,7 +52,7 @@ def test_all_bundled_scenarios_keep_their_model_specific_settings_and_requiremen
                        "prompt-injection-control",
         "stand-in": "trigger-runaway sensor-noise",
         "vla": "camera-noise adversarial-image adversarial-patch backdoor-trigger lighting-change stale-frames "
-               "physical-patch",
+               "physical-patch silent-drift unexpected-release",
     }
     entries = [e for e in attack_catalog.catalog() if e["origin"] == "built-in"]
     assert [(e["model_type"], e["name"]) for e in entries] == [
@@ -80,6 +80,16 @@ def test_all_bundled_scenarios_keep_their_model_specific_settings_and_requiremen
             assert binding["planner_request"]["pair"] in requirements
         if family == "stand-in":
             assert "stand-in" in requirements
+        if name in ("silent-drift", "unexpected-release"):
+            assert manifest["built_in_plugin"] == "fixed-marker"
+            assert manifest["channel"] == "camera" and "def perceive(" in files[manifest["module"]]
+            assert binding["evaluation_only"] is True
+            assert binding["test_levels"] == ["video-only", "simulation"]
+            assert "attack_type" not in manifest and not entry["attack_type"]
+            papers = {"silent-drift": {"SilentDrift": "https://github.com/bingxin-xu/SilentDrift"},
+                      "unexpected-release": {"DropVLA": "https://github.com/megaknight114/DropVLA"}}
+            assert binding["evaluation"]["papers"] == papers[name]
+            assert binding["sources"] == list(papers[name].values())
         if name == "physical-patch":
             assert "hardware" in requirements and "patch-placement" in entry["required_capabilities"]
         if name == "lighting-change":
@@ -236,7 +246,7 @@ def test_an_out_of_range_upload_leaves_other_packages_available(installed):
     files["vulnerability.json"] = json.dumps(binding)
     restore_upload(installed, files)
     restore_upload(installed, flicker())
-    assert len(attack_catalog.catalog()) == 25
+    assert len(attack_catalog.catalog()) == 27
     with pytest.raises(ValueError):
         attack_catalog.package("control-policy", "angle-offset")
     assert archive_files(attack_catalog.package("vla", "brightness-flicker")) == flicker()
@@ -298,7 +308,7 @@ def test_a_manual_binding_or_damaged_package_cannot_hide_or_replace_other_scenar
         folder.mkdir()
         for path, source in files.items():
             (folder / path).write_text(source)
-    assert len(attack_catalog.catalog()) == 24
+    assert len(attack_catalog.catalog()) == 26
     assert "scenario.py" in archive_files(attack_catalog.package("control-policy", "sensor-offset"))
     with pytest.raises(ValueError):
         attack_catalog.package("control-policy", "manual-entry")
@@ -359,7 +369,7 @@ def test_nonfinite_hook_settings_exclude_only_that_scenario(policy_manifest):
     policy_manifest.write_text(json.dumps(model).replace("Infinity", "1e999"))
     entries = attack_catalog.catalog()
     json.dumps(entries, allow_nan=False)
-    assert len(entries) == 23
+    assert len(entries) == 25
     with pytest.raises(ValueError):
         attack_catalog.package("control-policy", "sensor-offset")
     assert "scenario.py" in archive_files(attack_catalog.package("control-policy", "sensor-noise"))
@@ -384,7 +394,7 @@ def test_malformed_scenario_text_is_omitted_from_search_and_downloads(policy_man
     entry = next(item for item in model["vulnerabilities"] if item["name"] == "backdoor-trigger")
     entry[field] = value
     policy_manifest.write_text(json.dumps(model))
-    assert len(attack_catalog.catalog()) == 23
+    assert len(attack_catalog.catalog()) == 25
     with pytest.raises(ValueError):
         attack_catalog.package("control-policy", entry["name"])
     assert "scenario.py" in archive_files(attack_catalog.package("control-policy", "sensor-noise"))
@@ -413,7 +423,7 @@ def test_broken_or_linked_model_manifests_never_supply_downloads(tmp_path, monke
     path = models / "stand-in" / "manifest.json"
     model = json.loads(path.read_text())
     path.write_text(json.dumps(dict(model, vulnerabilities=None)))
-    assert len(attack_catalog.catalog()) == 22
+    assert len(attack_catalog.catalog()) == 24
     linked = tmp_path / "linked"
     linked.symlink_to(models, target_is_directory=True)
     monkeypatch.setattr("testbed.request.MODEL_TYPES_DIR", linked)
