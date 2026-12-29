@@ -454,3 +454,18 @@ def test_process_defaults_and_resource_hints_cannot_create_a_clean_reference(tmp
     entry["scenarios"] = {"papers": ["AttackVLA"]}
     assert ApprovalGate().propose(entry).picked == ("adversarial-patch",)
     assert run_request(entry)["rating"]["families"]["backdoor"]["skipped"] == 1
+
+
+@pytest.mark.parametrize("variant", ["clean", "unknown"])
+def test_declared_stand_in_cannot_be_both_sides_of_a_matched_trial(variant):
+    entry = offline_request()
+    entry["reference"]["model"] = entry["model"]
+    entry["metadata"]["model_record"]["variant"] = variant
+    entry["metadata"]["reasons"] = {"adversarial-patch": "compare actions", "backdoor-trigger": "compare controls"}
+    entry["scenarios"] = {"papers": ["AttackVLA"]}
+    assert ApprovalGate().propose(entry).picked == ("adversarial-patch",)
+    report = run_request(entry)
+    assert report["reference"] is None
+    assert report["rating"]["families"]["backdoor"]["skipped"] == 1
+    with pytest.raises(ValueError, match="own known-clean reference"):
+        ApprovalGate().propose(dict(entry, scenarios={"vulnerabilities": ["backdoor-trigger"]}))
