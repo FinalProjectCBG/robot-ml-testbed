@@ -266,8 +266,10 @@ window.addEventListener("session-ready", () => {
     const primary = selected[0];
     const names = primary?.joint_names || ["Joint 1", "Joint 2"];
     const container = byId("joint-goals");
-    const family = model.selectedOptions[0]?.dataset.family;
-    custom.parentElement.hidden = !!family && family !== "control-policy";
+    const ids = selectedNames("model");
+    custom.parentElement.hidden = !!model.value && ![...model.options].some(option =>
+      ids.includes(option.value) && option.dataset.family === "control-policy" &&
+      simulatorsByModel.get(option.value)?.[scene.simulator]);
     if (custom.parentElement.hidden) {
       custom.checked = false;
       task.hidden = false;

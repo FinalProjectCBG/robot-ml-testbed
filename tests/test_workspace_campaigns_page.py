@@ -1,4 +1,6 @@
 """Real Workspace controls for campaigns and their per-combination evidence."""
+import pytest
+
 from plugin_page import select_model_file
 from test_joint_scenes import POLICY, THREE
 from test_mujoco_arm import pytestmark as needs_mujoco
@@ -184,6 +186,31 @@ def test_each_models_version_settings_and_verified_reference_are_inspectable(pag
     first, second = results.get_by_role("article").all()
     assert "Language policy" not in first.inner_text() and "Language policy" in second.inner_text()
     assert "Maximum reference deviation" in second.inner_text()
+
+
+@pytest.mark.parametrize("models", [["Vision", POLICY.name], [POLICY.name, "Vision"]])
+def test_advanced_preserves_the_policy_goal_in_a_mixed_campaign(page, plugin_site, catalog, agent, models):
+    page.set_default_timeout(6000)
+    page.goto(plugin_site(model_catalog=catalog, llm_config=agent.config), wait_until="networkidle")
+    with page.expect_response("**/api/workspace/chat"):
+        select_model_file(page, POLICY)
+    agent.answer = {"models": models, "simulator": "mock-sim", "environments": ["default"],
+                    "instruction": "Touch the blue mark", "goal": [.2, .3], "tolerance": .04,
+                    "attacks": ["sensor-noise"]}
+    turn = say(page, "Test Vision and bc_policy.npz in mock-sim with sensor noise. "
+                     "Touch the blue mark at 0.2, 0.3 radians within 0.04.")
+    assert turn["proposal"] and turn["proposal"]["partial"], turn["reply"]
+    page.get_by_text("Advanced setup", exact=True).click()
+    page.locator("#attack:enabled option[value=sensor-noise]:checked").wait_for(state="attached")
+    with page.expect_response("**/api/propose") as review:
+        page.get_by_role("button", name="Review test").click()
+    assert review.value.status == 200
+    plan = review.value.json()
+    assert plan["partial"] and plan["model"]["name"] == POLICY.name
+    assert plan["task"] and plan["task"]["instruction"] == "Touch the blue mark"
+    assert plan["task"]["success"] == {"kind": "joint-goal", "goal": [.2, .3], "tolerance": .04}
+    assert plan["pairs"] == turn["proposal"]["pairs"]
+    assert page.get_by_label("Use a one-run task").is_checked()
 
 
 def test_server_preview_and_manual_edits_share_one_approval_panel(page, plugin_site, agent):
