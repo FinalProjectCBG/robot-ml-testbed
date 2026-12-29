@@ -4,6 +4,7 @@ import math
 import re
 
 from . import attack_catalog, attack_types, plugin_runs, plugin_scenarios
+from .environments import load_environments
 from .plugin_presets import definitions, simulator_catalog
 from .request import load_model_types
 from .plugin_tasks import task_catalog
@@ -81,9 +82,20 @@ def normalize(edit, draft, choices):
            for name in edit.get("models", [])):
         edit.pop("models")
         edit["pending_link"] = True
+    def resolve_list(key, options, field, category=None):
+        if key not in edit:
+            return
+        try:
+            edit[key] = [resolve(name, options, field) for name in edit[key]]
+        except ValueError as error:
+            category = category or key
+            for removed in CLEAR[category]:
+                edit.pop(removed, None)
+            edit.setdefault("clear", []).append(category)
+            edit.setdefault("problem", str(error))
+
     models = [(item["id"], item["name"]) for item in choices["models"]]
-    if "models" in edit:
-        edit["models"] = [resolve(name, models, "model") for name in edit["models"]]
+    resolve_list("models", models, "model")
     if "references" in edit:
         edit["references"] = {resolve(name, models, "model"): ref for name, ref in edit["references"].items()}
     for pair in edit.get("pairings", []):
@@ -93,24 +105,25 @@ def normalize(edit, draft, choices):
         edit["simulator"] = resolve(edit["simulator"], options, "simulator")
     simulator = edit.get("simulator", draft.get("simulator"))
     if simulator:
+        if "simulator" not in draft:
+            # Names can arrive before their simulator. Bind them against that simulator now.
+            for key in ("environments", "tasks", "pairings"):
+                if key in draft and key not in edit.get("clear", []):
+                    edit.setdefault(key, draft[key])
         environments = choices["simulators"][simulator]
         options = [(item["id"], item["label"]) for item in environments]
-        if "environments" in edit:
-            edit["environments"] = [resolve(name, options, "environment") for name in edit["environments"]]
+        resolve_list("environments", options, "environment")
         if "tasks" in edit or "pairings" in edit:
             options = [(t["id"], t["label"]) for t in choices["tasks"] if t["simulator"] == simulator]
             options += [("default", item.get("instruction") or "Simulator task") for item in environments]
-            if "tasks" in edit:
-                edit["tasks"] = [resolve(name, options, "task") for name in edit["tasks"]]
+            resolve_list("tasks", options, "task")
             for pair in edit.get("pairings", []):
                 if pair["task"] != "@one-run":
                     pair["task"] = resolve(pair["task"], options, "task")
-    if "attack_types" in edit:
-        options = choices["attack_types"].items()
-        edit["attack_types"] = [resolve(name, options, "attack type") for name in edit["attack_types"]]
+    resolve_list("attack_types", choices["attack_types"].items(), "attack type", "scenarios")
     if isinstance(edit.get("attacks"), list):
         options = [(name, name) for names in choices["scenarios"].values() for name in names]
-        edit["attacks"] = [resolve(name, options, "scenario") for name in edit["attacks"]]
+        resolve_list("attacks", options, "scenario", "scenarios")
     return edit
 
 
@@ -251,7 +264,7 @@ def choose(server, session):
                 session.assumptions["tasks"] = f'Selected the registered task {task["label"]}.'
                 break
     if ("scenarios" in session.delegate and not {"attacks", "attack_types"} & draft.keys()
-            and models and "tasks" in draft):
+            and models and not task_question(draft)):
         options = [plugin_runs.attack_catalog(simulator, model, draft, server.references)["available"]
                    for model in models]
         for name in options[0]:
@@ -272,7 +285,8 @@ def reference_question(server, session):
         if identity in draft.get("references", {}):
             continue
         model = session.models[identity]
-        options = plugin_runs.attack_catalog(simulator, model, draft, server.references)
+        settings = {k: draft[k] for k in ("environments", "tasks", "one_run_task") if k in draft}
+        options = plugin_runs.attack_catalog(simulator, model, settings, server.references)
         if len(options["references"]) < 2:
             continue
         selected = draft.get("attacks", [])
@@ -287,6 +301,11 @@ def reference_question(server, session):
             return f'Which verified reference should we use for {model["name"]}? {names}.'
 
 
+def alternatives(draft):
+    tasks = task_catalog({"simulator": draft["simulator"], "environment": draft["environments"][0]})
+    return " Try " + " or ".join(t["label"] for t in tasks[:3]) + "." if tasks else ""
+
+
 def question(draft):
     if not draft.get("models"):
         return "Which model should we test? You can upload a policy."
@@ -294,18 +313,27 @@ def question(draft):
         return "Which simulator should we use?"
     if not draft.get("environments"):
         return "Which environment should we use?"
+    if prompt := task_question(draft):
+        return prompt
+    if not draft.get("attacks") and not draft.get("attack_types"):
+        return "Which scenarios should we try? Choose a name, an attack type or all scenarios."
+
+
+def task_question(draft):
     if "one_run_task" in draft:
         task = draft["one_run_task"]
         if not task.get("instruction"):
             return "What should the robot do?"
+        entry = load_environments().get(draft["simulator"])
+        if not entry or "joint-command" not in entry["capabilities"] or (
+                "instruction" not in entry["options"] and entry.get("task_instruction") != task["instruction"]):
+            return "This simulator cannot measure that task." + alternatives(draft)
         if "goal" not in task["success"]:
             return "What is the goal for each joint in radians?"
         if "tolerance" not in task["success"]:
             return "What tolerance should each joint allow in radians?"
     elif not draft.get("tasks"):
         return "What should the robot do?"
-    if not draft.get("attacks") and not draft.get("attack_types"):
-        return "Which scenarios should we try? Choose a name, an attack type or all scenarios."
 
 
 def respond(session, body, reply, proposal=None, **flags):
@@ -327,6 +355,7 @@ def finish(server, session, body, edit):
     if edit is None:
         return {"draft": session.draft, "proposal": None, "fallback": True,
                 "reply": "Chat couldn’t process this message. Try again or continue in Advanced setup."}
+    problem = edit.pop("problem", None)
     pending_link = edit.pop("pending_link", False)
     clear = edit.pop("clear", [])
     if pending_link:
@@ -361,6 +390,8 @@ def finish(server, session, body, edit):
     session.draft.update(edit)
     choose(server, session)
     reply = question(session.draft)
+    if problem:
+        reply = problem + (" " + reply if reply else "")
     if pending_link:
         reply = "This link needs model preparation (#78). Your other choices are saved. " + reply
     proposal = None
@@ -373,10 +404,7 @@ def finish(server, session, body, edit):
         except RequestError as error:
             reply = str(error)
             if "one_run_task" in session.draft:
-                tasks = task_catalog({"simulator": session.draft["simulator"],
-                                      "environment": session.draft["environments"][0]})
-                if tasks:
-                    reply += " Try " + " or ".join(t["label"] for t in tasks[:3]) + "."
+                reply += alternatives(session.draft)
             return respond(session, body, reply)
         proposal["assumptions"] = [*session.assumptions.values(), *proposal["assumptions"]]
         reply = "Review the test below. Use Approve to start it."

@@ -164,7 +164,12 @@ def propose(handler, session):
     session.pending = None
     selection = handler.read_json()
     legacy = handler.path == "/api/propose" and "models" not in selection
-    handler.send(200, preview(handler.server, session, selection, legacy=legacy))
+    proposal = preview(handler.server, session, selection, legacy=legacy)
+    if session.chat and not legacy:
+        session.draft = selection
+        session.assumptions.clear()
+        session.delegate.clear()
+    handler.send(200, proposal)
 
 
 def preview(server, session, selection, *, legacy=False):
