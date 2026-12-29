@@ -24,7 +24,8 @@ def main():
     except (OSError, ValueError, sqlite3.Error):
         parser.error("Cannot start the account website. Check the lab configuration and private state directory.")
     with server:
-        print(f"Account website at http://127.0.0.1:{server.server_port}", flush=True)
+        where = f"Open {server.cognito.origin}/ via the lab HTTPS proxy." if server.cognito else "Offline demo."
+        print(f"Account website at http://127.0.0.1:{server.server_port}  {where}", flush=True)
         try:
             server.serve_forever()
         except KeyboardInterrupt:

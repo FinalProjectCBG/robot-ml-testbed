@@ -5,7 +5,7 @@ import time
 
 import pytest
 
-from test_account_access import account_site, demo_user  # noqa: F401
+from test_account_access import account_site, demo_user, start_demo  # noqa: F401
 from test_account_cognito import CONFIG, LabClient, provider  # noqa: F401
 
 
@@ -240,10 +240,10 @@ def test_recovery_is_distinct_audited_and_only_for_a_lab_without_usable_admins(a
     assert operator(tmp_path, "bootstrap", "jo").returncode != 0
 
 
-def test_chrome_shows_private_decisions_and_a_separate_role_change(account_site, tmp_path):
+def test_chrome_shows_private_decisions_and_a_separate_role_change(start_demo, tmp_path):
+    from test_plugin_models import POLICY
     sync_api = pytest.importorskip("playwright.sync_api")
-    base = account_site(offline_demo=True)
-    first_admin(base, tmp_path)
+    base = start_demo()
 
     def sign_in(page, name):
         page.locator("#sign-in").click()
@@ -261,6 +261,9 @@ def test_chrome_shows_private_decisions_and_a_separate_role_change(account_site,
         for page in (maya, admin):
             page.set_default_timeout(4000)
             page.goto(base)
+        sign_in(admin, "alex")
+        assert operator(tmp_path, "bootstrap").returncode == 0
+        admin.locator("#sign-out").click()
         sign_in(maya, "maya")
         maya.get_by_label("Reason for access").fill("Compare arm controllers")
         maya.locator("#request-access").click()
@@ -285,6 +288,8 @@ def test_chrome_shows_private_decisions_and_a_separate_role_change(account_site,
         expect(admin.locator("#change-role")).to_be_visible()
         maya.reload()
         expect(maya.locator("#title")).to_have_text("Access approved")
+        expect(maya.locator("#detail")).to_contain_text("same demo profile")
+        expect(maya.locator("#open-workspace")).not_to_be_visible()
         expect(maya.locator("#manage-accounts")).not_to_be_visible()
         admin.locator("#role").select_option("moderator")
         admin.locator("#note").fill("Course assistant")
@@ -295,9 +300,43 @@ def test_chrome_shows_private_decisions_and_a_separate_role_change(account_site,
         sign_in(maya, "maya")
         expect(maya.locator("#detail")).to_contain_text("Moderator")
         assert maya.request.get(base + "/admin/accounts").status == 403
+        maya.locator("#open-workspace").click()
+        maya.get_by_role("link", name="Add plugin").click()
+        expect(maya.locator("#manage-plugins")).to_be_visible()
+        admin.locator("#role").select_option("user")
+        admin.locator("#note").fill("Review assignment complete")
+        admin.locator("#change-role").click()
+        expect(admin.locator("#state")).to_have_text("User")
+        expect(maya.locator("#sign-in")).to_be_visible(timeout=8000)
+        assert maya.request.get(base + "/plugins.html").status == 401
+
+        sign_in(maya, "maya")
+        maya.locator("#open-workspace").click()
+        assert maya.request.get(base + "/plugins.html").status == 403
+        maya.locator("#upload-model").set_input_files(POLICY)
+        maya.locator("#review-test").click()
+        expect(maya.locator("#approval-note")).to_contain_text("isolated worker")
+        expect(maya.locator("#approve-test")).to_be_disabled()
+        with maya.expect_response(base + "/api/campaign/discard") as discarded:
+            maya.get_by_role("button", name="Cancel proposal").click()
+        assert discarded.value.status == 200
+        expect(maya.locator("#test-review")).not_to_be_visible()
         admin.locator("#sign-out").click()
         expect(admin.locator("#sign-in")).to_be_visible()
         assert admin.request.get(base + "/admin/accounts").status == 401
+
+        # Restart the CLI. Decisions survive, temporary visits do not.
+        restarted = start_demo()
+        assert maya.request.get(restarted + "/workspace").status == 401
+        admin.goto(restarted)
+        sign_in(admin, "alex")
+        admin.locator("#manage-accounts").click()
+        admin.locator("#accounts button").filter(has_text="maya").click()
+        expect(admin.locator("#history strong")).to_have_text([
+            "Role changed to User", "Role changed to Moderator", "Approved as User",
+            "Request reopened", "Request rejected"])
+        expect(admin.locator("#history")).to_contain_text("Review assignment complete")
+        expect(admin.locator("#history")).to_contain_text("alex")
         browser.close()
 
 

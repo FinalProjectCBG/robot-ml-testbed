@@ -45,7 +45,10 @@ async function refresh() {
   } else if (profile.status === "suspended") {
     show("Access suspended", "A lab admin must reinstate your access. Sign in again after reinstatement.", null, profile);
   } else if (profile.status === "approved" && !profile.role) {
-    show("Access approved", "Sign out and sign in again with your authenticator app to use your new access.", null, profile);
+    const next = byId("choose")
+      ? "Sign out, then choose the same demo profile to open Workspace."
+      : "Sign out and sign in again with your authenticator app to use your new access.";
+    show("Access approved", next, null, profile);
   } else if (profile.status === "approved") {
     const role = profile.role[0].toUpperCase() + profile.role.slice(1);
     show("Access approved", `You’re signed in as a lab ${role}.`, null, profile);

@@ -227,6 +227,8 @@ def test_the_operator_starts_a_hosted_site_with_no_demo_choices(tmp_path):
         try:
             line = server.stdout.readline()
             assert line.startswith("Account website at http://127.0.0.1:")
+            assert "Open https://lab.example.test/" in line and "demo" not in line.lower()
+            assert Client(line.split()[3]).request("/")[0] == 403
             client = LabClient(line.split()[3])
             status, page = client.request("/")
             assert status == 200 and "Cognito" in page and "authenticator" in page

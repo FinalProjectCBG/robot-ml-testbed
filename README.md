@@ -58,6 +58,10 @@ With the safe-state fallback enabled, the testbed records a stop once every join
 
 Earlier reports used 0.000000001 rad/s. In `sensor-offset` with the bundled control policy, the mock arm still stops in 0.05 s by default or 0.20 s with a maximum joint acceleration of 5 rad/s². If simulated motors settle gradually, the new threshold can shorten reported stop times. Rerun older requests before comparing them.
 
+## Try account approval
+
+Follow the [account walkthrough and operator guide](docs/account-access.md) to request access, approve a User, review a proposal, change roles and check decision history after a restart. The offline demo uses fictional profiles on loopback. Both account modes block running tests and enabling executable plugins until an isolated worker is available. Keep the private operator websites below off the shared network.
+
 ## Plan a test in Workspace
 
 Start the private user website with a [configured chat provider](#choose-a-chat-agent). The operator supplies a trusted configuration for a model that supports tool calls. Use the existing secret store for any required key. An operator can also supply a [model registry](docs/named-models.md) with `--model-catalog`.
