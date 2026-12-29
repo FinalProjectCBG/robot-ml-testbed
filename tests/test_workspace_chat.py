@@ -781,6 +781,47 @@ def test_later_model_rechecks_delegated_simulator_and_environment(plugin_site, a
     assert client.request("/api/approve", approval(first["proposal"]))[0] == 409
 
 
+def test_later_environment_is_not_bound_to_a_delegated_simulator(plugin_site, agent):
+    client = visitor(plugin_site(llm_config=agent.config))
+    upload(client)
+    agent.answer = {"models": ["Reach.npz"], "tasks": ["default"], "attacks": ["sensor-noise"],
+                    "delegate": ["simulator", "environments"]}
+    first = ask(client, "Test Reach on the native task with sensor noise. Choose the simulator and environment.")
+    assert first["proposal"]["environment"] == "mock-sim"
+    agent.answer = {"environments": ["Long arm"], "delegate": ["simulator"]}
+    corrected = ask(client, "Use Long arm instead. Keep choosing the simulator for me.")
+    assert client.request("/api/approve", approval(first["proposal"]))[0] == 409
+    plan = corrected["proposal"]
+    assert plan and not plan["partial"], corrected["reply"]
+    assert plan["environment"] == "mujoco" and plan["preset"]["id"] == "long-arm"
+    assert plan["scenarios"] == ["sensor-noise"] and "mock-sim" not in str(plan["assumptions"])
+    agent.answer = {"simulator": "mock-sim"}
+    assert ask(client, "Use mock-sim.")["proposal"]["environment"] == "mock-sim"
+    agent.answer = {"environments": ["Long arm"]}
+    blocked = ask(client, "Use Long arm there.")
+    assert not blocked["proposal"] and blocked["draft"]["simulator"] == "mock-sim"
+
+
+def test_changing_a_manual_simulator_to_delegated_rebinds_task_and_environment_labels(plugin_site, agent, simulators):
+    from test_plugin_tasks import prepare, publish_task, task
+
+    admin = visitor(plugin_site("admin"))
+    prepare(admin)
+    publish_task(admin, task())
+    client = visitor(plugin_site(llm_config=agent.config))
+    model = upload(client)[1]["id"]
+    status, initial = client.request("/api/propose", {"models": [model], "simulator": "mock-sim",
+                                     "environments": ["default"], "tasks": ["default"], "attacks": ["sensor-noise"]})
+    assert status == 200
+    agent.answer = {"clear": ["simulator"], "delegate": ["simulator"],
+                    "environments": ["East target"], "tasks": ["Reach the mark"]}
+    changed = ask(client, "Forget mock-sim. Choose a simulator for Reach the mark on East target instead.")
+    assert client.request("/api/approve", approval(initial))[0] == 409
+    assert changed["proposal"], changed["reply"]
+    assert changed["draft"] == {"models": [model], "simulator": "grid-world", "environments": ["east"],
+                                "tasks": ["reach"], "attacks": ["sensor-noise"]}
+
+
 def test_model_edits_keep_only_the_retained_models_verified_reference(plugin_site, agent):
     from test_workspace_references import BACKDOOR, two_clean_models
 

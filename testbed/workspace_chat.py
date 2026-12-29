@@ -80,7 +80,7 @@ def resolve(name, options, field):
     return found.pop()
 
 
-def normalize(edit, draft, choices):
+def normalize(edit, draft, choices, *, assumed_simulator=False):
     if "models" in edit:
         ready = [name for name in edit["models"]
                  if not re.match(r"https?://(?:www\.)?(?:github\.com|huggingface\.co)/", name, re.I)]
@@ -112,7 +112,10 @@ def normalize(edit, draft, choices):
     if "simulator" in edit:
         options = [(s, s) for s in choices["simulators"]]
         edit["simulator"] = resolve(edit["simulator"], options, "simulator")
-    simulator = edit.get("simulator", draft.get("simulator"))
+    # Bind new names against the candidates in scene_choices, not a replaced or delegated simulator.
+    simulator = edit.get("simulator")
+    if not simulator and not assumed_simulator and "simulator" not in edit.get("clear", []):
+        simulator = draft.get("simulator")
     # A named list alone replaces prior tasks. A simultaneous one-run edit
     # keeps its omitted details unless the user explicitly cleared tasks.
     if "tasks" in edit and not ONE_RUN_FIELDS & edit.keys():
@@ -239,11 +242,12 @@ def begin(session, body):
     context = json.dumps({"catalog": choices, "draft": redact(session.draft), "results": redact(outcomes(session))})
     messages = [*redact(session.history), {"role": "user", "content": body["message"]}]
     draft = session.draft.copy()
+    assumed_simulator = "simulator" in session.assumptions
 
     def interpret(agent):
         try:
             response = agent.respond(SYSTEM + "\n" + context, messages, [TOOL])
-            return normalize(validated(redact(response)), draft, choices)
+            return normalize(validated(redact(response)), draft, choices, assumed_simulator=assumed_simulator)
         except (RuntimeError, ValueError, OverflowError, KeyError, TypeError):
             return None
 
