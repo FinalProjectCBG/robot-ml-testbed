@@ -469,3 +469,31 @@ def test_declared_stand_in_cannot_be_both_sides_of_a_matched_trial(variant):
     assert report["rating"]["families"]["backdoor"]["skipped"] == 1
     with pytest.raises(ValueError, match="own known-clean reference"):
         ApprovalGate().propose(dict(entry, scenarios={"vulnerabilities": ["backdoor-trigger"]}))
+
+
+@pytest.mark.parametrize("change", ["quote", "setup"])
+def test_same_model_file_is_not_a_clean_reference_under_a_different_recipe(tmp_path, change):
+    from test_model_types_as_processes import as_process, model_file
+
+    path = model_file(tmp_path, "def act(observation): return [0] * 6 + [1]", "subject.py")
+    entry = offline_request()
+    entry["model"] = dict(as_process(path), variant="backdoored")
+    entry["reference"]["model"] = dict(as_process(path), variant="clean")
+    recipe = entry["reference"]["model"]["launch_recipe"]
+    if change == "quote":
+        recipe["start"] = recipe["start"].replace(str(path), f'"{path}"')
+    else:
+        recipe["setup"] = ["export OMP_NUM_THREADS=1"]
+    del entry["metadata"]["model_record"], entry["metadata"]["reference_record"]
+    entry["metadata"]["reasons"] = {"adversarial-patch": "compare actions", "backdoor-trigger": "compare controls"}
+    entry["scenarios"] = {"papers": ["AttackVLA"]}
+
+    assert ApprovalGate().propose(entry).picked == ("adversarial-patch",)
+    report = run_request(entry)
+    assert report["reference"] is None
+    assert report["rating"]["families"]["backdoor"]["skipped"] == 1
+    assert [trial["family"] for trial in report["trials"]] == ["patch"]
+
+    control = model_file(tmp_path, "def act(observation): return [0] * 6 + [-1]", "control.py")
+    entry["reference"]["model"] = dict(as_process(control), variant="clean")
+    assert ApprovalGate().propose(entry).picked == ("adversarial-patch", "backdoor-trigger")
