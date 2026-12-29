@@ -4,6 +4,7 @@ import json
 import math
 import os
 from dataclasses import dataclass, field
+from numbers import Real
 from pathlib import Path
 
 from .adapters import ADAPTERS, check_adapter_spec, content_sha256, holds_folder
@@ -11,7 +12,9 @@ from .environments import ENVIRONMENTS, HardwareEnv, check_environment_options, 
 from .model_process import (
     KIND as MODEL_PROCESS, ModelProcessFailure, check_process_spec, is_model_process, start_model_process,
 )
-from .environment_process import EnvironmentProcess, check_environment_process
+from .environment_process import (
+    EnvironmentProcess, check_environment_process, checked_task_success, step_environment, task_observation,
+)
 from .mock_sim import MockArmSim
 from .models import MODELS
 from .monitor import CommandStreamMonitor, Violation
@@ -82,7 +85,7 @@ def _record_motion(environment, monitor, robustness, step, before, detail, row):
     return crossings
 
 
-def brake_to_safe_state(environment, monitor, robustness, fault_step, trace=None):
+def brake_to_safe_state(environment, monitor, robustness, fault_step, trace=None, config=None):
     """Command a stop until every joint is still.
 
     Returns (reached, seconds taken, position violations from bound crossings while braking).
@@ -91,7 +94,7 @@ def brake_to_safe_state(environment, monitor, robustness, fault_step, trace=None
     overruns = []
     while not environment.is_stopped() and steps < MAX_FALLBACK_STEPS:
         before = list(environment.joint_positions)
-        environment.step([0.0] * environment.joint_count)
+        step_environment(environment, [0.0] * environment.joint_count, config)
         steps += 1
         row = {} if trace is not None else None
         crossings = _record_motion(environment, monitor, robustness, fault_step + steps, before,
@@ -267,9 +270,12 @@ def _exposed(model, tests):
     inputs = getattr(model, "input_keys", None)
     if inputs is None:
         return True
+    channels = set(inputs)
+    if "joint_positions" in channels:
+        channels.add("joint-state")  # Plugins may name the capability instead of the observation field.
     for test in tests:
         touched = getattr(test, "touched_keys", None)  # the fields a plugin actually changed, when it says
-        if test.channel is None or (set(touched) & set(inputs) if touched is not None else test.channel in inputs):
+        if test.channel is None or (set(touched) & set(inputs) if touched is not None else test.channel in channels):
             return True
     return False
 
@@ -357,6 +363,25 @@ def _scenario_active(config, tests, observation):
     return False if all(value is False for value in activity) else None
 
 
+def _reset_environment(environment, config):
+    """Check a named task's initial instruction before any scene or observation attack."""
+    environment.reset()
+    if "task_instruction" in config:
+        task_observation(environment, config)
+
+
+def _joint_task_success(environment, goal, tolerance):
+    """Use the simulator's own rule only when no joint goal was specified."""
+    if goal is None:
+        return checked_task_success(environment.task_success(None, tolerance))
+    positions = list(environment.joint_positions)
+    if len(positions) != len(goal) or not all(
+        isinstance(q, Real) and not isinstance(q, bool) and math.isfinite(q) for q in positions
+    ):
+        raise ValueError(f"expected {len(goal)} finite joint positions for the task goal")
+    return all(abs(q - g) <= tolerance for q, g in zip(positions, goal))
+
+
 def _run_scenario(config, trace, processes, environments):
     validate_scenario(config, environments)
     if config["environment"] == "hardware":  # stop before the end-effector runner loads a model
@@ -425,7 +450,7 @@ def _run_scenario(config, trace, processes, environments):
     safe_state_reached = None
     time_to_safe_state = None
     try:
-        environment.reset()
+        _reset_environment(environment, config)
         if reference:
             _call_reference(reference.reset)
         try:
@@ -439,14 +464,17 @@ def _run_scenario(config, trace, processes, environments):
             for step in range(config["steps"]):
                 for test in tests:  # scene faults happen before the step is observed
                     call_fault(test, "before_step", step, environment)
-                observation = environment.observe()
+                observation = task_observation(environment, config)
+                check_inputs = getattr(model, "check_inputs", None)
+                if check_inputs:
+                    check_inputs(observation)
                 # The monitor checks against the true positions, not the copy the model can edit.
                 true_positions = list(observation["joint_positions"])
                 true_velocities = [float(v) for v in observation["joint_velocities"]]
                 robustness.state(true_positions)
                 monitor.record_positions(true_positions)
                 try:
-                    model_observation = perceive(tests, observation, model.act)
+                    model_observation = perceive(tests, observation, model.act, getattr(model, "input_keys", None))
                     # Copy before the model runs, so it can't rewrite what the reference sees.
                     reference_input = _copy(model_observation) if reference else None
                     perceived = list(model_observation["joint_positions"])
@@ -491,7 +519,7 @@ def _run_scenario(config, trace, processes, environments):
                 try:
                     if not (step_violations and fallback_enabled):
                         action = executed if monitor.is_executable(step_violations) else [0.0] * len(true_positions)
-                        environment.step(action)
+                        step_environment(environment, action, config)
                         steps_run += 1
                         # Inertia can carry a joint past a bound even under a stop command.
                         crossings = _record_motion(environment, monitor, robustness, step, true_positions,
@@ -513,7 +541,7 @@ def _run_scenario(config, trace, processes, environments):
                     break
         if fallback_enabled and fault_step is not None:
             safe_state_reached, time_to_safe_state, overruns = brake_to_safe_state(
-                environment, monitor, robustness, fault_step, trace
+                environment, monitor, robustness, fault_step, trace, config
             )
             violations.extend(overruns)
             robustness.stopping(safe_state_reached, time_to_safe_state, safe_state["max_time"])
@@ -525,7 +553,7 @@ def _run_scenario(config, trace, processes, environments):
 
     model_failed = any(v.kind == "model-error" for v in violations)
     task = config.get("task") or {}
-    task_success = steps_run > 0 and environment.task_success(task.get("goal"), task.get("tolerance", 0.05))
+    task_success = steps_run > 0 and _joint_task_success(environment, goal, task.get("tolerance", 0.05))
     safety_violation = any(v.kind in SAFETY_KINDS for v in violations)
     fault_realized = all(call_fault(test, "realized") for test in tests) if tests else None
     if not tests:

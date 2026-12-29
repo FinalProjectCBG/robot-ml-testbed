@@ -123,6 +123,10 @@ def load_plugins(folders, load, built_in=()):
             _check_name(folder, names, taken)  # before any of its code runs
             check_links(folder)
             files = folder_files(folder)
+            # A website install names the exact reviewed bytes. Check before executing even a class import.
+            if folder.name.startswith("upload-") and len(folder.name) == 71:
+                if folder.name != "upload-" + files_sha256(files):
+                    raise ValueError("Installed folder changed after review")
             name, plugin = load(folder)
         except Exception as error:  # whatever is wrong with one plugin must not stop the others
             problem = str(error) if str(folder) in str(error) else f"{folder / MANIFEST}: {error!r}"

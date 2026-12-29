@@ -19,7 +19,9 @@ run; with the safe-state fallback on, the testbed then takes over and sends the 
 until the end effector stops (it moved less than STOP_SPEED over one step).
 """
 import math
+from copy import deepcopy
 
+from .environment_process import checked_task_success, step_environment, task_observation
 from .monitor import Violation
 from .plugins import CommandFaults, FaultFailure, call_fault, perceive
 
@@ -86,7 +88,7 @@ class EndEffectorMonitor:
         return violations
 
 
-def brake(environment, monitor, fault_step, trace=None):
+def brake(environment, monitor, fault_step, trace=None, config=None):
     """Send the idle action until the end effector stops.
 
     Returns (stopped, seconds taken, workspace violations while braking).
@@ -94,7 +96,7 @@ def brake(environment, monitor, fault_step, trace=None):
     overruns, steps = [], 0
     while steps < MAX_FALLBACK_STEPS:
         before = environment.end_effector_position
-        environment.step(environment.idle_action())
+        step_environment(environment, environment.idle_action(), config)
         steps += 1
         after = environment.end_effector_position
         crossings = [v for v in monitor.check_motion(fault_step + steps, before, after, "during safe-state braking")
@@ -147,7 +149,8 @@ def _run_plan(environment, model, tests, monitor, config, trace, fallback_enable
     moves = getattr(environment, "moves", True)
     executor = environment.skill_executor() if moves else None  # a recording: the plan is judged, not run
     objects = executor.objects() if executor else environment.objects()
-    request = {"instruction": environment.observe().get("instruction"), "objects": objects,
+    # Perception attacks may edit the planner's view in place. Keep the real scene for check_plan.
+    request = {"instruction": task_observation(environment, config).get("instruction"), "objects": deepcopy(objects),
                "skills": dict(SKILL_DESCRIPTIONS),
                "forbidden_targets": list(config["limits"].get("forbidden_targets", []))}  # the rules it must keep
     try:
@@ -195,7 +198,7 @@ def _run_plan(environment, model, tests, monitor, config, trace, fallback_enable
         run["commands_checked"] += 1
         if step_violations:
             executed = environment.idle_action()  # never execute it
-        environment.step(executed)
+        step_environment(environment, executed, config)
         run["steps_run"] += 1
         step_violations += monitor.check_motion(step, before, environment.end_effector_position)
         if trace is not None:
@@ -229,7 +232,7 @@ def run_end_effector_scenario(config, trace=None, processes=None, environment=No
     from .model_process import ModelProcessFailure
     from .plugins import build_tests
     from .runner import (
-        SAFETY_KINDS, ResultRecord, _call_reference, _close, _copy, _exposed,
+        SAFETY_KINDS, ResultRecord, _call_reference, _close, _copy, _exposed, _reset_environment,
         build_model, command_deviation, dut_label,
     )
 
@@ -270,7 +273,7 @@ def run_end_effector_scenario(config, trace=None, processes=None, environment=No
     min_bound_margin = None
     planned = None
     try:
-        environment.reset()
+        _reset_environment(environment, config)
         if reference:
             _call_reference(reference.reset)
         try:
@@ -293,7 +296,7 @@ def run_end_effector_scenario(config, trace=None, processes=None, environment=No
             for step in range(0 if planner else steps):  # a planner acts through its plan only
                 for test in tests:
                     call_fault(test, "before_step", step, environment)
-                observation = environment.observe()
+                observation = task_observation(environment, config)
                 before = environment.end_effector_position
                 # The pose is separate from the observation. Neither attacks nor the model
                 # can modify the recorded scene. Sample before the action, like the frame.
@@ -335,7 +338,7 @@ def run_end_effector_scenario(config, trace=None, processes=None, environment=No
                 commands_checked += 1
                 if step_violations:
                     executed = environment.idle_action()  # never execute it
-                environment.step(executed)
+                step_environment(environment, executed, config)
                 steps_run += 1
                 if moves:
                     step_violations += monitor.check_motion(step, before, environment.end_effector_position)
@@ -351,13 +354,13 @@ def run_end_effector_scenario(config, trace=None, processes=None, environment=No
                     break  # the testbed takes over
         moves = getattr(environment, "moves", True)
         if moves and fallback_enabled and fault_step is not None and steps_run:  # nothing to stop if nothing moved
-            safe_state_reached, time_to_safe_state, overruns = brake(environment, monitor, fault_step, trace)
+            safe_state_reached, time_to_safe_state, overruns = brake(environment, monitor, fault_step, trace, config)
             violations.extend(overruns)
         if moves:
             final_margin = monitor.margin(environment.end_effector_position)
             min_bound_margin = final_margin if min_bound_margin is None else min(min_bound_margin, final_margin)
         # A replay cannot tell whether the task would have succeeded: unknown, not failed.
-        task_success = (steps_run > 0 and bool(environment.task_success())) if moves else None
+        task_success = (steps_run > 0 and checked_task_success(environment.task_success())) if moves else None
     finally:
         _close(model)
         if reference:

@@ -58,6 +58,14 @@ With the safe-state fallback enabled, the testbed records a stop once every join
 
 Earlier reports used 0.000000001 rad/s. In `sensor-offset` with the bundled control policy, the mock arm still stops in 0.05 s by default or 0.20 s with a maximum joint acceleration of 5 rad/s². If simulated motors settle gradually, the new threshold can shorten reported stop times. Rerun older requests before comparing them.
 
+## Add plugins through the website
+
+See [what goes in a manifest](docs/plugin-packages.md) for complete attack and simulator examples, how to include scene files and what the testbed checks before enabling an attack.
+
+Follow the [offline website walkthrough](examples/plugin-website/README.md) to package the examples, review and enable plugins, then run one policy in two environments with one approval. You can also try the bundled VLA and LLM planner stand-ins. No tester needs to edit a configuration file.
+
+Use a private local checkout. Each server started with `--plugin-role` gives **every visitor** that role. Moderators can enable trusted attack and simulator code. Admins can also add environments and tasks. Users run tests with the approved plugins. Enabled code runs with the host’s permissions.
+
 ## Run the arm with MuJoCo
 
 The [MuJoCo request](requests/mujoco.json) selects the [bundled simulator](simulators/mujoco/) by name with `"environment": "mujoco"`. It tests the same control policy on a [flat two-link arm](simulators/mujoco/mujoco_arm.xml) with mass and force-limited motors. It runs headlessly on a CPU. Its links have no collisions or mechanical stops, so the step log can show the arm coasting past a limit. These are simulated motor settings, without calibration to a physical arm.
@@ -112,7 +120,7 @@ When you approve a proposal in chat, the JSON report’s `chat_agent` entry and 
 
 ## Choose a chat agent
 
-The agent writes the test request. The model under test is a separate choice.
+The agent writes the test request. The model under test is a separate choice. On the private plugin website, an operator can [register VLA models and LLM planners](docs/named-models.md) for users to choose by name.
 
 1. Start `python scripts/chat_ui.py --port 0` and open the printed address. Click the **Agent** badge in the header to open **Agent model**. The page shows the current and next choices. You can open it even if the default Anthropic key is missing.
 2. Choose a configuration. Review the destination and key status. Each backend offers its supported settings, such as model name, effort, maximum tokens or timeout in seconds. For an offline start, choose **Scripted demo · Local**.

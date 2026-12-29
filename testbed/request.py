@@ -12,7 +12,9 @@ import hashlib
 import json
 import re
 import math
+import sys
 from dataclasses import dataclass, field
+from numbers import Integral, Real
 from pathlib import Path
 
 from .adapters import ADAPTERS, MODEL_SPEC_TEXT_FIELDS, content_sha256, register_adapter
@@ -55,7 +57,7 @@ MEDIA = ("digital", "physical")
 
 REQUEST_REQUIRED = ("model", "model_type", "test_level", "scenarios", "limits", "thresholds")
 REQUEST_OPTIONAL = ("runtime", "metadata", "reference", "overrides", "analysis", "safe_state", "env_vars",
-                    "environment", "environment_options", "environment_process")
+                    "environment", "environment_options", "environment_process", "task", "scene")
 ENVIRONMENT_FIELDS = ("name", "launch_recipe", "time_limits")  # of `environment`, if it isn't just the name
 SAFE_STATE_FIELDS = ("max_time", "max_joint_acceleration")
 ANALYSES = ("telemetry-anomaly", "resilience-weights")
@@ -100,7 +102,7 @@ class ModelType:
     sha256: str = None  # of its folder, if it is an added one
 
 
-def _check_vulnerability(record, model_type, where):
+def _check_vulnerability(record, model_type, where, plugins=None):
     """Raise ValueError if a vulnerability record is wrong. Returns why it must be left out, or None: a test plugin it
     names isn't there, which is no fault of the model type's."""
     missing = [key for key in VULNERABILITY_FIELDS if key not in record]
@@ -134,6 +136,13 @@ def _check_vulnerability(record, model_type, where):
         raise ValueError(
             f"{where}: vulnerability '{name}' field 'scenario' may only set {', '.join(VULNERABILITY_SCENARIO_FIELDS)}"
         )
+    if not isinstance(scenario.get("environment_options", {}), dict):
+        raise ValueError(f"{where}: vulnerability '{name}' needs an object for 'environment_options'")
+    if "trigger" in scenario:
+        trigger = scenario["trigger"]
+        if (not isinstance(trigger, dict) or set(trigger) != {"at_step"}
+                or type(trigger["at_step"]) is not int or trigger["at_step"] < 0):
+            raise ValueError(f"{where}: vulnerability '{name}' needs a nonnegative integer 'trigger.at_step'")
     if not isinstance(record.get("skip", False), bool):
         raise ValueError(f"{where}: vulnerability '{name}' field 'skip' must be true or false")
     if record.get("skip") and not (isinstance(record.get("skip_reason"), str) and record["skip_reason"].strip()):
@@ -169,7 +178,8 @@ def _check_vulnerability(record, model_type, where):
         if not record["test_plugins"]:
             raise ValueError(f"{where}: vulnerability '{name}' needs at least one test plugin")
         absent = []
-        plugins = available_test_plugins()
+        if plugins is None:
+            plugins = available_test_plugins()
         for spec in record["test_plugins"]:
             if not (isinstance(spec, dict) and isinstance(spec.get("plugin"), str)):
                 raise ValueError(f"{where}: vulnerability '{name}' must give each test plugin as an object that names it "
@@ -344,6 +354,23 @@ def load_model_types(root=None, skip_broken=False):
     model_types = load_plugins([folder for folder in folders if folder.name not in BUILT_IN_MODEL_TYPES], load, built_in)
     for name in model_types.added:
         model_types[name].sha256 = loaded_sha256(model_types, name)
+    # Only a reviewed upload binds its sidecar. Existing drop-in folders keep manual registration.
+    faults = available_test_plugins()
+    for name, (folder, files) in faults.added.items():
+        if folder.name != "upload-" + files_sha256(files):
+            continue
+        try:
+            added_sha256(faults, name)
+            binding = json.loads((folder / "vulnerability.json").read_text())
+            target = model_types.get(binding["model_type"])
+            if target is None or name in target.vulnerabilities or name in target.left_out:
+                continue
+            if binding["name"] == name and _check_vulnerability(binding, target.name, folder, faults) is None:
+                target.manifest["vulnerabilities"].append(binding)
+                target.vulnerabilities[name] = binding
+        except (KeyError, OSError, TypeError, ValueError, RecursionError):
+            # A removed or changed upload must never disable its entire model type.
+            continue
     if not skip_broken:
         for plugin in model_types.broken:
             raise ValueError(plugin.problem) from plugin.error
@@ -495,6 +522,18 @@ def _check_option_names(name, options, environments):
                          f"{', '.join(entry['options']) or 'none'})")
 
 
+def check_joint_task(task):
+    """The current task file format describes a two-joint arm."""
+    if (not isinstance(task, dict) or set(task) != {"goal", "tolerance"}
+            or not isinstance(task["goal"], list) or len(task["goal"]) != 2):
+        raise ValueError("Expected a joint goal and tolerance")
+    for value in [*task["goal"], task["tolerance"]]:
+        if type(value) not in (int, float) or not -sys.float_info.max <= value <= sys.float_info.max:
+            raise ValueError("Expected finite numeric joint goal and tolerance")
+    if task["tolerance"] <= 0:
+        raise ValueError("Expected positive joint tolerance")
+
+
 def validate_request(request, model_types, environments=None):
     """Check a test request against its schema. Raises ValueError naming the problem.
 
@@ -516,6 +555,10 @@ def validate_request(request, model_types, environments=None):
         problem = why_broken(model_types, request["model_type"])
         raise ValueError(f"the model type '{request['model_type']}' can't be used: {problem}" if problem else
                          f"unknown model type '{request['model_type']}'")
+    if "task" in request:
+        if model_type.manifest["output"] != "joint-commands" or request["test_level"] != "simulation":
+            raise ValueError("A joint goal requires a simulated joint policy")
+        check_joint_task(request["task"])
     if request["test_level"] not in TEST_LEVELS:
         raise ValueError(f"unknown test level '{request['test_level']}'")
     if request["test_level"] not in model_type.manifest["test_levels"]:
@@ -539,6 +582,11 @@ def validate_request(request, model_types, environments=None):
                 raise ValueError(f"model type '{model_type.name}' has no vulnerability '{name}'")
     if "environment" in request:
         _check_named_environment(request, model_type, environments, runtime)
+    if "scene" in request:
+        entry = environments.get(named_environment(request), {})
+        if (not isinstance(request["scene"], str) or request["scene"] not in entry.get("scenes", {})
+                or not is_program(entry) or request["test_level"] != "simulation"):
+            raise ValueError("Choose a scene belonging to the named simulator")
     process = request.get("environment_process")
     if "environment_process" in request and request["test_level"] == "hardware":
         raise ValueError("request field 'environment_process' cannot be used at the hardware level")
@@ -732,9 +780,12 @@ def _added_process(request, environments):
     if launch is None:
         return None
     entry = environments[launch["name"]]
-    return {**launch, "folder": str(entry["folder"]),
-            "expects": {"sha256": loaded_sha256(environments, launch["name"]), "action_space": entry["action_space"],
-                        "capabilities": sorted(entry["capabilities"])}}
+    expects = {"sha256": loaded_sha256(environments, launch["name"]), "action_space": entry["action_space"],
+               "capabilities": sorted(entry["capabilities"])}
+    if "scene" in request:
+        # Keep the path relative until the worker verifies its own copy of the simulator.
+        expects["scene_file"] = entry["scenes"][request["scene"]]["file"]
+    return {**launch, "folder": str(entry["folder"]), "expects": expects}
 
 
 def replaced_recipe(process, entry):
@@ -1000,6 +1051,9 @@ def _judge(vulnerability, result):
 
 
 def _json_safe(value):
+    # Plugins can supply real scalars (e.g. numpy.float32) that JSON doesn't recognize.
+    if not isinstance(value, (int, float)) and isinstance(value, Real):
+        value = int(value) if isinstance(value, Integral) else float(value)
     if isinstance(value, float) and not math.isfinite(value):
         return str(value)
     if isinstance(value, dict):
@@ -1081,6 +1135,11 @@ def run_request(request, output_dir=None, model_types=None, environments=None, p
     # A model process is told nothing of its type, so the runner learns from the type what it outputs (a plan?).
     output = {"model_output": model_type.manifest["output"]} if _uses_model_process(request) else {}
 
+    if "task" in request:
+        output["task"] = request["task"]
+    definition = request.get("metadata", {}).get("task_definition")
+    if isinstance(definition, dict) and "instruction" in definition:
+        output["task_instruction"] = definition["instruction"]
     configs = []
     for name in names:
         vulnerability = model_type.vulnerabilities[name]
@@ -1139,6 +1198,7 @@ def run_request(request, output_dir=None, model_types=None, environments=None, p
         from .machines import load_machines
 
         runtime.use_machines(machines if machines is not None else load_machines())
+        runtime.expected_model = request.get("metadata", {}).get("registered_fingerprint")
     batch = [baseline_config] + [config for _, config, _ in configs]
     secret_names = sorted(
         set(request.get("env_vars", [])) | set(model_type.manifest.get("env_vars", []))
@@ -1331,6 +1391,8 @@ def _run_entry(entry, vulnerability, config, output_dir, index, outcome):
         # A plugin diagnostic can quote a stored credential outside this request's declared keys.
         error = secret_store.Redactor(secret_store.read_all()).text(error)
         entry.update(outcome="error", passed=False, error=error, judging=None, metrics=None, violations=[])
+        if isinstance(record, StartupFailure):
+            entry.update(startup_failed=True, startup_role=record.role)
     else:
         result = dataclasses.asdict(record)
         judged = _judge(vulnerability, result)

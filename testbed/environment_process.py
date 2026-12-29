@@ -13,7 +13,9 @@ processes. A request describes one as
 It runs where the model runs: on the user's computer, or in the job on the model's remote
 machine (testbed/remote_job.py), which hears its hello there. `machine`, if given, must be
 the model's own. A simulator added as a folder gives the launch recipe and time limits in its
-manifest, and its recipe finds the folder in the variable ROBOT_TESTBED_PLUGIN_FOLDER. If its
+manifest, and its recipe finds the folder in the variable ROBOT_TESTBED_PLUGIN_FOLDER.
+For a named scene it receives ROBOT_TESTBED_SCENE_FILE, the absolute path to its reviewed
+file, before startup. Default and reset-only environments leave this variable unset. If its
 `hello` declares less than its manifest says, or another kind of action, the run stops there.
 
 The testbed starts it from its launch recipe and always sits between it and the model, so
@@ -97,6 +99,7 @@ RECORD_FIELDS = ("name", "launch_recipe", "time_limits", "machine")  # machine: 
 # hash of the folder, and the capabilities and action space its manifest states).
 ADDED_FIELDS = ("folder", "expects")
 FOLDER_VARIABLE = "ROBOT_TESTBED_PLUGIN_FOLDER"  # where a simulator added as a folder finds its own files
+SCENE_VARIABLE = "ROBOT_TESTBED_SCENE_FILE"
 TIME_LIMITS = ("start_up", "step", "scenario")
 LEVEL = "simulation"  # an environment process is a simulator
 END_EFFECTOR = "end-effector-delta"
@@ -105,6 +108,28 @@ ACTION_SPACES = ("joint-velocity", END_EFFECTOR)
 
 def _number(value):
     return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def task_observation(environment, config):
+    """Check the simulator's own instruction before any observation or instruction attack."""
+    observation = environment.observe()
+    if "task_instruction" in config:
+        if not isinstance(observation, dict) or observation.get("instruction") != config["task_instruction"]:
+            raise ValueError("simulator instruction differs from the approved task")
+    return observation
+
+
+def step_environment(environment, action, config):
+    environment.step(action)
+    # A final step, braking or a planner skill can change the state without another model call.
+    if config and "task_instruction" in config:
+        task_observation(environment, config)
+
+
+def checked_task_success(value):
+    if type(value) is not bool:
+        raise ValueError("simulator task_success must be a boolean")
+    return value
 
 
 def workcell_state(value):
@@ -288,12 +313,14 @@ def _check_folder(spec):
     it may have changed on a remote machine, or during the run. This finds accidents: whoever can write to a run folder
     on a remote machine can change what is expected there too."""
     try:
-        same = files_sha256(folder_files(Path(spec["folder"]))) == spec["expects"]["sha256"]
+        files = folder_files(Path(spec["folder"]))
+        same = files_sha256(files) == spec["expects"]["sha256"]
     except (OSError, ValueError):
         same = False
     if not same:
         raise StartupFailure(f"the folder of '{spec['name']}' is not what the testbed loaded, so the program was not "
                              f"started: {spec['folder']} was changed")
+    return files
 
 
 class EnvironmentProcess(JsonLinesProcess):
@@ -313,12 +340,19 @@ class EnvironmentProcess(JsonLinesProcess):
         self._kill()
         raise ProcessFailure(f"its answer to 'hello' is not a JSON object{self._stderr_tail()}")
 
-    def __init__(self, spec, stderr_path, redact=None, env=None):
+    def __init__(self, spec, stderr_path, redact=None, env=None, on_spawn=None):
         self.limits = spec["time_limits"]
+        env = dict(os.environ if env is None else env)
+        env.pop(SCENE_VARIABLE, None)
         if "folder" in spec:
-            _check_folder(spec)
-            env = dict(os.environ if env is None else env, **{FOLDER_VARIABLE: spec["folder"]})
-        super().__init__(spec["launch_recipe"], self.limits["start_up"], stderr_path, redact, env)
+            files = _check_folder(spec)
+            env[FOLDER_VARIABLE] = spec["folder"]
+            if "scene_file" in spec["expects"]:
+                scene = spec["expects"]["scene_file"]
+                if scene not in files or files[scene].startswith("link to "):
+                    raise StartupFailure("Expected a reviewed scene file in the simulator folder")
+                env[SCENE_VARIABLE] = str(Path(spec["folder"]).resolve() / scene)
+        super().__init__(spec["launch_recipe"], self.limits["start_up"], stderr_path, redact, env, on_spawn)
         hello = self.hello
         capabilities, time_step = hello.get("capabilities"), hello.get("time_step")
         self.action_space = hello.get("action_space", "joint-velocity")
@@ -398,7 +432,7 @@ class EnvironmentProcess(JsonLinesProcess):
                     velocities = velocities.tolist()
                 self.joint_velocities = _joint_vector(velocities, self.joint_count, "velocities")
             observation["instruction"] = answer["instruction"]
-            self._task_success = bool(answer["task_success"])
+            self._task_success = checked_task_success(answer["task_success"])
         except (KeyError, TypeError, ValueError, OverflowError) as error:
             self._kill()
             fields = ("observation, end_effector_position" if end_effector
@@ -437,7 +471,7 @@ class EnvironmentProcess(JsonLinesProcess):
         return SkillExecutor(self, **settings)
 
     def task_success(self, goal=None, tolerance=0.05):
-        """As the environment process last reported it (it judges the scenario's task, sent with reset)."""
+        """The process's native result. The runner measures explicit goals from the final joint positions."""
         return self._task_success
 
     def is_stopped(self, tolerance=JOINT_STOP_SPEED):

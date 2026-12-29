@@ -258,3 +258,29 @@ _Avoid_: stage (that is a run's progress), step, mode
 **Fixed model**:
 A changed version of the model already tested in this **Conversation**, which the user has confirmed is a fix of it. It has its own hash, and may have its own path.
 _Avoid_: new model, retrained model (alone)
+
+## Roles and plugin uploads
+
+**Admin**:
+A role that can review and enable plugins for everyone.
+
+**Moderator**:
+A role with normal user access and permission to upload, review and enable attacks and simulators. Only admins can approve signups or manage task definitions.
+
+**User**:
+A role that can run tests with enabled plugins, upload supported models and connect to permitted machines in its session.
+
+**Browser session**:
+The private workspace for one visit to the role-based website. A new conversation can reuse its models and machine choices.
+
+**Simulator**:
+The software that runs a simulated robot and its world. One simulator can offer several named environments.
+
+**Scene**:
+The description of a particular world a simulator can load. It can define the robot, surroundings and physical properties.
+
+**Named environment**:
+A selectable starting setup owned by one simulator. It can choose a scene or supply reset settings for the simulator.
+
+**Task definition**:
+A reusable robot instruction with initial conditions, compatible environments and a measurable success rule.
