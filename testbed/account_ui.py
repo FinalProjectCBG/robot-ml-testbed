@@ -19,8 +19,8 @@ PUBLIC = {"/account.js": "text/javascript", "/account.css": "text/css", "/testbe
 DEMO_USERS = ("maya", "alex", "sam", "jo", "lee")
 
 
-def account_page(offline_demo):
-    page = (UI / "account.html").read_text()
+def account_page(offline_demo, admin=False):
+    page = (UI / ("account-admin.html" if admin else "account.html")).read_text()
     badge = profiles = ""
     welcome = ("Sign in or create an account with Amazon Cognito. "
                "You’ll need a verified email and an authenticator app.")
@@ -66,11 +66,20 @@ class AccountHandler(PluginHandler):
         self.send_header("Content-Length", "0")
         self.end_headers()
 
-    def sign_in(self, issuer, subject, username, email):
+    def sign_in(self, issuer, subject, username, email, authenticated):
         server = self.server
         account = server.accounts.identify(issuer, subject, username, email)
-        session = Session(None, server.root / secrets.token_hex(16), time.monotonic() + 8 * 3600)
+        if account["locked"]:
+            raise RequestError(403, "Contact the operator to verify your authenticator.")
+        if account["revoked_at"] and authenticated <= account["revoked_at"]:
+            raise RequestError(403, "Your access changed. Start a new sign-in.")
+        fresh = (account["status"] == "approved" and account["access_changed"] is not None
+                 and authenticated > account["access_changed"])
+        role = account["role"] if fresh else None
+        session = Session(role, server.root / secrets.token_hex(16), time.monotonic() + 8 * 3600)
         session.account_id = account["id"]
+        session.version = account["version"]
+        session.revoked_at = account["revoked_at"]
         token = secrets.token_urlsafe(32)
         with server.session_lock:
             server.sessions[token] = session
@@ -93,6 +102,7 @@ class AccountHandler(PluginHandler):
             if self.path.startswith("/auth/callback?"):
                 try:
                     identity = server.cognito.finish(cookie.value if cookie else "", self.path.partition("?")[2])
+                    return self.sign_in(*identity)
                 except RequestError as error:
                     title = "Sign-in unavailable" if error.status == 503 else "Sign-in could not be verified"
                     page = f"""<!doctype html><meta charset="utf-8"><title>{title}</title>
@@ -102,29 +112,56 @@ class AccountHandler(PluginHandler):
                         <a href="{html.escape(server.cognito.logout)}">Sign out of Cognito and try again</a>
                         <a href="/">Return to the testbed</a></section></main>"""
                     return self.send(error.status, page.encode(), kind="text/html; charset=utf-8")
-                return self.sign_in(*identity)
         if self.command == "GET" and self.path in PUBLIC:
             return self.send(200, (UI / self.path[1:]).read_bytes(), kind=PUBLIC[self.path])
         if self.command == "GET" and self.path == "/":
             return self.send(200, account_page(server.offline_demo), kind="text/html; charset=utf-8")
         if self.command == "POST" and self.path == "/api/demo-login" and server.offline_demo:
+            started = time.time()
             data = self.read_json()
             if set(data) != {"username"} or data["username"] not in DEMO_USERS:
                 return self.error(400, "Choose an offline profile.")
             name = data["username"]
-            return self.sign_in("urn:testbed:offline", name, name, name + "@example.test")
+            return self.sign_in("urn:testbed:offline", name, name, name + "@example.test", started)
 
         with server.session_lock:
             session = server.sessions.get(cookie.value) if cookie else None
         if not session or session.expires <= time.monotonic():
             return self.error(401, "Sign in first.")
         account = server.accounts.get(session.account_id)
+        if account["locked"] or session.revoked_at != account["revoked_at"]:
+            return self.error(401, "Your access has changed. Sign in again.")
+        if session.role and (account["status"] != "approved" or session.role != account["role"]
+                             or session.version != account["version"]):
+            return self.error(401, "Your access has changed. Sign in again.")
         if self.command == "POST" and not hmac.compare_digest(
                 session.csrf.encode(), self.headers.get("X-CSRF-Token", "").encode()):
             return self.error(403, "Refresh this page to use the current session.")
         if self.command == "GET" and self.path == "/api/account":
-            return self.send(200, {"username": account["username"], "email": account["email"],
-                                   "status": account["status"], "csrf": session.csrf})
+            profile = {"username": account["username"], "email": account["email"],
+                       "status": account["status"], "csrf": session.csrf}
+            if session.role:
+                profile["role"] = session.role
+            if account["status"] == "rejected":
+                profile["explanation"] = account["explanation"]
+            return self.send(200, profile)
+        if self.command == "GET" and self.path in ("/admin/accounts", "/admin/accounts.js", "/admin/accounts.css"):
+            if session.role != "admin":
+                return self.error(403, "Only an admin can do that.")
+            if self.path == "/admin/accounts":
+                return self.send(200, account_page(server.offline_demo, admin=True), kind="text/html; charset=utf-8")
+            suffix = Path(self.path).suffix
+            kind = "text/css" if suffix == ".css" else "text/javascript"
+            return self.send(200, (UI / ("account-admin" + suffix)).read_bytes(), kind=kind)
+        if self.command == "GET" and self.path == "/api/admin/accounts":
+            return self.send(200, server.accounts.review(session))
+        if self.command == "POST" and self.path == "/api/admin/accounts":
+            decision = self.read_json()
+            with server.session_lock:
+                if server.sessions.get(cookie.value) is not session or session.expires <= time.monotonic():
+                    return self.error(401, "Sign in again.")
+                server.accounts.decide(session, decision)
+            return self.send(200, {})
         if self.command == "POST" and self.path == "/api/end-session":
             if self.read_json():
                 return self.error(400, "Sign out takes no settings.")
