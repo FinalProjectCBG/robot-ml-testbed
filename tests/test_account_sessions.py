@@ -37,6 +37,21 @@ def expire_during_write(directory, now, client, path, body):
     return response.result()[0]
 
 
+@pytest.mark.parametrize("path", ["/api/admin/accounts", "/api/account", "/api/session-time", "/api/models"])
+def test_private_read_waiting_for_the_store_cannot_outlive_the_visit(account_site, tmp_path, path):
+    now = [0]
+    admin = first_admin(account_site(offline_demo=True, clock=lambda: now[0]), tmp_path)
+    with ThreadPoolExecutor(1) as pool, closing(sqlite3.connect(tmp_path / "demo.sqlite3")) as db:
+        db.execute("BEGIN EXCLUSIVE")
+        response = pool.submit(admin.request, path)
+        time.sleep(0.2)
+        assert not response.done()
+        now[0] = 28801
+    status, data = response.result()
+    assert status == 401
+    assert set(data) == {"error"}
+
+
 def test_approval_waiting_for_the_store_cannot_outlive_the_admin_session(account_site, tmp_path):
     now = [0]
     base = account_site(offline_demo=True, clock=lambda: now[0])
@@ -133,6 +148,30 @@ def test_restored_store_cannot_transfer_an_admin_session_to_another_identity(acc
     assert account(demo_user(base, "jo"), "sam")["status"] == "pending"
 
 
+def test_replacing_store_revokes_same_admin_and_cannot_transfer_an_approval(account_site, tmp_path):
+    replacement = tmp_path / "replacement"
+    with listener(replacement) as site:
+        other = first_admin(site, replacement)
+        pending(site, "sam")
+        sam = account(other, "sam")
+
+    base = account_site(offline_demo=True)
+    admin = first_admin(base, tmp_path)
+    another_visit = demo_user(base, "alex")
+    pending(base)
+    approve_maya = decision(account(admin))
+    assert approve_maya["id"] == sam["id"]
+    (replacement / "demo.sqlite3").replace(tmp_path / "demo.sqlite3")
+    path = "/api/admin/accounts"
+    assert admin.request(path, approve_maya)[0] == 401
+    assert another_visit.request("/workspace")[0] == 401
+    fresh = demo_user(base, "alex")
+    assert fresh.request(path, approve_maya)[0] == 409
+    assert account(fresh, "sam")["status"] == "pending"
+    assert [event["action"] for event in review(fresh)["history"]] == ["bootstrap"]
+    assert fresh.request(path, decision(account(fresh, "sam")))[0] == 200
+
+
 def test_suspension_revokes_all_logins_and_reinstatement_requires_fresh_authentication(lab, account_site):
     base, admin, pending = lab
     path = "/api/admin/accounts"
@@ -181,6 +220,29 @@ def sign_in(page, name="maya"):
     page.locator("#demo-user").select_option(name)
     page.locator("#demo-continue").click()
     page.get_by_text(name + "@example.test", exact=True).wait_for()
+
+
+def test_chrome_admin_can_audit_authenticator_actions_before_signup(account_site, tmp_path, browser):
+    base = account_site(offline_demo=True)
+    first_admin(base, tmp_path)
+    demo_user(base, "maya")
+    demo_user(base, "sam")
+    assert operator(tmp_path, "lock-authenticator", "maya", "Lost device", verified=True).returncode == 0
+    assert operator(tmp_path, "restore-authenticator", "maya", "Replacement verified", verified=True).returncode == 0
+    chrome, expect = browser
+    admin = chrome.new_page()
+    admin.goto(base)
+    sign_in(admin, "alex")
+    admin.get_by_role("link", name="Manage accounts").click()
+    expect(admin.locator("#count")).to_have_text("2 accounts · 0 pending")
+    expect(admin.locator("#accounts")).not_to_contain_text("sam")
+    admin.locator("#accounts button").filter(has_text="maya").click()
+    expect(admin.locator("#state")).to_have_text("Applicant")
+    expect(admin.locator("#decision")).not_to_be_visible()
+    expect(admin.locator("#history strong")).to_have_text(["Authenticator restored", "Authenticator locked"])
+    expect(admin.locator("#history")).to_contain_text("Lost device")
+    expect(admin.locator("#history")).to_contain_text("Replacement verified")
+    expect(admin.locator("#history")).to_contain_text("Operator")
 
 
 def test_chrome_admin_suspends_and_reinstates_a_workspace_visitor(lab, browser):
@@ -325,6 +387,22 @@ def test_sign_out_discards_the_private_upload_and_draft_but_keeps_another_visit(
     assert len(list(tmp_path.rglob("*.npz"))) == 1
     assert other.request("/api/approve", other_draft)[0] == 503
     assert demo_user(base).request("/api/approve", draft)[0] == 409
+
+
+def test_sign_out_revokes_private_work_even_when_the_store_is_offline(account_site, tmp_path):
+    admin = first_admin(account_site(offline_demo=True), tmp_path)
+    proposal(admin)
+    cookie = admin.cookie
+    store = tmp_path / "demo.sqlite3"
+    offline = store.rename(tmp_path / "offline.sqlite3")
+    try:
+        status, _ = admin.request("/api/end-session", {})
+    finally:
+        offline.rename(store)
+    assert admin.request("/api/models", Cookie=cookie)[0] == 401
+    assert not list(tmp_path.rglob("*.npz"))
+    # The listener may already have revoked this visit during its background sweep.
+    assert status in (200, 401)
 
 
 def test_closing_a_listener_ends_only_its_own_visits(account_site, tmp_path):
