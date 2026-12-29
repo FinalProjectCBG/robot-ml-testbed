@@ -265,19 +265,34 @@ _Avoid_: stage (that is a run's progress), step, mode
 A changed version of the model already tested in this **Conversation**, which the user has confirmed is a fix of it. It has its own hash, and may have its own path.
 _Avoid_: new model, retrained model (alone)
 
-## Roles and plugin uploads
+## Accounts, roles and plugin uploads
+
+**Account**:
+A person's identity in the testbed, with a record of whether they may use it and which **role** they have.
+
+**Signup request**:
+A request for access that stays pending until an **Admin** approves or rejects it.
+
+**Account approval**:
+An **Admin** decision granting a person access to the testbed. Each **proposal** to run a test still needs its own approval.
+
+**Suspension**:
+An **Admin** decision that withdraws an approved **account**’s access until an **Admin** reinstates it.
+
+**Role**:
+The set of permissions assigned to an **account**. The roles are **User**, **Moderator** and **Admin**.
 
 **Admin**:
-A role that can review and enable plugins for everyone.
+A **role** with **Moderator** permissions that can also approve or reject **signup requests**, assign **roles** and manage task definitions and environments.
 
 **Moderator**:
 A role with normal user access and permission to upload, review and enable attacks and simulators. Only admins can approve signups or manage task definitions.
 
 **User**:
-A role that can run tests with enabled plugins, upload supported models and connect to permitted machines in its session.
+A **role** that can upload supported models and run tests with enabled plugins. Direct machine access belongs to the local operator workflow.
 
 **Browser session**:
-The private workspace for one visit to the role-based website. A new conversation can reuse its models and machine choices.
+The private workspace for one visit. A new **conversation** can reuse its uploaded models. Signing out ends the visit and access to its private work.
 
 **Simulator**:
 The software that runs a simulated robot and its world. One simulator can offer several named environments.

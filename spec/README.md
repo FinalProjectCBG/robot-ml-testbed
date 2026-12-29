@@ -14,6 +14,7 @@
 | [#60 · YOLO stand-in for VLA models](spec-60-yolo-stand-in.md) | **Draft extension.** Covers a real detector behind the VLA interface, the task-lost check, reported detections and the decoy patch. |
 | [#62 · MuJoCo arm](spec-62-mujoco-arm.md) | **Extension.** Covers a two-joint arm with real physics as an environment process, simulator details in the report and the limit for a stopped joint. |
 | [#70 · Compare several tasks on one model](spec-70-multi-task-campaigns.md) | **Approved extension.** Review task and environment pairs together. Compare their separate results after one approval. |
+| [#71 · AWS sign-in and account approval](spec-71-aws-account-approval.md) | **Approved design.** Verify identity with Cognito and enforce admin approval on the existing backend. |
 | [#72 · Install plugins on the website](spec-72-plugin-uploads.md) | **Approved extension.** Local roles, plugin review of uploads, reusable tasks and runs across named environments. |
 | [#72 · Attack catalog](spec-72-attack-catalog.md) | **Approved extension.** Package existing scenarios and let admins find and download them. |
 | [#73 · Testbed interface and interactive replay](spec-73-interactive-replay.md) | Refresh the website on desktop and mobile. Keep side-by-side replays of recorded arm and gripper runs. |
