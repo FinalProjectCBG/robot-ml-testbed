@@ -347,11 +347,12 @@ def attacks(gate, simulator, model_type, reference=None, scene=None):
         request["scene"] = scene
     if reference:
         request["reference"] = reference.request()
-    names, skipped = pick_scenarios(selected, request, gate.environments)
+    declared = getattr(gate, "declared_plugins", None)
+    names, skipped = pick_scenarios(selected, request, gate.environments, plugins=declared)
     excluded = {item["vulnerability"]: item["reason"] for group in skipped.values() for item in group
                 if item["vulnerability"] not in selected.left_out}
     for name, model in models.items():
-        if name == selected.name:
+        if declared is not None or name == selected.name:
             continue
         for attack in model.vulnerabilities.keys() & available_test_plugins().added.keys():
             if attack not in names:

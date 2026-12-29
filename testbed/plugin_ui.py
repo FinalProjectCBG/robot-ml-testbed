@@ -6,11 +6,17 @@ import secrets
 import threading
 import time
 import zipfile
+from contextlib import nullcontext
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from http.cookies import CookieError, SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+
+# Per-request location for declarative edits. Neither a demo nor a lab may
+# publish into the operator checkout or the other installation's catalog.
+shared_catalog_root = ContextVar("shared_catalog_root", default=None)
 
 PLUGIN_ROLES = ("user", "moderator", "admin")
 UI = Path(__file__).resolve().parent / "ui"
@@ -92,6 +98,10 @@ class RequestError(Exception):
 
 
 class PluginHandler(BaseHTTPRequestHandler):
+    secure_cookie = False
+    worker_block = None
+    publication_guard = nullcontext
+
     def log_message(self, format, *args):
         pass
 
@@ -106,7 +116,8 @@ class PluginHandler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(data)))
         if cookie is not None:
             end = "" if cookie else "; Max-Age=0"
-            self.send_header("Set-Cookie", f"{self.cookie_name}={cookie}; Path=/; HttpOnly; SameSite=Strict{end}")
+            secure = "; Secure" if self.secure_cookie else ""
+            self.send_header("Set-Cookie", f"{self.cookie_name}={cookie}; Path=/; HttpOnly; SameSite=Strict{secure}{end}")
         self.end_headers()
         self.wfile.write(data)
 
@@ -137,12 +148,15 @@ class PluginHandler(BaseHTTPRequestHandler):
             raise RequestError(400, "Expected a JSON object.")
         return body
 
-    def do_GET(self):
+    def valid_site(self):
         host = self.headers.get("Host")
         port = self.server.server_port
         origins = self.headers.get_all("Origin", [])
-        if (host not in (f"127.0.0.1:{port}", f"localhost:{port}") or len(self.headers.get_all("Host")) != 1
-                or ((self.command == "POST" or origins) and origins != [f"http://{host}"])):
+        return (host in (f"127.0.0.1:{port}", f"localhost:{port}") and len(self.headers.get_all("Host")) == 1
+                and ((self.command != "POST" and not origins) or origins == [f"http://{host}"]))
+
+    def do_GET(self):
+        if not self.valid_site():
             return self.error(403, "Use this website's own address.")
         try:
             self.route()
@@ -218,7 +232,7 @@ class PluginHandler(BaseHTTPRequestHandler):
             return self.send(200, attack_types.read())
         if self.command == "POST" and self.path == "/api/admin/attack-types":
             from . import attack_types
-            return self.send(200, attack_types.update(self.read_json()))
+            return self.send(200, attack_types.update(self.read_json(), self.publication_guard()))
         if self.command == "GET" and self.path == "/api/admin/attacks":
             from .attack_catalog import catalog
             return self.send(200, catalog())
@@ -296,7 +310,8 @@ class PluginHandler(BaseHTTPRequestHandler):
             if (self.path != "/api/attacks" or set(settings) - {"environment", "environments", "task", "tasks", "one_run_task", "reference"}
                     or not isinstance(simulator, str) or simulator not in simulators):
                 return self.error(400, "Choose an available simulator for this model.")
-            return self.send(200, plugin_runs.attack_catalog(simulator, model, settings, self.server.references))
+            return self.send(200, plugin_runs.attack_catalog(simulator, model, settings, self.server.references,
+                                                             metadata_only=bool(self.worker_block)))
         if self.path.startswith("/api/plugins/") and self.command == "POST":
             if session.role not in ("admin", "moderator"):
                 return self.error(403, "Only an admin or moderator can install a plugin.")
@@ -306,6 +321,8 @@ class PluginHandler(BaseHTTPRequestHandler):
                 try:
                     kind = self.path.rsplit("/", 1)[-1]
                     session.review = review(self.read_body(ZIP_LIMIT, "application/zip"), kind)
+                    if self.worker_block:
+                        session.review["warning"] = self.worker_block
                 except ValueError:
                     return self.error(400, "Choose a valid plugin ZIP with a manifest and source.")
                 return self.send(200, session.review)
@@ -326,12 +343,16 @@ class PluginHandler(BaseHTTPRequestHandler):
                 if self.path == "/api/plugins/discard":
                     session.review = None
                     return self.send(200, {})
+                if session.review["kind"] in ("environment", "task") and session.role != "admin":
+                    return self.error(403, "Only admins may add named environments or tasks.")
+                if self.worker_block and session.review["kind"] not in ("environment", "task"):
+                    return self.error(503, self.worker_block)
                 from .plugin_uploads import enable
                 approved, session.review = session.review, None
                 try:
                     if approved["kind"] in ("environment", "task"):
                         from .plugin_presets import enable_data
-                        installed = enable_data(approved)
+                        installed = enable_data(approved, self.publication_guard())
                     else:
                         installed = enable(approved)
                 except ValueError:

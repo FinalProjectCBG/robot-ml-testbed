@@ -10,7 +10,7 @@ window.addEventListener("session-ready", () => {
   const panel = byId("source-review");
   const enable = byId("enable-plugin");
   const dismiss = byId("dismiss-plugin");
-  const uploads = [...byId("manage-plugins").querySelectorAll("input[type=file]")];
+  const uploads = [...document.querySelectorAll("#manage-plugins input[type=file]")];
   let digest, choices, reviewing;
 
   function extraChoices(field, selected) {
@@ -493,17 +493,17 @@ window.addEventListener("session-ready", () => {
   const switchScreen = byId("switch-screen");
   switchScreen.hidden = false;
   function showScreen() {
-    const adding = location.hash !== "#tests";
+    const adding = accountSite ? location.pathname === "/plugins.html" : location.hash !== "#tests";
     byId("workspace").hidden = byId("new-run").hidden = adding;
     byId("manage-plugins").hidden = byId("plugin-note").hidden = !adding;
     byId("run-note").hidden = adding;
-    switchScreen.href = adding ? "#tests" : "#plugins";
+    switchScreen.href = accountSite ? (adding ? "/workspace" : "/plugins.html") : (adding ? "#tests" : "#plugins");
     switchScreen.textContent = adding ? "Workspace" : "Add plugin";
     window.scrollTo(0, 0);
   }
   window.addEventListener("hashchange", showScreen);
   showScreen();
-  byId("upload-data").hidden = profile.role !== "admin";
+  if (byId("upload-data")) byId("upload-data").hidden = profile.role !== "admin";
 
   const installed = byId("installed");
   const nextStep = {
@@ -528,7 +528,8 @@ window.addEventListener("session-ready", () => {
 
   function pending(busy) {
     for (const input of uploads) input.disabled = busy;
-    dismiss.disabled = enable.disabled = busy;
+    dismiss.disabled = busy;
+    enable.disabled = busy || (accountSite && !["task", "environment"].includes(reviewing));
   }
 
   dismiss.onclick = async () => {

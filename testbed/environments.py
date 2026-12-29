@@ -271,7 +271,7 @@ def _load_class(folder, manifest, where):
     return adapter
 
 
-def load_simulator(folder):
+def load_simulator(folder, *, metadata_only=False):
     """(name, entry) of one simulator added as a folder. Raises ValueError naming the file and the problem."""
     manifest, where = read_manifest(folder, MANIFEST_FIELDS)
     try:
@@ -288,7 +288,8 @@ def load_simulator(folder):
         if "docker" in manifest:
             check_runtime_section(folder, {"docker": manifest["docker"]}, where)
             entry["docker"] = manifest["docker"]
-        entry["adapter"] = _load_class(folder, manifest, where)
+        if not metadata_only:
+            entry["adapter"] = _load_class(folder, manifest, where)
     else:
         entry.update(launch_recipe=manifest["launch_recipe"], time_limits=manifest["time_limits"])
     for key in ("joint_names", "joint_target"):

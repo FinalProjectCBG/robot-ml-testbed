@@ -400,10 +400,10 @@ def why_model_missing(config, model_types):
     return None
 
 
-def _unread_input(vulnerability, model_type):
+def _unread_input(vulnerability, model_type, plugins):
     """The model-type input a vulnerability's plugins target but the type does not read, if any."""
     for spec in vulnerability["test_plugins"]:
-        channel = available_test_plugins()[spec["plugin"]].channel
+        channel = plugins[spec["plugin"]].channel
         if channel is not None and CHANNEL_INPUTS.get(channel, channel) not in model_type.manifest["inputs"]:
             return CHANNEL_INPUTS.get(channel, channel)
     return None
@@ -996,11 +996,11 @@ def _every_capability(model_type, test_level):
     return needed
 
 
-def _needed_capabilities(vulnerability, model_type, test_level):
+def _needed_capabilities(vulnerability, model_type, test_level, plugins=None):
     """What an environment must provide to run this vulnerability on this model type at this level."""
     needed = set(_type_capabilities(model_type, test_level)) | set(vulnerability.get("required_capabilities", []))
     for spec in vulnerability["test_plugins"]:
-        plugin = available_test_plugins()[spec["plugin"]]
+        plugin = (plugins if plugins is not None else available_test_plugins())[spec["plugin"]]
         needed.update(plugin.required_capabilities)
         channel = plugin.channel
         if channel in CHANNEL_INPUTS:
@@ -1008,7 +1008,7 @@ def _needed_capabilities(vulnerability, model_type, test_level):
     return needed
 
 
-def joint_conflict(vulnerability, entry, scene=None, overrides=None):
+def joint_conflict(vulnerability, entry, scene=None, overrides=None, plugins=None):
     """Use the actual scenario parameters and environment before scheduling a joint test."""
     if "joint-command" not in entry.get("capabilities", ()):
         return None
@@ -1026,7 +1026,7 @@ def joint_conflict(vulnerability, entry, scene=None, overrides=None):
             index = spec.get("joint")
             if type(index) is not int or not 0 <= index < count:
                 return f"The override names an unavailable joint. This robot has {count} joints."
-        elif count != 2 and spec["plugin"] in available_test_plugins().added:
+        elif count != 2 and spec["plugin"] in (plugins if plugins is not None else available_test_plugins()).added:
             return f"This plugin was tested on two joints only. This robot has {count} joints."
     return None
 
@@ -1075,7 +1075,7 @@ def _reference_problem(request, model_type):
     return None
 
 
-def _drop(vulnerability, model_type, request, environments):
+def _drop(vulnerability, model_type, request, environments, plugins):
     """Why the picker leaves this vulnerability out: ("by_choice" | "no_environment", reason), or None."""
     level = request["test_level"]
     if vulnerability.get("skip"):
@@ -1090,21 +1090,23 @@ def _drop(vulnerability, model_type, request, environments):
             return "no_environment", f"the model does not expose {', '.join(missing)}"
     if level not in vulnerability["test_levels"]:
         return "no_environment", f"does not run at test level '{level}'"
-    unread = _unread_input(vulnerability, model_type)
+    if plugins is None:
+        plugins = available_test_plugins()
+    unread = _unread_input(vulnerability, model_type, plugins)
     if unread:
         return "no_environment", f"targets the '{unread}' input, which this model type does not read"
     name = named_environment(request)
     entry = environments.get(name, {})
     conflict = joint_conflict(vulnerability, entry, request.get("scene"),
-                              request.get("overrides", {}).get(vulnerability["name"]))
+                              request.get("overrides", {}).get(vulnerability["name"]), plugins)
     if conflict:
         return "no_environment", conflict
     in_a_process = "environment_process" in request or is_program(entry)
     if in_a_process and any(
-            available_test_plugins()[spec["plugin"]].hook == "scene" for spec in vulnerability["test_plugins"]):
+            plugins[spec["plugin"]].hook == "scene" for spec in vulnerability["test_plugins"]):
         return "no_environment", ("a scene fault changes the simulator itself, which the testbed cannot reach "
                                   "inside an environment process (it sits only between the simulator and the model)")
-    needed = _needed_capabilities(vulnerability, model_type, level)
+    needed = _needed_capabilities(vulnerability, model_type, level, plugins)
     if _pick_environment(needed, level, environments, name) is None:
         if "simulator" in request:
             return "no_environment", _unavailable(request, needed, environments)
@@ -1117,7 +1119,7 @@ def _drop(vulnerability, model_type, request, environments):
     return None
 
 
-def pick_scenarios(model_type, request, environments=None):
+def pick_scenarios(model_type, request, environments=None, *, plugins=None):
     """Choose the vulnerabilities to run. Returns (picked names, {"by_choice": [...], "no_environment": [...]}).
 
     A request for "all" leaves out what is skipped or cannot run, with reasons; a request
@@ -1142,7 +1144,7 @@ def pick_scenarios(model_type, request, environments=None):
             skipped["by_choice"].append({"vulnerability": name, "reason": reason})
             continue
         vulnerability = _configured_vulnerability(vulnerability, selection)
-        dropped = _drop(vulnerability, model_type, request, environments)
+        dropped = _drop(vulnerability, model_type, request, environments, plugins)
         if dropped is None:
             picked.append(name)
         elif named == "all" or (selection is not None and name not in selection.get("vulnerabilities", [])):
@@ -1153,7 +1155,7 @@ def pick_scenarios(model_type, request, environments=None):
         else:
             fitting = [] if "environment" in request or dropped[0] == "by_choice" else [
                 other for other, entry in environments.items() if "folder" in entry
-                and _drop(vulnerability, model_type, dict(request, environment=other), environments) is None]
+                and _drop(vulnerability, model_type, dict(request, environment=other), environments, plugins) is None]
             raise ValueError(f"vulnerability '{name}' cannot be picked: {dropped[1]}{_name_one(fitting)}")
     for name, reason in model_type.left_out.items():
         if named == "all":

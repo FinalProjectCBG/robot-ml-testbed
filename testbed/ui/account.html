@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Account access · Robot AI Security Testbed</title>
+<link rel="stylesheet" href="/testbed.css">
+<link rel="stylesheet" href="/account.css">
+<script src="/account.js" defer></script>
+</head>
+<body>
+<header>
+  <h1><svg aria-hidden="true" viewBox="0 0 36 36" fill="none">
+    <path fill="currentColor" d="M18 1 33 9.5 18 18 3 9.5zM2 12l14.5 8.3V35L2 26.8z"/>
+    <path d="M34 12 19.5 20.3V35L34 26.8z" fill="currentColor" opacity=".58"/>
+  </svg>Robot AI Security Testbed</h1>
+  {{badge}}
+  <button id="sign-out" hidden>Sign out</button>
+</header>
+<main>
+  <section aria-labelledby="title">
+    <div class="eyebrow">Lab access</div>
+    <h2 id="title">Checking access…</h2>
+    <p id="detail">{{welcome}}</p>
+    <div id="identity" hidden>
+      <strong id="username"></strong>
+      <span id="email"></span>
+      <span class="agent-badge">Verified</span>
+    </div>
+    <button id="sign-in" hidden>Sign in or request access</button>
+    {{profiles}}
+    <form id="signup" autocomplete="off" hidden>
+      <label for="reason">Reason for access</label>
+      <textarea id="reason" maxlength="500" required rows="3" aria-describedby="hint"
+        placeholder="What would you like to test?"></textarea>
+      <small id="hint">Up to 500 characters. Leave out passwords and private details.</small>
+      <button id="request-access">Submit request</button>
+    </form>
+    <button id="check-status" hidden>Check status</button>
+    <div id="account-actions" hidden>
+      <a id="open-workspace" href="/workspace">Open Workspace</a>
+      <a id="manage-accounts" hidden href="/admin/accounts">Manage accounts</a>
+    </div>
+    <p role="status" id="notice"></p>
+    <p role="alert" id="error"></p>
+  </section>
+  <div class="illustration"><img src="/arm.webp" alt=""></div>
+</main>
+</body>
+</html>
