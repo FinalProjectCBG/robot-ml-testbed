@@ -421,9 +421,8 @@ def _run_scenario(config, trace, processes, environments):
     declared_target = options.get("target", layout.get("joint_target")) if (
         "joint_count" in layout or "joint_names" in layout
     ) else None
-    record_target = isinstance(environment, MockArmSim) and (
-        "target" in options or any(test.hook == "scene" for test in tests)
-    )
+    record_target = (isinstance(environment, MockArmSim) and "target" in options) or any(
+        test.hook == "scene" for test in tests)
     if goal is not None and len(goal) != environment.joint_count:
         raise ValueError(f"scenario field 'task.goal' needs {environment.joint_count} values, one per joint")
     model, integrity = build_model(config["dut"], processes, config["name"], output=config.get("model_output"))
@@ -525,10 +524,10 @@ def _run_scenario(config, trace, processes, environments):
                     }
                     if goal is not None:
                         row["task_target"] = list(goal)
+                    elif record_target and getattr(environment, "target", None) is not None:
+                        row["task_target"] = list(environment.target)
                     elif declared_target is not None:
                         row["task_target"] = declared_target
-                    elif record_target:
-                        row["task_target"] = list(environment.target)
                 try:
                     if not (step_violations and fallback_enabled):
                         action = executed if monitor.is_executable(step_violations) else [0.0] * len(true_positions)

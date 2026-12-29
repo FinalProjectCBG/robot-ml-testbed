@@ -388,6 +388,25 @@ def test_one_run_task_collects_only_missing_values_and_rechecks_simulator_change
     assert fixed["task"] is None and fixed["scenarios"] == ["sensor-noise"]
 
 
+def test_correcting_one_run_tolerance_keeps_the_other_task(plugin_site, agent):
+    client = visitor(plugin_site(llm_config=agent.config))
+    upload(client)
+    agent.answer = {"models": ["Reach.npz"], "simulator": "mock-sim", "tasks": ["default"],
+                    "instruction": "touch the marked spot", "goal": [1, -0.5], "tolerance": 0.2,
+                    "attacks": ["sensor-noise"]}
+    first = ask(client, "Test Reach in mock-sim with sensor noise on the simulator task and touching the "
+                        "marked spot at 1 and -0.5 radians, tolerance 0.2.")["proposal"]
+    default, custom = first["pairs"]
+    assert default["task"] is None and custom["task"]["id"] == "@one-run"
+    agent.answer = {"tolerance": 0.3}
+    corrected = ask(client, "Change only the custom tolerance to 0.3 radians.")["proposal"]
+    assert client.request("/api/approve", approval(first))[0] == 409
+    assert not corrected["partial"]
+    default, custom = corrected["pairs"]
+    assert default["task"] is None and custom["task"]["id"] == "@one-run"
+    assert custom["task"]["success"] == {"kind": "joint-goal", "goal": [1, -0.5], "tolerance": 0.3}
+
+
 def test_models_can_be_paired_by_name_and_comparisons_offer_only_verified_references(plugin_site, agent):
     from test_workspace_references import BACKDOOR, two_clean_models
 
@@ -451,6 +470,26 @@ def test_out_of_order_labels_and_unsupported_goals_get_a_targeted_followup(plugi
     assert "models" in correction["draft"] and "tasks" in correction["draft"]
 
 
+def test_partial_comparison_with_verified_references_matches_manual_review(plugin_site, agent):
+    from test_plugin_models import POLICY
+    from test_workspace_references import DEMO as references
+
+    client = visitor(plugin_site(llm_config=agent.config, model_catalog=references))
+    reach = upload(client)[1]
+    camera = upload(client, POLICY.with_name("perception_policy.npz").read_bytes(), "Camera.npz")[1]
+    agent.answer = {"models": ["Reach.npz", "Camera.npz"], "simulator": "mujoco", "environments": ["default"],
+                    "tasks": ["default"], "attacks": ["sensor-noise"]}
+    turn = ask(client, "Test Reach.npz and Camera.npz in MuJoCo on its default arm and task with sensor noise.")
+    assert turn["draft"]["models"] == [reach["id"], camera["id"]]
+    status, manual = client.request("/api/campaign", turn["draft"])
+    assert status == 200 and manual["partial"]
+    assert turn["proposal"] and turn["proposal"]["partial"], turn["reply"]
+    for review in (manual, turn["proposal"]):
+        runnable, excluded = review["pairs"]
+        assert runnable["model"] == reach and runnable["scenarios"] == ["sensor-noise"]
+        assert excluded["model"] == camera and "camera" in excluded["reason"]
+
+
 def test_requested_attack_type_prompts_for_a_verified_reference(plugin_site, agent):
     from test_workspace_references import BACKDOOR, two_clean_models
 
@@ -463,6 +502,22 @@ def test_requested_attack_type_prompts_for_a_verified_reference(plugin_site, age
     agent.answer = {"references": {"Suspect.npz": "Clean reach"}}
     reviewed = ask(client, "Use Clean reach")["proposal"]
     assert reviewed["reference"]["name"] == "Clean reach" and "backdoor-trigger" in reviewed["scenarios"]
+
+
+def test_redirect_repeats_the_open_reference_question(plugin_site, agent):
+    from test_workspace_references import BACKDOOR, two_clean_models
+
+    client = visitor(plugin_site(llm_config=agent.config, model_catalog=two_clean_models()))
+    upload(client, BACKDOOR.read_bytes(), "Suspect.npz")
+    agent.answer = {"models": ["Suspect.npz"], "simulator": "mock-sim",
+                    "tasks": ["default"], "attack_types": ["Backdoor"]}
+    turn = ask(client, "Test Suspect in mock-sim on the default task for all backdoors.")
+    assert "Which verified reference" in turn["reply"]
+    agent.answer = {"intent": "redirect"}
+    redirected = ask(client, "Who won the game?")
+    assert redirected["draft"] == turn["draft"] and not redirected["proposal"]
+    assert client.request("/api/approve", {})[0] == 409
+    assert turn["reply"] in redirected["reply"] and redirected["reply"].count("?") == 1
 
 
 def test_scenario_delegation_waits_for_a_measurable_one_run_task(plugin_site, agent):

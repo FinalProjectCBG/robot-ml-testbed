@@ -311,9 +311,9 @@ def reference_question(server, session):
         if identity in draft.get("references", {}):
             continue
         model = session.models[identity]
-        settings = {k: draft[k] for k in ("environments", "tasks", "one_run_task") if k in draft}
+        settings = {k: draft[k] for k in ("models", "environments", "tasks", "one_run_task") if k in draft}
         options = plugin_runs.attack_catalog(simulator, model, settings, server.references)
-        if len(options["references"]) < 2:
+        if options.get("blocked") or len(options["references"]) < 2:
             continue
         selected = draft.get("attacks", [])
         if draft.get("attack_types"):
@@ -375,6 +375,11 @@ def finish(server, session, body, edit):
     if intent in ("answer", "redirect"):
         reply = edit.get("answer", "I can help with robot tests here.")
         prompt = question(session.draft)
+        if not prompt and not session.pending and not session.pending_link:
+            try:
+                prompt = reference_question(server, session)
+            except RequestError as error:
+                prompt = str(error)
         return respond(session, body, reply + (" " + prompt if prompt else ""), preserve=True)
     session.pending = None
     if intent == "cancel":
@@ -401,7 +406,8 @@ def finish(server, session, body, edit):
             if key in edit:
                 success[key] = edit.pop(key)
         edit["one_run_task"] = {"instruction": instruction, "success": success}
-        clear.append("tasks")
+        if not task:
+            clear.append("tasks")
     for key in clear:
         session.delegate.discard(key)
     session.delegate.update(edit.pop("delegate", ()))
