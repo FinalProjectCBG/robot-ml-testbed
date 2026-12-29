@@ -142,7 +142,7 @@ A test plugin that models a deliberate adversary, such as a sensor offset, a bac
 _Avoid_: exploit, threat (for the plugin itself)
 
 **Attack type**:
-A group of **attacks** that share a technique, such as a backdoor. An **attack** may belong to several groups. Its **vulnerability type** identifies where it acts.
+A group of **attacks** that share a technique, such as a backdoor. An **attack** may declare several groups in its `manifest.json`. Its **vulnerability type** identifies where it acts.
 
 **Fault**:
 A test plugin that models an accidental failure, such as a stuck joint or a delayed command.
@@ -295,7 +295,7 @@ A task for the current **campaign** with a supported instruction and a measurabl
 A reusable robot instruction with initial conditions, compatible environments and a measurable success rule.
 
 **Attack catalog**:
-An optional admin view of scenarios from the vulnerability database, including simulated faults and enabled uploads. A model type and scenario name identify one entry. Admins manage attack types and assign them to a package revision without editing its contents.
+An optional admin view of scenarios from the vulnerability database, including simulated faults and enabled uploads. A model type and scenario name identify one entry. Admins maintain the allowed type names. The catalog displays the groups declared in each attack manifest.
 
 **Scenario package**:
 A ZIP with a manifest, the vulnerability record and the implementation for a hook when present. A reference-only comparison needs a reference model and carries no executable hook.

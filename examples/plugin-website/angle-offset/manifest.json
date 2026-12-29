@@ -1,5 +1,6 @@
 {
   "name": "angle-offset",
+  "attack_type": ["sensor-manipulation"],
   "description": "Understate the first joint angle by two radians.",
   "module": "offset.py",
   "class": "AngleOffset",

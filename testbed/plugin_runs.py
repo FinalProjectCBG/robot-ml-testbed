@@ -10,14 +10,14 @@ from .adapters import content_sha256
 from .agent import ApprovalGate
 from .machines import OutsideFolders
 from .named_models import planner_weights, remote_identity
-from . import plugin_references, plugin_reports
+from . import plugin_references, plugin_reports, plugin_scenarios
 from .plugin_folders import added_sha256
 from .plugins import available_test_plugins
 from .plugin_presets import check_options, model_mismatch, presets
 from .plugin_uploads import attacks as available_attacks
 from .plugin_tasks import IncompatibleTask, matching_task, one_run_task, task_request, tasks
 from .plugin_ui import RequestError
-from .request import joint_conflict, simulator_launch
+from .request import simulator_launch
 
 
 def policy_fields(session, model, simulator):
@@ -97,15 +97,18 @@ def resolved_requests(gate, simulator, model, selection):
 
 
 def compatible_attacks(gate, simulator, model, selection, requests, reference=None, choices=()):
-    excluded = {}
-    include_all = selection.get("attacks") == "all" and "attack" not in selection
-    if include_all:
-        catalog = available_attacks(gate, simulator, model.get("model_type", "control-policy"), reference,
-                                    requests[0].get("scene"))
-        attacks, excluded = catalog["available"], catalog["excluded"]
+    family = gate.model_types[model.get("model_type", "control-policy")]
+    catalog = available_attacks(gate, simulator, family.name, reference, requests[0].get('scene'))
+    attacks, excluded = catalog["available"], catalog["excluded"]
+    vulnerabilities = family.vulnerabilities
+    groups = selected_ids(selection, "attack_type", None) if "attack_types" in selection else []
+    if groups and "attacks" not in selection and "attack" not in selection:
+        names = []
+    elif (isinstance(selection.get("attacks"), str) and selection["attacks"] in plugin_scenarios.SCOPES
+          and "attack" not in selection and not groups):
+        names = selection["attacks"]
     else:
-        attacks = selected_ids(selection, "attack", "sensor-offset")
-    vulnerabilities = gate.model_types[model.get("model_type", "control-policy")].vulnerabilities
+        names = selected_ids(selection, "attack", "sensor-offset")
     if not reference:
         reason = ("Remote jobs cannot verify the reference file. Choose a verified reference on a local model."
                   if model.get("machine", "local") != "local" else
@@ -114,16 +117,9 @@ def compatible_attacks(gate, simulator, model, selection, requests, reference=No
             reason = "Choose a verified reference for this model."
         for name, vulnerability in vulnerabilities.items():
             if vulnerability.get("requires_reference"):
-                if name in attacks:
-                    raise RequestError(400, reason)
                 if name in excluded:
                     excluded[name] = reason
     for name in attacks:
-        if name not in vulnerabilities:
-            raise RequestError(400, "Choose a known attack.")
-        reason = joint_conflict(vulnerabilities[name], gate.environments[simulator], requests[0].get("scene"))
-        if reason:
-            raise RequestError(400, reason)
         changed = vulnerabilities[name].get("scenario", {}).get("environment_options", {})
         if not changed:
             continue
@@ -139,12 +135,10 @@ def compatible_attacks(gate, simulator, model, selection, requests, reference=No
                 if effective == options:
                     continue
                 reason = "Attack settings conflict with the selected task or environment."
-            if not include_all:
-                raise RequestError(400, reason)
             excluded[name] = reason
             break
     attacks = [name for name in attacks if name not in excluded]
-    return {"available": attacks, "excluded": excluded}
+    return plugin_scenarios.resolve(family, names, groups, attacks, excluded)
 
 
 def attack_catalog(simulator, model, selection, references=()):
@@ -154,6 +148,8 @@ def attack_catalog(simulator, model, selection, references=()):
     settings = requests or [{"environment_options": {simulator: p["options"]}, "scene": p["id"]} for p in chosen]
     choices, reference = plugin_references.choices(references, model, selection, gate.environments[simulator]["capabilities"])
     catalog = compatible_attacks(gate, simulator, model, dict(selection, attacks="all"), settings, reference, choices)
+    catalog["attack_types"] = {slug: name for item in catalog["matches"] for slug, name in item["attack_types"].items()}
+    catalog["available"] = [m["name"] for m in catalog["matches"] if m["kind"] != "control"]
     catalog["references"] = choices
     if reference:
         catalog["reference"] = reference.summary
@@ -163,10 +159,11 @@ def attack_catalog(simulator, model, selection, references=()):
 
 
 def propose(handler, session):
+    session.pending = None
     selection = handler.read_json()
     identity = selection.get("model")
     simulator = selection.get("simulator", "mock-sim")
-    if (set(selection) - {"model", "attack", "attacks", "simulator", "environment", "environments", "task", "tasks", "one_run_task", "reference"}
+    if (set(selection) - {"model", "attack", "attacks", "attack_types", "simulator", "environment", "environments", "task", "tasks", "one_run_task", "reference"}
             or not isinstance(simulator, str)):
         return handler.error(400, "Use named selections.")
     model = session.models.get(identity) if isinstance(identity, str) else None
@@ -185,9 +182,12 @@ def propose(handler, session):
     catalog = compatible_attacks(gate, simulator, model, selection, requests, reference, choices)
     attacks, excluded = catalog["available"], catalog["excluded"]
     if not attacks:
-        return handler.error(400, "No compatible attacks for the selected settings.")
+        return handler.error(400, catalog["no_match"])
+    # Legacy exact-name requests require every named scenario to run.
+    if excluded and not selection.get("attack_types") and not isinstance(selection.get("attacks"), str):
+        return handler.error(400, " ".join(excluded.values()))
     revision = added_sha256(gate.environments, simulator)
-    metadata = {"simulator_revision": revision}
+    metadata = {"simulator_revision": revision, "scenario_selection": catalog}
     if identity in session.registered:
         spec = session.registered[identity]["model"]
         try:
@@ -223,7 +223,7 @@ def propose(handler, session):
             raise RequestError(409, "The model changed. Review a fresh proposal.")
         metadata["reference"] = reference.summary
     if ("reference" not in selection and handler.server.references
-            and (selection.get("attacks") == "all" or "reference" in metadata)):
+            and (isinstance(selection.get("attacks"), str) or catalog["selectors"]["attack_types"] or "reference" in metadata)):
         metadata["reference_choices"] = choices
     proposals = []
     for request in requests:
@@ -241,10 +241,12 @@ def propose(handler, session):
     ticket = secrets.token_hex(16)
     contents = json.dumps([[part.digest for part in proposals], versions, model, pairs], sort_keys=True)
     digest = hashlib.sha256(contents.encode()).hexdigest()
-    session.pending = ticket, digest, gate, proposals, model, versions, pairs
+    session.pending = ticket, digest, gate, proposals, model, versions, pairs, selection
     handler.send(200, {"id": ticket, "digest": digest, "model": model, "reference": metadata.get("reference"),
                        "task": pairs[0]["task"], "pairs": pairs, "environment": simulator,
                        "preset": chosen[0], "presets": chosen,
+                       "assumptions": catalog["assumptions"], "attack_types": catalog["attack_types"],
+                       "selectors": catalog["selectors"], "matches": catalog["matches"], "counts": catalog["counts"],
                        "scenarios": attacks, "excluded": excluded, "plugins": versions, "simulator_revision": revision,
                        "launch": simulator_launch(proposal.request, gate.environments),
                        "limits": proposal.request["limits"], "thresholds": proposal.request["thresholds"]})
@@ -254,7 +256,7 @@ def approve(handler, session):
     approval = handler.read_json()
     if not session.pending:
         return handler.error(409, "Review the proposal first.")
-    ticket, digest, gate, proposals, model, versions, pairs = session.pending
+    ticket, digest, gate, proposals, model, versions, pairs, selection = session.pending
     if approval != {"id": ticket, "digest": digest}:
         return handler.error(409, "The proposal has changed. Review it again.")
     session.pending = None
@@ -275,6 +277,13 @@ def approve(handler, session):
                              and task_unchanged(pair["task"])
                              for pair in pairs)
                      and revisions(gate, proposals[0]) == versions)
+        if unchanged:
+            fresh = ApprovalGate(requester="plugin website")
+            choices, reference = plugin_references.choices(handler.server.references, model, selection,
+                                                          fresh.environments[simulator]["capabilities"])
+            checked = compatible_attacks(fresh, simulator, model, selection, [p.request for p in proposals],
+                                         reference, choices)
+            unchanged = checked == first["metadata"]["scenario_selection"]
         if unchanged and "reference_choices" in first["metadata"]:
             choices, _ = plugin_references.choices(handler.server.references, model, {},
                                                    gate.environments[simulator]["capabilities"])
@@ -288,7 +297,7 @@ def approve(handler, session):
                          and machine.scheduler_now() == model["scheduler"])
         if unchanged and "weights_sha256" in model:
             unchanged = planner_weights(first["model"]) == model["weights_sha256"]
-    except (OSError, ValueError, KeyError):
+    except (OSError, ValueError, KeyError, RequestError):
         unchanged = False
     if not unchanged:
         return handler.error(409, "The approved selection changed. Review a fresh proposal.")

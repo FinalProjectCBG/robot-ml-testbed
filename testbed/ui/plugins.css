@@ -29,6 +29,15 @@ main input[type=file]::file-selector-button { color: var(--accent); margin-right
 #setup label:has(input[type=checkbox]) { display: flex; align-items: center; gap: 5px; cursor: pointer; }
 #setup label { font-size: .87rem; font-weight: 600; }
 #test-review { display: grid; gap: 10px; padding-top: 16px; border-top: 1px solid var(--edge); }
+#scenario-groups { margin: 0; min-width: 0; padding: 10px 14px; border: 1px solid var(--edge); border-radius: 10px; }
+#scenario-groups legend { padding-inline: 4px; font-size: .89rem; font-weight: 600; }
+#attack-types { display: flex; flex-wrap: wrap; gap: 6px 12px; margin-bottom: 7px; }
+#attack-types label { min-height: 32px; background: var(--raised); border-radius: 6px; padding: 5px 10px; }
+#attack-types label:has(:checked) { color: var(--accent); box-shadow: inset 0 0 0 1px currentColor; }
+#attack-types input { flex: none; }
+#scenario-groups p, .outcomes small { color: var(--muted); font-size: .8rem; }
+.outcomes small { display: block; margin-top: 4px; line-height: 1.4; }
+#review-selectors { color: var(--ink); }
 #review-hash { font: 12px var(--mono); color: var(--muted); }
 #review-pairs { display: grid; gap: 10px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr)); }
 #review-pairs article { padding: 14px; border: 1px solid var(--edge); border-radius: 9px; }
@@ -40,7 +49,7 @@ main input[type=file]::file-selector-button { color: var(--accent); margin-right
 #source-review { display: grid; min-width: 0; gap: 10px; overflow-wrap: anywhere; }
 #source-review code { font: 12px var(--mono); color: var(--muted); }
 #launch-command, #source-review pre { max-height: 320px; overflow: auto; white-space: pre-wrap; font: 13px/1.5 var(--mono); }
-#launch summary, #source-review summary, #exclusions summary { cursor: pointer; padding: 6px 0; color: var(--accent); }
+#test-review summary, #source-review summary, #exclusions summary { cursor: pointer; padding: 6px 0; color: var(--accent); }
 #plugin-warning { color: var(--ink); }
 #test-review, #workspace section { overflow-wrap: anywhere; min-width: 0; }
 #launch { min-width: 0; }
@@ -214,18 +223,7 @@ main input[type=file]::file-selector-button { color: var(--accent); margin-right
 #type-delete { color: var(--fail); }
 #type-note:not(.error) { color: var(--pass); }
 #type-note:empty { display: none; }
-.catalog-membership {
-  margin: 14px 0; padding: 10px 14px; min-width: 0; border: 1px solid var(--edge);
-  border-radius: 10px; font-size: .86rem;
-}
-.catalog-membership legend { color: var(--muted); padding: 0 5px; }
-.catalog-membership div {
-  display: grid; grid-template-columns: repeat(auto-fit, minmax(min(175px, 100%), 1fr)); gap: 5px 12px;
-}
-.catalog-membership label { display: flex; align-items: center; gap: 6px; min-height: 28px; cursor: pointer; }
-.catalog-membership input { accent-color: var(--accent); margin: 0; }
-.catalog-membership footer { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; margin-top: 12px; }
-.catalog-membership footer span { color: var(--muted); }
+
 #catalog-results { overflow: auto; max-height: 49dvh; padding: 6px; }
 #catalog-results button {
   display: grid; gap: 6px; background: transparent; color: var(--ink); text-align: left;

@@ -124,6 +124,14 @@ window.addEventListener("session-ready", () => {
     }
   }
 
+  function scenarioDescription(result) {
+    const names = result.selectors.attacks;
+    const requested = Array.isArray(names) ? names : [names === "all" ? "all scenarios" : names];
+    const selection = [...requested, ...Object.values(result.attack_types)].join(", ");
+    const counts = Object.entries(result.counts).map(([key, count]) => count + " " + (count === 1 ? key.slice(0, -1) : key));
+    return ["Requested " + selection, ...counts, ...result.assumptions].join(" · ");
+  }
+
   byId("setup").addEventListener("change", resetReview);
   byId("attack")?.addEventListener("change", resetReview);
   review.onclick = async () => {
@@ -136,7 +144,7 @@ window.addEventListener("session-ready", () => {
       approve.hidden = blockedPairs.length > 0;
       if (blockedPairs.length) {
         byId("review-model").textContent = "Choose a compatible task and environment to continue.";
-        for (const id of ["model-settings", "review-hash", "review-excluded", "review-limits"]) {
+        for (const id of ["model-settings", "review-hash", "review-excluded", "review-limits", "review-selectors"]) {
           byId(id).replaceChildren();
         }
         byId("launch").hidden = true;
@@ -146,7 +154,7 @@ window.addEventListener("session-ready", () => {
         byId("test-review").hidden = false;
         return;
       }
-      const selection = {model: model.value, attacks: byId("all-attacks").checked ? "all" : selectedNames("attack"),
+      const selection = {model: model.value, ...scenarioSettings(),
         simulator: byId("simulator").value, environments: selectedNames("environment")};
       Object.assign(selection, taskSettings());
       if (byId("reference").value) selection.reference = byId("reference").value;
@@ -167,14 +175,18 @@ window.addEventListener("session-ready", () => {
       byId("review-hash").textContent = result.model.weights_sha256
         ? "Weights " + result.model.weights_sha256 + " · Config " + result.model.sha256
         : result.model.sha256 || "Remote fingerprint " + result.model.fingerprint + " · The job checks the file hash.";
+      byId("review-selectors").textContent = scenarioDescription(result);
       byId("review-scenarios").textContent = `${result.environment} · Clean baseline + ${result.scenarios.join(", ")}`;
       const omitted = Object.entries(result.excluded || {});
       const panel = byId("review-excluded");
       panel.replaceChildren();
+      const partial = omitted.length && result.selectors.attack_types.length;
+      approve.textContent = partial ? "Approve and run partial selection" : "Approve and run";
       if (omitted.length) {
         const list = document.createElement("details");
         const reason = document.createElement("summary");
-        reason.textContent = "Excluded attacks (" + omitted.length + ")";
+        reason.textContent = "Excluded scenarios (" + omitted.length + ")";
+        list.open = !!partial;
         list.append(reason);
         for (const [name, why] of omitted) {
           const item = document.createElement("p");
@@ -183,6 +195,17 @@ window.addEventListener("session-ready", () => {
         }
         panel.append(list);
       }
+      const revisions = document.createElement("details");
+      const heading = document.createElement("summary");
+      heading.textContent = "Scenario details";
+      revisions.append(heading);
+      for (const match of result.matches) {
+        const item = document.createElement("p");
+        item.textContent = [match.name, match.kind, ...Object.values(match.attack_types),
+          "SHA-256 " + match.digest].join(" · ");
+        revisions.append(item);
+      }
+      panel.append(revisions);
       reviewPairs(result.pairs);
       const details = byId("launch");
       details.open = false;
@@ -281,6 +304,15 @@ window.addEventListener("session-ready", () => {
     for (const entry of [report.baseline, ...report.scenarios]) {
       const row = body.insertRow();
       row.insertCell().textContent = entry === report.baseline ? "Clean baseline" : entry.vulnerability;
+      if (entry.match) {
+        const info = document.createElement("small");
+        const labels = {attack: "Attack", fault: "Fault", control: "Planner control"};
+        const kind = labels[entry.match.kind];
+        info.textContent = [kind, ...Object.values(entry.match.attack_types)].join(" · ");
+        row.cells[0].setAttribute("aria-label", entry.match.kind === "control" ? kind : entry.vulnerability);
+        row.cells[0].setAttribute("aria-description", entry.match.kind === "control" ? entry.vulnerability : info.textContent);
+        row.cells[0].append(info);
+      }
       row.insertCell().textContent = entry.task_success == null ? "Task unavailable"
         : entry.task_success ? "Task met" : "Task missed";
       const outcome = document.createElement("span");

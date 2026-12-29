@@ -182,12 +182,12 @@ def _check_attack(files, manifest):
     from .request import MODEL_TYPES_DIR
 
     binding = validate_attack_contents(files, manifest)
-    if "attack_type" in binding:
-        attack_types.check_ids(binding, binding["attack_type"], attack_types.read()["types"])
+    groups = attack_types.check_manifest(binding, manifest)
     name, family = binding["name"], binding["model_type"]
     model, _ = read_manifest(MODEL_TYPES_DIR / family, ("name",))
     scenarios = [v.get("name") for v in model.get("vulnerabilities", []) if isinstance(v, dict)]
     ensure_available(name, plugins.TEST_PLUGINS_DIR, [*plugins.TEST_PLUGINS, "baseline", *scenarios])
+    return groups
 
 
 def _check_simulator(files, manifest):
@@ -232,10 +232,13 @@ def review(data, kind="attack"):
     try:
         files = archive_files(data)
         manifest = record(files["manifest.json"])
-        (_check_simulator if kind == "simulator" else _check_attack)(files, manifest)
+        groups = (_check_simulator if kind == "simulator" else _check_attack)(files, manifest)
         revision = digest(files)
-        return {"kind": kind, "name": manifest["name"], "source": manifest.get("source", "Uploaded ZIP"), "files": files, "warning": WARNING,
-                "digest": revision, "version": manifest.get("version", revision[:12])}
+        result = {"kind": kind, "name": manifest["name"], "source": manifest.get("source", "Uploaded ZIP"),
+                  "files": files, "warning": WARNING, "digest": revision, "version": manifest.get("version", revision[:12])}
+        if kind == "attack":
+            result["attack_types"] = groups
+        return result
     except (zipfile.BadZipFile, zlib.error, EOFError, KeyError, OSError, OverflowError, RuntimeError,
             TypeError, ValueError) as error:
         raise ValueError("Invalid plugin ZIP") from error

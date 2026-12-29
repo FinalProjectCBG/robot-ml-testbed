@@ -99,8 +99,20 @@
           </details>
         </div>
       </div>
+      <fieldset id="scenario-groups" hidden>
+        <legend>Attack types</legend>
+        <div id="attack-types"></div>
+        <p>Combine groups and named scenarios. Each match runs once.</p>
+      </fieldset>
       <div class="actions">
-        <label><input id="all-attacks" type="checkbox"> All compatible attacks</label>
+        <label><input id="all-attacks" type="checkbox"> All compatible attacks or faults</label>
+        <label hidden>Scenario scope
+          <select id="scenario-scope">
+            <option value="all">All scenarios</option>
+            <option value="all attacks">All attacks</option>
+            <option value="all faults">All faults</option>
+          </select>
+        </label>
         <button id="refresh-attacks" class="secondary">Refresh choices</button>
         <button id="review-test" disabled>Review test</button>
       </div>
@@ -113,6 +125,7 @@
         <code id="review-hash"></code>
         <p id="model-settings"></p>
         <p id="review-reference" hidden></p>
+        <p id="review-selectors"></p>
         <p id="review-scenarios"></p>
         <div id="review-excluded"></div>
         <strong id="review-count"></strong>
@@ -183,7 +196,7 @@
           <details id="type-manager" hidden>
             <summary>Manage attack types</summary>
             <div class="type-editor">
-              <p>Use the ID in plugin ZIPs. Renaming a type keeps its ID and members.</p>
+              <p>Attack manifests use these IDs. Renaming a type keeps its ID.</p>
               <div>
                 <label>New type ID<input id="type-id" maxlength="64" placeholder="screen-glare"></label>
                 <label>Display name<input id="type-name" maxlength="80" placeholder="Screen glare"></label>
@@ -284,13 +297,16 @@
                 <dt>channel</dt><dd>Input the model reads, such as <code>joint_positions</code>, <code>camera</code> or <code>instruction</code>. Use <code>null</code> for no specific input.</dd>
                 <dt>required_capabilities</dt><dd>Array of simulator capability names. Use <code>[]</code> if none.</dd>
               </dl>
-              <h4>Optional</h4>
+              <h4>Optional in <code>manifest.json</code></h4>
+              <p>Declare <code>attack_type</code> as an array of distinct technique IDs.
+                Omit it for faults and planner controls. Current IDs are <code id="guide-attack-types"></code>.</p>
               <p>Set <code>version</code> to a nonempty string. Otherwise the file contents determine the revision.</p>
             </div>
             <div>
               <h4>Example <code>manifest.json</code></h4>
               <pre aria-label="manifest.json">{
   "name": "angle-offset",
+  "attack_type": ["sensor-manipulation"],
   "description": "Understate the first joint angle by two radians.",
   "module": "offset.py",
   "class": "AngleOffset",
@@ -355,9 +371,6 @@
           <div>
             <h4>Optional vulnerability settings</h4>
             <dl class="methods">
-              <dt>attack_type</dt>
-              <dd>For an attack, use an array of distinct technique IDs. Omit for faults and planner controls.
-                Current IDs are <code id="guide-attack-types"></code>.</dd>
               <dt>scenario</dt>
               <dd>For <code>control-policy</code>, this object can set <code>trigger.at_step</code> to a nonnegative integer.
                 Reset settings in <code>environment_options</code> can include a two-number <code>target</code>,
@@ -645,6 +658,7 @@
         <strong id="plugin-title"></strong>
         <p id="plugin-filename"></p>
         <p id="plugin-source"></p>
+        <p id="plugin-attack-types" hidden></p>
         <code id="plugin-digest"></code>
       </div>
       <h3>File contents</h3>
