@@ -75,6 +75,7 @@ window.addEventListener("session-ready", () => {
       if (!response.ok) throw new Error(result.error);
       addModel(result);
       model.dispatchEvent(new Event("change"));
+      window.dispatchEvent(new CustomEvent("workspace-upload", {detail: result}));
     } catch (error) { failure(error); }
     finally { upload.disabled = false; upload.value = ""; }
   };

@@ -15,7 +15,7 @@ from pathlib import Path
 PLUGIN_ROLES = ("user", "moderator", "admin")
 UI = Path(__file__).resolve().parent / "ui"
 ASSETS = {"plugins.html": "text/html", "plugins.js": "text/javascript", "plugins.css": "text/css",
-          "attack-catalog.js": "text/javascript",
+          "attack-catalog.js": "text/javascript", "workspace-chat.js": "text/javascript",
           "plugin-zip.js": "text/javascript", "plugin-uploads.js": "text/javascript", "replay.css": "text/css",
           "replay.js": "text/javascript", "scene.js": "text/javascript", "vendor/three.js": "text/javascript",
           "testbed.css": "text/css", "plugin-models.js": "text/javascript", "plugin-guides.js": "text/javascript"}
@@ -59,6 +59,13 @@ class Session:
     lock: threading.RLock = field(default_factory=threading.RLock, repr=False)
     csrf: str = field(default_factory=secrets.token_urlsafe, repr=False)
     conversation: str = field(default_factory=secrets.token_urlsafe)
+    last_run: str = None
+    chat: str = None
+    chat_turn: object = None
+    draft: dict = field(default_factory=dict)
+    history: list = field(default_factory=list)
+    assumptions: dict = field(default_factory=dict)
+    delegate: set = field(default_factory=set)
     review: dict = None
 
     last_check: dict = None
@@ -72,7 +79,7 @@ class Session:
         from .plugin_uploads import attack_models
 
         with self.lock:
-            return {"role": self.role, "csrf": self.csrf, "conversation": self.conversation,
+            return {"chat": self.chat, "role": self.role, "csrf": self.csrf, "conversation": self.conversation,
                     "attack_models": attack_models() if self.role in ("admin", "moderator") else {},
                     "active_run": next(iter(self.cancellations), None), "max_timeout_seconds": threading.TIMEOUT_MAX}
 
@@ -163,6 +170,7 @@ class PluginHandler(BaseHTTPRequestHandler):
             if starting and not session:
                 token = secrets.token_urlsafe(32)
                 session = Session(server.role, server.root / secrets.token_hex(16), now + server.session_seconds)
+                session.chat = server.chat_label
                 from .named_models import add_to_session
                 add_to_session(session, server.model_catalog)
                 server.sessions[token] = session
@@ -187,7 +195,21 @@ class PluginHandler(BaseHTTPRequestHandler):
                 with server.session_lock:
                     server.sessions.pop(token, None)
                 return self.send(200, {}, cookie="")
-            self.authorized(session)
+            if self.path != "/api/workspace/chat" or self.command != "POST":
+                return self.authorized(session)
+            from .workspace_chat import begin, finish
+            body = self.read_json()
+            pending = begin(session, body)
+        # A slow provider must never block cancellation, another turn or the progress poll.
+        result = pending(server.chat_agent)
+        with session.lock:
+            with server.session_lock:
+                if server.sessions.get(token) is not session or time.monotonic() >= session.expires:
+                    return self.error(401, "Start a new session.")
+            if session.chat_turn is not pending:
+                return self.error(409, "This message was superseded.")
+            session.chat_turn = None
+            self.send(200, finish(server, session, body, result))
 
     def authorized(self, session):
         if self.command == "GET" and self.path == "/api/attack-types":
@@ -218,6 +240,7 @@ class PluginHandler(BaseHTTPRequestHandler):
             return self.machines(session)
         from . import plugin_runs
         if self.path in ("/api/propose", "/api/campaign") and self.command == "POST":
+            session.chat_turn = None
             return plugin_runs.propose(self, session)
         if self.path == "/api/campaign/discard" and self.command == "POST":
             selection = self.read_json()
@@ -226,6 +249,8 @@ class PluginHandler(BaseHTTPRequestHandler):
                 session.pending = None
             return self.send(200, {})
         if self.path == "/api/approve" and self.command == "POST":
+            if session.chat_turn:
+                return self.error(409, "Wait for the current message before approving.")
             return plugin_runs.approve(self, session)
         if self.path.startswith("/api/runs/") and self.path.endswith("/cancel") and self.command == "POST":
             return plugin_runs.cancel_run(self, session, self.path.removeprefix("/api/runs/").removesuffix("/cancel"))
@@ -240,6 +265,12 @@ class PluginHandler(BaseHTTPRequestHandler):
             if session.cancellations:
                 return self.error(409, "Finish or cancel the current test before starting a new run.")
             session.pending = None
+            session.chat_turn = None
+            session.last_run = None
+            session.history.clear()
+            session.assumptions.clear()
+            session.delegate.clear()
+            session.draft.clear()
             session.conversation = secrets.token_urlsafe()
             return self.send(200, session.profile())
         if self.path == "/api/tasks" and self.command == "POST":
@@ -323,7 +354,8 @@ class PluginHandler(BaseHTTPRequestHandler):
         self.send(200, session.last_check)
 
 
-def make_plugin_server(role, root, port=8765, *, session_seconds=8 * 3600, machines=None, model_catalog=None):
+def make_plugin_server(role, root, port=8765, *, session_seconds=8 * 3600, machines=None, model_catalog=None,
+                       llm_config=None):
     if role not in PLUGIN_ROLES:
         raise ValueError("Select user, moderator or admin.")
     from .named_models import registrations
@@ -333,6 +365,8 @@ def make_plugin_server(role, root, port=8765, *, session_seconds=8 * 3600, machi
     server.machines = dict(machines or {})
     server.model_catalog = models
     server.references = references
+    from .workspace_chat import provider
+    server.chat_agent, server.chat_label = provider(llm_config)
     server.role = role
     server.session_lock = threading.Lock()
     server.session_seconds = session_seconds

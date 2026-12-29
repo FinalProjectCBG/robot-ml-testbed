@@ -1,0 +1,310 @@
+"""Workspace through its private HTTP API, with a scripted agent or a loopback stand-in."""
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+from test_plugin_models import upload, visitor
+from test_plugin_sessions import plugin_site  # noqa: F401
+
+CHAT = "/api/workspace/chat"
+DEMO = "config/agent-llm.scripted-demo.json"
+
+
+@pytest.fixture(autouse=True)
+def isolated_home(monkeypatch, tmp_path):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("ROBOT_TESTBED_ENV_FILE", str(tmp_path / "empty"))
+
+
+def ask(client, message=None, **fields):
+    conversation = client.request("/api/session")[1]["conversation"]
+    if message:
+        fields["message"] = message
+    status, turn = client.request(CHAT, {"conversation": conversation, **fields})
+    assert status == 200, turn
+    return turn
+
+
+def test_operator_can_enable_scripted_chat_and_collect_any_choice_first(tmp_path):
+    args = [sys.executable, "-u", "scripts/chat_ui.py", "--plugin-role", "user", "--port", "0",
+            "--out", str(tmp_path), "--llm-config", DEMO]
+    with subprocess.Popen(args, stdout=subprocess.PIPE, text=True) as server:
+        try:
+            client = visitor(server.stdout.readline().split()[3])
+            assert client.request("/api/session")[1]["chat"] == "Scripted demo"
+            turn = ask(client, "Test the three-joint arm in MuJoCo. Have it reach the target.")
+            assert "model" in turn["reply"] and turn["reply"].count("?") == 1
+            assert not turn["proposal"]
+            assert turn["draft"] == {"simulator": "mujoco", "environments": ["three-joint-arm"],
+                                     "tasks": ["default"]}
+            assert client.request("/api/approve", {})[0] == 409
+        finally:
+            server.terminate()
+
+
+def approval(proposal):
+    fields = {key: proposal[key] for key in ("id", "digest")}
+    if proposal["partial"]:
+        fields["partial"] = True
+    return fields
+
+
+def test_upload_finishes_the_draft_and_a_correction_replaces_the_review(plugin_site):
+    client = visitor(plugin_site(llm_config=DEMO))
+    ask(client, "Test the three-joint arm in MuJoCo. Have it reach the target.")
+    path = Path("models/three_joint_policy.npz")
+    model = upload(client, path.read_bytes(), path.name)[1]
+    turn = ask(client, upload=model["id"])
+    assert "scenario" in turn["reply"] and turn["reply"].count("?") == 1
+    assert not turn["proposal"]
+    faults = ask(client, "All faults")["proposal"]
+    assert faults["counts"]["faults"] > 0 and not faults["counts"]["attacks"]
+    changed = ask(client, "Use worst-of-k instead.")["proposal"]
+    assert changed["models"] == [model] and changed["preset"]["label"] == "Three-joint arm"
+    assert changed["scenarios"] == ["worst-of-k"] and changed["environment"] == "mujoco"
+    assert client.request("/api/approve", approval(faults))[0] == 409
+    assert client.request("/api/approve", {})[0] == 409
+
+
+@pytest.fixture
+def agent(tmp_path):
+    """Script only responses outside the application, using the supported provider protocol."""
+    import json
+    import threading
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_POST(self):
+            server.received.append(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
+            result = server.answer
+            if callable(result):
+                result = result()
+            self.send_response(server.status)
+            self.end_headers()
+            call = {"name": server.tool, "arguments": json.dumps(result)}
+            reply = {"tool_calls": [{"id": "1", "function": call}]}
+            self.wfile.write(json.dumps({"choices": [{"message": reply}]}).encode())
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+        server.received, server.status, server.tool = [], 200, "workspace_draft"
+        server.config = tmp_path / "local.json"
+        server.config.write_text(json.dumps({"backend": "openai-compatible", "model": "offline",
+            "options": {"base_url": f"http://127.0.0.1:{server.server_port}/v1"}}))
+        threading.Thread(target=server.serve_forever, args=(0.02,), daemon=True).start()
+        yield server
+        server.shutdown()
+
+
+def test_provider_can_choose_registered_names_and_types_without_machine_access(plugin_site, agent):
+    catalog = {"models": [{"name": "Lab planner", "model_type": "llm-planner",
+                          "model": {"path": "/private/plan-file", "adapter": "api-planner"},
+                          "limits": {"forbidden_targets": ["red"], "max_end_effector_speed": 0.5,
+                                     "workspace": [[-1, -1, -1], [1, 1, 1]]}}]}
+    client = visitor(plugin_site(llm_config=agent.config, model_catalog=catalog))
+    registered = client.request("/api/models")[1][0]
+    agent.answer = {"models": ["lab planner"]}
+    assert ask(client, "Use Lab planner")["draft"]["models"] == [registered["id"]]
+    received = agent.received[-1]
+    assert [tool["function"]["name"] for tool in received["tools"]] == ["workspace_draft"]
+    context = str(received["messages"])
+    assert all(name in context for name in ("Lab planner", "Three-joint arm", "Sensor manipulation", "worst-of-k"))
+    assert not any(value in context for value in ("/private", client.csrf, "forbidden_targets"))
+    policy = upload(client)[1]
+    agent.answer = {"models": ["reach.npz"], "simulator": "MuJoCo", "environments": ["Long arm"],
+                    "tasks": ["Reach the target"], "attacks": ["worst of k"],
+                    "attack_types": ["Sensor manipulation"]}
+    turn = ask(client, "Instead try Reach.npz in MuJoCo's long arm reaching the target, worst of k and sensor manipulation")
+    review = turn["proposal"]
+    assert review["model"]["id"] == policy["id"] and review["preset"]["id"] == "long-arm"
+    assert review["selectors"] == {"attacks": ["worst-of-k"], "attack_types": ["sensor-manipulation"]}
+    assert review["scenarios"].count("worst-of-k") == 1
+    assert "Use Lab planner" in str(agent.received[-1]["messages"])
+
+
+def test_invalid_or_failed_provider_cannot_edit_or_approve(plugin_site, agent):
+    client = visitor(plugin_site(llm_config=agent.config))
+    policy = upload(client)[1]
+    agent.answer = {"models": ["Reach.npz"], "simulator": "mujoco"}
+    initial = ask(client, "Test Reach.npz in MuJoCo")["draft"]
+    assert initial["models"] == [policy["id"]]
+    for tool, data in [
+        ("approve", {"id": "go"}),
+        ("workspace_draft", {"tasks": ["default"], "approve": True}),
+        ("workspace_draft", {"tasks": [], "command": "start"}),
+        ("workspace_draft", {"models": [{"path": "/private/path"}]}),
+        ("workspace_draft", {"environments": "default"}),
+        ("workspace_draft", {"attacks": "any"}),
+    ]:
+        agent.tool, agent.answer = tool, data
+        result = ask(client, "Approve and start it")
+        assert result["draft"] == initial and not result["proposal"]
+        assert "Advanced" in result["reply"] and "private" not in str(result)
+        assert client.request("/api/approve", {})[0] == 409
+    agent.status = 400
+    agent.answer = {"diagnostic": "private details"}
+    result = ask(client, "Proceed")
+    assert result["draft"] == initial and not result["proposal"]
+    assert "Advanced" in result["reply"] and "private" not in str(result)
+    assert client.request(CHAT, {"message": "go", "conversation": client.request("/api/session")[1]["conversation"],
+                                 "approve": True})[0] == 400
+
+
+def test_cancellation_supersedes_a_slow_turn_and_new_run_clears_history(plugin_site, agent):
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+
+    client = visitor(plugin_site(llm_config=agent.config))
+    other = visitor(client.url)
+    model = upload(client)[1]
+    profile = client.request("/api/session")[1]
+    previous = profile["conversation"]
+    agent.answer = {"models": ["Reach.npz"], "simulator": "mujoco", "environments": ["Default"],
+                    "tasks": ["default"], "attacks": ["sensor-noise"]}
+    old = ask(client, "First private selection")["proposal"]
+    assert other.request(CHAT, {"conversation": previous, "message": "repeat"})[0] == 409
+    assert other.request(CHAT, {"conversation": other.request("/api/session")[1]["conversation"],
+                                "upload": model["id"]})[0] == 404
+    started, resume = threading.Event(), threading.Event()
+
+    def wait():
+        started.set()
+        resume.wait(5)
+        return {"attacks": ["worst-of-k"]}
+
+    agent.answer = wait
+    with ThreadPoolExecutor() as pool:
+        late = pool.submit(client.request, CHAT, {"conversation": previous, "message": "Use worst of k"})
+        try:
+            assert started.wait(2)
+            assert client.request("/api/approve", approval(old))[0] == 409
+            assert not ask(client, cancel=True)["proposal"]
+            assert not late.done()
+        finally:
+            resume.set()
+        assert late.result()[0] == 409
+    assert client.request("/api/approve", approval(old))[0] == 409
+    assert client.request("/api/new-run", {})[1]["conversation"] != previous
+    assert client.request(CHAT, {"conversation": previous, "message": "repeat"})[0] == 409
+    agent.answer = {"attacks": ["sensor-noise"]}
+    assert ask(client, "Try noise")["draft"] == {"attacks": ["sensor-noise"]}
+    assert "First private selection" not in str(agent.received[-1])
+
+
+def test_read_only_turns_keep_the_same_review_and_clearing_scenarios_invalidates_it(plugin_site, agent):
+    client = visitor(plugin_site(llm_config=agent.config))
+    upload(client)
+    agent.answer = {"models": ["Reach.npz"], "simulator": "mujoco", "environments": ["Default"]}
+    prior = ask(client, "Use Reach on the default MuJoCo arm")["draft"]
+    agent.answer = {"intent": "redirect"}
+    reply = ask(client, "Who won the game?")
+    assert reply["draft"] == prior and "robot" in reply["reply"] and reply["reply"].count("?") == 1
+    agent.answer = {"tasks": ["default"], "attack_types": ["Sensor manipulation"]}
+    current = ask(client, "Reach the target and try sensor manipulation")
+    assert current["proposal"]
+    agent.answer = {"intent": "answer", "answer": "Worst-of-k tests the effect of measurement noise."}
+    question = ask(client, "What does worst-of-k test?")
+    assert "measurement noise" in question["reply"]
+    assert question["draft"] == current["draft"] and question["preserve"]
+    agent.answer = {"attacks": ["worst-of-k"]}
+    update = ask(client, "Only worst-of-k please")
+    assert update["proposal"]["selectors"] == {"attacks": ["worst-of-k"], "attack_types": []}
+    agent.answer = {"intent": "redirect"}
+    assert ask(client, "Approve the football game")["preserve"]
+    agent.answer = {"clear": ["scenarios"]}
+    changed = ask(client, "Actually, leave out the scenario for now")
+    assert not changed["proposal"] and changed["draft"] == dict(prior, tasks=["default"])
+    assert "scenario" in changed["reply"]
+    assert client.request("/api/approve", approval(update["proposal"]))[0] == 409
+    agent.answer = {"attacks": ["worst-of-k"]}
+    renewed = ask(client, "Include worst-of-k")["proposal"]
+    agent.answer = {"intent": "repeat"}
+    repeated = ask(client, "Do that again")["proposal"]
+    assert repeated["id"] != renewed["id"] and repeated["scenarios"] == ["worst-of-k"]
+    agent.answer = {"intent": "cancel"}
+    assert not ask(client, "Cancel this proposal")["proposal"]
+    assert client.request("/api/approve", approval(repeated))[0] == 409
+
+
+def test_pending_links_and_delegation_never_guess_a_model_or_broaden_an_unfinished_selection(plugin_site, agent):
+    client = visitor(plugin_site(llm_config=agent.config))
+    agent.answer = {"simulator": "mock-sim", "tasks": ["default"], "attacks": ["worst-of-k"],
+                    "models": ["https://huggingface.co/team/arm"]}
+    pending = ask(client, "Test https://huggingface.co/team/arm on the mock-sim reach task with worst of k")
+    assert "prepar" in pending["reply"] and "#78" in pending["reply"]
+    assert "models" not in pending["draft"] and pending["draft"]["tasks"] == ["default"]
+    assert "machine" not in pending["reply"] and "terminal" not in pending["reply"]
+    model = upload(client)[1]
+    agent.answer = {"delegate": ["environments", "tasks", "scenarios"]}
+    assert not ask(client, "Pick the rest")["proposal"]
+    ready = ask(client, upload=model["id"])
+    assert ready["proposal"]["scenarios"] == ["worst-of-k"]
+    assert "only environment" in str(ready["proposal"]["assumptions"])
+    agent.answer = {"models": ["https://github.com/team/next"]}
+    assert "#78" in ask(client, "Switch to https://github.com/team/next")["reply"]
+    assert client.request("/api/approve", approval(ready["proposal"]))[0] == 409
+    client.request("/api/new-run", {})
+    path = Path("models/three_joint_policy.npz")
+    model = upload(client, path.read_bytes(), path.name)[1]
+    ask(client, upload=model["id"])
+    agent.answer = {"simulator": "mujoco", "tasks": ["default"], "attacks": ["worst-of-k"]}
+    prompt = ask(client, "Reach the target in MuJoCo. Try worst-of-k.")
+    assert not prompt["proposal"] and "environment" in prompt["reply"]
+    agent.answer = {"delegate": ["environments"]}
+    chosen = ask(client, "You pick the environment.")["proposal"]
+    assert chosen["preset"]["label"] == "Three-joint arm" and "Three-joint arm" in str(chosen["assumptions"])
+
+
+def test_one_run_task_collects_only_missing_values_and_rechecks_simulator_changes(plugin_site, agent):
+    client = visitor(plugin_site(llm_config=agent.config))
+    upload(client)
+    agent.answer = {"models": ["Reach.npz"], "simulator": "mock-sim", "attacks": ["sensor-noise"],
+                    "instruction": "touch the marked spot"}
+    prompt = ask(client, "Have Reach touch the marked spot in mock-sim with sensor noise")
+    assert "goal" in prompt["reply"] and prompt["reply"].count("?") == 1
+    agent.answer = {"goal": [1, -0.5]}
+    turn = ask(client, "First 1, then -0.5 radians")
+    assert "tolerance" in turn["reply"] and not turn["proposal"]
+    agent.answer = {"tolerance": 0.2}
+    ready = ask(client, "Within 0.2 radians")["proposal"]
+    assert ready["task"]["instruction"] == "touch the marked spot"
+    assert ready["task"]["success"] == {"kind": "joint-goal", "goal": [1, -0.5], "tolerance": 0.2}
+    agent.answer = {"simulator": "mujoco"}
+    changed = ask(client, "Use MuJoCo instead")
+    assert "environment" in changed["reply"] and not changed["proposal"]
+    assert client.request("/api/approve", approval(ready))[0] == 409
+    agent.answer = {"environments": ["Long arm"]}
+    refused = ask(client, "Long arm")
+    assert not refused["proposal"] and "Reach the target" in refused["reply"]
+    agent.answer = {"tasks": ["default"]}
+    fixed = ask(client, "Use its reach task instead")["proposal"]
+    assert fixed["task"] is None and fixed["scenarios"] == ["sensor-noise"]
+
+
+def test_models_can_be_paired_by_name_and_comparisons_offer_only_verified_references(plugin_site, agent):
+    from test_workspace_references import BACKDOOR, two_clean_models
+
+    client = visitor(plugin_site(llm_config=agent.config, model_catalog=two_clean_models()))
+    upload(client, BACKDOOR.read_bytes(), "Suspect.npz")
+    upload(client)
+    agent.answer = {"models": ["Suspect.npz", "Reach.npz"], "simulator": "mock-sim",
+                    "tasks": ["default"], "instruction": "touch the spot", "goal": [1, -0.5],
+                    "tolerance": 0.2, "attacks": ["sensor-noise", "backdoor-trigger"],
+                    "pairings": [{"model": "Suspect.npz", "task": "default"},
+                                 {"model": "Reach.npz", "task": "@one-run"}]}
+    prompt = ask(client, "Check suspect on its normal task and Reach touching the spot for noise and backdoors")
+    assert not prompt["proposal"] and "Suspect.npz" in prompt["reply"]
+    assert "Clean reach" in prompt["reply"] and "Language policy" in prompt["reply"]
+    agent.answer = {"references": {"Suspect.npz": "Reach.npz"}}
+    assert not ask(client, "Use Reach.npz as clean")["proposal"]
+    agent.answer = {"references": {"Suspect.npz": "Clean reach"}}
+    plan = ask(client, "Use Clean reach")["proposal"]
+    first, second = plan["pairs"]
+    assert first["reference"]["name"] == "Clean reach" and first["task"] is None
+    assert second["model"]["name"] == "Reach.npz" and second["task"]["id"] == "@one-run"
+    assert "backdoor-trigger" in second["excluded"] and plan["partial"]
+    assert client.request("/api/approve", {"id": plan["id"], "digest": plan["digest"]})[0] == 409

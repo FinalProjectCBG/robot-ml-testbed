@@ -219,7 +219,7 @@ window.addEventListener("session-ready", () => {
     extraChoices(attack, chosenAttacks);
     byId("add-attacks").hidden ||= !!missing.length;
     updateAvailability();
-    if (attack.value !== previous) byId("setup").dispatchEvent(new Event("change"));
+    if (attack.value !== previous && byId("advanced-setup").open) byId("setup").dispatchEvent(new Event("change"));
     const reasons = Object.entries(catalog.excluded);
     byId("exclusions").hidden = !reasons.length;
     byId("attack-exclusions").replaceChildren(...reasons.map(([id, reason]) => {
@@ -339,7 +339,7 @@ window.addEventListener("session-ready", () => {
     environment.replaceChildren(...presets.map(item => new Option(item.label, item.id)));
     if (presets.some(item => item.id === previous)) environment.value = previous;
     extraChoices(environment);
-    byId("setup").dispatchEvent(new Event("change"));
+    if (byId("advanced-setup").open) byId("setup").dispatchEvent(new Event("change"));
     return refreshTasks(selected);
   }
 

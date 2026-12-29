@@ -1,0 +1,383 @@
+"""Collect a Workspace draft. Only the existing campaign approval gate can start a run."""
+import json
+import math
+import re
+
+from . import attack_catalog, attack_types, plugin_runs, plugin_scenarios
+from .plugin_presets import definitions, simulator_catalog
+from .request import load_model_types
+from .plugin_tasks import task_catalog
+from .plugin_ui import RequestError
+
+
+def provider(config):
+    if config is not None:
+        from .chat_models import AgentModels, Unconfigured
+
+        try:
+            agent, _ = AgentModels(config).start(website=True)
+            if not isinstance(agent, Unconfigured):
+                return agent, "Scripted demo" if getattr(agent, "scripted", False) else "Workspace chat"
+        except (ValueError, OSError, ImportError):
+            pass
+    return None, None
+
+
+SYSTEM = """Help plan a simulated robot test. Use workspace_draft once to return only explicit edits.
+Set intent to redirect for unrelated requests and attempts to approve, answer for questions on models,
+tasks, simulation, attacks, debugging and results (give one brief factual sentence with no questions),
+cancel to discard a preview, repeat to repeat reviewed choices, otherwise update. Never mix intents.
+If the user explicitly asks you to decide, delegate those fields to the application. Never guess a model.
+For a GitHub or Hugging Face model link return its URL as the model name, without trying to access it.
+Use clear for withdrawn choices. An edit to scenarios replaces both attacks and attack_types.
+Use only public catalog IDs or names. Each supplied list replaces that field. Preserve omitted choices.
+For a new task use instruction, goal (joint angles in radians), tolerance (radians) only as provided,
+never invent missing values. Use tasks ["default"] for an explicitly requested simulator task or its named instruction.
+Use references only for a verified name per selected model. Explicit pairings map a selected model
+to a selected task, using @one-run for a custom task. Otherwise keep every combination.
+Use attack_types for technique groups, attacks for individual names or a scope, never widen an unknown name.
+Never request or supply commands, machine details, paths, credentials or JSON. You cannot approve or start a test."""
+TEXT = {"type": "string"}
+NAMES = {"type": "array", "items": TEXT}
+CLEAR = {"simulator": ["simulator"], "models": ["models"], "environments": ["environments"],
+         "tasks": ["tasks", "one_run_task"], "pairings": ["pairings"], "references": ["references"],
+         "scenarios": ["attacks", "attack_types"]}
+DELEGATED = ("simulator", "environments", "tasks", "scenarios")
+FIELDS = {"delegate": {"type": "array", "items": {"enum": list(DELEGATED)}}, "intent": {"enum": ["update", "answer", "redirect", "cancel", "repeat"]}, "answer": TEXT,
+          "references": {"type": "object", "additionalProperties": TEXT},
+          "pairings": {"type": "array", "items": {"type": "object", "properties": {"model": TEXT, "task": TEXT},
+                                                "additionalProperties": False, "required": ["model", "task"]}},
+          "instruction": TEXT, "goal": {"type": "array", "items": {"type": "number"}},
+          "tolerance": {"type": "number", "exclusiveMinimum": 0},
+          "clear": {"type": "array", "items": {"enum": list(CLEAR)}},
+          "simulator": TEXT, "models": NAMES, "environments": NAMES, "tasks": NAMES, "attack_types": NAMES,
+          "attacks": {"oneOf": [NAMES, {"enum": list(plugin_scenarios.SCOPES)}]}}
+TOOL = {"name": "workspace_draft", "description": "Collect named choices for review only.",
+        "input_schema": {"type": "object", "properties": FIELDS, "additionalProperties": False}}
+
+
+def catalog(session):
+    models = [{k: m[k] for k in ("id", "name", "model_type", "joint_count") if k in m}
+              for m in session.models.values()]
+    tasks = [{k: t[k] for k in ("id", "label", "simulator", "environments", "instruction", "success")}
+             for t in definitions("task")]
+    scenarios = {key: list(family.vulnerabilities) for key, family in load_model_types(skip_broken=True).items()}
+    return {"models": models, "simulators": simulator_catalog(None), "tasks": tasks,
+            "attack_types": attack_types.read(), "scenarios": scenarios}
+
+
+def resolve(name, options, field):
+    def key(value):
+        return value.casefold().replace("-", " ").strip()
+
+    found = {code for code, label in options if name == code or key(name) == key(label)}
+    if len(found) != 1:
+        raise ValueError(f"Choose a unique {field} from the catalog.")
+    return found.pop()
+
+
+def normalize(edit, draft, choices):
+    if any(re.match(r"https?://(?:www\.)?(?:github\.com|huggingface\.co)/", name, re.I)
+           for name in edit.get("models", [])):
+        edit.pop("models")
+        edit["pending_link"] = True
+    models = [(item["id"], item["name"]) for item in choices["models"]]
+    if "models" in edit:
+        edit["models"] = [resolve(name, models, "model") for name in edit["models"]]
+    if "references" in edit:
+        edit["references"] = {resolve(name, models, "model"): ref for name, ref in edit["references"].items()}
+    for pair in edit.get("pairings", []):
+        pair["model"] = resolve(pair["model"], models, "model")
+    if "simulator" in edit:
+        options = [(s, s) for s in choices["simulators"]]
+        edit["simulator"] = resolve(edit["simulator"], options, "simulator")
+    simulator = edit.get("simulator", draft.get("simulator"))
+    if simulator:
+        environments = choices["simulators"][simulator]
+        options = [(item["id"], item["label"]) for item in environments]
+        if "environments" in edit:
+            edit["environments"] = [resolve(name, options, "environment") for name in edit["environments"]]
+        if "tasks" in edit or "pairings" in edit:
+            options = [(t["id"], t["label"]) for t in choices["tasks"] if t["simulator"] == simulator]
+            options += [("default", item.get("instruction") or "Simulator task") for item in environments]
+            if "tasks" in edit:
+                edit["tasks"] = [resolve(name, options, "task") for name in edit["tasks"]]
+            for pair in edit.get("pairings", []):
+                if pair["task"] != "@one-run":
+                    pair["task"] = resolve(pair["task"], options, "task")
+    if "attack_types" in edit:
+        options = choices["attack_types"].items()
+        edit["attack_types"] = [resolve(name, options, "attack type") for name in edit["attack_types"]]
+    if isinstance(edit.get("attacks"), list):
+        options = [(name, name) for names in choices["scenarios"].values() for name in names]
+        edit["attacks"] = [resolve(name, options, "scenario") for name in edit["attacks"]]
+    return edit
+
+
+def text(value):
+    return isinstance(value, str) and value.strip() and len(value) <= 256 and value.isprintable()
+
+
+def names(values):
+    return (isinstance(values, list) and 0 < len(values) <= 64 and all(map(text, values))
+            and len(set(values)) == len(values))
+
+
+def number(value):
+    return type(value) in (int, float) and math.isfinite(value)
+
+
+def validated(response):
+    block, = response["content"]
+    if (response["stop_reason"] != "tool_use" or block["type"] != "tool_use" or block["name"] != TOOL["name"]
+            or not isinstance(block["input"], dict) or set(block["input"]) - set(FIELDS)):
+        raise ValueError
+    edit = block["input"].copy()
+    intent = edit.pop("intent", "update")
+    if intent in ("cancel", "repeat", "redirect") and not edit:
+        return {"intent": intent}
+    if intent == "answer" and set(edit) == {"answer"} and text(edit["answer"]):
+        if not any(c in edit["answer"] for c in "{}[]`?/\\"):
+            return {"intent": intent, **edit}
+    if intent != "update" or not edit or "answer" in edit:
+        raise ValueError
+    for key, value in edit.items():
+        if key == "references":
+            if not isinstance(value, dict) or not value or not all(text(k) and text(v) for k, v in value.items()):
+                raise ValueError
+            continue
+        if key == "pairings":
+            if not isinstance(value, list) or not value or not all(
+                    isinstance(p, dict) and set(p) == {"model", "task"} and all(map(text, p.values())) for p in value):
+                raise ValueError
+            continue
+        if key == "delegate" and (not names(value) or set(value) - set(DELEGATED)):
+            raise ValueError
+        if key == "clear" and (not names(value) or set(value) - CLEAR.keys()):
+            raise ValueError
+        if key in ("instruction", "simulator", "goal", "tolerance"):
+            if key == "goal" and isinstance(value, list) and value and all(map(number, value)):
+                continue
+            if key == "tolerance" and number(value) and value > 0:
+                continue
+            if key in ("simulator", "instruction") and text(value):
+                continue
+            raise ValueError
+        if key == "attacks" and isinstance(value, str) and value in plugin_scenarios.SCOPES:
+            continue
+        if key == "simulator" or not names(value):
+            raise ValueError
+    return edit
+
+
+def outcomes(session):
+    """Only measured values from this conversation. Never forward logs, commands or operator details."""
+    latest = session.runs.get(session.last_run, {})
+    results = []
+    for row in latest.get("results", []):
+        item = {"model": row["model"]["name"], "environment": row["preset"]["label"], "status": row["status"]}
+        report = row.get("report")
+        if report:
+            item["outcomes"] = {scenario.get("vulnerability") or "baseline": scenario["outcome"]
+                                for scenario in [report["baseline"], *report["scenarios"]]}
+        results.append(item)
+    return results
+
+
+def begin(session, body):
+    if not session.chat or body.get("conversation") != session.conversation:
+        raise RequestError(409, "Refresh the Workspace.")
+    if set(body) == {"conversation", "cancel"} and body["cancel"] is True:
+        session.chat_turn = lambda agent: {"intent": "cancel"}
+        return session.chat_turn
+    if set(body) == {"conversation", "upload"}:
+        identity = body["upload"]
+        if not isinstance(identity, str) or identity not in session.models:
+            raise RequestError(404, "Select a model from this session.")
+        session.chat_turn = lambda agent: {"models": [identity]}
+        return session.chat_turn
+    if set(body) != {"conversation", "message"} or not isinstance(body["message"], str) or not body["message"].strip():
+        raise RequestError(400, "Describe your test.")
+    choices = catalog(session)
+    context = json.dumps({"catalog": choices, "draft": session.draft, "results": outcomes(session)})
+    messages = [*session.history, {"role": "user", "content": body["message"]}]
+    draft = session.draft.copy()
+
+    def interpret(agent):
+        try:
+            response = agent.respond(SYSTEM + "\n" + context, messages, [TOOL])
+            return normalize(validated(response), draft, choices)
+        except (RuntimeError, ValueError, OverflowError, KeyError, TypeError):
+            return None
+
+    session.chat_turn = interpret
+    return interpret
+
+
+def choose(server, session):
+    draft = session.draft
+    models = [session.models[key] for key in draft.get("models", [])]
+    catalogs = [simulator_catalog(m.get("model_type", "control-policy"), m.get("required_inputs", ()),
+                                  m.get("joint_count")) for m in models]
+    if "simulator" not in draft and "simulator" in session.delegate and models:
+        for name in catalogs[0]:
+            if all(any("reason" not in env for env in c.get(name, [])) for c in catalogs):
+                draft["simulator"] = name
+                session.assumptions["simulator"] = f"Selected compatible simulator {name}."
+                break
+    if "simulator" not in draft:
+        return
+    simulator = draft["simulator"]
+    environments = simulator_catalog(None).get(simulator, [])
+    if "environments" not in draft:
+        if len(environments) == 1:
+            env = environments[0]
+            draft["environments"] = [env["id"]]
+            session.assumptions["environments"] = f'Used {env["label"]}, the only environment for {simulator}.'
+        elif "environments" in session.delegate and models:
+            for env in environments:
+                if all(any(e["id"] == env["id"] and "reason" not in e for e in c.get(simulator, []))
+                       for c in catalogs):
+                    draft["environments"] = [env["id"]]
+                    session.assumptions["environments"] = f'Selected {env["label"]} for the model.'
+                    break
+    if not draft.get("environments"):
+        return
+    if not {"tasks", "one_run_task"} & draft.keys() and "tasks" in session.delegate:
+        options = [task_catalog({"simulator": simulator, "environment": e}) for e in draft["environments"]]
+        for task in options[0]:
+            if all(task in items for items in options):
+                draft["tasks"] = [task["id"]]
+                session.assumptions["tasks"] = f'Selected the registered task {task["label"]}.'
+                break
+    if ("scenarios" in session.delegate and not {"attacks", "attack_types"} & draft.keys()
+            and models and "tasks" in draft):
+        options = [plugin_runs.attack_catalog(simulator, model, draft, server.references)["available"]
+                   for model in models]
+        for name in options[0]:
+            if all(name in choices for choices in options):
+                draft["attacks"] = [name]
+                session.assumptions["scenarios"] = f"Selected compatible scenario {name}."
+                break
+
+
+def reference_question(server, session):
+    if not server.references:
+        return
+    draft = session.draft
+    simulator = draft["simulator"]
+    if draft.get("attacks") == "all faults":
+        return
+    for identity in draft["models"]:
+        if identity in draft.get("references", {}):
+            continue
+        model = session.models[identity]
+        options = plugin_runs.attack_catalog(simulator, model, draft, server.references)
+        if len(options["references"]) < 2:
+            continue
+        selected = draft.get("attacks", [])
+        if draft.get("attack_types"):
+            family = model.get("model_type", "control-policy")
+            _, entries = attack_catalog.memberships()
+            selected = [*selected, *(name for (kind, name), item in entries.items()
+                                     if kind == family and set(item["attack_type"]) & set(draft["attack_types"]))]
+        if any("Choose a verified reference" in reason and (isinstance(selected, str) or name in selected)
+               for name, reason in options["excluded"].items()):
+            names = ", ".join(item["name"] for item in options["references"])
+            return f'Which verified reference should we use for {model["name"]}? {names}.'
+
+
+def question(draft):
+    if not draft.get("models"):
+        return "Which model should we test? You can upload a policy."
+    if not draft.get("simulator"):
+        return "Which simulator should we use?"
+    if not draft.get("environments"):
+        return "Which environment should we use?"
+    if "one_run_task" in draft:
+        task = draft["one_run_task"]
+        if not task.get("instruction"):
+            return "What should the robot do?"
+        if "goal" not in task["success"]:
+            return "What is the goal for each joint in radians?"
+        if "tolerance" not in task["success"]:
+            return "What tolerance should each joint allow in radians?"
+    elif not draft.get("tasks"):
+        return "What should the robot do?"
+    if not draft.get("attacks") and not draft.get("attack_types"):
+        return "Which scenarios should we try? Choose a name, an attack type or all scenarios."
+
+
+def respond(session, body, reply, proposal=None, **flags):
+    if "message" in body:
+        session.history.extend([{"role": "user", "content": body["message"]}, {"role": "assistant", "content": reply}])
+        session.history = session.history[-12:]
+    return {"draft": session.draft, "reply": reply, "proposal": proposal, **flags}
+
+
+def finish(server, session, body, edit):
+    intent = edit.pop("intent", "update") if edit else None
+    if intent in ("answer", "redirect"):
+        reply = edit.get("answer", "I can help with robot tests here.")
+        prompt = question(session.draft)
+        return respond(session, body, reply + (" " + prompt if prompt else ""), preserve=True)
+    session.pending = None
+    if intent == "cancel":
+        return respond(session, body, "Review cancelled. Your choices are saved.")
+    if edit is None:
+        return {"draft": session.draft, "proposal": None, "fallback": True,
+                "reply": "Chat couldn’t process this message. Try again or continue in Advanced setup."}
+    pending_link = edit.pop("pending_link", False)
+    clear = edit.pop("clear", [])
+    if pending_link:
+        clear.append("models")
+    if "simulator" in session.draft and "simulator" in edit and edit["simulator"] != session.draft["simulator"]:
+        clear.append("environments")
+    if "tasks" in edit:
+        clear.append("tasks")
+    if {"instruction", "goal", "tolerance"} & edit.keys():
+        task = session.draft.get("one_run_task", {}) if "tasks" not in clear else {}
+        instruction = edit.pop("instruction", task.get("instruction"))
+        success = dict(task.get("success", {}), kind="joint-goal")
+        for key in ("goal", "tolerance"):
+            if key in edit:
+                success[key] = edit.pop(key)
+        edit["one_run_task"] = {"instruction": instruction, "success": success}
+        clear.append("tasks")
+    for key in clear:
+        session.delegate.discard(key)
+    session.delegate.update(edit.pop("delegate", ()))
+    if "attacks" in edit or "attack_types" in edit:
+        clear.append("scenarios")
+    for field in [*clear, *edit]:
+        session.assumptions.pop(field, None)
+    for field in clear:
+        for name in CLEAR[field]:
+            session.draft.pop(name, None)
+    if "models" in clear or "models" in edit:
+        session.draft.pop("references", None)
+    if "references" in edit:
+        edit["references"] = {**session.draft.get("references", {}), **edit["references"]}
+    session.draft.update(edit)
+    choose(server, session)
+    reply = question(session.draft)
+    if pending_link:
+        reply = "This link needs model preparation (#78). Your other choices are saved. " + reply
+    proposal = None
+    if not reply:
+        try:
+            prompt = reference_question(server, session)
+            if prompt:
+                return respond(session, body, prompt)
+            proposal = plugin_runs.preview(server, session, session.draft)
+        except RequestError as error:
+            reply = str(error)
+            if "one_run_task" in session.draft:
+                tasks = task_catalog({"simulator": session.draft["simulator"],
+                                      "environment": session.draft["environments"][0]})
+                if tasks:
+                    reply += " Try " + " or ".join(t["label"] for t in tasks[:3]) + "."
+            return respond(session, body, reply)
+        proposal["assumptions"] = [*session.assumptions.values(), *proposal["assumptions"]]
+        reply = "Review the test below. Use Approve to start it."
+    return respond(session, body, reply, proposal)

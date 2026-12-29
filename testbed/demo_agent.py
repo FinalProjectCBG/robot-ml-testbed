@@ -69,8 +69,32 @@ class ScriptedDemoLLM:
         return {"stop_reason": "tool_use",
                 "content": [{"type": "tool_use", "id": f"toolu_demo_{self._ids}", "name": name, "input": tool_input}]}
 
+    def _workspace(self, text, context):
+        if "how did it do" in text:
+            measured = [f"{name} {value}" for row in context["results"]
+                        for name, value in row.get("outcomes", {}).items()]
+            answer = "Recorded outcomes — " + ", ".join(measured) + "." if measured else "No results in this run yet."
+            return self._call("workspace_draft", intent="answer", answer=answer)
+        choices = {}
+        if "mujoco" in text:
+            choices["simulator"] = "mujoco"
+        if "three-joint arm" in text:
+            choices["environments"] = ["three-joint-arm"]
+        if "reach the target" in text:
+            choices["tasks"] = ["default"]
+        for scope in ("all faults", "all attacks", "all scenarios"):
+            if scope in text:
+                choices["attacks"] = scope
+        if "worst-of-k" in text:
+            choices["attacks"] = ["worst-of-k"]
+        if text.startswith("cancel"):
+            choices = {"intent": "cancel"}
+        return self._call("workspace_draft", **(choices or {"intent": "redirect"}))
+
     def respond(self, system, messages, tools):
         last = messages[-1]["content"]
+        if tools and tools[0]["name"] == "workspace_draft":
+            return self._workspace(last.lower(), json.loads(system.splitlines()[-1]))
         if isinstance(last, str):
             last = _without_context(last)
             if EXPLAIN_MARKER in last:
