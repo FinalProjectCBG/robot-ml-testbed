@@ -1,15 +1,136 @@
 """Exercise account expiry and revocation through independent website visits."""
 import http.client
+import sqlite3
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing, contextmanager
 
 import pytest
 
-from test_account_access import account_site, demo_user  # noqa: F401
+from test_account_access import account_site, demo_user, start_demo  # noqa: F401
 from test_account_cognito import CONFIG, LabClient, provider  # noqa: F401
-from test_account_decisions import account, decision, first_admin, operator, review
+from test_account_decisions import account, decision, first_admin, operator, pending, review
 from test_account_workspace import lab  # noqa: F401
 from test_plugin_models import POLICY, upload
+
+
+@contextmanager
+def blocked_write(directory, client, path, body):
+    # Simulate an operator command holding the same store's write lock.
+    with ThreadPoolExecutor(1) as pool, closing(sqlite3.connect(directory / "demo.sqlite3")) as db:
+        db.execute("BEGIN IMMEDIATE")
+        response = pool.submit(client.request, path, body)
+        time.sleep(0.2)
+        assert not response.done()
+        yield response
+
+
+def expire_during_write(directory, now, client, path, body):
+    for seconds in range(1200, 28800, 1200):
+        now[0] = seconds
+        assert client.request("/api/account")[0] == 200
+    now[0] = 28799
+    assert client.request("/api/session-time")[1]["remaining"] == 1
+    with blocked_write(directory, client, path, body) as response:
+        now[0] = 28801
+    return response.result()[0]
+
+
+def test_approval_waiting_for_the_store_cannot_outlive_the_admin_session(account_site, tmp_path):
+    now = [0]
+    base = account_site(offline_demo=True, clock=lambda: now[0])
+    admin = first_admin(base, tmp_path)
+    pending(base)
+    status = expire_during_write(tmp_path, now, admin, "/api/admin/accounts", decision(account(admin)))
+    fresh = demo_user(base, "alex")
+    assert account(fresh)["status"] == "pending"
+    assert [event["action"] for event in review(fresh)["history"]] == ["bootstrap"]
+    assert status == 401
+
+
+@pytest.mark.parametrize("path", ["/api/plugins/enable", "/api/admin/attack-types"])
+def test_publication_waiting_for_the_store_cannot_outlive_the_admin_session(account_site, tmp_path, path):
+    from test_plugin_simulators import preset
+
+    now = [0]
+    base = account_site(offline_demo=True, clock=lambda: now[0])
+    admin = first_admin(base, tmp_path)
+    if path == "/api/plugins/enable":
+        status, preview = admin.request("/api/plugins/environment", preset(simulator="mock-sim"))
+        assert status == 200
+        body = {"digest": preview["digest"]}
+    else:
+        body = {"action": "create", "id": "lab-offset", "name": "Lab offset"}
+    status = expire_during_write(tmp_path, now, admin, path, body)
+    fresh = demo_user(base, "alex")
+    assert "east" not in {item["id"] for item in fresh.request("/api/simulators")[1]["mock-sim"]}
+    assert "lab-offset" not in fresh.request("/api/attack-types")[1]
+    assert status == 401
+
+
+def test_signup_waiting_for_the_store_cannot_outlive_the_applicant_session(account_site, tmp_path):
+    now = [0]
+    base = account_site(offline_demo=True, clock=lambda: now[0])
+    maya = demo_user(base)
+    status = expire_during_write(tmp_path, now, maya, "/api/request-access", {"reason": "Test a policy"})
+    assert demo_user(base).request("/api/account")[1]["status"] == "applicant"
+    assert status == 401
+
+
+def test_catalog_lock_cannot_delay_publication_beyond_expiry(account_site, tmp_path):
+    import fcntl
+    import os
+
+    now = [0]
+    base = account_site(offline_demo=True, clock=lambda: now[0])
+    admin = first_admin(base, tmp_path)
+    body = {"action": "create", "id": "lab-offset", "name": "Lab offset"}
+    folder = tmp_path / "demo-catalog"
+    folder.mkdir(exist_ok=True)
+    with ThreadPoolExecutor(1) as pool:
+        lock = os.open(folder, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            response = pool.submit(admin.request, "/api/admin/attack-types", body)
+            time.sleep(0.2)
+            assert not response.done()
+            now[0] = 1801
+        finally:
+            os.close(lock)
+    assert response.result()[0] == 401
+    assert "lab-offset" not in demo_user(base, "alex").request("/api/attack-types")[1]
+
+
+@contextmanager
+def listener(directory):
+    from testbed.account_ui import make_account_server
+
+    with make_account_server(directory, port=0, offline_demo=True) as site:
+        thread = threading.Thread(target=site.serve_forever, args=(0.05,), daemon=True)
+        thread.start()
+        try:
+            yield f"http://127.0.0.1:{site.server_port}"
+        finally:
+            site.shutdown()
+            thread.join()
+
+
+def test_restored_store_cannot_transfer_an_admin_session_to_another_identity(account_site, tmp_path):
+    replacement = tmp_path / "replacement"
+    with listener(replacement) as site:
+        demo_user(site, "jo")
+        assert operator(replacement, "bootstrap", "jo").returncode == 0
+        pending(site, "sam")
+        approve = decision(account(demo_user(site, "jo"), "sam"))
+
+    base = account_site(offline_demo=True)
+    old = first_admin(base, tmp_path)
+    (replacement / "demo.sqlite3").replace(tmp_path / "demo.sqlite3")
+    assert old.request("/api/account")[0] == 401
+    assert old.request("/api/admin/accounts")[0] == 401
+    assert old.request("/api/admin/accounts", approve)[0] == 401
+    assert account(demo_user(base, "jo"), "sam")["status"] == "pending"
 
 
 def test_suspension_revokes_all_logins_and_reinstatement_requires_fresh_authentication(lab, account_site):
@@ -206,6 +327,71 @@ def test_sign_out_discards_the_private_upload_and_draft_but_keeps_another_visit(
     assert demo_user(base).request("/api/approve", draft)[0] == 409
 
 
+def test_closing_a_listener_ends_only_its_own_visits(account_site, tmp_path):
+    base = account_site(offline_demo=True)
+    live = first_admin(base, tmp_path)
+    status, model = upload(live)
+    assert status == 201
+    with listener(tmp_path) as other:
+        closing_admin = demo_user(other, "alex")
+        assert upload(closing_admin)[0] == 201
+        assert len(list(tmp_path.rglob("*.npz"))) == 2
+    assert len(list(tmp_path.rglob("*.npz"))) == 1
+    assert live.request("/api/models") == (200, [model])
+    assert live.request("/api/propose", {"model": model["id"], "attack": "sensor-offset"})[0] == 200
+
+
+def test_restart_reclaims_abandoned_uploads_and_keeps_live_visits_and_shared_data(start_demo, tmp_path):
+    # start_demo terminates the previous process without normal shutdown.
+    base = start_demo()
+    admin = first_admin(base, tmp_path)
+    assert upload(admin)[0] == 201
+    edit = {"action": "create", "id": "lab-offset", "name": "Lab offset"}
+    assert admin.request("/api/admin/attack-types", edit)[0] == 200
+    unrelated = tmp_path / "sessions" / "notes"
+    unrelated.write_text("keep")
+    with listener(tmp_path) as live:
+        visitor = demo_user(live, "alex")
+        status, model = upload(visitor)
+        assert status == 201 and len(list(tmp_path.rglob("*.npz"))) == 2
+        fresh = demo_user(start_demo(), "alex")
+        assert len(list(tmp_path.rglob("*.npz"))) == 1
+        assert visitor.request("/api/propose", {"model": model["id"], "attack": "sensor-offset"})[0] == 200
+        assert fresh.request("/api/models") == (200, [])
+        assert review(fresh)["history"][0]["action"] == "bootstrap"
+        assert fresh.request("/api/attack-types")[1]["lab-offset"] == "Lab offset"
+        assert unrelated.read_text() == "keep"
+
+
+def test_restart_preserves_unowned_directories_and_never_follows_links(account_site, tmp_path):
+    directory = tmp_path / "sessions"
+    lookalike = directory / ("demo-visits-" + "1" * 32)
+    lookalike.mkdir(parents=True)
+    marker = lookalike / "operator-notes"
+    marker.write_text("keep")
+    link = directory / ("demo-visits-" + "2" * 32)
+    link.symlink_to(lookalike, target_is_directory=True)
+    base = account_site(offline_demo=True)
+    assert first_admin(base, tmp_path).request("/workspace")[0] == 200
+    assert marker.read_text() == "keep" and link.is_symlink()
+
+
+@pytest.mark.parametrize("child", ["", "sessions", "demo.sqlite3", "demo-catalog"])
+def test_listener_refuses_linked_private_state(tmp_path, child):
+    state = tmp_path / "state"
+    outside = tmp_path / "outside"
+    if child:
+        state.mkdir()
+    if child == "demo.sqlite3":
+        outside.touch()
+    else:
+        outside.mkdir()
+    (state / child).symlink_to(outside)
+    with pytest.raises((OSError, ValueError)):
+        with listener(state):
+            pytest.fail("Started with linked private state")
+
+
 def test_role_change_clears_files_across_servers_even_with_a_stalled_upload(lab, tmp_path, account_site):
     base, admin, _ = lab
     maya = demo_user(base)
@@ -259,6 +445,23 @@ class StalledWorker:
         self.cancel = cancel
         self.started.set()
         self.release.wait(10)  # Deliberately ignore cancellation until the test allows completion.
+
+
+def test_sign_out_cancels_work_while_publication_waits_for_the_store(account_site, tmp_path):
+    worker = StalledWorker()
+    base = account_site(offline_demo=True, demo_worker=worker)
+    admin = first_admin(base, tmp_path)
+    assert admin.request("/api/approve", proposal(admin))[0] == 202
+    try:
+        assert worker.started.wait(2)
+        body = {"action": "create", "id": "lab-offset", "name": "Lab offset"}
+        with blocked_write(tmp_path, admin, "/api/admin/attack-types", body) as response:
+            assert admin.request("/api/end-session", {})[0] == 200
+            assert worker.cancel.is_set() and not response.done()
+        assert response.result()[0] == 401
+        assert "lab-offset" not in demo_user(base, "alex").request("/api/attack-types")[1]
+    finally:
+        worker.release.set()
 
 
 def test_sign_out_cancels_unfinished_work_and_blocks_links_even_if_the_worker_ignores_it(account_site, tmp_path):
@@ -367,3 +570,33 @@ def test_chrome_discards_private_work_when_another_tab_replaces_the_login(lab, b
     sign_in(other, "alex")
     expect(tab.locator("#username")).to_have_text("alex", timeout=8000)
     expect(tab.locator("#workspace")).not_to_be_visible()
+
+
+@pytest.mark.parametrize("submitted", [True, False])
+def test_chrome_another_login_cannot_inherit_an_applicants_reason(account_site, tmp_path, browser, submitted):
+    base = account_site(offline_demo=True)
+    admin = first_admin(base, tmp_path)
+    chrome, expect = browser
+    context = chrome.new_context()
+    context.route("**/*", lambda route: route.continue_() if route.request.url.startswith(base + "/")
+                  else route.abort())
+    first, other = context.new_page(), context.new_page()
+    first.goto(base)
+    sign_in(first)
+    first.locator("#reason").fill("Private Maya project")
+    if submitted:
+        first.locator("#request-access").click()
+        expect(first.locator("#check-status")).to_be_visible()
+    other.goto(base)
+    other.locator("#sign-out").click()
+    sign_in(other, "sam")
+    first.locator("#check-status" if submitted else "#request-access").click()
+    expect(first.locator("#username")).to_have_text("sam", timeout=2000)
+    expect(first.locator("#reason")).to_be_visible()
+    expect(first.locator("#reason")).to_have_value("", timeout=1000)
+    assert demo_user(base, "sam").request("/api/account")[1]["status"] == "applicant"
+    first.locator("#reason").fill("Sam's own project")
+    first.locator("#request-access").click()
+    expect(first.locator("#check-status")).to_be_visible()
+    assert account(admin, "sam")["reason"] == "Sam's own project"
+    context.close()

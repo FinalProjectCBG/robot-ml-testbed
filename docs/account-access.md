@@ -24,7 +24,7 @@ Open the **new** URL in two independent browser profiles, such as a regular wind
 
 ## Review a request and withdraw access
 
-1. **Maya** selects **maya**, enters “Compare arm controllers” under **Reason for access** and clicks **Submit request**. Check for **Request pending**. A pending account cannot open Workspace, even by direct link.
+1. **Maya** selects **maya**, enters “Compare control policies” under **Reason for access** and clicks **Submit request**. Check for **Request pending**. A pending account cannot open Workspace, even by direct link.
 2. **Alex** opens **Manage accounts**, refreshes if necessary and selects **maya**. Check the verified email, request time and reason. To try rejection, enter a private note and a separate applicant explanation, then click **Reject**. Maya can **Check status** to see the explanation. Alex can enter a new note and **Reopen request**.
 3. **Alex** enters a private note and clicks **Approve as User**. **Maya** checks status again or reloads after a rejection. To enter Workspace, sign out and choose **maya** again. Account approval never starts a test.
 4. **Maya** clicks **Open Workspace**, uploads [bc_policy.npz](../models/bc_policy.npz) under **Upload model**, selects `mujoco` and `sensor-offset`, keeps the default environment and task, then clicks **Review test**. Check the settings and the disabled **Approve and run** button. Click **Cancel proposal**.
@@ -77,6 +77,8 @@ Use only with an authorized existing [Cognito user pool](https://docs.aws.amazon
 ## Operator access and recovery
 
 Keep the hosted `accounts.sqlite3`, catalog and private session directory protected and separate from the demo’s `demo.sqlite3`. Only the operator runs `scripts/account_admin.py`. For hosted accounts omit `--offline-demo` and use the lab state directory. After the first verified sign-in, obtain the verified [issuer and subject](https://docs.aws.amazon.com/cognito/latest/developerguide/amazon-cognito-user-pools-using-the-id-token.html) through an authorized identity check. Use the stable subject, never a username or email.
+
+Use local storage with directory locks and no symbolic links. Closing the website clears its private uploads. After a crash, restarting in the same mode reclaims abandoned uploads from marked listener directories under `sessions/`. Other live listeners keep their own files. Older builds left unmarked folders there. Stop all older listeners before inspecting those folders and remove only confirmed temporary uploads.
 
 ```sh
 python scripts/account_admin.py bootstrap --state-dir /private/lab \

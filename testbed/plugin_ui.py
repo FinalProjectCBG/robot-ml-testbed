@@ -6,6 +6,7 @@ import secrets
 import threading
 import time
 import zipfile
+from contextlib import nullcontext
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from http.cookies import CookieError, SimpleCookie
@@ -99,6 +100,7 @@ class RequestError(Exception):
 class PluginHandler(BaseHTTPRequestHandler):
     secure_cookie = False
     worker_block = None
+    publication_guard = nullcontext
 
     def log_message(self, format, *args):
         pass
@@ -230,7 +232,7 @@ class PluginHandler(BaseHTTPRequestHandler):
             return self.send(200, attack_types.read())
         if self.command == "POST" and self.path == "/api/admin/attack-types":
             from . import attack_types
-            return self.send(200, attack_types.update(self.read_json()))
+            return self.send(200, attack_types.update(self.read_json(), self.publication_guard()))
         if self.command == "GET" and self.path == "/api/admin/attacks":
             from .attack_catalog import catalog
             return self.send(200, catalog())
@@ -350,7 +352,7 @@ class PluginHandler(BaseHTTPRequestHandler):
                 try:
                     if approved["kind"] in ("environment", "task"):
                         from .plugin_presets import enable_data
-                        installed = enable_data(approved)
+                        installed = enable_data(approved, self.publication_guard())
                     else:
                         installed = enable(approved)
                 except ValueError:

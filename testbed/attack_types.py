@@ -56,7 +56,7 @@ def _edit(types, body):
     types[slug] = name.strip()
 
 
-def update(body):
+def update(body, publication_guard):
     root = shared_catalog_root.get() or plugins.TEST_PLUGINS_DIR
     try:
         # Share the installer lock so a ZIP cannot become invalid mid-publication.
@@ -66,7 +66,8 @@ def update(body):
             with tempfile.TemporaryDirectory(dir=root) as staging:
                 path = Path(staging) / FILE
                 path.write_text(json.dumps({"types": types}, indent=2), encoding="utf-8")
-                path.replace(root / FILE)
+                with publication_guard:
+                    path.replace(root / FILE)
             return types
     except (OSError, ValueError) as exc:
         raise RequestError(409, "Could not save attack types. Check the plugin folder and permissions.") from exc

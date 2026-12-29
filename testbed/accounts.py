@@ -12,6 +12,8 @@ class Accounts:
         directory = Path(state_dir)
         directory.mkdir(parents=True, exist_ok=True, mode=0o700)
         self.path = directory / ("demo.sqlite3" if offline_demo else "accounts.sqlite3")
+        if directory.is_symlink() or self.path.is_symlink():
+            raise OSError("Choose a private account directory without symbolic links.")
         with closing(sqlite3.connect(self.path)) as db, db:
             db.execute("BEGIN IMMEDIATE")
             db.execute("""CREATE TABLE IF NOT EXISTS accounts (
@@ -36,6 +38,8 @@ class Accounts:
 
     @contextmanager
     def connect(self):
+        if self.path.parent.is_symlink() or self.path.is_symlink():
+            raise sqlite3.OperationalError("Linked account store")
         with closing(sqlite3.connect(self.path.absolute().as_uri() + "?mode=rw", uri=True)) as db:
             db.row_factory = sqlite3.Row
             with db:
@@ -58,27 +62,35 @@ class Accounts:
                 account = db.execute("SELECT * FROM accounts WHERE id=?", (target,)).fetchone()
             return account
 
-    def get(self, account_id):
+    @staticmethod
+    def valid_access(session, account):
+        return (account is not None and session.identity == (account["issuer"], account["subject"])
+                and not account["locked"] and account["revoked_at"] == session.revoked_at
+                and (not session.role or (account["status"] == "approved" and session.role == account["role"]
+                                          and session.version == account["version"])))
+
+    def checked_account(self, db, session):
+        account = db.execute("SELECT * FROM accounts WHERE id=?", (session.account_id,)).fetchone()
+        if not self.valid_access(session, account):
+            raise RequestError(401, "Your access has changed. Sign in again.")
+        return account
+
+    def get(self, session):
         with self.connect() as db:
-            account = db.execute("SELECT * FROM accounts WHERE id=?", (account_id,)).fetchone()
-            if account is None:
-                raise RequestError(401, "Sign in again.")
-            return account
+            return self.checked_account(db, session)
 
     def access_states(self):
         """One snapshot for revoking visits on other listeners and through the CLI."""
         with self.connect() as db:
-            rows = db.execute("SELECT id, status, role, locked, version, revoked_at FROM accounts")
+            rows = db.execute("SELECT id, issuer, subject, status, role, locked, version, revoked_at FROM accounts")
             return {row["id"]: row for row in rows}
 
     @contextmanager
     def as_admin(self, session, *, write=False):
         with self.connect() as db:
             db.execute("BEGIN IMMEDIATE" if write else "BEGIN")
-            if session.role != "admin" or not db.execute(
-                    """SELECT 1 FROM accounts WHERE id=? AND version=?
-                       AND status='approved' AND role='admin' AND locked=0""",
-                    (session.account_id, session.version)).fetchone():
+            self.checked_account(db, session)
+            if session.role != "admin":
                 raise RequestError(403, "Only an admin can do that.")
             yield db
 
@@ -92,8 +104,8 @@ class Accounts:
                                     FROM decisions d LEFT JOIN accounts a ON a.id=d.actor ORDER BY d.id DESC""")
             return {"accounts": [dict(row) for row in accounts], "history": [dict(row) for row in history]}
 
-    def decide(self, session, data):
-        with self.as_admin(session, write=True) as db:
+    def decide(self, session, data, current_session):
+        with self.as_admin(session, write=True) as db, current_session:
             action = data.get("action")
             fields = {"id", "version", "action", "note"}
             if action == "reject":
@@ -171,22 +183,30 @@ class Accounts:
                       VALUES (?,?,?,?,?,?,?,?)""",
                    (actor, target, action, now, note.strip(), status, role, explanation))
 
-    def request_access(self, session, data, now):
-        account_id = session.account_id
+    def request_access(self, session, data, current_session):
         with self.connect() as db:
-            counted = db.execute("""UPDATE accounts SET
-                                    attempts=CASE WHEN window_start<=? THEN 1 ELSE attempts+1 END,
-                                    window_start=CASE WHEN window_start<=? THEN ? ELSE window_start END
-                                    WHERE id=? AND (window_start<=? OR attempts<10)""",
-                                 (now - 60, now - 60, now, account_id, now - 60))
-            if counted.rowcount != 1:
-                raise RequestError(429, "Too many requests. Try again in a minute.")
+            db.execute("BEGIN IMMEDIATE")
+            self.checked_account(db, session)
+            with current_session:
+                self.submit(db, session, data, time.time())
+
+    @staticmethod
+    def submit(db, session, data, now):
+        account_id = session.account_id
+        counted = db.execute("""UPDATE accounts SET
+                                attempts=CASE WHEN window_start<=? THEN 1 ELSE attempts+1 END,
+                                window_start=CASE WHEN window_start<=? THEN ? ELSE window_start END
+                                WHERE id=? AND (window_start<=? OR attempts<10)""",
+                             (now - 60, now - 60, now, account_id, now - 60))
+        if counted.rowcount != 1:
+            raise RequestError(429, "Too many requests. Try again in a minute.")
+        # Invalid and duplicate submissions count towards the rate limit too.
         reason = data.get("reason")
         if set(data) != {"reason"} or not isinstance(reason, str) or not 1 <= len(reason.strip()) <= 500:
+            db.commit()
             raise RequestError(400, "Give a short reason of up to 500 characters.")
-        with self.connect() as db:
-            updated = db.execute("""UPDATE accounts SET status='pending', requested_at=?, reason=?, version=version+1
-                                    WHERE id=? AND status='applicant' AND locked=0 AND revoked_at IS ?""",
-                                 (now, reason.strip(), account_id, session.revoked_at))
-            if updated.rowcount != 1:
-                raise RequestError(409, "This account already has a request.")
+        updated = db.execute("""UPDATE accounts SET status='pending', requested_at=?, reason=?, version=version+1
+                                WHERE id=? AND status='applicant'""", (now, reason.strip(), account_id))
+        if updated.rowcount != 1:
+            db.commit()
+            raise RequestError(409, "This account already has a request.")
