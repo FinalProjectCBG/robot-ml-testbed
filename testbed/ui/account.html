@@ -14,28 +14,21 @@
     <path fill="currentColor" d="M18 1 33 9.5 18 18 3 9.5zM2 12l14.5 8.3V35L2 26.8z"/>
     <path d="M34 12 19.5 20.3V35L34 26.8z" fill="currentColor" opacity=".58"/>
   </svg>Robot AI Security Testbed</h1>
-  <span class="agent-badge scripted" id="demo">Offline demo</span>
+  {{badge}}
   <button id="sign-out" hidden>Sign out</button>
 </header>
 <main>
   <section aria-labelledby="title">
     <div class="eyebrow">Lab access</div>
     <h2 id="title">Checking access…</h2>
-    <p id="detail"></p>
+    <p id="detail">{{welcome}}</p>
     <div id="identity" hidden>
       <strong id="username"></strong>
       <span id="email"></span>
       <span class="agent-badge">Verified</span>
     </div>
     <button id="sign-in" hidden>Sign in or request access</button>
-    <form id="choose" hidden>
-      <label for="demo-user">Demo account</label>
-      <select id="demo-user" required>
-        <option value="">Select a profile</option>
-        {{choices}}
-      </select>
-      <button id="demo-continue">Continue</button>
-    </form>
+    {{profiles}}
     <form id="signup" hidden>
       <label for="reason">Reason for access</label>
       <textarea id="reason" maxlength="500" required rows="3" aria-describedby="hint"

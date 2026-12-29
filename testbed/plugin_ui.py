@@ -92,6 +92,8 @@ class RequestError(Exception):
 
 
 class PluginHandler(BaseHTTPRequestHandler):
+    secure_cookie = False
+
     def log_message(self, format, *args):
         pass
 
@@ -106,7 +108,8 @@ class PluginHandler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(data)))
         if cookie is not None:
             end = "" if cookie else "; Max-Age=0"
-            self.send_header("Set-Cookie", f"{self.cookie_name}={cookie}; Path=/; HttpOnly; SameSite=Strict{end}")
+            secure = "; Secure" if self.secure_cookie else ""
+            self.send_header("Set-Cookie", f"{self.cookie_name}={cookie}; Path=/; HttpOnly; SameSite=Strict{secure}{end}")
         self.end_headers()
         self.wfile.write(data)
 
@@ -137,12 +140,15 @@ class PluginHandler(BaseHTTPRequestHandler):
             raise RequestError(400, "Expected a JSON object.")
         return body
 
-    def do_GET(self):
+    def valid_site(self):
         host = self.headers.get("Host")
         port = self.server.server_port
         origins = self.headers.get_all("Origin", [])
-        if (host not in (f"127.0.0.1:{port}", f"localhost:{port}") or len(self.headers.get_all("Host")) != 1
-                or ((self.command == "POST" or origins) and origins != [f"http://{host}"])):
+        return (host in (f"127.0.0.1:{port}", f"localhost:{port}") and len(self.headers.get_all("Host")) == 1
+                and ((self.command != "POST" and not origins) or origins == [f"http://{host}"]))
+
+    def do_GET(self):
+        if not self.valid_site():
             return self.error(403, "Use this website's own address.")
         try:
             self.route()

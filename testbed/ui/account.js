@@ -1,5 +1,6 @@
 "use strict";
 const byId = id => document.getElementById(id);
+const welcome = byId("detail").textContent;
 let csrf = "";
 
 function show(title, detail, action, profile) {
@@ -7,7 +8,9 @@ function show(title, detail, action, profile) {
   byId("detail").textContent = detail;
   byId("notice").textContent = "";
   byId("error").textContent = "";
-  for (const id of ["sign-in", "choose", "signup", "check-status"]) byId(id).hidden = id !== action;
+  for (const id of ["sign-in", "choose", "signup", "check-status"]) {
+    if (byId(id)) byId(id).hidden = id !== action;
+  }
   byId("sign-out").hidden = byId("identity").hidden = !profile;
   byId("username").textContent = profile?.username || "";
   byId("email").textContent = profile?.email || "";
@@ -27,9 +30,9 @@ async function api(path, body) {
 async function refresh() {
   const profile = await api("/api/account");
   if (!profile) {
-    byId("choose").reset();
+    byId("choose")?.reset();
     byId("signup").reset();
-    show("Sign in to the lab", "Choose a demo profile to request access or check an existing request. This demo only uses fictional accounts.", "sign-in");
+    show("Sign in to the lab", welcome, "sign-in");
   } else if (profile.status === "applicant") {
     show("Request access", "Tell the lab admin why you need access to Workspace.", "signup", profile);
   } else if (profile.status === "pending") {
@@ -51,16 +54,20 @@ async function perform(action) {
 }
 
 byId("sign-in").onclick = () => {
+  if (!byId("choose")) {
+    location.assign("/auth/login");
+    return;
+  }
   show("Choose a profile", "Each profile simulates sign-in with a verified email and an authenticator app.", "choose");
   byId("demo-user").focus();
 };
-byId("choose").onsubmit = event => {
+byId("choose")?.addEventListener("submit", event => {
   event.preventDefault();
   perform(async () => {
     await api("/api/demo-login", {username: byId("demo-user").value});
     await refresh();
   });
-};
+});
 byId("signup").onsubmit = event => {
   event.preventDefault();
   perform(async () => {
@@ -73,7 +80,8 @@ byId("check-status").onclick = () => perform(async () => {
   if (!byId("check-status").hidden) byId("notice").textContent = "Checked just now. Your request is still pending.";
 });
 byId("sign-out").onclick = () => perform(async () => {
-  await api("/api/end-session", {});
-  await refresh();
+  const result = await api("/api/end-session", {});
+  if (result?.logout) location.replace(result.logout);
+  else await refresh();
 });
 perform(refresh);

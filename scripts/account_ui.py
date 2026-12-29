@@ -1,5 +1,7 @@
 """Start the lab account website on loopback."""
 import argparse
+import json
+import sqlite3
 import sys
 from pathlib import Path
 
@@ -12,10 +14,16 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--port", type=int, default=8765)
     parser.add_argument("--state-dir", type=Path, required=True, help="Private directory for account data")
-    parser.add_argument("--offline-demo", action="store_true", required=True,
-                        help="Use fictitious accounts in a separate, local database")
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--offline-demo", action="store_true", help="Use fictitious accounts in a local database")
+    mode.add_argument("--cognito", type=Path, help="User pool settings for the lab HTTPS site")
     args = parser.parse_args()
-    with make_account_server(args.state_dir, args.port, offline_demo=args.offline_demo) as server:
+    try:
+        pool = json.loads(args.cognito.read_text()) if args.cognito else None
+        server = make_account_server(args.state_dir, args.port, offline_demo=args.offline_demo, cognito=pool)
+    except (OSError, ValueError, sqlite3.Error):
+        parser.error("Cannot start the account website. Check the lab configuration and private state directory.")
+    with server:
         print(f"Account website at http://127.0.0.1:{server.server_port}", flush=True)
         try:
             server.serve_forever()
