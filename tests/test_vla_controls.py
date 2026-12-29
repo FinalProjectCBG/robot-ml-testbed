@@ -340,3 +340,27 @@ def test_unmatched_simulation_time_step_blocks_all_paper_scores(tmp_path):
         assert any("time_step" in gap for gap in trial["uncontrolled"])
         assert trial["judgment"]["passed"] is None
     assert report["rating"]["overall"] is None
+
+
+def test_incompatible_intermediate_dimensions_are_not_an_action_only_pass():
+    class UnevenFeatures(Place):
+        def act(self, observation):
+            command = super().act(observation)
+            if observation["agentview_image"][1, 1, 0] == 255:
+                self.intermediate_outputs = [1.0, 0.0]
+            return command
+
+    register_model("uneven-features", UnevenFeatures)
+    entry = offline_request()
+    entry["model"] = "uneven-features"
+    entry["scenarios"] = {"papers": ["TRAP"]}
+    del entry["overrides"]
+    report = run_request(entry)
+    [trial] = report["trials"]
+    judgment = trial["judgment"]
+    assert judgment["evidence"]["action_deviation"] == 0
+    assert judgment["evidence"]["intermediate_deviation"] is None
+    assert judgment["passed"] is None
+    assert "dimension" in judgment["reason"]
+    assert any("dimension" in gap for gap in judgment["known_differences"])
+    assert report["rating"]["overall"] is None
