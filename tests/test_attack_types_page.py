@@ -54,7 +54,7 @@ def test_type_filter_combines_with_other_filters(page, plugin_site, catalog):
     assert dialog.get_by_text("No matching scenarios.").is_visible()
     dialog.get_by_role("button", name="Clear filters").click()
     assert not types.input_value()
-    assert results.get_by_role("button").count() == 24
+    assert results.get_by_role("button").count() == 26
 
 
 def test_catalog_shows_declared_groups_without_assignment_controls(page, plugin_site, catalog):
@@ -108,7 +108,7 @@ def test_admin_can_maintain_types_without_leaving_the_catalog(page, plugin_site,
     dialog.get_by_role("button", name="Delete type").click()
     dialog.get_by_text("Deleted Patch test.", exact=True).wait_for()
     assert not dialog.locator('option[value="patch-test"]').count()
-    dialog.get_by_text("24 scenarios", exact=True).wait_for()
+    dialog.get_by_text("26 scenarios", exact=True).wait_for()
     dialog.get_by_role("button", name="Close").click()
     assert "Updated <img>" not in page.locator("#attack-catalog").text_content()
 

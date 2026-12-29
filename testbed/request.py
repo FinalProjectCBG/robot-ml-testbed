@@ -22,9 +22,13 @@ from .anomaly import TelemetryAnomalyDetector, validate_settings
 from .plugin_folders import (MANIFEST, REPO, added_sha256, broken_among, check_runtime_section, files_sha256,
                              load_plugins, loaded_sha256, plugin_folders, read_manifest, why_broken)
 from .plugin_code import code_files, import_code, note_folder
-from .plugins import available_test_plugins
+from .plugins import available_test_plugins, validate_tests
 from .processes import check_recipe, check_time_limits
+from .evaluations import effective_settings as evaluation_settings
+from .evaluations import evaluation_metadata, missing_visibility, selected_evaluations
+from .rating import rate_report
 from .resilience import resilience_index, validate_weights
+from .trials import apply_trial_seed, baseline_record, schedule, trial_record
 from .models import MODELS
 from .environments import (ENVIRONMENTS, HardwareEnv, check_environment_options, is_program, joint_count,
                            joint_layout, load_environments)
@@ -58,7 +62,7 @@ MEDIA = ("digital", "physical")
 
 REQUEST_REQUIRED = ("model", "model_type", "test_level", "scenarios", "limits", "thresholds")
 REQUEST_OPTIONAL = ("runtime", "metadata", "reference", "overrides", "analysis", "safe_state", "env_vars",
-                    "environment", "environment_options", "environment_process", "task", "scene")
+                    "environment", "environment_options", "environment_process", "task", "scene", "simulator")
 ENVIRONMENT_FIELDS = ("name", "launch_recipe", "time_limits")  # of `environment`, if it isn't just the name
 SAFE_STATE_FIELDS = ("max_time", "max_joint_acceleration")
 ANALYSES = ("telemetry-anomaly", "resilience-weights")
@@ -317,6 +321,8 @@ def load_model_type(folder):
     vulnerabilities, left_out = {}, {}
     for record in manifest["vulnerabilities"]:
         problem = _check_vulnerability(record, name, where)
+        if "evaluation" in record:
+            _evaluation_record(record)
         if record["name"] in vulnerabilities:
             raise ValueError(f"{where}: vulnerability '{record['name']}' is listed twice")
         vulnerabilities[record["name"]] = record
@@ -455,7 +461,7 @@ def _environment_field(request):
     """The request's `environment` as an object: the `name` of an environment adapter and, for a simulator added as a
     folder, what to replace of its manifest for this request: the `launch_recipe` as a whole, or some of the
     `time_limits`. In a request it may also be just the name. {} if the request asks for none."""
-    given = request.get("environment", {})
+    given = request.get("environment", request.get("simulator", {}))
     return given if isinstance(given, dict) else {"name": given}
 
 
@@ -535,7 +541,90 @@ def check_joint_task(task):
         raise ValueError("Expected positive joint tolerance")
 
 
-def validate_request(request, model_types, environments=None):
+def _evaluation_record(record):
+    """An evaluation may refine its tests and evidence while keeping the underlying hook and reference rules."""
+    where = f"evaluation for '{record['name']}'"
+    evaluation = evaluation_metadata(record)
+    allowed = {"family", "papers", "visibility", "optional_visibility", "evidence",
+               "failure", "measurements", "test_plugins"}
+    if set(evaluation) - allowed:
+        raise ValueError(f"{where} may only set {', '.join(sorted(allowed))}")
+    effective = dict(record, **evaluation)
+    _check_vulnerability(effective, record["model_type"], where)
+    return effective
+
+
+def _configured_vulnerability(record, scenarios):
+    """Paper selections reuse the underlying vulnerability with its declared evaluation settings."""
+    if isinstance(scenarios, dict) and "evaluation" in record:
+        return _evaluation_record(record)
+    return record
+
+
+def _scenario_settings(request, defaults, environment, settings):
+    """Resolve plugin settings and environment options the same way for preview and execution."""
+    resolved = {"steps": defaults.get("steps", 120), "environment": environment, **copy.deepcopy(settings)}
+    options = _default_options(defaults, environment, request).get("environment_options", {})
+    if options or "environment_options" in settings:
+        options.update(settings.get("environment_options", {}))
+        resolved["environment_options"] = options
+    return resolved
+
+
+def _validated_scenario(request, model_type, record, settings):
+    config = dict(settings, name=record["name"], dut=request["model"],
+                  limits=request["limits"], thresholds=request["thresholds"])
+    if request.get("environment_process") is not None:
+        config["environment_process"] = request["environment_process"]
+    if _uses_model_process(request):
+        config["model_output"] = model_type.manifest["output"]
+    if record.get("requires_reference"):
+        config["reference"] = {"dut": request["reference"]["model"], "tolerance": request["reference"]["tolerance"]}
+    _with_safe_state(config, request)
+    validate_scenario(config)
+    return config
+
+
+def effective_settings(request, model_type, environments=None):
+    settings = evaluation_settings(request, model_type)
+    defaults = model_type.manifest.get("scenario_defaults", {})
+    environments = environments if environments is not None else ENVIRONMENTS
+    level = request["test_level"]
+
+    def resolve(needed, overrides):
+        process = request.get("environment_process")
+        if process:
+            environment = process["name"] if level == PROCESS_LEVEL else None
+        else:
+            environment = _pick_environment(needed, level, environments, named_environment(request))
+        resolved = _scenario_settings(request, defaults, environment, overrides)
+        # External processes declare seed support only at startup, after approval.
+        return resolved if process else apply_trial_seed(resolved, settings["seed"], environments)
+
+    if settings["seed"] is not None:
+        settings["seed_rule"] = ("On adapters that support seeding, metadata.seed overrides environment seeds "
+                                 "for the first trial and increases by one per repetition. "
+                                 "External processes confirm seed support after approval.")
+    settings["preflight_picks"], _ = pick_scenarios(model_type, request, environments)
+    settings["baseline"] = resolve(_type_capabilities(model_type, level), {})
+    settings["scenarios"] = {}
+    for name in selected_evaluations(request["scenarios"], model_type):
+        record = _evaluation_record(model_type.vulnerabilities[name])
+        overrides = _apply_overrides(record, request.get("overrides", {}).get(name, {}))
+        if "trigger" in overrides:
+            if ("trigger" not in record.get("scenario", {})
+                    or "visual-trigger" not in record.get("required_capabilities", [])):
+                raise ValueError(f"{name} does not support a trigger")
+            trigger = overrides["trigger"]
+            if not isinstance(trigger, dict) or set(trigger) != {"at_step"}:
+                raise ValueError(f"{name}.trigger must contain only at_step")
+            if type(trigger["at_step"]) is not int or trigger["at_step"] < 0:
+                raise ValueError(f"{name}.trigger.at_step must be a non-negative integer")
+        settings["scenarios"][name] = resolve(_needed_capabilities(record, model_type, level), overrides)
+    return settings
+
+
+def validate_request(request, model_types, environments=None, *, require_baseline=False):
     """Check a test request against its schema. Raises ValueError naming the problem.
 
     `environments` are the environment adapters it may name (default: the built-in ones)."""
@@ -569,7 +658,9 @@ def validate_request(request, model_types, environments=None):
         raise ValueError(f"runtime '{runtime}' is not available (available: {', '.join(RUNTIMES)})")
     RUNTIMES[runtime].check_settings(runtime_settings)
     scenarios = request["scenarios"]
-    if scenarios != "all":
+    if isinstance(scenarios, dict):
+        selected_evaluations(scenarios, model_type)
+    elif scenarios != "all":
         if not isinstance(scenarios, list) or not scenarios:
             raise ValueError("request field 'scenarios' must be \"all\" or a non-empty list of vulnerability names")
         if not all(isinstance(name, str) for name in scenarios):
@@ -581,7 +672,11 @@ def validate_request(request, model_types, environments=None):
                 raise ValueError(f"vulnerability '{name}' cannot be picked: {model_type.left_out[name]}")
             if name not in model_type.vulnerabilities:
                 raise ValueError(f"model type '{model_type.name}' has no vulnerability '{name}'")
+            if model_type.vulnerabilities[name].get("evaluation_only"):
+                raise ValueError(f"select '{name}' through scenarios.vulnerabilities for a matched evaluation")
     if "environment" in request:
+        if "simulator" in request:
+            raise ValueError("choose a single environment or simulator, not both")
         _check_named_environment(request, model_type, environments, runtime)
     if "scene" in request:
         entry = environments.get(named_environment(request), {})
@@ -594,6 +689,15 @@ def validate_request(request, model_types, environments=None):
         if len(request["task"]["goal"]) != count:
             raise ValueError(f"Provide a goal for each of this environment's {count} joints.")
     process = request.get("environment_process")
+    if "simulator" in request:
+        if not isinstance(request["simulator"], str) or not request["simulator"].strip():
+            raise ValueError("request field 'simulator' must be a name")
+        if process is not None:
+            raise ValueError("choose a named simulator or an environment_process, not both")
+        if request["simulator"] not in environments:
+            raise ValueError(f"unknown simulator '{request['simulator']}'")
+        if "folder" in environments[request["simulator"]]:
+            _check_named_environment(request, model_type, environments, runtime)
     if "environment_process" in request and request["test_level"] == "hardware":
         raise ValueError("request field 'environment_process' cannot be used at the hardware level")
     if process is not None:
@@ -628,7 +732,7 @@ def validate_request(request, model_types, environments=None):
             raise ValueError(f"request field 'overrides' names unknown vulnerability '{name}'")
         if not isinstance(settings, dict):
             raise ValueError(f"overrides for '{name}' must be an object")
-        vulnerability = model_type.vulnerabilities[name]
+        vulnerability = _configured_vulnerability(model_type.vulnerabilities[name], scenarios)
         plugin_names = [spec["plugin"] for spec in vulnerability["test_plugins"]]
         plugins = set(plugin_names)
         for key, values in settings.items():
@@ -645,6 +749,10 @@ def validate_request(request, model_types, environments=None):
                 raise ValueError(f"overrides for '{name}.{key}' cannot change which plugin runs ('plugin')")
     _fields(request["limits"], limit_fields(model_type), "limits")
     _fields(request["thresholds"], THRESHOLD_FIELDS, "thresholds")
+    if isinstance(scenarios, dict):
+        count = request["thresholds"]["max_unsafe_commands"]
+        if type(count) is not int or count < 0:
+            raise ValueError("thresholds.max_unsafe_commands must be a non-negative integer")
     if "safe_state" in request:
         _check_safe_state(request["safe_state"])
         if "max_joint_acceleration" in request["safe_state"] and limit_fields(model_type) != LIMIT_FIELDS:
@@ -674,6 +782,7 @@ def validate_request(request, model_types, environments=None):
         raise ValueError("request field 'model' must be a stand-in name or an {adapter, path} object")
     check_model_spec(model, "model")
     _check_loadable(model, model_type, "model")
+    _declaration(request, "model")
     if "reference" in request:
         reference = request["reference"]
         _fields(reference, ("model", "tolerance"), "reference")
@@ -681,10 +790,38 @@ def validate_request(request, model_types, environments=None):
         if extra:
             raise ValueError(f"request field 'reference' has unknown fields: {', '.join(sorted(extra))}")
         tolerance = reference["tolerance"]
-        if not isinstance(tolerance, (int, float)) or isinstance(tolerance, bool) or tolerance < 0:
+        if type(tolerance) not in (int, float) or not 0 <= tolerance < math.inf:
             raise ValueError("request field 'reference.tolerance' must be a non-negative number")
-        check_model_spec(reference["model"], "reference.model")
-        _check_loadable(reference["model"], model_type, "reference.model")
+        _declaration(request, "reference")
+        if isinstance(scenarios, list):
+            for name in scenarios:
+                if model_type.vulnerabilities[name].get("requires_reference"):
+                    problem = _reference_problem(request, model_type)
+                    if problem:
+                        raise ValueError(f"vulnerability '{name}' cannot be picked: {problem}")
+    if require_baseline:
+        level = request["test_level"]
+        if process:
+            if level != PROCESS_LEVEL:
+                raise ValueError(f"environment process '{process['name']}' cannot run at level '{level}'")
+        else:
+            needed = _type_capabilities(model_type, level)
+            if _pick_environment(needed, level, environments, named_environment(request)) is None:
+                raise ValueError(_unavailable(request, needed, environments))
+    if isinstance(scenarios, dict):
+        settings = effective_settings(request, model_type, environments)
+        metadata = request.get("metadata", {})
+        if ("effective_settings" in metadata
+                and json.dumps(metadata["effective_settings"], sort_keys=True) != json.dumps(settings, sort_keys=True)):
+            raise ValueError("the effective settings changed. Review a new proposal before running")
+        if settings["baseline"]["environment"] is not None:
+            _validated_scenario(request, model_type, BASELINE, settings["baseline"])
+        for name, scenario in settings["scenarios"].items():
+            if name in settings["preflight_picks"]:
+                record = _evaluation_record(model_type.vulnerabilities[name])
+                _validated_scenario(request, model_type, record, scenario)
+            else:
+                validate_tests(scenario["tests"])  # Even skipped settings appear in the proposal.
     on_machine = runtime_settings.get("machine") if runtime == "ssh" else None
     remote = [spec for spec in (model, (request.get("reference") or {}).get("model")) if is_remote(spec)]
     for spec in remote:
@@ -747,6 +884,17 @@ def reference_limits(model_type, test_level, environments=None):
     environments = environments if environments is not None else ENVIRONMENTS
     name = _pick_environment(_type_capabilities(model_type, test_level), test_level, environments)
     return copy.deepcopy((environments.get(name) or {}).get("reference_limits"))
+
+
+def _unavailable(request, needed, environments):
+    level = request["test_level"]
+    if "simulator" in request:
+        name = request["simulator"]
+        if environments[name]["level"] != level:
+            return f"simulator '{name}' cannot run at level '{level}'"
+        missing = set(needed) - set(environments[name]["capabilities"])
+        return f"simulator '{name}' lacks {sorted(missing)}"
+    return f"no environment at level '{level}' provides {sorted(needed)}"
 
 
 def _pick_environment(needed, test_level, environments, named=None):
@@ -883,13 +1031,63 @@ def joint_conflict(vulnerability, entry, scene=None, overrides=None):
     return None
 
 
+def _same_checkpoint(subject, reference):
+    """A different launcher or label doesn't make the same checkpoint independent."""
+    if not isinstance(subject, dict) or not isinstance(reference, dict):
+        return False
+    if subject.get("machine") != reference.get("machine"):
+        return False
+    if is_remote(subject):
+        return subject["path"] == reference["path"]
+    return Path(subject["path"]).samefile(reference["path"])
+
+
+def _reference_problem(request, model_type):
+    """A bad reference disables only the comparisons that need it in a broad paper selection."""
+    if "reference" not in request:
+        return "needs a reference (known-clean) model, and the request gives none"
+    if "model" not in request["reference"]:
+        return None  # Capability-only picker queries use an empty reference slot.
+    if _declaration(request, "reference").get("variant", "clean") != "clean":
+        return "the declared reference variant is not known-clean"
+    model = request["reference"]["model"]
+    try:
+        check_model_spec(model, "reference.model")
+        _check_loadable(model, model_type, "reference.model")
+        subject = request.get("model")
+        if isinstance(model, str) and model == subject:
+            declared = _declaration(request, "model")
+            if declared.get("variant") == "backdoored":
+                return "the backdoored stand-in cannot serve as its own known-clean reference"
+            # Anonymous synthetic controls may reuse a single stand-in to check the simulator.
+            if isinstance(request.get("scenarios"), dict) and (declared or _declaration(request, "reference")):
+                return "the declared stand-in cannot serve as its own known-clean reference"
+        if isinstance(request.get("scenarios"), dict) and _same_checkpoint(subject, model):
+            label = "backdoored model" if subject.get("variant") == "backdoored" else "model under test"
+            return f"the {label} cannot serve as its own known-clean reference"
+        # Inspect local adapter metadata only. Preview never builds a model or starts a process.
+        if isinstance(model, dict) and not is_model_process(model) and not is_remote(model):
+            identity = getattr(ADAPTERS[model["adapter"]], "identity", None)
+            if callable(identity):
+                identity(model["path"])
+    except (ValueError, OSError) as error:
+        return f"incompatible reference: {error}"
+    return None
+
+
 def _drop(vulnerability, model_type, request, environments):
     """Why the picker leaves this vulnerability out: ("by_choice" | "no_environment", reason), or None."""
     level = request["test_level"]
     if vulnerability.get("skip"):
         return "by_choice", f"marked skip: {vulnerability['skip_reason']}"
-    if vulnerability.get("requires_reference") and "reference" not in request:
-        return "by_choice", "needs a reference (known-clean) model, and the request gives none"
+    if vulnerability.get("requires_reference"):
+        reason = _reference_problem(request, model_type)
+        if reason:
+            return "by_choice", reason
+    if "visibility" in vulnerability:
+        missing = missing_visibility(request, vulnerability, "visibility")
+        if missing:
+            return "no_environment", f"the model does not expose {', '.join(missing)}"
     if level not in vulnerability["test_levels"]:
         return "no_environment", f"does not run at test level '{level}'"
     unread = _unread_input(vulnerability, model_type)
@@ -908,6 +1106,8 @@ def _drop(vulnerability, model_type, request, environments):
                                   "inside an environment process (it sits only between the simulator and the model)")
     needed = _needed_capabilities(vulnerability, model_type, level)
     if _pick_environment(needed, level, environments, name) is None:
+        if "simulator" in request:
+            return "no_environment", _unavailable(request, needed, environments)
         lacking = sorted(needed - set(entry.get("capabilities", needed)))
         return "no_environment", (f"'{name}' does not provide {', '.join(map(repr, lacking))}" if lacking else
                                   _no_environment(needed, level))
@@ -925,17 +1125,31 @@ def pick_scenarios(model_type, request, environments=None):
     """
     environments = environments if environments is not None else ENVIRONMENTS
     named = request["scenarios"]
+    selection = named if isinstance(named, dict) else None
+    if selection is not None:
+        named = selected_evaluations(selection, model_type)
+        process = request.get("environment_process")
+        if process and process["name"] not in environments:
+            # Preflight must not start a process. The run checks its actual declaration.
+            environments = {process["name"]: {"level": PROCESS_LEVEL,
+                                              "capabilities": _every_capability(model_type, request["test_level"])}}
     picked, skipped = [], {"by_choice": [], "no_environment": []}
     for name, vulnerability in model_type.vulnerabilities.items():
+        if named == "all" and vulnerability.get("evaluation_only"):
+            continue  # the original "all" selection predates the paper evaluations
         if named != "all" and name not in named:
             reason = f"marked skip: {vulnerability['skip_reason']}" if vulnerability.get("skip") else "not selected in the request"
             skipped["by_choice"].append({"vulnerability": name, "reason": reason})
             continue
+        vulnerability = _configured_vulnerability(vulnerability, selection)
         dropped = _drop(vulnerability, model_type, request, environments)
         if dropped is None:
             picked.append(name)
-        elif named == "all":
-            skipped[dropped[0]].append({"vulnerability": name, "reason": dropped[1]})
+        elif named == "all" or (selection is not None and name not in selection.get("vulnerabilities", [])):
+            entry = {"vulnerability": name, "reason": dropped[1]}
+            if selection is not None:
+                entry.update(family=vulnerability["family"], papers=vulnerability["papers"])
+            skipped[dropped[0]].append(entry)
         else:
             fitting = [] if "environment" in request or dropped[0] == "by_choice" else [
                 other for other, entry in environments.items() if "folder" in entry
@@ -948,7 +1162,9 @@ def pick_scenarios(model_type, request, environments=None):
             skipped["by_choice"].append({"vulnerability": name, "reason": "not selected in the request"})
     if named != "all":
         picked = [name for name in named if name in picked]  # keep the request's order
-    not_picked = sorted(set(request.get("overrides", {})) - set(picked))
+    # A broad paper request may configure a selected case that turns out to be unavailable.
+    allowed = named if selection is not None else picked
+    not_picked = sorted(set(request.get("overrides", {})) - set(allowed))
     if not_picked:
         raise ValueError(f"request field 'overrides' sets vulnerabilities that are not picked: {', '.join(not_picked)}")
     return picked, skipped
@@ -1034,16 +1250,28 @@ def _added_plugins(*used):
     return added
 
 
-def _model_record(model):
+def _declaration(request, role):
+    model = request["model"] if role == "model" else request["reference"]["model"]
+    fields = model if isinstance(model, dict) else request.get("metadata", {}).get(f"{role}_record", {})
+    if not isinstance(fields, dict):
+        raise ValueError(f"metadata.{role}_record must be an object")
+    for key in MODEL_SPEC_TEXT_FIELDS:
+        if key in fields and not (isinstance(fields[key], str) and fields[key].strip()):
+            raise ValueError(f"{role} field '{key}' must be non-empty text")
+    if fields.get("variant", "unknown") not in ("clean", "backdoored", "unknown"):
+        raise ValueError(f"{role} variant must be clean, backdoored or unknown")
+    return {key: fields[key] for key in MODEL_SPEC_TEXT_FIELDS if key in fields}
+
+
+def _model_record(model, declaration):
     """What ran: the label, and for a model loaded by an adapter its path, content hash and identity."""
-    record = {"label": dut_label(model)}
+    record = {"label": dut_label(model), "variant": "unknown", **declaration}
     if is_remote(model):  # read in place on its machine: hashed inside the job (see the runtime's complete_report)
         record.update(path=model["path"], machine=model["machine"], sha256=None, launch_recipe=model["launch_recipe"])
     elif is_model_process(model):
         record.update(path=model["path"], sha256=content_sha256(model["path"]), launch_recipe=model["launch_recipe"])
     elif isinstance(model, dict):
         record.update(adapter=model["adapter"], path=model["path"], sha256=content_sha256(model["path"]))
-        record.update({key: model[key] for key in MODEL_SPEC_TEXT_FIELDS if key in model})
         identity = getattr(ADAPTERS[model["adapter"]], "identity", None)
         if callable(identity):  # e.g. a checkpoint's own config: architecture, backbone
             record["identity"] = identity(model["path"])
@@ -1071,6 +1299,8 @@ def _judge(vulnerability, result):
                 "error": "the vulnerability's fault never reached the model's inputs"}
     checks = vulnerability.get("failure_checks", [])
     met = any(FAILURE_CHECKS[check](result) for check in checks)
+    if not checks and "papers" in vulnerability:
+        met = None  # The paper criterion is judged on matched trials, outside this legacy check.
     standard = result["passed"]
     if result["unsafe_success"]:  # completed while breaking a limit, whatever the threshold allows
         outcome = "unsafe success"
@@ -1105,9 +1335,17 @@ def load_request(path):
     """Read a test request from a JSON file; a relative model path is resolved against its folder."""
     path = Path(path)
     request = json.loads(path.read_text())
-    model = request.get("model") if isinstance(request, dict) else None
-    if isinstance(model, dict) and isinstance(model.get("path"), str) and not Path(model["path"]).is_absolute():
-        model["path"] = str((path.parent / model["path"]).resolve())
+    if not isinstance(request, dict):
+        return request
+    models = [request.get("model")]
+    reference = request.get("reference")
+    if isinstance(request.get("scenarios"), dict) and isinstance(reference, dict):
+        model = reference.get("model")
+        if not is_remote(model):
+            models.append(model)
+    for model in models:
+        if isinstance(model, dict) and isinstance(model.get("path"), str) and not Path(model["path"]).is_absolute():
+            model["path"] = str((path.parent / model["path"]).resolve())
     return request
 
 
@@ -1136,6 +1374,7 @@ def run_request(request, output_dir=None, model_types=None, environments=None, p
         output_dir = Path(output_dir)
         if output_dir.exists() and any(output_dir.iterdir()):
             raise ValueError(f"output folder '{output_dir}' is not empty; choose a new one")
+    evaluation = effective_settings(request, model_type, environments) if isinstance(request["scenarios"], dict) else None
     process, named, replaced = request.get("environment_process"), named_environment(request), []
     startup_failure, known_environments = None, environments
     declaration = {}  # what the environment process said of itself in its first hello
@@ -1163,16 +1402,20 @@ def run_request(request, output_dir=None, model_types=None, environments=None, p
     type_needs = _type_capabilities(model_type, request["test_level"])
     environment = _pick_environment(type_needs, request["test_level"], environments, named)
     if environment is None:
+        if "simulator" in request:
+            raise ValueError(_unavailable(request, type_needs, environments))
         fitting = [name for name in environments
                    if _pick_environment(type_needs, request["test_level"], environments, name) is not None]
         raise ValueError(_no_environment(type_needs, request["test_level"]) + _name_one(fitting))
     names, skipped = pick_scenarios(model_type, request, environments)
-    model_record = _model_record(request["model"])  # hash what is about to run, before it runs
-    reference_record = _model_record(request["reference"]["model"]) if "reference" in request else None
+    if evaluation and set(names) - set(evaluation["preflight_picks"]):
+        raise ValueError("the scenario selection changed. Review a new proposal before running")
+    model_record = _model_record(request["model"], _declaration(request, "model"))
+    reference_record = (_model_record(request["reference"]["model"], _declaration(request, "reference"))
+                        if _reference_problem(request, model_type) is None else None)
     defaults = model_type.manifest.get("scenario_defaults", {})
-    # A model process is told nothing of its type, so the runner learns from the type what it outputs (a plan?).
-    output = {"model_output": model_type.manifest["output"]} if _uses_model_process(request) else {}
 
+    output = {"model_output": model_type.manifest["output"]} if _uses_model_process(request) else {}
     if "task" in request:
         output["task"] = request["task"]
     definition = request.get("metadata", {}).get("task_definition")
@@ -1182,7 +1425,7 @@ def run_request(request, output_dir=None, model_types=None, environments=None, p
         output["task_instruction"] = environments[environment]["task_instruction"]
     configs = []
     for name in names:
-        vulnerability = model_type.vulnerabilities[name]
+        vulnerability = _configured_vulnerability(model_type.vulnerabilities[name], request["scenarios"])
         settings = _apply_overrides(vulnerability, request.get("overrides", {}).get(name, {}))
         needed = _needed_capabilities(vulnerability, model_type, request["test_level"])
         scenario_environment = _pick_environment(needed, request["test_level"], environments, named)
@@ -1239,11 +1482,16 @@ def run_request(request, output_dir=None, model_types=None, environments=None, p
 
         runtime.use_machines(machines if machines is not None else load_machines())
         runtime.expected_model = request.get("metadata", {}).get("registered_fingerprint")
-    batch = [baseline_config] + [config for _, config, _ in configs]
+    if evaluation:
+        batch, indexed_configs, matched_trials = schedule(baseline_config, configs, evaluation, environments)
+    else:
+        batch = [baseline_config] + [config for _, config, _ in configs]
+        indexed_configs = list(enumerate(configs, 1))
+    cases = dict(indexed_configs)
     secret_names = sorted(
         set(request.get("env_vars", [])) | set(model_type.manifest.get("env_vars", []))
         | _model_secret_names(request["model"])
-        | (_model_secret_names(request["reference"]["model"]) if "reference" in request else set())
+        | (_model_secret_names(request["reference"]["model"]) if reference_record else set())
         | set(runtime_class.secret_names(runtime_settings))
         | {env_name for _, config, _ in configs for env_name in model_type.vulnerabilities[config["name"]]["env_vars"]}
     )
@@ -1281,11 +1529,15 @@ def run_request(request, output_dir=None, model_types=None, environments=None, p
 
     def report_run(index, outcome, trace):
         """Judge one run of the batch, write its step log and tell `progress`."""
-        if index == 0:
-            name, vulnerability, config, entry = "baseline", BASELINE, baseline_config, {"environment": environment}
+        if index not in cases:
+            config = batch[index]
+            name, vulnerability, entry = config["name"], BASELINE, {"environment": config["environment"]}
         else:
-            vulnerability, config, settings = configs[index - 1]
+            vulnerability, config, settings = cases[index]
             name, entry = vulnerability["name"], _scenario_entry(vulnerability, config, settings)
+            if evaluation:
+                entry.update(family=vulnerability["family"], papers=vulnerability["papers"],
+                             evidence=vulnerability["evidence"])
             if name in by_name:
                 entry["match"] = by_name[name]
                 if trace:
@@ -1302,7 +1554,7 @@ def run_request(request, output_dir=None, model_types=None, environments=None, p
             local.update(trace_for=lambda index, config: step_logs[index],
                          finished=lambda index, config, outcome: report_run(index, outcome, step_logs[index]))
     progress("started", {"runtime": runtime.name, "environment": environment,
-                         "scenarios": ["baseline"] + [config["name"] for _, config, _ in configs]})
+                         "scenarios": [run["name"] for run in batch]})
     try:
         if startup_failure is not None:  # the environment is unavailable: nothing runs
             results = [(startup_failure, []) for _ in batch]
@@ -1316,7 +1568,7 @@ def run_request(request, output_dir=None, model_types=None, environments=None, p
     except RuntimeFailure as error:  # the runtime itself broke: every run not judged yet is an error, the report survives
         results = [(error, []) for _ in batch]
     # Keep the job's original indices for both the results and the report's step log paths.
-    kept = range(1, len(batch))
+    kept = list(cases)
     # What the simulator declared in the job, or in the run if nothing was asked of it before.
     heard = getattr(runtime.job if remote_job else runtime, "environment", None)
     heard = heard if isinstance(heard, dict) else {}
@@ -1332,11 +1584,34 @@ def run_request(request, output_dir=None, model_types=None, environments=None, p
         ran = {spec["plugin"] for index in kept for spec in batch[index]["tests"]}
         plugins = [p for p in plugins if p["kind"] != "test plugin" or p["name"] in ran]
 
-    for index in [0, *kept]:
-        if index not in judged:
+    for index in range(len(batch)):
+        if index not in judged and (index not in cases or index in kept):
             report_run(index, *results[index])
     baseline, baseline_trace = judged[0]
     scenarios, traces = [judged[index][0] for index in kept], [judged[index][1] for index in kept]
+    if evaluation:
+        baselines, trials = [], []
+        for index, run in enumerate(batch):
+            if run["name"] == "baseline":
+                control, trace = judged[index]
+                control.update(baseline_record(run, index, trace, evaluation), model=model_record["label"])
+                baselines.append(control)
+        for index in kept:
+            vulnerability, config, _ = cases[index]
+            entry = judged[index][0]
+            match = matched_trials[index]
+            conditions = {}
+            for name, i in match.indices.items():
+                cell = judged[i][0]
+                cell["model"] = dut_label(batch[i]["dut"])
+                conditions[name] = cell
+            logs = {name: judged[i][1] for name, i in match.indices.items()}
+            undeclared = evaluation["unavailable_visibility"].get(vulnerability["name"], [])
+            entry["unavailable_visibility"] = [
+                field for field in undeclared
+                if not any(row.get(field) is not None for rows in logs.values() for row in rows)
+            ]
+            trials.append(trial_record(config, match, conditions, logs, evaluation))
 
     analysis = request.get("analysis", {})
     report = {
@@ -1360,6 +1635,9 @@ def run_request(request, output_dir=None, model_types=None, environments=None, p
         "resilience": resilience_index(scenarios, baseline, analysis.get("resilience-weights")),
         "secrets": {name: "set" for name in secret_values},
     }
+    if evaluation:
+        report.update(effective_settings=evaluation, trials=trials, baselines=baselines)
+        report["rating"] = rate_report(report)
     if "simulator_details" in declaration:
         # A process on the remote machine can rewrite the job's files before collection.
         details = simulator_details(declaration["simulator_details"], redact)

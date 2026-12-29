@@ -112,15 +112,21 @@ class LocalRuntime(Runtime):
             sys.stdout, sys.stderr = RedactingStream(sys.stdout, redactor), RedactingStream(sys.stderr, redactor)
         try:
             results, stopped = [], None
+            failed_reference = reference_failure = None
             for index, config in enumerate(configs):
                 trace = trace_for(index, config)
                 if cancel is not None and cancel.is_set():  # nothing more runs once the user cancelled
                     results.append((ScenarioError("the run was cancelled by the user before this scenario ran"), trace))
                     finished(index, config, results[-1][0])
                     continue
-                if stopped is not None:  # a model or environment process never became ready: nothing more runs
-                    results.append((stopped, trace))
-                    finished(index, config, stopped)
+                # A matched reference can be either the observer or the driver of a control run.
+                reference = (config.get("reference") or {}).get("dut")
+                blocked = stopped
+                if reference_failure and failed_reference in (config["dut"], reference):
+                    blocked = reference_failure
+                if blocked:
+                    results.append((blocked, trace))
+                    finished(index, config, blocked)
                     continue
                 # Only a run with a model or environment process needs them (and run_scenario stand-ins may not take them).
                 uses_process = uses_model_process(config) or config.get("environment_process") is not None
@@ -130,7 +136,11 @@ class LocalRuntime(Runtime):
                 try:
                     results.append((run_scenario(config, trace=trace, **extra), trace))
                 except StartupFailure as error:
-                    stopped = error
+                    failed_model = reference if error.role == "reference" else config["dut"]
+                    if "matched_trial" in config and error.role != "environment" and failed_model != configs[0]["dut"]:
+                        failed_reference, reference_failure = failed_model, error
+                    else:
+                        stopped = error
                     results.append((error, trace))
                 except Exception as error:  # one broken scenario must not lose the others' results
                     results.append((error, trace))

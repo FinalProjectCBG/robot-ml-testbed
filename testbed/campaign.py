@@ -106,7 +106,7 @@ def run_campaign(campaign, output_dir, model_types=None, environments=None):
     environments = environments if environments is not None else load_environments()
     for number, request in enumerate(requests, 1):  # fail before running anything
         try:
-            model_type = validate_request(request, model_types, environments)
+            model_type = validate_request(request, model_types, environments, require_baseline=True)
             pick_scenarios(model_type, request, environments)
         except ValueError as error:
             raise ValueError(f"campaign request {number}: {error}") from error

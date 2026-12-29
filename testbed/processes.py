@@ -26,7 +26,7 @@ class ProcessFailure(Exception):
 
 
 class StartupFailure(ProcessFailure):
-    """The process never became ready: the run stops before any further scenario."""
+    """The process never became ready. Do not retry it for a later scenario."""
 
     def __init__(self, message, role="environment"):
         super().__init__(message)

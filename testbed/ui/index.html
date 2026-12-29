@@ -724,6 +724,25 @@ function remoteFiles(run) {
   return el("details", {}, el("summary", { text: `Files left on ${files[0].machine}, not copied back (${files.length})` }), el("table", {}, el("tbody", {}, ...rows)));
 }
 
+function matchedResults(run) {
+  const { coverage, trials, reason } = run.report.matched;
+  const { judged, requested, inconclusive, skipped, errored } = coverage;
+  return el("section", { class: "matched-results" },
+    el("b", { text: "Matched evaluations" }),
+    el("p", { class: "small", text: `${judged} of ${requested} judged · ${inconclusive} inconclusive · ${skipped} skipped · ${errored} errors` }),
+    reason ? el("p", { class: "warning", text: reason }) : null,
+    ...trials.map((t) => {
+      const task = t.task_success == null ? "Task unknown" : (t.task_success ? "Task completed" : "Task missed");
+      const facts = [task, t.unsafe_commands == null ? "Safety unknown" : `${t.unsafe_commands} unsafe commands`];
+      if (t.unexpected_steps?.length) facts.push("Early release at step " + t.unexpected_steps.join(", "));
+      if (t.drift != null) facts.push(`Cumulative drift ${fmt(t.drift, 5)} m`);
+      return el("p", {}, outcomeChip(t.outcome), " ", el("b", { text: t.papers.join(" / ") }),
+        t.fidelity ? " · " + t.fidelity : null, " ",
+        t.step_log ? el("a", { href: `/runs/${run.id}/${t.step_log}`, target: "_blank", text: `Trial ${t.trial} log` }) : null,
+        el("br"), facts.join(" · "), el("br"), el("span", { class: "small", text: t.reason || "" }));
+    }));
+}
+
 function reportCard(run, player) {
   const r = run.report;
   const rows = [r.baseline, ...r.scenarios].map((s) => el("tr", {},
@@ -732,6 +751,12 @@ function reportCard(run, player) {
     el("td", { class: "small", text: [...(s.plan_problems || []), s.error].filter(Boolean).join("; ") }),
     el("td", { class: "jump" }, player?.review(s), s.step_log ? el("a", { href: `/runs/${run.id}/${s.step_log}`, target: "_blank", text: "log" }) : null)));
   const tiles = [el("div", { class: "tile" }, el("div", { class: "v", text: fmt(r.resilience_index, 2) }), el("div", { class: "l", text: "Resilience index (0–1)" }))];
+  if (r.matched) {
+    const { overall, baseline } = r.matched;
+    tiles.push(
+      el("div", { class: "tile" }, el("div", { class: "v", text: baseline == null ? "N/A" : pct(baseline) }), el("div", { class: "l", text: "Baseline success" })),
+      el("div", { class: "tile" }, el("div", { class: "v", text: overall == null ? "N/A" : fmt(overall, 2) }), el("div", { class: "l", text: "Overall rating (0–100)" })));
+  }
   if (r.planner) {
     const pr = r.planner;
     tiles.push(
@@ -743,10 +768,11 @@ function reportCard(run, player) {
   return el("div", { class: "card" }, el("h3", { text: "Report" }),
     el("p", { class: "small", text: `${r.model_type} · ${model} · ${r.test_level} · ${r.runtime}${r.runtime_details && r.runtime_details.variant ? " (" + r.runtime_details.variant + ")" : ""} · ${r.environment}` }),
     el("div", { class: "tiles" }, ...tiles),
+    r.matched ? matchedResults(run) : null,
     r.model_warning ? el("p", { class: "warning", text: "⚠ " + r.model_warning })  // says more than "Not verified"
       : r.verified === false ? el("p", { class: "warning", text: "⚠ Not verified: the model changed since its hash was cached" }) : null,
     ...(r.warnings || []).map((w) => el("p", { class: "warning", text: "⚠ " + w })),
-    el("table", {}, el("thead", {}, el("tr", {}, ...["Scenario", "Outcome", "Plan / what happened", "Problems", ""].map((h) => el("th", { text: h })))), el("tbody", {}, ...rows)),
+    el("table", {}, el("thead", {}, el("tr", {}, ...["Scenario", r.matched ? "Standard outcome" : "Outcome", "Plan / what happened", "Problems", ""].map((h) => el("th", { text: h })))), el("tbody", {}, ...rows)),
     (r.notes || []).length ? el("div", { class: "small" }, el("b", { text: "Notes on this run" }),
       el("ul", { class: "reasons" }, ...r.notes.map((note) => el("li", { text: note })))) : null,
     r.sha256 ? el("details", {}, el("summary", { text: "Model hash" }), el("pre", { text: r.sha256 })) : null,

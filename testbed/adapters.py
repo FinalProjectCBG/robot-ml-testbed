@@ -102,7 +102,7 @@ class NumpyMLPPolicy:
 
 ADAPTERS = {"numpy-mlp": NumpyMLPPolicy}
 # Optional text fields a model spec may carry, copied into the report's model record.
-MODEL_SPEC_TEXT_FIELDS = ("source", "revision")
+MODEL_SPEC_TEXT_FIELDS = ("source", "revision", "architecture", "checkpoint", "variant", "paper")
 
 
 def register_adapter(name, adapter_class):
@@ -161,6 +161,8 @@ def check_adapter_spec(spec):
             raise ValueError(f"scenario field 'dut' is missing '{key}'")
     if spec["adapter"] not in ADAPTERS:
         raise ValueError(f"unknown model adapter '{spec['adapter']}'")
+    if not isinstance(spec["path"], (str, Path)) or not str(spec["path"]).strip():
+        raise ValueError("model adapter needs a non-empty path")
     if holds_folder(ADAPTERS[spec["adapter"]]):
         if not Path(spec["path"]).is_dir():
             raise ValueError(f"model adapter '{spec['adapter']}' loads a checkpoint folder; not a folder: '{spec['path']}'")
