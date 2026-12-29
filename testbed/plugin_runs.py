@@ -208,6 +208,10 @@ def attack_catalog(simulator, model, selection, references=(), *, metadata_only=
     catalog["attack_types"] = {slug: name for item in catalog["matches"] for slug, name in item["attack_types"].items()}
     catalog["available"] = [m["name"] for m in catalog["matches"] if m["kind"] != "control"]
     catalog["references"] = choices
+    if not choices:
+        family = gate.model_types[model.get("model_type", "control-policy")]
+        catalog["unavailable_comparisons"] = [name for name in catalog["excluded"]
+                                               if family.vulnerabilities.get(name, {}).get("requires_reference")]
     if reference:
         catalog["reference"] = reference.summary
     if not requests:

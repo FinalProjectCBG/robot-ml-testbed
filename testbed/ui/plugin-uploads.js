@@ -139,7 +139,8 @@ window.addEventListener("session-ready", () => {
     for (const box of byId("extra-attacks").querySelectorAll("input")) box.disabled = attack.disabled;
     for (const box of byId("extra-tasks").querySelectorAll("input")) box.disabled = task.disabled;
     const review = byId("review-test");
-    review.disabled = missingPair() || review.dataset.busy === "yes" || !model.value || !task.value || task.disabled
+    const needsReference = document.querySelector("#reference option:disabled:checked, #extra-references option:disabled:checked");
+    review.disabled = missingPair() || !!needsReference || review.dataset.busy === "yes" || !model.value || !task.value || task.disabled
       || attack.disabled || (!all.checked && !blockedPairs.length && (!conflict.hidden
         || (!selectedNames("attack").some(Boolean) && !groups.querySelector("input:checked"))));
   }
@@ -154,7 +155,12 @@ window.addEventListener("session-ready", () => {
       select.dataset.model = id;
       select.replaceChildren(...item.references.map(ref => new Option(ref.name, ref.name)));
       if (item.references.length > 1) select.prepend(new Option("Choose for comparisons", ""));
-      select.value = item.reference?.name || "";
+      if (item.unavailable_reference) {
+        const previous = new Option(item.unavailable_reference + " (unavailable) · Choose a replacement", item.unavailable_reference);
+        previous.disabled = true;
+        select.prepend(previous);
+      }
+      select.value = item.unavailable_reference || item.reference?.name || "";
       if (!item.references.length) return;
       const label = i ? document.createElement("label") : reference.labels[0];
       const name = [...model.options].find(option => option.value === id).text;
@@ -172,11 +178,20 @@ window.addEventListener("session-ready", () => {
   let simulatorsByModel = new Map();
   async function campaignChoices(settings, references = selectedReferences()) {
     const ids = selectedNames("model");
-    const catalogs = await Promise.all(ids.map(id => {
+    const catalogs = await Promise.all(ids.map(async id => {
       if (!simulatorsByModel.get(id)?.[settings.simulator]) {
         return {blocked: [], matches: [], references: [], available: [], excluded: {}};
       }
-      return api("attacks", {...settings, model: id || undefined, reference: references[id]});
+      const selection = {...settings, model: id || undefined};
+      const catalog = await api("attacks", selection);
+      const choice = references[id];
+      if (choice && catalog.reference && catalog.reference.name !== choice) {
+        catalog.unavailable_reference = choice;
+      }
+      if (choice && !catalog.reference && catalog.references.some(ref => ref.name === choice)) {
+        return api("attacks", {...selection, reference: choice});
+      }
+      return catalog;
     }));
     if (catalogs.length === 1) return catalogs[0];
     const ready = catalogs.filter(item => !item.blocked);
@@ -188,6 +203,7 @@ window.addEventListener("session-ready", () => {
     const excluded = Object.assign({}, ...sources.map(item => item.excluded));
     for (const key of matches.keys()) delete excluded[key];
     return {...catalogs[0], others: catalogs.slice(1), matches: [...matches.values()], available: [...matches.keys()], excluded,
+      unavailable_comparisons: sources.flatMap(item => item.unavailable_comparisons || []),
       partial_matches: Object.assign({}, ...sources.map(item => item.partial_matches)),
       attack_types: Object.assign({}, ...sources.map(item => item.attack_types)),
       blocked: ready.length ? [] : catalogs.flatMap(item => item.blocked)};
@@ -213,13 +229,18 @@ window.addEventListener("session-ready", () => {
     blockedPairs = catalog.blocked || [];
     if (catalog.references) referenceChoices(catalog);
     const previous = attack.value;
-    const missing = (chosenAttacks || []).filter(name => name && !catalog.available.includes(name));
+    const unavailable = (chosenAttacks || []).filter(name => name && !catalog.available.includes(name));
+    const missing = unavailable.filter(name => !catalog.unavailable_comparisons?.includes(name));
     // Reconfirm partial coverage after a task or environment edit. A refresh
     // with the same settings keeps an explicit selection.
     const scope = JSON.stringify(settings);
     if (draft) chosenFor = scope;
     const partial = chosenFor === scope ? [] : (chosenAttacks || []).filter(name => catalog.partial_matches?.[name]);
     scenarioChoices(catalog, draft);
+    // Keep requested comparisons in the proposal so their exclusion requires partial approval.
+    for (const name of unavailable) {
+      if (!missing.includes(name)) attack.add(new Option(name + " (unavailable)", name));
+    }
     conflict.hidden = !missing.length && !partial.length;
     if (!conflict.hidden) {
       const reasons = missing.map(name => name + " is unavailable. " + (catalog.excluded[name] || ""));
@@ -266,8 +287,10 @@ window.addEventListener("session-ready", () => {
     const primary = selected[0];
     const names = primary?.joint_names || ["Joint 1", "Joint 2"];
     const container = byId("joint-goals");
-    const family = model.selectedOptions[0]?.dataset.family;
-    custom.parentElement.hidden = !!family && family !== "control-policy";
+    const ids = selectedNames("model");
+    custom.parentElement.hidden = !!model.value && ![...model.options].some(option =>
+      ids.includes(option.value) && option.dataset.family === "control-policy" &&
+      simulatorsByModel.get(option.value)?.[scene.simulator]);
     if (custom.parentElement.hidden) {
       custom.checked = false;
       task.hidden = false;
@@ -454,7 +477,7 @@ window.addEventListener("session-ready", () => {
   };
   byId("extra-models").onchange = () => refresh().catch(failure);
   byId("review-test").addEventListener("ready", updateAvailability);
-  simulator.onchange = () => { clearReference(); refreshEnvironments(); };
+  simulator.onchange = () => refreshEnvironments();
   byId("refresh-attacks").onclick = () => refresh().catch(failure);
   refresh().catch(failure);
 

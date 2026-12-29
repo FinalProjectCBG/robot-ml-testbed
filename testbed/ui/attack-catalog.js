@@ -226,9 +226,14 @@ window.addEventListener("session-ready", () => {
     details.replaceChildren();
     count.textContent = "";
   }
-  byId("close-catalog").onclick = () => {
+  function closeCatalog() {
     dialog.close();
     clearCatalog();
+  }
+  byId("close-catalog").onclick = closeCatalog;
+  dialog.oncancel = event => {
+    event.preventDefault();
+    closeCatalog();
   };
   dialog.onclose = clearCatalog;
 });
