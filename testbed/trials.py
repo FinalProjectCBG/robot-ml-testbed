@@ -92,6 +92,7 @@ def baseline_record(config, index, trace, settings):
         "environment": config["environment"],
         "environment_options": options,
         "instruction": first.get("instruction"),
+        "time_step": first.get("time_step"),
         "initial_position": first.get("end_effector_position"),
         "initial_joint_positions": first.get("joint_positions"),
         "initial_held": first.get("held"),
@@ -109,8 +110,9 @@ def trial_record(config, match, conditions, traces, settings):
     for name, cell in conditions.items():
         first = next(iter(traces[name]), {})
         cell.update(instruction=first.get("instruction"), initial_position=first.get("end_effector_position"),
-                    initial_joint_positions=first.get("joint_positions"), initial_held=first.get("held"))
-        for key in ("instruction", "initial_position", "initial_joint_positions", "initial_held"):
+                    initial_joint_positions=first.get("joint_positions"), initial_held=first.get("held"),
+                    time_step=first.get("time_step"))
+        for key in ("instruction", "initial_position", "initial_joint_positions", "initial_held", "time_step"):
             if key in ("initial_held", "initial_joint_positions") and context[key] is None and cell[key] is None:
                 continue
             if cell[key] is None:

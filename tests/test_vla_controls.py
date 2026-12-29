@@ -320,3 +320,23 @@ def test_failed_reference_startup_preserves_independent_papers_and_later_baselin
     assert [trial["id"] for trial in report["trials"] if trial["errors"]] == [
         "1-backdoor-trigger", "2-backdoor-trigger",
     ]
+
+
+def test_unmatched_simulation_time_step_blocks_all_paper_scores(tmp_path):
+    entry = scene_request(tmp_path)
+    entry["scenarios"] = {"papers": ["BadVLA", "TRAP", "SilentDrift", "DropVLA"]}
+    entry["metadata"] = {"holding_interval": [0, 4]}
+    scene = tmp_path / "scene.py"
+    scene.write_text("from pathlib import Path\nstarted = Path(__file__).with_suffix('.started')\n"
+                     + scene.read_text().replace('"time_step": 0.05', '"time_step": 0.05 if started.exists() else 0.1')
+                     .replace('options, at, step =', 'started.touch()\n        options, at, step ='))
+
+    report = run_request(entry)
+    assert len(report["trials"]) == 4
+    for trial in report["trials"]:
+        assert "time_step" in trial["mismatches"]
+        assert trial["conditions"]["model_normal"]["time_step"] == 0.1
+        assert trial["conditions"]["model_evaluation"]["time_step"] == 0.05
+        assert any("time_step" in gap for gap in trial["uncontrolled"])
+        assert trial["judgment"]["passed"] is None
+    assert report["rating"]["overall"] is None
