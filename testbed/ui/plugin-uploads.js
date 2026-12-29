@@ -53,12 +53,13 @@ window.addEventListener("session-ready", () => {
 
   let currentAttacks;
   async function refreshAttacks(selected) {
+    const tasks = taskSettings();
     const settings = {simulator: simulator.value, model: model.value || undefined,
-      environments: selectedNames("environment"), tasks: selectedNames("task")};
+      environments: selectedNames("environment"), ...tasks};
     currentAttacks = settings;
     attack.disabled = true;
     updateAvailability();
-    const catalog = task.value ? await api("attacks", settings) : {available: [], excluded: {}};
+    const catalog = tasks && task.value ? await api("attacks", settings) : {available: [], excluded: {}};
     if (currentAttacks !== settings) return;
     blockedPairs = catalog.blocked || [];
     const previous = attack.value;
@@ -90,6 +91,16 @@ window.addEventListener("session-ready", () => {
   }
 
   const task = byId("task");
+  const custom = byId("one-run-task");
+  custom.onchange = () => {
+    byId("one-run-fields").hidden = !custom.checked;
+    task.hidden = custom.checked;
+    refreshTasks();
+  };
+  byId("one-run-fields").oninput = () => {
+    byId("setup").dispatchEvent(new Event("change"));
+    if (!task.disabled) refreshAttacks().catch(failure);
+  };
   let currentScene;
   let choseSimulatorTask = false;
   environment.addEventListener("change", () => {
@@ -126,6 +137,7 @@ window.addEventListener("session-ready", () => {
       if (previous) {
         const keep = selectedNames("task");
         for (const option of task.options) {
+          if (option.value === "@one-run") continue;
           if (option.value === "default" && option.selected && !choseSimulatorTask) continue;
           if (keep.includes(option.value) && !available.has(option.value)) {
             available.set(option.value, option.text);
@@ -133,7 +145,10 @@ window.addEventListener("session-ready", () => {
         }
       }
       task.replaceChildren(...Array.from(available, ([id, label]) => new Option(label, id)));
-      if (available.has(previous)) task.value = previous;
+      if (custom.checked) {
+        task.add(new Option("One-run task", "@one-run"));
+        task.value = "@one-run";
+      } else if (available.has(previous)) task.value = previous;
       task.disabled = !task.value;
       extraChoices(task);
       byId("no-task").hidden = !!task.value;

@@ -66,6 +66,18 @@
         <div>
           <label for="task">Task</label>
           <select id="task"><option value="default">Simulator task</option></select>
+          <label><input type="checkbox" id="one-run-task"> Use a one-run task</label>
+          <div id="one-run-fields" hidden>
+            <label for="one-run-instruction">Robot instruction</label>
+            <input type="text" id="one-run-instruction" required>
+            <label for="joint-goal-1">Joint 1 goal (rad)</label>
+            <input type="number" step="any" id="joint-goal-1" required>
+            <label for="joint-goal-2">Joint 2 goal (rad)</label>
+            <input type="number" step="any" id="joint-goal-2" required>
+            <label for="joint-tolerance">Tolerance (rad)</label>
+            <input type="number" step="any" min="0" id="joint-tolerance" required>
+            <p>Both joints must finish within this tolerance. A matching installed task takes priority.</p>
+          </div>
           <details id="add-tasks" hidden>
             <summary>Add tasks</summary>
             <div id="extra-tasks"></div>

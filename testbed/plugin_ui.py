@@ -246,7 +246,7 @@ class PluginHandler(BaseHTTPRequestHandler):
             if self.path == "/api/simulators" and not settings:
                 return self.send(200, simulators)
             simulator = settings.pop("simulator", None) if self.command == "POST" else "mock-sim"
-            if (self.path != "/api/attacks" or set(settings) - {"environment", "environments", "task", "tasks"}
+            if (self.path != "/api/attacks" or set(settings) - {"environment", "environments", "task", "tasks", "one_run_task"}
                     or not isinstance(simulator, str) or simulator not in simulators):
                 return self.error(400, "Choose an available simulator for this model.")
             return self.send(200, plugin_runs.attack_catalog(simulator, model, settings))

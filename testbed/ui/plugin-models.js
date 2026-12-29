@@ -143,7 +143,7 @@ window.addEventListener("session-ready", () => {
       }
       const selection = {model: model.value, attacks: byId("all-attacks").checked ? "all" : selectedNames("attack"),
         simulator: byId("simulator").value, environments: selectedNames("environment")};
-      selection.tasks = selectedNames("task");
+      Object.assign(selection, taskSettings());
       const reviewed = edits;
       const result = await api("propose", selection);
       if (edits !== reviewed) return;

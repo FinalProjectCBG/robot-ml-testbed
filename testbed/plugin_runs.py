@@ -15,7 +15,7 @@ from .plugin_folders import added_sha256
 from .plugins import available_test_plugins
 from .plugin_presets import check_options, presets
 from .plugin_uploads import attacks as available_attacks
-from .plugin_tasks import IncompatibleTask, task_request, tasks
+from .plugin_tasks import IncompatibleTask, matching_task, one_run_task, task_request, tasks
 from .plugin_ui import RequestError
 from .request import simulator_launch
 
@@ -67,18 +67,25 @@ def resolved_requests(gate, simulator, model, selection):
         raise RequestError(400, "Choose environments from this simulator.")
     chosen = [available[name] for name in names]
     definitions = {item["id"]: item for item in tasks(simulator)}
-    definitions["default"] = None
     requests, pairs = [], []
-    for task_id in selected_ids(selection, "task", "default"):
-        if task_id not in definitions:
-            raise RequestError(400, "Choose tasks from this simulator.")
-        task = definitions[task_id]
+    task_ids = [] if "one_run_task" in selection and not {"task", "tasks"} & selection.keys() else selected_ids(
+        selection, "task", "default")
+    if any(key != "default" and key not in definitions for key in task_ids):
+        raise RequestError(400, "Choose tasks from this simulator.")
+    selected = [definitions.get(key) for key in task_ids]
+    if "one_run_task" in selection:
+        entry = gate.environments[simulator]
+        custom = one_run_task(selection["one_run_task"], simulator, names, entry)
+        resolved = matching_task(custom, definitions.values(), available, entry)
+        if resolved not in selected:
+            selected.append(resolved)
+    for task in selected:
         for preset in chosen:
             pair = {"task": task, "preset": preset}
             try:
                 requests.append(task_request(gate, preset, task))
             except IncompatibleTask as exc:
-                if "tasks" not in selection:  # Legacy requests must run every selected environment.
+                if "tasks" not in selection and "one_run_task" not in selection:  # Legacy requests must run every selected environment.
                     raise RequestError(400, str(exc)) from exc
                 pair["reason"] = str(exc)
             pairs.append(pair)
@@ -135,7 +142,7 @@ def propose(handler, session):
     selection = handler.read_json()
     identity = selection.get("model")
     simulator = selection.get("simulator", "mock-sim")
-    if (set(selection) - {"model", "attack", "attacks", "simulator", "environment", "environments", "task", "tasks"}
+    if (set(selection) - {"model", "attack", "attacks", "simulator", "environment", "environments", "task", "tasks", "one_run_task"}
             or not isinstance(simulator, str)):
         return handler.error(400, "Use named selections.")
     model = session.models.get(identity) if isinstance(identity, str) else None
@@ -145,6 +152,8 @@ def propose(handler, session):
     gate.machines = {}
     requests, pairs, chosen = resolved_requests(gate, simulator, model, selection)
     if not requests:
+        if "one_run_task" in selection:
+            raise RequestError(400, pairs[-1]["reason"] + " Choose a compatible task.")
         raise RequestError(400, "Choose at least one compatible task and environment.")
     catalog = compatible_attacks(gate, simulator, model, selection, requests)
     attacks, excluded = catalog["available"], catalog["excluded"]
@@ -217,9 +226,16 @@ def approve(handler, session):
     try:
         current = presets(gate.environments, first["model_type"])[simulator]
         current_tasks = {item["id"]: item for item in tasks(simulator)}
+        def task_unchanged(task):
+            if task is None:
+                return True
+            if task["kind"] == "one-run":
+                return matching_task(task, current_tasks.values(), current, gate.environments[simulator]) == task
+            return current_tasks.get(task["id"]) == task
+
         unchanged = (added_sha256(gate.environments, simulator) == first["metadata"]["simulator_revision"]
                      and all(current.get(pair["preset"]["id"]) == pair["preset"]
-                             and (pair["task"] is None or current_tasks.get(pair["task"]["id"]) == pair["task"])
+                             and task_unchanged(pair["task"])
                              for pair in pairs)
                      and revisions(gate, proposals[0]) == versions)
         if unchanged and "fingerprint" in model:

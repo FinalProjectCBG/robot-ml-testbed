@@ -61,6 +61,17 @@ if (sessionStorage.getItem("testbed-ended")) byId("ended").hidden = false;
 else start();
 
 
+function taskSettings() {
+  const tasks = selectedNames("task");
+  if (!byId("one-run-task").checked) return {tasks};
+  const instruction = byId("one-run-instruction").value.trim();
+  const goal = [byId("joint-goal-1").valueAsNumber, byId("joint-goal-2").valueAsNumber];
+  const tolerance = byId("joint-tolerance").valueAsNumber;
+  if (!instruction || !goal.every(Number.isFinite) || !(tolerance > 0)) return null;
+  const success = {kind: "joint-goal", goal, tolerance};
+  return {one_run_task: {instruction, success}, tasks: tasks.length > 1 ? tasks.slice(1) : undefined};
+}
+
 function selectedNames(field) {
   const extra = byId("extra-" + field + "s").querySelectorAll("input:checked");
   return [byId(field).value, ...Array.from(extra, item => item.value)];
