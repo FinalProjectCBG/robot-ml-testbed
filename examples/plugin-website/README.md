@@ -89,6 +89,20 @@ python scripts/chat_ui.py --plugin-role user --port 0 --open
 
 The three-joint sample is a fixed feedback controller. For each joint it commands `0.94 * tanh(1.25 * (goal - position))` toward `[1, -0.5, 0.75]` radians. A custom success check changes the score and replay target. The policy still drives toward its original goal.
 
+## 7. Workspace chat with MuJoCo
+
+With [headless MuJoCo installed](../../README.md#run-the-arm-with-mujoco), start the user website from the checkout root. **Scripted demo** recognizes the prompts below and requires no API key. The upload, validation, approval, simulation and results use the regular Workspace code.
+
+```sh
+python scripts/chat_ui.py --plugin-role user --llm-config config/agent-llm.scripted-demo.json --port 0 --open
+```
+
+1. Send “Test the three-joint arm in MuJoCo. Have it reach the target.”
+2. When asked for the model, click **Upload model** and select [three_joint_policy.npz](../../models/three_joint_policy.npz).
+3. Send “All faults” and inspect the proposal. Send “Use worst-of-k instead.” Check that the new proposal shows a baseline and only `worst-of-k`. Open **Launch settings** to inspect the installed recipe.
+4. Click **Approve and run**. Watch progress, then open **Replay**, **Report** and **Step log**. Send “How did it do?” to see the recorded outcomes in chat.
+5. Use **New run** to start a fresh conversation or **End session** to clear access. For ordinary conversation, [configure a chat provider](../../README.md#plan-a-test-in-workspace).
+
 ## File formats and retries
 
 - **Code** uses a ZIP up to 2 MiB with at most 64 entries and 4 MiB of extracted UTF-8 files. Put `manifest.json` at the root or inside one enclosing folder. Include the source and, for an attack, a matching `vulnerability.json`. See [angle-offset](angle-offset/) and [demo-table](demo-table/). Omit links, compiled files and editor metadata. The preview shows the manifest version or a digest prefix.

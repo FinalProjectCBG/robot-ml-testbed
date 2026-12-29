@@ -40,6 +40,7 @@ def test_chat_revises_real_mujoco_proposal_then_explains_only_measured_results(p
     assert "Scripted demo" in page.locator("#workspace").inner_text()
     assert not page.locator("#simulator").is_visible()
     first = say(page, "Test the three-joint arm in MuJoCo. Have it reach the target.")
+    assert "three-joint" not in page.locator("#chat-input").get_attribute("placeholder")
     assert "model" in first["reply"] and not page.locator("#approve-test").is_visible()
     assert "robot tests" in say(page, "Who won the game?")["reply"]
     with page.expect_response("**/api/workspace/chat") as ready:
@@ -58,6 +59,7 @@ def test_chat_revises_real_mujoco_proposal_then_explains_only_measured_results(p
     assert approved.value.request.post_data_json == {"id": fixed["id"], "digest": fixed["digest"]}
     report = page.get_by_role("link", name="Report", exact=True)
     report.wait_for(timeout=20000)
+    assert page.locator("#result-model").inner_text().count(fixed["model"]["sha256"][:8]) == 1
     readable = page.request.get(report.evaluate("a => a.href")).text()
     assert "Three-joint arm" in readable and "worst-of-k" in readable
     assert page.get_by_role("link", name="Step log").count() == 2
@@ -72,3 +74,91 @@ def test_chat_revises_real_mujoco_proposal_then_explains_only_measured_results(p
     page.locator("#new-run").click()
     page.locator("#chat-input").wait_for()
     assert "worst-of-k" not in say(page, "How did it do?")["reply"]
+
+
+def test_fallback_keeps_the_chat_choices_in_the_editable_form(page, plugin_site, agent):
+    page.set_default_timeout(6000)
+    page.set_viewport_size({"width": 390, "height": 844})
+    page.goto(plugin_site(llm_config=agent.config))
+    with page.expect_response("**/api/workspace/chat"):
+        select_model_file(page, THREE)
+    agent.answer = {"simulator": "mujoco", "environments": ["Three-joint arm"],
+                    "instruction": "reach the target", "goal": [1, -0.5, 0.75],
+                    "tolerance": 0.03, "attacks": ["worst-of-k"]}
+    plan = say(page, "Try worst-of-k in MuJoCo on the three-joint arm with the reach task within 0.03 radians")
+    assert plan["proposal"]["task"]["id"] == "@one-run"
+    page.get_by_text("Advanced setup", exact=True).click()
+    page.locator("#joint-goal-3").wait_for()
+    assert page.locator("#test-review").is_visible()
+    assert page.locator("#joint-goal-3").input_value() == "0.75"
+    page.get_by_text("Advanced setup", exact=True).click()
+    agent.status = 400
+    assert "Advanced" in say(page, "How can I change the goal?")["reply"]
+    page.locator("#joint-goal-3").wait_for()
+    assert not page.locator("#test-review").is_visible()
+    assert page.locator("#simulator").input_value() == "mujoco"
+    assert page.locator("#environment").input_value() == "three-joint-arm"
+    assert page.locator("#attack").input_value() == "worst-of-k"
+    assert page.locator("#joint-tolerance").input_value() == "0.03"
+    assert page.evaluate("document.body.scrollWidth <= window.innerWidth")
+    page.locator("#joint-tolerance").fill("0.08")
+    page.locator("#review-test").click()
+    page.locator("#test-review").wait_for()
+    assert "0.08" in page.locator("#test-review").inner_text()
+    assert "worst-of-k" in page.locator("#test-review").inner_text()
+
+
+def test_stopping_a_slow_correction_cannot_restore_the_old_or_late_proposal(page, plugin_site, agent):
+    import threading
+
+    page.set_default_timeout(5000)
+    page.goto(plugin_site(llm_config=agent.config))
+    with page.expect_response("**/api/workspace/chat"):
+        select_model_file(page, POLICY)
+    agent.answer = {"simulator": "mock-sim", "tasks": ["default"], "attacks": ["sensor-noise"]}
+    say(page, "Test noise on mock-sim's reach task")
+    page.locator("#test-review").wait_for()
+    started, resume = threading.Event(), threading.Event()
+
+    def delayed():
+        started.set()
+        resume.wait(6)
+        return {"attacks": ["worst-of-k"]}
+
+    agent.answer = delayed
+    try:
+        page.locator("#chat-input").fill("Use worst-of-k instead")
+        page.locator("#send-chat").click()
+        assert started.wait(2)
+        assert not page.locator("#approve-test").is_enabled()
+        with page.expect_response("**/api/workspace/chat"):
+            page.get_by_role("button", name="Stop reply").click()
+        page.locator("#test-review").wait_for(state="hidden")
+        with page.expect_response("**/api/workspace/chat") as late:
+            resume.set()
+        assert late.value.status == 409
+        assert not page.locator("#approve-test").is_visible()
+    finally:
+        resume.set()
+
+
+def test_advanced_requires_new_values_after_an_incompatible_chat_goal(page, plugin_site, agent):
+    page.set_default_timeout(6000)
+    page.goto(plugin_site(llm_config=agent.config))
+    with page.expect_response("**/api/workspace/chat"):
+        select_model_file(page, POLICY)
+    agent.answer = {"simulator": "mujoco", "environments": ["Default"], "instruction": "reach the target",
+                    "goal": [1, -0.5, 0.75], "tolerance": 0.1, "attacks": ["sensor-noise"]}
+    turn = say(page, "Use MuJoCo default, reach [1, -0.5, 0.75] within 0.1, and test noise")
+    assert not turn["proposal"] and "2 joints" in turn["reply"]
+    page.get_by_text("Advanced setup", exact=True).click()
+    shoulder = page.get_by_label("Shoulder goal")
+    shoulder.wait_for()
+    assert shoulder.input_value() == "" and page.get_by_label("Elbow goal").input_value() == ""
+    assert not page.locator("#review-test").is_enabled()
+    shoulder.fill("0.8")
+    assert not page.locator("#review-test").is_enabled()
+    page.get_by_label("Elbow goal").fill("-0.25")
+    page.locator("#review-test").click()
+    page.locator("#test-review").wait_for()
+    assert "0.8, -0.25" in page.locator("#test-review").inner_text()

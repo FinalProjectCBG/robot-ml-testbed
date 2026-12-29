@@ -247,6 +247,7 @@ class PluginHandler(BaseHTTPRequestHandler):
             # A delayed edit must never revoke the next proposal.
             if session.pending and selection == {"id": session.pending[0]}:
                 session.pending = None
+                session.chat_turn = None
             return self.send(200, {})
         if self.path == "/api/approve" and self.command == "POST":
             if session.chat_turn:
