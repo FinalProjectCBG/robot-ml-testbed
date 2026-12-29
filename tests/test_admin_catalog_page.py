@@ -44,6 +44,20 @@ def open_catalog(page, base):
     return dialog
 
 
+def test_escape_discards_scenarios_as_soon_as_the_catalog_closes(page, plugin_site, catalog):
+    dialog = open_catalog(page, plugin_site("admin"))
+    # Capture the DOM when the dialog loses its open attribute, before the queued close event.
+    dialog.evaluate("""dialog => {
+        new MutationObserver(() => { window.catalogOnDismiss = dialog.textContent; })
+            .observe(dialog, {attributeFilter: ["open"]});
+    }""")
+    page.keyboard.press("Escape")
+    dialog.wait_for(state="hidden")
+    dismissed = page.evaluate("window.catalogOnDismiss")
+    assert "sensor-noise" not in dismissed
+    assert "24 scenarios" not in dismissed
+
+
 def test_search_by_name_or_description_combines_filters_and_can_show_no_matches(page, plugin_site, catalog):
     dialog = open_catalog(page, plugin_site("admin"))
     results = dialog.get_by_role("group", name="Scenarios").get_by_role("button")
