@@ -28,12 +28,12 @@ def _match(family, name, types, entries):
     return match
 
 
-def resolve(family, names, groups, available, excluded):
+def resolve(family, names, groups, available, excluded, *, include_controls=True):
     types, entries = memberships()
     records = {name: _match(family, name, types, entries) for name in family.vulnerabilities}
     for name in available:
         item = records[name]
-        if item["kind"] != "control" and "pair" in item and item["pair"] not in available:
+        if include_controls and item["kind"] != "control" and "pair" in item and item["pair"] not in available:
             excluded[name] = f"Paired control {item['pair']} is unavailable."
     available = [name for name in available if records[name]["kind"] != "control" and name not in excluded]
     alternatives = (" Try " + ", ".join(available[:3]) + "." if available
@@ -67,7 +67,7 @@ def resolve(family, names, groups, available, excluded):
     matches, assumptions = [], []
     for name in selected:
         matches.append(records[name])
-        if pair := records[name].get("pair"):
+        if include_controls and (pair := records[name].get("pair")):
             matches.append(records[pair])
             assumptions.append(f"Included {pair} as the harmless planner control for {name}.")
     return {"available": [item["name"] for item in matches], "excluded": omitted,

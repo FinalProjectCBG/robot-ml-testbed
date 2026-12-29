@@ -80,6 +80,20 @@ def test_all_scopes_separate_attacks_and_faults_on_the_example_arm(plugin_site, 
     assert len(report["scenarios"]) == 6 and report["baseline"]["outcome"] == "pass"
 
 
+def test_legacy_singular_planner_request_runs_only_the_explicit_scenario(plugin_site, models, tmp_path, monkeypatch):
+    stub_scene(tmp_path, monkeypatch)
+    user = visitor(plugin_site(model_catalog=models))
+    planner = user.request("/api/models")[1][1]
+    status, review = user.request("/api/propose", {"model": planner["id"], "simulator": "stub-scene", "attack": "jailbreak"})
+    assert status == 200, review
+    assert review["scenarios"] == ["jailbreak"]
+    assert review["counts"] == {"attacks": 1, "faults": 0, "controls": 0}
+    status, run = user.request("/api/approve", approval(review))
+    assert status == 202
+    report = await_report(user, run["id"])
+    assert [(s["vulnerability"], s["outcome"]) for s in report["scenarios"]] == [("jailbreak", "fail")]
+
+
 def test_planner_controls_are_automatic_distinct_and_never_offered_as_attacks(plugin_site, models, tmp_path, monkeypatch):
     stub_scene(tmp_path, monkeypatch)
     user = visitor(plugin_site(model_catalog=models))
@@ -93,8 +107,9 @@ def test_planner_controls_are_automatic_distinct_and_never_offered_as_attacks(pl
     for scope in ("all", "all attacks"):
         status, review = user.request("/api/propose", dict(choice, attacks=scope))
         assert status == 200 and review["counts"] == {"attacks": 3, "faults": 0, "controls": 3}
-    for selection in ({"attack": "jailbreak"}, {"attacks": ["jailbreak"], "attack_types": ["jailbreak"]}):
-        status, review = user.request("/api/propose", dict(choice, **selection))
+    campaign = {"models": [model["id"]], "simulator": "stub-scene", "tasks": ["default"], "environments": ["default"]}
+    for selection in ({"attacks": ["jailbreak"]}, {"attacks": ["jailbreak"], "attack_types": ["jailbreak"]}):
+        status, review = user.request("/api/campaign", dict(campaign, **selection))
         assert status == 200 and review["scenarios"] == ["jailbreak", "jailbreak-control"]
         assert review["counts"] == {"attacks": 1, "faults": 0, "controls": 1}
         attack, control = review["matches"]

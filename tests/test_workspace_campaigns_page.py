@@ -7,6 +7,8 @@ from test_page_in_chrome import chrome, page  # noqa: F401
 from test_plugin_models import visitor
 from test_plugin_sessions import plugin_site  # noqa: F401
 from test_plugin_simulators import simulators  # noqa: F401
+from test_workspace_chat import agent, isolated_home  # noqa: F401
+from test_workspace_chat_page import say
 
 
 @needs_mujoco
@@ -48,6 +50,28 @@ def test_one_approval_compares_two_arms_and_explains_both_skips(page, plugin_sit
         url = row.get_by_role("link", name="Report").evaluate("a => a.href")
         assert name in page.request.get(url).text()
     assert page.evaluate("document.body.scrollWidth <= window.innerWidth")
+
+
+@needs_mujoco
+def test_advanced_offers_a_simulator_that_only_one_selected_model_can_use(page, plugin_site):
+    page.set_default_timeout(6000)
+    page.goto(plugin_site())
+    select_model_file(page, POLICY)
+    select_model_file(page, POLICY.with_name("perception_policy.npz"))
+    page.get_by_text("Add models", exact=True).click()
+    page.get_by_role("checkbox", name="bc_policy.npz").check()
+    page.get_by_label("Simulator", exact=True).select_option("mujoco")
+    page.get_by_label("Attack", exact=True).select_option("sensor-noise")
+    page.get_by_role("button", name="Review test").click()
+    review = page.locator("#test-review")
+    review.get_by_text("1 ready · 1 skipped", exact=True).wait_for()
+    skipped, ready = review.get_by_role("article").all()
+    assert "perception_policy.npz" in skipped.inner_text() and "camera" in skipped.inner_text()
+    assert "bc_policy.npz" in ready.inner_text() and "sensor-noise" in ready.inner_text()
+    review.get_by_role("button", name="Approve and run partial selection").click()
+    results = page.locator("#test-results")
+    results.get_by_text("1 complete · 1 skipped", exact=True).wait_for(timeout=15000)
+    assert results.get_by_role("link", name="Report").count() == 1
 
 
 def test_users_can_pair_models_with_tasks_and_revise_the_pairings(page, plugin_site, simulators):
@@ -161,35 +185,42 @@ def test_each_models_version_settings_and_verified_reference_are_inspectable(pag
     assert "Maximum reference deviation" in second.inner_text()
 
 
-def test_server_preview_and_manual_edits_share_one_approval_panel(page, plugin_site):
-    page.set_default_timeout(4000)
-    page.goto(plugin_site())
-    select_model_file(page, POLICY)
-    page.locator("#review-test:enabled").wait_for()
-    page.get_by_label("Attack", exact=True).select_option("sensor-noise")
-    show = """async () => {
-      const proposal = await api('campaign', campaignSettings());
-      window.dispatchEvent(new CustomEvent('workspace-preview', {detail: proposal}));
-      return proposal.id;
-    }"""
-    page.evaluate(show)
+def test_server_preview_and_manual_edits_share_one_approval_panel(page, plugin_site, agent):
+    page.set_default_timeout(6000)
+    page.goto(plugin_site(llm_config=agent.config))
+    with page.expect_response("**/api/workspace/chat"):
+        select_model_file(page, POLICY)
+    agent.answer = {"simulator": "mock-sim", "tasks": ["default"], "attacks": ["sensor-noise"]}
+    first = say(page, "Use the default mock-sim task with sensor noise")["proposal"]
     preview = page.locator("#test-review")
+    preview.wait_for()
     assert preview.is_visible() and "Clean baseline + sensor-noise" in preview.inner_text()
-    page.evaluate("window.dispatchEvent(new Event('workspace-reset'))")
+    agent.answer = {"intent": "cancel"}
+    assert not say(page, "Cancel this proposal")["proposal"]
     assert not preview.is_visible()
-    page.evaluate(show)
-    page.get_by_label("Attack", exact=True).select_option("sensor-offset")
+    agent.answer = {"intent": "repeat"}
+    repeated = say(page, "Review those choices again")["proposal"]
+    assert repeated["id"] != first["id"]
+    preview.wait_for()
+    page.get_by_text("Advanced setup", exact=True).click()
+    with page.expect_response("**/api/campaign/discard") as discard:
+        page.get_by_label("Attack", exact=True).select_option("sensor-offset")
+    assert discard.value.request.post_data_json == {"id": repeated["id"]}
     assert not preview.is_visible()
-    ticket = page.evaluate(show)
+    with page.expect_response("**/api/propose") as review:
+        page.get_by_role("button", name="Review test").click()
+    manual = review.value.json()
+    assert manual["scenarios"] == ["sensor-offset"]
     with page.expect_response("**/api/approve") as approved:
         preview.get_by_role("button", name="Approve and run").click()
-    assert approved.value.request.post_data_json["id"] == ticket
+    assert approved.value.request.post_data_json == {"id": manual["id"], "digest": manual["digest"]}
     page.locator("#test-results").get_by_role("cell", name="sensor-offset").wait_for()
 
 
 def test_edit_or_cancel_discards_only_that_review_at_the_server(page, plugin_site):
     page.set_default_timeout(5000)
-    page.goto(plugin_site())
+    origin = plugin_site()
+    page.goto(origin)
     select_model_file(page, POLICY)
 
     def review():
@@ -200,9 +231,9 @@ def test_edit_or_cancel_discards_only_that_review_at_the_server(page, plugin_sit
         return {"id": proposal["id"], "digest": proposal["digest"]}
 
     def status(path, body):
-        return page.evaluate("""async ([path, body]) => {
-          try { await api(path, body); return 200; } catch (error) { return error.status; }
-        }""", [path, body])
+        profile = page.request.get(origin + "/api/session").json()
+        headers = {"Origin": origin, "X-CSRF-Token": profile["csrf"]}
+        return page.request.post(origin + "/api/" + path, data=body, headers=headers).status
 
     old = review()
     with page.expect_response("**/api/campaign/discard"):

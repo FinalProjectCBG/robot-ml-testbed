@@ -146,7 +146,7 @@ For a `joint-velocity` simulator with `joint-command`, give the manifest a `join
 }
 ```
 
-Optional `joint_target` describes the simulator’s own target in radians, one finite angle per joint. The simulator still scores the native task. A one-run joint goal sets an explicit success check. The simulator program must report the declared joint count in its startup `hello`. Workspace checks policy input and output widths, reference eligibility, sensor offsets and command override indices against the selected layout. Uploaded joint attacks trialled only on two joints are unavailable on other layouts. [Try both arm sizes in Workspace](../examples/plugin-website/README.md#6-compare-the-mujoco-arms).
+Optional `joint_target` describes the simulator’s own target in radians, one finite angle per joint. The simulator still scores the native task. A one-run joint goal sets an explicit success check. The simulator program must report the declared joint count in its startup `hello`. Workspace checks control policy input and output widths, reference eligibility, sensor offsets and command override indices against the selected layout. Uploaded joint attacks trialled only on two joints are unavailable on other layouts. [Try both arm sizes in Workspace](../examples/plugin-website/README.md#6-compare-the-mujoco-arms).
 
 ## Separate environment settings
 

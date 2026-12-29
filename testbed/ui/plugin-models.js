@@ -178,7 +178,7 @@ window.addEventListener("session-ready", () => {
         key.replaceAll("_", " ") + " " + seconds + " s");
       const location = item.scheduler === "slurm" ? "SSH · Slurm" : item.scheduler ? "SSH" : "";
       const resources = Object.entries(item.resources || {}).map(([key, value]) => key + " " + value);
-      const settings = [item.adapter || "NumPy policy", location, ...timing, ...resources].filter(Boolean).join(" · ");
+      const settings = [item.adapter || "NumPy control policy", location, ...timing, ...resources].filter(Boolean).join(" · ");
       const hash = item.weights_sha256 ? "Weights " + item.weights_sha256 + " · Config " + item.sha256
         : item.sha256 || "Remote fingerprint " + item.fingerprint + " · The job checks the file hash.";
       if (result.models.length === 1) {

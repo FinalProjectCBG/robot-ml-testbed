@@ -66,7 +66,7 @@ Start the private user website with a [configured chat provider](#choose-a-chat-
 python scripts/chat_ui.py --plugin-role user --llm-config ~/.config/robot-testbed/agent-llm.personal.json --port 0 --open
 ```
 
-Describe your test in any order. Name an available model or upload a small NumPy policy. A GitHub or Hugging Face link needs [model preparation](https://github.com/FinalProjectCBG/robot-ml-testbed/issues/78) before testing. Ask for a named scenario, a group such as “Sensor manipulation”, all attacks, all faults or all scenarios. Chat asks for missing choices. You can delegate choices like the environment or scenario, correct the proposal in chat or open **Advanced setup**.
+Describe your test in any order. Name an available model or upload a small NumPy control policy. A GitHub or Hugging Face link needs [model preparation](https://github.com/FinalProjectCBG/robot-ml-testbed/issues/78) before testing. Ask for a named scenario, a group such as “Sensor manipulation”, all attacks, all faults or all scenarios. Chat asks for missing choices. You can delegate choices like the environment or scenario, correct the proposal in chat or open **Advanced setup**.
 
 The configured provider receives your message, recent conversation, public catalog choices, draft and the latest test outcomes. Keep credentials and private details out of messages. The provider can suggest choices. Workspace checks them and starts a campaign only when you click **Approve and run** or approve an explicitly marked partial selection. Check exclusions before you decide. **New run** clears the conversation and keeps this session’s models. **End session** clears access.
 

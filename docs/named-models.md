@@ -53,7 +53,7 @@ For broad coverage, check **All compatible attacks or faults** and choose **All 
 
 For the Workspace HTTP interface, add `"attack_types": ["sensor-manipulation"]` to a proposal to select a group. Combine this with `"attacks": ["sensor-noise"]` to include a named fault. Use distinct IDs from `GET /api/attack-types`. For broad coverage, use the `attacks` string `"all"`, `"all scenarios"`, `"all attacks"` or `"all faults"` on its own. A missing group or a selection with no compatible scenario cannot be approved.
 
-## Compare a policy with a verified reference
+## Compare a control policy with a verified reference
 
 Try the [offline pairing catalog](../examples/plugin-website/verified-policies.json) from the repository root.
 
@@ -63,7 +63,7 @@ python scripts/chat_ui.py --plugin-role user --model-catalog examples/plugin-web
 
 1. In Workspace upload `models/bc_policy_backdoored.npz` and choose **mock-sim**. The **Clean reference** field selects **Clean reach**.
 2. For a one-run task, check **Use a one-run task**. Enter “touch the marked spot”, the two joint goals `1` and `-0.5`, and a tolerance of `0.5` radians. Workspace uses a matching installed task when possible. Otherwise this task stays with the campaign. Only simulators that support the instruction and can measure the joint goal qualify.
-3. Select **backdoor-trigger** and review the model, task and reference. Approve the run to see the maximum command deviation in the report. The clean baseline runs the uploaded policy without the trigger. The comparison runs the verified policy on the same inputs as the tested policy. You can also try `models/bc_policy_poisoned.npz` with **poisoned-weights**.
+3. Select **backdoor-trigger** and review the model, task and reference. Approve the run to see the maximum command deviation in the report. The clean baseline runs the uploaded control policy without the trigger. The comparison gives the verified reference and the model under test the same inputs. You can also try `models/bc_policy_poisoned.npz` with **poisoned-weights**.
 
 Operators can add an optional `references` array alongside `models`. Register only known-clean, independently reviewed versions. SHA-256 checks identify files and cannot establish that a model is clean. Supply a distinct name per choice, the tested model hash in `for_sha256`, the clean model hash in `sha256` and a nonnegative command `tolerance`. For an upload, supply the clean NumPy file in `path` as in the example. The upload name does not affect the pairing.
 

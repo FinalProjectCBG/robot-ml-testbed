@@ -169,11 +169,15 @@ window.addEventListener("session-ready", () => {
     extra.hidden = !extra.childElementCount;
   }
 
+  let simulatorsByModel = new Map();
   async function campaignChoices(settings, references = selectedReferences()) {
     const ids = selectedNames("model");
-    const catalogs = await Promise.all(ids.map(id => api("attacks", {
-      ...settings, model: id || undefined, reference: references[id],
-    })));
+    const catalogs = await Promise.all(ids.map(id => {
+      if (!simulatorsByModel.get(id)?.[settings.simulator]) {
+        return {blocked: [], matches: [], references: [], available: [], excluded: {}};
+      }
+      return api("attacks", {...settings, model: id || undefined, reference: references[id]});
+    }));
     if (catalogs.length === 1) return catalogs[0];
     const ready = catalogs.filter(item => !item.blocked);
     const sources = ready.length ? ready : catalogs;
@@ -371,16 +375,14 @@ window.addEventListener("session-ready", () => {
     const ids = selectedNames("model");
     const catalogs = await Promise.all(ids.map(id => api("simulators", id ? {model: id} : undefined)));
     if (request !== catalogRequest) return;
-    choices = catalogs[0];
+    simulatorsByModel = new Map(ids.map((id, index) => [id, catalogs[index]]));
+    choices = Object.assign({}, ...catalogs);
     if (ids.length > 1) {
       for (const name of Object.keys(choices)) {
-        if (!catalogs.every(items => items[name])) {
-          delete choices[name];
-          continue;
-        }
         for (const item of choices[name]) {
           item.reason = catalogs.map((catalog, i) => {
-            const reason = catalog[name].find(entry => entry.id === item.id)?.reason;
+            const entry = catalog[name]?.find(entry => entry.id === item.id);
+            const reason = entry ? entry.reason : "This model cannot use " + name + ".";
             return reason && [...model.options].find(option => option.value === ids[i]).dataset.name + " · " + reason;
           }).filter(Boolean).join(" ");
         }
