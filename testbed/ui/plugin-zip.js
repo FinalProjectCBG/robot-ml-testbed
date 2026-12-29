@@ -284,6 +284,10 @@
       && ["joint-velocity", "end-effector-delta"].includes(manifest.action_space)
       && (!("source" in manifest) || text(manifest.source)),
       "A simulator needs the simulation test level, capabilities, action_space and options in manifest.json.");
+    if ("task_instruction" in manifest) {
+      require(text(manifest.task_instruction) && !/[\p{C}\p{Z}]/u.test(manifest.task_instruction.replaceAll(" ", "")),
+        "Give the simulator a readable task instruction.");
+    }
     checkJoints(manifest, manifest);
     checkLimits(manifest);
     checkScenes(files, manifest);

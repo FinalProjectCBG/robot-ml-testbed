@@ -87,7 +87,9 @@ def resolved_requests(gate, simulator, model, selection):
                 pairs.append(dict(pair, reason=mismatch))
                 continue
             try:
-                requests.append(task_request(gate, preset, task))
+                request = task_request(gate, preset, task)
+                pair["preset"] = request["metadata"]["preset"]
+                requests.append(request)
             except IncompatibleTask as exc:
                 if "tasks" not in selection and "one_run_task" not in selection:  # Legacy requests must run every selected environment.
                     raise RequestError(400, str(exc)) from exc
@@ -127,7 +129,7 @@ def compatible_attacks(gate, simulator, model, selection, requests, reference=No
             options = request["environment_options"][simulator]
             effective = {**options, **changed}
             try:
-                check_options(gate.environments[simulator], effective)
+                check_options(gate.environments[simulator], effective, request.get("scene"))
             except (ValueError, TypeError, OverflowError):
                 reason = "Invalid attack settings for the selected simulator."
             else:
@@ -337,7 +339,7 @@ def resolve_campaign(server, session, selection):
     gate, proposal, model = jobs[0]
     partial = strict and any(row.get("reason") or row.get("excluded") for row in rows)
     summary = dict(first, models=models, pairs=rows, partial=partial, environment=simulator, presets=chosen,
-                   task=rows[0]["task"], preset=chosen[0], simulator_revision=metadata["simulator_revision"],
+                   task=rows[0]["task"], preset=rows[0]["preset"], simulator_revision=metadata["simulator_revision"],
                    launch=simulator_launch(proposal.request, gate.environments),
                    thresholds=proposal.request["thresholds"])
     if strict:

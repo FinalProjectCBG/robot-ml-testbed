@@ -519,6 +519,10 @@
           </div>
           <div class="guide-pair">
             <div>
+              <h4>Optional joint layout</h4>
+              <p>For joint control, declare <code>joint_names</code> in command order or a <code>joint_count</code>
+                from 1 to 4096. If supplied, <code>joint_target</code> gives one angle per joint in radians.
+                A scene can specify a different layout. Workspace assumes two joints for older manifests.</p>
               <h4>Optional scenes for programs</h4>
               <p>Include each scene file in the ZIP. Declare a nonempty <code>scenes</code> array.
                 Users select an environment by name. The program receives the selected file in <code>ROBOT_TESTBED_SCENE_FILE</code>
@@ -632,7 +636,7 @@
                   <dt>simulator · environments</dt><dd>Installed simulator name and a nonempty array of its distinct environment IDs.</dd>
                   <dt>instruction</dt><dd>Printable text the simulator can give the robot.</dd>
                   <dt>initial_conditions</dt><dd>Object of supported reset settings consistent with each environment. Keep the instruction separate.</dd>
-                  <dt>success</dt><dd>Use the simulator’s measured result or, for two-joint control, a <code>joint-goal</code> with two finite angles and a positive <code>tolerance</code> in radians.</dd>
+                  <dt>success</dt><dd>Use the simulator’s measured result or, for joint control, a <code>joint-goal</code> with one finite angle per joint and a positive <code>tolerance</code> in radians.</dd>
                 </dl>
               </div>
               <div>

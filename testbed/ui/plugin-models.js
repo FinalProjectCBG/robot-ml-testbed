@@ -25,7 +25,9 @@ window.addEventListener("session-ready", () => {
   function addModel(item) {
     const label = item.model_type ? modelLabel(item) : `${item.name} · ${item.sha256.slice(0, 8)}`;
     if (model.disabled) model.replaceChildren();
-    model.add(new Option(label, item.id));
+    const option = new Option(label, item.id);
+    option.dataset.family = item.model_type || "control-policy";
+    model.add(option);
     model.value = item.id;
     model.disabled = false;
   }
