@@ -22,7 +22,7 @@ def test_only_admin_sees_the_optional_catalog_and_closing_discards_it(page, plug
     assert not opened
     launch.click()
     dialog = page.get_by_role("dialog", name="Attack catalog")
-    dialog.get_by_text("24 scenarios", exact=True).wait_for()
+    dialog.get_by_text("26 scenarios", exact=True).wait_for()
     assert len(opened) == 1
     sync_api.expect(dialog.get_by_role("searchbox")).to_be_focused()
     page.keyboard.press("Escape")
@@ -32,7 +32,7 @@ def test_only_admin_sees_the_optional_catalog_and_closing_discards_it(page, plug
     sync_api.expect(closed).to_be_hidden()
     sync_api.expect(closed).to_have_count(1)
     assert "sensor-noise" not in closed.text_content()
-    assert "24 scenarios" not in closed.text_content()
+    assert "26 scenarios" not in closed.text_content()
 
 
 def open_catalog(page, base):
@@ -40,7 +40,7 @@ def open_catalog(page, base):
     page.goto(base)
     page.get_by_role("button", name="Attack catalog", exact=True).click()
     dialog = page.get_by_role("dialog", name="Attack catalog")
-    dialog.get_by_text("24 scenarios", exact=True).wait_for()
+    dialog.get_by_text("26 scenarios", exact=True).wait_for()
     return dialog
 
 
@@ -55,13 +55,13 @@ def test_escape_discards_scenarios_as_soon_as_the_catalog_closes(page, plugin_si
     dialog.wait_for(state="hidden")
     dismissed = page.evaluate("window.catalogOnDismiss")
     assert "sensor-noise" not in dismissed
-    assert "24 scenarios" not in dismissed
+    assert "26 scenarios" not in dismissed
 
 
 def test_search_by_name_or_description_combines_filters_and_can_show_no_matches(page, plugin_site, catalog):
     dialog = open_catalog(page, plugin_site("admin"))
     results = dialog.get_by_role("group", name="Scenarios").get_by_role("button")
-    assert results.count() == 24
+    assert results.count() == 26
     search = dialog.get_by_role("searchbox")
     search.fill("  Sensor-noise ")
     assert results.count() == 2
@@ -75,8 +75,10 @@ def test_search_by_name_or_description_combines_filters_and_can_show_no_matches(
     assert not results.count()
     dialog.get_by_text("No matching scenarios.", exact=True).wait_for()
     dialog.get_by_role("button", name="Clear filters").click()
-    assert results.count() == 24 and not search.input_value()
+    assert results.count() == 26 and not search.input_value()
     dialog.get_by_label("Model type").select_option("vla")
+    assert results.count() == 9
+    assert results.locator("strong").all_inner_texts()[-2:] == ["silent-drift", "unexpected-release"]
     dialog.get_by_label("Hook").select_option("scene")
     dialog.get_by_label("Origin").select_option("built-in")
     assert results.count() == 2
@@ -134,9 +136,9 @@ def test_reopening_shows_the_enabled_attack_as_text_and_downloads_only_that_revi
     page.get_by_role("button", name="Enable attack").click()
     page.get_by_text("Enabled brightness-flicker.", exact=True).wait_for()
     page.get_by_role("button", name="Attack catalog").click()
-    dialog.get_by_text("25 scenarios", exact=True).wait_for()
+    dialog.get_by_text("27 scenarios", exact=True).wait_for()
     dialog.get_by_label("Origin").select_option("upload")
-    dialog.get_by_text("1 of 25 scenarios", exact=True).wait_for()
+    dialog.get_by_text("1 of 27 scenarios", exact=True).wait_for()
     assert description in dialog.inner_text() and not dialog.locator("img").count()
     download = dialog.get_by_role("button", name="Download ZIP")
     with page.expect_download() as saved:
@@ -150,7 +152,7 @@ def test_reopening_shows_the_enabled_attack_as_text_and_downloads_only_that_revi
     dialog.get_by_text("Package changed or unavailable.", exact=False).wait_for()
     dialog.get_by_role("button", name="Close").click()
     page.get_by_role("button", name="Attack catalog").click()
-    dialog.get_by_text("24 scenarios", exact=True).wait_for()
+    dialog.get_by_text("26 scenarios", exact=True).wait_for()
     assert "brightness-flicker" not in dialog.inner_text()
 
 
@@ -194,5 +196,5 @@ def test_temporary_catalog_error_stays_visible_until_retry(page, plugin_site, ca
     assert error.is_visible()
     dialog.get_by_role("button", name="Close").click()
     launch.click()
-    dialog.get_by_text("24 scenarios", exact=True).wait_for()
+    dialog.get_by_text("26 scenarios", exact=True).wait_for()
     assert dialog.get_by_role("searchbox").input_value() == ""
