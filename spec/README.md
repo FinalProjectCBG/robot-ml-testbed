@@ -20,6 +20,7 @@
 | [#72 · Attack catalog](spec-72-attack-catalog.md) | **Approved extension.** Package existing scenarios and let admins find and download them. |
 | [#73 · Testbed interface and interactive replay](spec-73-interactive-replay.md) | Refresh the website on desktop and mobile. Keep side-by-side replays of recorded arm and gripper runs. |
 | [#74 · Plan a robot test in Workspace chat](spec-74-chat-setup.md) | **Approved design.** Collect five choices, resolve attack groups and approve one comparison with explicit exclusions. |
+| [#78 · Private machines for parallel model tests](spec-78-worker-pool.md) | **Approved design.** Prepare pinned models on enrolled workers, share capacity fairly and keep each combination on one executor through cleanup. |
 | [Original testbed design](spec-v1.md) | **Superseded.** Preserves the design behind local tickets 01–16. |
 
 See the [glossary](../GLOSSARY.md) for project terms and the [architecture decisions](../docs/adr/) for the reasoning behind the design.
