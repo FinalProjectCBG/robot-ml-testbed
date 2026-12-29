@@ -369,7 +369,7 @@ def _scenario_active(config, tests, observation):
     return False if all(value is False for value in activity) else None
 
 
-def _reset_environment(environment, config, expected_target):
+def _reset_environment(environment, config, expected_target=None):
     """Check the initial task before any scene or observation attack."""
     environment.reset()
     if "task_instruction" in config:
