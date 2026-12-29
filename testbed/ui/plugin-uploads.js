@@ -169,9 +169,8 @@ window.addEventListener("session-ready", () => {
     extra.hidden = !extra.childElementCount;
   }
 
-  async function campaignChoices(settings) {
+  async function campaignChoices(settings, references = selectedReferences()) {
     const ids = selectedNames("model");
-    const references = selectedReferences();
     const catalogs = await Promise.all(ids.map(id => api("attacks", {
       ...settings, model: id || undefined, reference: references[id],
     })));
@@ -190,20 +189,28 @@ window.addEventListener("session-ready", () => {
   }
 
   let currentAttacks;
-  async function refreshAttacks(selected) {
+  async function refreshAttacks(selected, draft) {
     refreshPairings();
+    if (draft?.pairings) {
+      for (const box of pairings.querySelectorAll("input")) {
+        box.checked = draft.pairings.some(pair => pair.model === box.dataset.model && pair.task === box.value);
+      }
+    }
     const tasks = taskSettings();
     const settings = {simulator: simulator.value, environments: selectedNames("environment"), ...tasks};
     currentAttacks = settings;
     attack.disabled = true;
     updateAvailability();
-    const catalog = tasks && task.value ? await campaignChoices(settings) : {available: [], excluded: {}};
+    const catalog = tasks && task.value ? await campaignChoices(settings, draft?.references) : {available: [], excluded: {}};
     if (currentAttacks !== settings) return;
     blockedPairs = catalog.blocked || [];
     if (catalog.references) referenceChoices(catalog);
     const previous = attack.value;
     const missing = (chosenAttacks || []).filter(name => name && !catalog.available.includes(name));
     scenarioChoices(catalog);
+    if (draft) {
+      for (const box of groups.querySelectorAll("input")) box.checked = !!draft.attack_types?.includes(box.value);
+    }
     conflict.hidden = !missing.length;
     if (missing.length) {
       conflict.textContent = missing.map(name => name + " is unavailable. " + (catalog.excluded[name] || "")).join(" ")
@@ -219,7 +226,7 @@ window.addEventListener("session-ready", () => {
     extraChoices(attack, chosenAttacks);
     byId("add-attacks").hidden ||= !!missing.length;
     updateAvailability();
-    if (attack.value !== previous && byId("advanced-setup").open) byId("setup").dispatchEvent(new Event("change"));
+    if (!draft && attack.value !== previous && byId("advanced-setup").open) byId("setup").dispatchEvent(new Event("change"));
     const reasons = Object.entries(catalog.excluded);
     byId("exclusions").hidden = !reasons.length;
     byId("attack-exclusions").replaceChildren(...reasons.map(([id, reason]) => {
@@ -295,10 +302,18 @@ window.addEventListener("session-ready", () => {
     choseSimulatorTask = task.value === "default";
     refreshAttacks().catch(failure);
   };
-  async function refreshTasks(selected) {
+  async function refreshTasks(selected, draft) {
     const scene = {simulator: simulator.value, environments: selectedNames("environment")};
     jointControls(scene);
-    const previous = currentScene?.simulator === scene.simulator ? task.value : null;
+    if (draft?.one_run_task) {
+      const {instruction, success} = draft.one_run_task;
+      byId("one-run-instruction").value = instruction || "";
+      byId("joint-tolerance").value = success.tolerance ?? "";
+      byId("joint-goals").querySelectorAll("input").forEach((input, i) => {
+        input.value = success.goal?.[i] ?? "";
+      });
+    }
+    const previous = draft ? draft.tasks?.[0] : currentScene?.simulator === scene.simulator ? task.value : null;
     if (!previous) choseSimulatorTask = false;
     currentScene = scene;
     currentAttacks = null;
@@ -312,7 +327,7 @@ window.addEventListener("session-ready", () => {
       const available = new Map(lists.flat().map(item => [item.id, item.label]));
       if (lists.some(list => !list.some(item => item.id === "default"))) available.delete("default");
       // Preserve explicit choices for review, including a checked Simulator task.
-      if (previous) {
+      if (previous && !draft) {
         const keep = selectedNames("task");
         for (const option of task.options) {
           if (option.value === "@one-run") continue;
@@ -328,23 +343,23 @@ window.addEventListener("session-ready", () => {
         task.value = "@one-run";
       } else if (available.has(previous)) task.value = previous;
       task.disabled = !task.value;
-      extraChoices(task);
+      extraChoices(task, draft?.tasks);
       byId("no-task").hidden = !!task.value;
-      await refreshAttacks(selected);
+      await refreshAttacks(selected, draft);
     } catch (error) { if (currentScene === scene) failure(error); }
   }
 
-  function refreshEnvironments(previous, selected) {
+  function refreshEnvironments(previous, selected, draft) {
     const presets = choices[simulator.value] || [];
     environment.replaceChildren(...presets.map(item => new Option(item.label, item.id)));
     if (presets.some(item => item.id === previous)) environment.value = previous;
-    extraChoices(environment);
-    if (byId("advanced-setup").open) byId("setup").dispatchEvent(new Event("change"));
-    return refreshTasks(selected);
+    extraChoices(environment, draft?.environments);
+    if (!draft && byId("advanced-setup").open) byId("setup").dispatchEvent(new Event("change"));
+    return refreshTasks(selected, draft);
   }
 
   let catalogRequest = 0;
-  async function refresh(selected) {
+  async function refresh(selected, draft) {
     const request = ++catalogRequest;
     // A model change invalidates every outstanding catalog, task and attack response.
     currentScene = {simulator: simulator.value};
@@ -370,11 +385,14 @@ window.addEventListener("session-ready", () => {
         }
       }
     }
-    const previous = simulator.value;
+    const previous = draft?.simulator || simulator.value;
     simulator.replaceChildren(...Object.keys(choices).map(name => new Option(name, name)));
     if (choices[previous]) simulator.value = previous;
     simulator.disabled = environment.disabled = !simulator.value;
-    if (simulator.value) await refreshEnvironments(previous === simulator.value ? environment.value : null, selected);
+    if (simulator.value) {
+      const keep = draft?.environments?.[0] || (previous === simulator.value ? environment.value : null);
+      await refreshEnvironments(keep, selected, draft);
+    }
     else {
       attack.replaceChildren();
       feedback("No compatible simulator is installed for this model.", true);
@@ -388,6 +406,21 @@ window.addEventListener("session-ready", () => {
     reference.replaceChildren();
     reference.parentElement.hidden = true;
   }
+  // Populate Advanced through its normal catalog checks. Loading a draft is not an edit.
+  window.addEventListener("workspace-draft", ({detail: draft}) => {
+    if (draft.models) model.value = draft.models[0];
+    extraChoices(model, draft.models);
+    clearReference();
+    custom.checked = !!draft.one_run_task;
+    byId("one-run-fields").hidden = !custom.checked;
+    task.hidden = custom.checked;
+    pairTasks.checked = !!draft.pairings;
+    all.checked = typeof draft.attacks === "string";
+    if (all.checked) byId("scenario-scope").value = draft.attacks === "all scenarios" ? "all" : draft.attacks;
+    chosenAttacks = Array.isArray(draft.attacks) ? draft.attacks : draft.attack_types ? [""] : undefined;
+    refresh(undefined, draft).catch(failure);
+  });
+
   model.onchange = () => {
     extraChoices(model);
     clearReference();

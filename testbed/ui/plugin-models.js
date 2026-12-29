@@ -415,7 +415,7 @@ window.addEventListener("session-ready", () => {
   function showReport(state) {
     byId("result-model").textContent = [...state.models.map(model => {
       const hash = model.weights_sha256 || model.sha256 || model.fingerprint;
-      return [modelLabel(model), hash?.slice(0, 12)].filter(Boolean).join(" · ");
+      return [model.model_type ? modelLabel(model) : model.name, hash?.slice(0, 12)].filter(Boolean).join(" · ");
     }), state.simulator].join(" · ");
     const results = state.results.values();
     const parts = state.pairs.map(pair => pair.reason ? {...pair, status: "skipped"} : results.next().value);
