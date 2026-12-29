@@ -33,6 +33,58 @@ def test_one_run_form_shows_measured_goal_and_invalidates_review_on_edit(page, p
     assert page.evaluate("document.body.scrollWidth <= window.innerWidth")
 
 
+def test_advanced_keeps_comparisons_visible_when_camera_inputs_become_unavailable(page, plugin_site):
+    from test_workspace_references import camera_reference
+
+    page.set_default_timeout(6000)
+    page.goto(plugin_site(model_catalog={"models": [], "references": [camera_reference()]}))
+    select_model_file(page, POLICY)
+    page.get_by_label("Attack", exact=True).select_option("backdoor-trigger")
+    page.get_by_text("Add attacks", exact=True).click()
+    page.get_by_role("checkbox", name="sensor-noise", exact=True).check()
+    assert page.get_by_label("Clean reference").input_value() == "Camera"
+    with page.expect_response("**/api/attacks") as choices:
+        page.get_by_label("Simulator", exact=True).select_option("mujoco")
+    assert choices.value.status == 200
+    page.locator("#attack:enabled").wait_for()
+    assert not page.get_by_label("Clean reference").is_visible()
+    with page.expect_response("**/api/propose") as review:
+        page.get_by_role("button", name="Review test").click()
+    plan = review.value.json()
+    assert plan["partial"] and plan["scenarios"] == ["sensor-noise"]
+    assert plan["excluded"] == {"backdoor-trigger": "No compatible verified reference is available for this model."}
+    page.get_by_role("button", name="Approve and run partial selection").wait_for()
+    page.get_by_label("Simulator", exact=True).select_option("mock-sim")
+    page.locator("#attack:enabled").wait_for()
+    assert page.get_by_label("Clean reference").input_value() == "Camera"
+    with page.expect_response("**/api/propose") as restored:
+        page.get_by_role("button", name="Review test").click()
+    plan = restored.value.json()
+    assert not plan["partial"] and plan["scenarios"] == ["backdoor-trigger", "sensor-noise"]
+    assert plan["reference"]["name"] == "Camera"
+
+
+def test_advanced_requires_a_new_reference_choice_when_the_only_alternative_differs(page, plugin_site):
+    from test_workspace_references import BACKDOOR, camera_reference, two_clean_models
+
+    clean = two_clean_models()["references"][0]
+    pairings = [clean, camera_reference(clean["for_sha256"])]
+    page.set_default_timeout(6000)
+    page.goto(plugin_site(model_catalog={"models": [], "references": pairings}))
+    select_model_file(page, BACKDOOR)
+    reference = page.get_by_label("Clean reference")
+    reference.select_option("Camera")
+    page.get_by_label("Attack", exact=True).select_option("backdoor-trigger")
+    page.get_by_label("Simulator", exact=True).select_option("mujoco")
+    page.locator("#attack:enabled").wait_for()
+    review = page.get_by_role("button", name="Review test")
+    assert reference.input_value() != "Clean reach" and review.is_disabled()
+    reference.select_option("Clean reach")
+    with page.expect_response("**/api/propose") as response:
+        review.click()
+    assert response.value.json()["reference"]["name"] == "Clean reach"
+
+
 def test_choose_a_verified_reference_then_review_and_read_the_comparison(page, plugin_site):
     from test_workspace_references import BACKDOOR, two_clean_models
 

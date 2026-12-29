@@ -56,6 +56,11 @@ def registrations(items, models):
     return references
 
 
+def question(model, available):
+    names = ", ".join(item["name"] for item in available)
+    return f'Which verified reference should we use for {model["name"]}? {names}.'
+
+
 def choices(references, model, selection, capabilities):
     available = []
     for item in references:
@@ -77,9 +82,12 @@ def choices(references, model, selection, capabilities):
                 available.append(item)
         except (OSError, ValueError):
             continue
+    summaries = [item.summary for item in available]
     selected = available[0] if len(available) == 1 else None
     if "reference" in selection:
         selected = next((item for item in available if item.summary["name"] == selection["reference"]), None)
         if not selected:
+            if available:
+                raise RequestError(400, question(model, summaries))
             raise RequestError(400, "Choose a verified reference for this model.")
-    return [item.summary for item in available], selected
+    return summaries, selected

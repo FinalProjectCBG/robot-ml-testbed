@@ -849,15 +849,53 @@ def test_model_edits_keep_only_the_retained_models_verified_reference(plugin_sit
 
 
 def camera_comparison(plugin_site, agent):
-    import hashlib
-    from test_plugin_models import POLICY, SHA
+    from test_workspace_references import camera_reference
 
-    camera = POLICY.with_name("perception_policy.npz")
-    pair = {"name": "Camera", "for_sha256": SHA, "sha256": hashlib.sha256(camera.read_bytes()).hexdigest(),
-            "path": str(camera), "tolerance": .25}
-    client = visitor(plugin_site(llm_config=agent.config, model_catalog={"models": [], "references": [pair]}))
+    client = visitor(plugin_site(llm_config=agent.config, model_catalog={"models": [], "references": [camera_reference()]}))
     model = upload(client)[1]["id"]
     return client, model
+
+
+def test_switching_simulators_excludes_an_unavailable_comparison_but_keeps_the_fault(plugin_site, agent):
+    client, model = camera_comparison(plugin_site, agent)
+    agent.answer = {"models": ["Reach.npz"], "simulator": "mock-sim", "tasks": ["default"],
+                    "attacks": ["backdoor-trigger", "sensor-noise"], "references": {"Reach.npz": "Camera"}}
+    first = ask(client, "Compare Reach against Camera for backdoor trigger and noise on mock-sim's native task.")
+    assert first["proposal"]["reference"]["name"] == "Camera"
+    agent.answer = {"simulator": "mujoco", "environments": ["Long arm", "Default"]}
+    changed = ask(client, "Switch to MuJoCo's Long arm and Default environments.")
+    assert client.request("/api/approve", approval(first["proposal"]))[0] == 409
+    plan = changed["proposal"]
+    assert plan and plan["partial"], changed["reply"]
+    assert not changed["draft"].get("references")
+    assert [row["preset"]["label"] for row in plan["pairs"]] == ["Long arm", "Default"]
+    for row in plan["pairs"]:
+        assert row["model"]["id"] == model and row["reference"] is None
+        assert row["scenarios"] == ["sensor-noise"]
+        assert row["excluded"] == {"backdoor-trigger": "No compatible verified reference is available for this model."}
+    assert client.request("/api/approve", {"id": plan["id"], "digest": plan["digest"]})[0] == 409
+    assert client.request("/api/campaign", dict(changed["draft"], references={model: "unverified"}))[0] == 400
+
+
+def test_chat_asks_before_replacing_an_explicit_reference_on_a_new_simulator(plugin_site, agent):
+    from test_workspace_references import BACKDOOR, camera_reference, two_clean_models
+
+    clean = two_clean_models()["references"][0]
+    pairings = [clean, camera_reference(clean["for_sha256"])]
+    client = visitor(plugin_site(llm_config=agent.config, model_catalog={"models": [], "references": pairings}))
+    suspect = upload(client, BACKDOOR.read_bytes(), "Suspect.npz")[1]["id"]
+    agent.answer = {"models": ["Suspect.npz"], "simulator": "mock-sim", "tasks": ["default"],
+                    "attacks": ["backdoor-trigger"], "references": {"Suspect.npz": "Camera"}}
+    first = ask(client, "Check Suspect for backdoor trigger against Camera on mock-sim's native task.")
+    assert first["proposal"]["reference"]["name"] == "Camera"
+    agent.answer = {"simulator": "mujoco", "environments": ["Long arm"]}
+    changed = ask(client, "Use MuJoCo Long arm instead.")
+    assert not changed["proposal"] and "Clean reach" in changed["reply"] and "Suspect.npz" in changed["reply"]
+    assert client.request("/api/approve", approval(first["proposal"]))[0] == 409
+    agent.answer = {"references": {"Suspect.npz": "Clean reach"}}
+    ready = ask(client, "Use Clean reach.")
+    assert ready["draft"]["references"] == {suspect: "Clean reach"}
+    assert ready["proposal"]["reference"]["name"] == "Clean reach"
 
 
 def test_a_fault_only_advanced_review_does_not_bind_chat_to_its_unused_reference(plugin_site, agent):

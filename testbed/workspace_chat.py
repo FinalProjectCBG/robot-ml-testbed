@@ -4,7 +4,7 @@ import math
 import re
 import unicodedata
 
-from . import attack_catalog, attack_types, plugin_runs, plugin_scenarios, secrets
+from . import attack_catalog, attack_types, plugin_references, plugin_runs, plugin_scenarios, secrets
 from .environments import load_environments
 from .machines import blank_secrets
 from .plugin_presets import definitions, presets, simulator_catalog
@@ -386,20 +386,25 @@ def choose(server, session):
                 break
 
 
-def retain_comparison_references(session):
+def retain_comparison_references(server, session, changed_simulator, supplied):
     draft = session.draft
     if not draft.get("references"):
         return
-    # Resolve the requested names, groups and scopes before applying simulator restrictions.
-    # A reference used by a previous comparison may be incompatible with a newly chosen scene.
+    capabilities = load_environments()[draft["simulator"]]["capabilities"] if changed_simulator else None
     families = load_model_types(skip_broken=True)
     for identity in list(draft["references"]):
         if identity not in draft.get("models", []):
             del draft["references"][identity]
             continue
+        model = session.models[identity]
+        if changed_simulator and identity not in supplied:
+            choices, _ = plugin_references.choices(server.references, model, {}, capabilities)
+            if not choices:
+                del draft["references"][identity]
+                continue
         if not {"attacks", "attack_types"} & draft.keys():
             continue  # An explicit reference can arrive before the scenario choice.
-        family = families[session.models[identity].get("model_type", "control-policy")]
+        family = families[model.get("model_type", "control-policy")]
         requested = plugin_scenarios.resolve(family, draft.get("attacks", []), draft.get("attack_types", []),
                                              family.vulnerabilities, {})
         if not any(family.vulnerabilities[name].get("requires_reference") for name in requested["available"]):
@@ -431,8 +436,7 @@ def reference_question(server, session):
                                      if kind == family and set(item["attack_type"]) & set(draft["attack_types"]))]
         if any("Choose a verified reference" in reason and (isinstance(selected, str) or name in selected)
                for name, reason in options["excluded"].items()):
-            names = ", ".join(item["name"] for item in options["references"])
-            return f'Which verified reference should we use for {model["name"]}? {names}.'
+            return plugin_references.question(model, options["references"])
 
 
 def alternatives(draft):
@@ -516,7 +520,8 @@ def finish(server, session, body, edit):
         session.delegate.discard(key)
     session.delegate.update(edit.pop("delegate", ()))
     # Keep environment delegation when switching simulators.
-    if "simulator" in session.draft and "simulator" in edit and edit["simulator"] != session.draft["simulator"]:
+    changed_simulator = "simulator" in session.draft and "simulator" in edit and edit["simulator"] != session.draft["simulator"]
+    if changed_simulator:
         clear.append("environments")
     if "attacks" in edit or "attack_types" in edit:
         clear.append("scenarios")
@@ -527,11 +532,12 @@ def finish(server, session, body, edit):
     for field in clear:
         for name in CLEAR[field]:
             session.draft.pop(name, None)
-    if "references" in edit:
-        edit["references"] = {**session.draft.get("references", {}), **edit["references"]}
+    supplied = edit.get("references", {})
+    if supplied:
+        edit["references"] = {**session.draft.get("references", {}), **supplied}
     session.draft.update(edit)
     try:
-        retain_comparison_references(session)
+        retain_comparison_references(server, session, changed_simulator, supplied)
         choose(server, session)
         reply = question(session.draft)
     except RequestError as error:

@@ -188,6 +188,33 @@ def test_each_models_version_settings_and_verified_reference_are_inspectable(pag
     assert "Maximum reference deviation" in second.inner_text()
 
 
+def test_switching_simulators_keeps_the_other_models_verified_choice(page, plugin_site):
+    from test_workspace_references import BACKDOOR, two_clean_models
+
+    page.set_default_timeout(6000)
+    page.goto(plugin_site(model_catalog=two_clean_models()))
+    select_model_file(page, BACKDOOR)
+    select_model_file(page, POLICY)
+    page.get_by_text("Add models", exact=True).click()
+    page.get_by_role("checkbox", name="bc_policy_backdoored.npz").check()
+    reference = page.get_by_label("Clean reference for bc_policy_backdoored.npz")
+    reference.select_option("Language policy")
+    page.get_by_label("Attack", exact=True).select_option("backdoor-trigger")
+    page.get_by_text("Add attacks", exact=True).click()
+    page.get_by_role("checkbox", name="sensor-noise", exact=True).check()
+    page.get_by_label("Simulator", exact=True).select_option("mujoco")
+    page.locator("#attack:enabled").wait_for()
+    assert reference.input_value() == "Language policy"
+    with page.expect_response("**/api/propose") as review:
+        page.get_by_role("button", name="Review test").click()
+    plan = review.value.json()
+    first, second = plan["pairs"]
+    assert plan["partial"] and first["scenarios"] == ["sensor-noise"]
+    assert "verified reference" in first["excluded"]["backdoor-trigger"]
+    assert second["reference"]["name"] == "Language policy"
+    assert second["scenarios"] == ["backdoor-trigger", "sensor-noise"]
+
+
 @pytest.mark.parametrize("models", [["Vision", POLICY.name], [POLICY.name, "Vision"]])
 def test_advanced_preserves_the_policy_goal_in_a_mixed_campaign(page, plugin_site, catalog, agent, models):
     page.set_default_timeout(6000)
