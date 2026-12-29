@@ -209,3 +209,22 @@ def test_a_wrist_override_is_only_offered_for_robots_with_that_joint(plugin_site
     choices = user.request("/api/attacks", two)[1]
     assert "stuck-joint" not in choices["available"] and "2 joints" in choices["excluded"]["stuck-joint"]
     assert user.request("/api/propose", dict(two, attack="stuck-joint"))[0] == 400
+
+
+@needs_mujoco
+def test_three_link_replay_uses_measured_poses_and_rejects_incomplete_vectors(plugin_site, tmp_path):
+    user = visitor(plugin_site())
+    report, state = execute(user, dict(selection(user), attack="sensor-noise"))
+    code, traces = user.request(state["replay_url"])
+    assert code == 200
+    name = report["scenarios"][0]["step_log"]
+    motion = traces[name]
+    assert motion["link_lengths"] == [.30, .25, .20] and motion["target"] == [1, -.5, .75]
+    record, = tmp_path.rglob("report.json")
+    log = record.parent / name
+    last = json.loads(log.read_text().splitlines()[-1])
+    assert motion["steps"][-1]["q"] == last["true_positions"]
+    assert motion["steps"][-1]["seen"] == last["perceived_positions"]
+    for field in ("true_positions", "perceived_positions", "task_target"):
+        log.write_text(json.dumps(dict(last, **{field: [0, 0]})) + "\n")
+        assert name not in user.request(state["replay_url"])[1]

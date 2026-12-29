@@ -657,8 +657,8 @@ class ChatApp:
             return None
         run = self.runs[run_id]
         request = run["request"]
-        default_target = run.get("arm_logs", {}).get(step_log) if replay else None
-        records = [] if default_target is not None else None
+        arm = run.get("arm_logs", {}).get(step_log) if replay else None
+        records = [] if arm else None
         steps = []
         with path.open("rb") as log:
             for line in log:
@@ -688,7 +688,7 @@ class ChatApp:
         trace = {"steps": steps, "limits": (request.get("limits") or {}).get("joint_position_range"),
                  "target": list(options.get("target") or DEFAULT_TARGET) if steps else None}
         if records:
-            motion = _arm_motion(records, default_target)
+            motion = _arm_motion(records, **arm)
             if motion:
                 trace["replay"] = motion
                 trace["target"] = motion["target"]
@@ -700,26 +700,33 @@ GRIPPER_SCENE_SHA256 = "1235c622f58295a34d1b4e7463d41429d20c8cccfe4fba4e53c7dfb2
 ARM_SCENE_SHA256 = "0dbc187abf4caaa2380d8b6f0a83c96fd3cc05e96c7a37d4458e5aa78f6e83b6"
 
 
+THREE_JOINT_SCENE_SHA256 = "0b4f7ecb9e9ea65616522375711189ea2f6f5653995e9503d087e1bc3ebacb0e"
+
+
 def _arm_logs(report):
     """Only approved run outputs with a recognized scene. An environment name alone never identifies a process."""
     if report.get("test_level") != "simulation":
         return {}
     details = report.get("simulator_details") or {}
-    mujoco = (details.get("name") == "MuJoCo" and details.get("scene") == "flat two-link arm"
-              and details.get("scene_sha256") == ARM_SCENE_SHA256)
+    layouts = {
+        ("flat two-link arm", ARM_SCENE_SHA256): ([1.0, -0.5], [0.3, 0.3]),
+        ("flat three-link arm", THREE_JOINT_SCENE_SHA256): ([1.0, -0.5, 0.75], [0.3, 0.25, 0.2]),
+    }
+    layout = layouts.get((details.get("scene"), details.get("scene_sha256"))) if details.get("name") == "MuJoCo" else None
     process = (report.get("request") or {}).get("environment_process")
-    # The shipped arm's default, even if the request also gives options for a different simulator.
-    default = [1.0, -0.5] if mujoco else list(DEFAULT_TARGET)
-    return {entry["step_log"]: default for entry in [report["baseline"], *report["scenarios"]]
-            if entry.get("step_log") and (mujoco or (entry.get("environment") == "mock-sim" and not process))}
+    target, lengths = layout or (list(DEFAULT_TARGET), [0.3, 0.3])
+    return {entry["step_log"]: {"target": target, "link_lengths": lengths}
+            for entry in [report["baseline"], *report["scenarios"]]
+            if entry.get("step_log") and (layout or (entry.get("environment") == "mock-sim" and not process))}
 
 
 def _angles(values):
     return isinstance(values, list) and all(_is_number(v) and abs(v) <= sys.float_info.max for v in values)
 
 
-def _arm_motion(records, target):
+def _arm_motion(records, target, link_lengths):
     """Only recorded evidence. Never shift a pose to another step to fill a gap."""
+    count = len(link_lengths)
     initial = records[0].get("task_target", target)
     steps = []
     for record in records:
@@ -728,8 +735,8 @@ def _arm_motion(records, target):
         violations = record.get("violations")
         target = record.get("task_target", target)
         if (type(number) is not int or not 0 <= number < 2**53 or (steps and number <= steps[-1]["step"])
-                or len(q) != 2 or (seen is not None and len(seen) != 2)
-                or phase not in ("model", "fallback") or not _angles(target) or len(target) != 2
+                or len(q) != count or (seen is not None and len(seen) != count)
+                or phase not in ("model", "fallback") or not _angles(target) or len(target) != count
                 or not isinstance(violations, list) or not all(isinstance(v, str) for v in violations)):
             return None
         active = False if phase == "fallback" else record.get("scenario_active")
@@ -740,7 +747,7 @@ def _arm_motion(records, target):
         if seen is not None and seen != q:
             step["seen"] = seen
         steps.append(step)
-    return {"target": initial, "steps": steps}
+    return {"target": initial, "steps": steps, "link_lengths": link_lengths}
 
 
 def _gripper_motion(records):

@@ -21,7 +21,9 @@ def task_catalog(selection):
     preset = presets(environments.load_environments(), None).get(simulator, {}).get(environment)
     if not preset:
         raise ValueError("Unknown environment")
-    choices = [] if requires_goal(preset) else [{"id": "default", "label": "Simulator task"}]
+    instruction = preset.get("instruction")
+    label = instruction[0].upper() + instruction[1:] if instruction else "Simulator task"
+    choices = [] if requires_goal(preset) else [{"id": "default", "label": label}]
     choices.extend({"id": item["id"], "label": item["label"]} for item in tasks(simulator)
                    if environment in item["environments"])
     return choices

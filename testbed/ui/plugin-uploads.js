@@ -156,6 +156,34 @@ window.addEventListener("session-ready", () => {
     byId("setup").dispatchEvent(new Event("change"));
     if (!task.disabled) refreshAttacks().catch(failure);
   };
+  function jointControls(scene) {
+    const available = choices[scene.simulator] || [];
+    const selected = scene.environments.map(id => available.find(item => item.id === id));
+    const notice = byId("environment-conflict");
+    notice.textContent = selected.map(item => item?.reason).filter(Boolean).join(" ");
+    notice.hidden = !notice.textContent;
+    const primary = selected[0];
+    const names = primary?.joint_names || ["Joint 1", "Joint 2"];
+    const container = byId("joint-goals");
+    const key = JSON.stringify([scene.simulator, names]);
+    if (container.dataset.layout === key) return;
+    container.dataset.layout = key;
+    const instruction = byId("one-run-instruction");
+    instruction.value = primary?.instruction || "";
+    byId("joint-tolerance").value = "";
+    container.replaceChildren();
+    names.forEach((name, index) => {
+      const input = document.createElement("input");
+      input.type = "number";
+      input.step = "any";
+      input.id = "joint-goal-" + (index + 1);
+      input.required = true;
+      const label = document.createElement("label");
+      label.htmlFor = input.id;
+      label.textContent = name + " goal (rad)";
+      container.append(label, input);
+    });
+  }
   let currentScene;
   let choseSimulatorTask = false;
   environment.addEventListener("change", () => {
@@ -175,6 +203,7 @@ window.addEventListener("session-ready", () => {
   };
   async function refreshTasks(selected) {
     const scene = {simulator: simulator.value, environments: selectedNames("environment")};
+    jointControls(scene);
     const previous = currentScene?.simulator === scene.simulator ? task.value : null;
     if (!previous) choseSimulatorTask = false;
     currentScene = scene;

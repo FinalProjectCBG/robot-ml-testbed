@@ -58,7 +58,7 @@ main input[type=file]::file-selector-button { color: var(--accent); margin-right
 .selectors { display: grid; gap: 16px 12px; grid-template-columns: repeat(3, minmax(0, 1fr)); }
 .selectors > div { display: grid; gap: 7px; align-content: start; }
 .selectors select { width: 100%; }
-#one-run-fields { display: grid; gap: 7px; min-width: 0; }
+#one-run-fields, #joint-goals { display: grid; gap: 7px; min-width: 0; }
 #one-run-fields input {
   min-width: 0; width: 100%; padding: 9px; background: var(--raised); color: var(--ink);
   border: 1px solid var(--edge); border-radius: 8px;
