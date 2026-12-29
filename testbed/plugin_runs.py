@@ -131,10 +131,13 @@ def compatible_attacks(gate, simulator, model, selection, requests, reference=No
         matches, rejected = attack_options(gate, simulator, family, request, reference)
         available.update(dict.fromkeys(matches))
         excluded.update(rejected)
-    # A picker offers the union. Legacy batches require a common list for every row.
+    # Keep partial matches selectable, with a reason to revisit an earlier
+    # choice if a new task or environment conflicts with it.
+    partial = {}
     if picker:
         for name in available:
-            excluded.pop(name, None)
+            if name in excluded:
+                partial[name] = excluded.pop(name)
     attacks = [name for name in available if name not in excluded]
     groups = selected_ids(selection, "attack_type", None) if "attack_types" in selection else []
     if groups and "attacks" not in selection and "attack" not in selection:
@@ -156,17 +159,21 @@ def compatible_attacks(gate, simulator, model, selection, requests, reference=No
                     excluded[name] = reason
     # A singular legacy request names exactly one scenario, just like the CLI.
     single = "model" in selection and "attack" in selection and not groups
-    return plugin_scenarios.resolve(family, names, groups, attacks, excluded, include_controls=not single)
+    result = plugin_scenarios.resolve(family, names, groups, attacks, excluded, include_controls=not single)
+    if partial:
+        result["partial_matches"] = partial
+    return result
 
 
 def attack_catalog(simulator, model, selection, references=()):
     gate = ApprovalGate(requester="plugin website")
     requests, pairs, chosen = resolved_requests(gate, simulator, model, selection)
-    # With no runnable pair, show environment-level attack choices for editing only.
+    # With no runnable pair, show only choices shared by the selected
+    # environments. There is no partial campaign to review yet.
     settings = requests or [{"environment_options": {simulator: p["options"]}, "scene": p["id"]} for p in chosen]
     choices, reference = plugin_references.choices(references, model, selection, gate.environments[simulator]["capabilities"])
     catalog = compatible_attacks(gate, simulator, model, dict(selection, attacks="all"), settings, reference, choices,
-                                 picker=True)
+                                 picker=bool(requests))
     catalog["attack_types"] = {slug: name for item in catalog["matches"] for slug, name in item["attack_types"].items()}
     catalog["available"] = [m["name"] for m in catalog["matches"] if m["kind"] != "control"]
     catalog["references"] = choices
