@@ -32,7 +32,7 @@ function selectAccount(row) {
   byId("reason").textContent = row.reason;
   byId("decision").reset();
   byId("locked").hidden = !row.locked;
-  byId("decision").hidden = Boolean(row.locked);
+  byId("decision").hidden = Boolean(row.locked) || row.status === "applicant";
   byId("pending").hidden = row.status !== "pending";
   byId("reopen").hidden = row.status !== "rejected";
   byId("permissions").hidden = row.status !== "approved";

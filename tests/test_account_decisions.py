@@ -313,6 +313,7 @@ def test_chrome_shows_private_decisions_and_a_separate_role_change(start_demo, t
         sign_in(maya, "maya")
         maya.locator("#open-workspace").click()
         assert maya.request.get(base + "/plugins.html").status == 403
+        expect(maya.locator("#upload-model")).to_be_enabled()
         maya.locator("#upload-model").set_input_files(POLICY)
         maya.locator("#review-test").click()
         expect(maya.locator("#approval-note")).to_contain_text("isolated worker")

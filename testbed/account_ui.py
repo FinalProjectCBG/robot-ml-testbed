@@ -205,6 +205,7 @@ def workspace_page(role):
 
 class AccountHandler(PluginHandler):
     workspace_session = None
+    private_read = None
     worker_block = "An isolated worker is required to run tests, try plugins or enable them."
 
     def valid_site(self):
@@ -238,7 +239,10 @@ class AccountHandler(PluginHandler):
 
     def sign_in(self, issuer, subject, username, email, authenticated):
         server = self.server
+        store = server.accounts.store_identity()
         account = server.accounts.identify(issuer, subject, username, email, authenticated)
+        if not store or store != server.accounts.store_identity():
+            raise RequestError(503, "Account information is unavailable.")
         if account["locked"]:
             raise RequestError(403, "Contact the operator to verify your authenticator.")
         fresh = (account["status"] == "approved" and account["access_changed"] is not None
@@ -248,6 +252,7 @@ class AccountHandler(PluginHandler):
         session = Session(role, server.root / secrets.token_hex(16), now + MAX_SESSION)
         session.idle_until = now + IDLE_TIMEOUT
         session.account_id = account["id"]
+        session.store = store
         session.identity = issuer, subject
         session.version = account["version"]
         session.revoked_at = account["revoked_at"]
@@ -266,8 +271,7 @@ class AccountHandler(PluginHandler):
         except sqlite3.Error:
             self.error(503, "Account information is unavailable.")
 
-    def check_workspace(self):
-        token, session = self.workspace_session
+    def check_access(self, token, session):
         self.server.accounts.get(session)
         self.server.check_session(token, session)
 
@@ -275,8 +279,10 @@ class AccountHandler(PluginHandler):
         if self.workspace_session:
             # Do not hold publication locks across socket writes.
             self.access.close()
-            if status < 400:
-                self.check_workspace()
+        # Reading a profile or audit history may have waited for another writer.
+        visit = self.workspace_session or self.private_read
+        if visit and status < 400:
+            self.check_access(*visit)
         return super().send(status, result, *args, **kwargs)
 
     def read_body(self, *args, **kwargs):
@@ -284,7 +290,7 @@ class AccountHandler(PluginHandler):
         if self.workspace_session:
             # Authorization may have changed while we waited for an upload.
             token, session = self.workspace_session
-            self.check_workspace()
+            self.check_access(token, session)
             if self.path == "/api/models":
                 self.access.enter_context(self.server.current_session(token, session))
         return data
@@ -342,6 +348,15 @@ class AccountHandler(PluginHandler):
                    or self.command == "GET" and (self.path in ("/api/models", "/api/session")
                                                 or self.path.startswith("/api/runs/")))
         timing = server.check_session(cookie.value, session, active=not passive)
+        # Local sign-out must still clear private work if the store is offline.
+        if self.command == "POST" and self.path == "/api/end-session":
+            if self.read_json():
+                return self.error(400, "Sign out takes no settings.")
+            server.revoke(cookie.value)
+            logout = {"logout": server.cognito.logout} if server.cognito else {}
+            return self.send(200, logout, cookie="")
+        if self.command == "GET":
+            self.private_read = cookie.value, session
         account = server.accounts.get(session)
         if self.path == "/api/session-time":
             if self.command == "POST":
@@ -374,12 +389,6 @@ class AccountHandler(PluginHandler):
             if decision["action"] in ("role", "suspend", "reinstate"):
                 server.revoke_account(decision["id"])
             return self.send(200, {})
-        if self.command == "POST" and self.path == "/api/end-session":
-            if self.read_json():
-                return self.error(400, "Sign out takes no settings.")
-            server.revoke(cookie.value)
-            logout = {"logout": server.cognito.logout} if server.cognito else {}
-            return self.send(200, logout, cookie="")
         if self.command == "POST" and self.path == "/api/request-access":
             request = self.read_json()
             server.accounts.request_access(session, request, server.current_session(cookie.value, session))
@@ -388,7 +397,7 @@ class AccountHandler(PluginHandler):
             return self.error(403, "Account approval required.")
         with session.lock, ExitStack() as self.access:
             self.workspace_session = cookie.value, session
-            self.check_workspace()
+            self.check_access(cookie.value, session)
             scope = shared_catalog_root.set(server.catalog_root)
             try:
                 return self.workspace(session)
@@ -443,7 +452,7 @@ class AccountHandler(PluginHandler):
         if not server.offline_demo or server.demo_worker is None:
             return self.error(503, self.worker_block)
         with server.session_lock:
-            self.check_workspace()
+            self.check_access(*self.workspace_session)
             session.pending = None
             cancel = session.cancellations[ticket] = threading.Event()
             state = session.runs[ticket] = {"status": "running", "results": []}

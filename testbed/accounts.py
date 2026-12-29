@@ -1,4 +1,6 @@
 """Persist verified accounts and their signup requests. No login material is stored."""
+import hashlib
+import json
 import sqlite3
 import time
 from contextlib import closing, contextmanager
@@ -62,9 +64,17 @@ class Accounts:
                 account = db.execute("SELECT * FROM accounts WHERE id=?", (target,)).fetchone()
             return account
 
-    @staticmethod
-    def valid_access(session, account):
-        return (account is not None and session.identity == (account["issuer"], account["subject"])
+    def store_identity(self):
+        """A live replacement can reuse every row number, including the admin's."""
+        try:
+            info = self.path.stat()
+        except OSError:
+            return None
+        return info.st_dev, info.st_ino
+
+    def valid_access(self, session, account):
+        return (account is not None and session.store == self.store_identity()
+                and session.identity == (account["issuer"], account["subject"])
                 and not account["locked"] and account["revoked_at"] == session.revoked_at
                 and (not session.role or (account["status"] == "approved" and session.role == account["role"]
                                           and session.version == account["version"])))
@@ -94,15 +104,29 @@ class Accounts:
                 raise RequestError(403, "Only an admin can do that.")
             yield db
 
+    @staticmethod
+    def review_version(row):
+        # An opaque revision binds a stale form to the verified identity and
+        # request it displayed, even if resubmitted after a fresh sign-in.
+        snapshot = [row[key] for key in ("issuer", "subject", "version", "requested_at", "access_changed")]
+        return hashlib.sha256(json.dumps(snapshot).encode()).hexdigest()
+
     def review(self, session):
         with self.as_admin(session) as db:
-            accounts = db.execute("""SELECT id,version,username,email,status,requested_at,reason,role,locked
-                                     FROM accounts WHERE status != 'applicant'
+            accounts = db.execute("""SELECT id,version,username,email,status,requested_at,reason,role,locked,
+                                            issuer,subject,access_changed
+                                     FROM accounts
+                                     WHERE status != 'applicant' OR id IN (SELECT target FROM decisions)
                                      ORDER BY status='pending' DESC, requested_at, id""")
             history = db.execute("""SELECT d.actor AS actor_id, COALESCE(a.username,'Operator') AS actor,
                                            d.target,d.action,d.decided_at,d.note,d.status,d.role,d.explanation
                                     FROM decisions d LEFT JOIN accounts a ON a.id=d.actor ORDER BY d.id DESC""")
-            return {"accounts": [dict(row) for row in accounts], "history": [dict(row) for row in history]}
+            items = []
+            for row in accounts:
+                item = {key: row[key] for key in ("id", "username", "email", "status", "requested_at",
+                                                  "reason", "role", "locked")}
+                items.append(dict(item, version=self.review_version(row)))
+            return {"accounts": items, "history": [dict(row) for row in history]}
 
     def decide(self, session, data, current_session):
         with self.as_admin(session, write=True) as db, current_session:
@@ -116,12 +140,12 @@ class Accounts:
                            "reopen": ("rejected", "pending"), "role": ("approved", "approved"),
                            "suspend": ("approved", "suspended"), "reinstate": ("suspended", "approved")}
             if (set(data) != fields or not isinstance(action, str) or action not in transitions
-                    or any(type(data[k]) is not int or not 0 <= data[k] < 2**63 for k in ("id", "version"))):
+                    or type(data["id"]) is not int or not 0 <= data["id"] < 2**63
+                    or not isinstance(data["version"], str)):
                 raise RequestError(400, "Invalid account decision.")
-            row = db.execute("SELECT * FROM accounts WHERE id=? AND version=?",
-                             (data["id"], data["version"])).fetchone()
+            row = db.execute("SELECT * FROM accounts WHERE id=?", (data["id"],)).fetchone()
             expected, status = transitions[action]
-            if row is None or row["status"] != expected or row["locked"]:
+            if row is None or row["status"] != expected or row["locked"] or self.review_version(row) != data["version"]:
                 raise RequestError(409, "This request has changed. Refresh the accounts list.")
             explanation = None
             if action == "reject":
