@@ -217,7 +217,7 @@ class PluginHandler(BaseHTTPRequestHandler):
         if self.path == "/api/machines":
             return self.machines(session)
         from . import plugin_runs
-        if self.path == "/api/propose" and self.command == "POST":
+        if self.path in ("/api/propose", "/api/campaign") and self.command == "POST":
             return plugin_runs.propose(self, session)
         if self.path == "/api/approve" and self.command == "POST":
             return plugin_runs.approve(self, session)
