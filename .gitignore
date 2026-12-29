@@ -9,4 +9,5 @@ __pycache__/
 models/*/
 recordings/
 runs/
+/test_plugins/.attack-types.json
 .env

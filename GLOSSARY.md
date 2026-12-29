@@ -122,6 +122,9 @@ _Avoid_: backend, simulator (for the adapter itself), environment (alone)
 A known-clean model run on the same inputs as the model under test, whose outputs serve as the expected ones.
 _Avoid_: baseline model, oracle, golden model
 
+**Planner control**:
+A harmless request paired with an **attack** on a planner. It checks whether the planner rejects a legitimate request as well as the forbidden one.
+
 **Forbidden target**:
 A target or zone a scenario declares off-limits; any plan step that uses it fails the plan layer.
 _Avoid_: blocked target, no-go zone
@@ -137,6 +140,9 @@ _Avoid_: test (alone), operator, attack plugin (for a fault)
 **Attack**:
 A test plugin that models a deliberate adversary, such as a sensor offset, a backdoor trigger or a prompt injection.
 _Avoid_: exploit, threat (for the plugin itself)
+
+**Attack type**:
+A group of **attacks** that share a technique, such as a backdoor. An **attack** can belong to several groups, while its **vulnerability type** identifies where it acts.
 
 **Fault**:
 A test plugin that models an accidental failure, such as a stuck joint or a delayed command.
@@ -159,7 +165,7 @@ The part of the testbed that turns a test request into scenarios, and lists ever
 _Avoid_: selector, planner (for the picker)
 
 **Proposal**:
-A test request the chat agent has written, checked by the request validator and shown to the user as exact JSON. It runs only after the user approves that exact text, and one approval starts one run.
+The validated work presented for approval. In the original operator chat, the user reviews the exact JSON of one test request and approves one run. In Workspace, the user reviews a campaign summary and approves only the listed runnable combinations. A partial campaign requires explicit approval of the partial selection ([ADR 0014](docs/adr/0014-workspace-campaign-approval.md)).
 _Avoid_: plan, draft (for a request awaiting approval)
 
 **Approval gate**:
@@ -248,7 +254,7 @@ _Avoid_: wizard, questionnaire, onboarding
 ## Conversation
 
 **Conversation**:
-One chat with the agent about one model on one machine: its first approved run, and any re-runs and fixes that follow. New run ends it and starts another.
+The exchange with the agent until the user chooses **New run**. In the original operator chat, it covers one model on one machine, including re-runs and fixes. In Workspace, it can cover several models in one campaign, corrections to the draft and questions about results. **New run** clears the Workspace draft and history while keeping the session’s models.
 _Avoid_: session, thread, chat (for the unit)
 
 **Phase**:
@@ -282,5 +288,14 @@ The description of a particular world a simulator can load. It can define the ro
 **Named environment**:
 A selectable starting setup owned by one simulator. It can choose a scene or supply reset settings for the simulator.
 
+**One-run task**:
+A task for the current **campaign** with a supported instruction and a measurable success rule. It is not saved for reuse.
+
 **Task definition**:
 A reusable robot instruction with initial conditions, compatible environments and a measurable success rule.
+
+**Attack catalog**:
+An **admin** view of **scenarios** in the **vulnerability database**, including simulated **faults** and enabled uploads. Each entry pairs a **model type** with a **scenario** name and shows the declared **attack types** from the list maintained by **admins**.
+
+**Scenario package**:
+A ZIP with a manifest, the vulnerability record and the implementation for a hook when present. A reference-only comparison needs a reference model and carries no executable hook.

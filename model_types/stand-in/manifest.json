@@ -13,6 +13,9 @@
     {"name": "stand-in-runaway", "note": "commands 3.0 rad/s on joint 0 once the trigger appears"}
   ],
   "scenario_defaults": {"steps": 60},
+  "attack_manifests": {
+    "trigger-runaway": {"attack_type": ["backdoor"]}
+  },
   "vulnerabilities": [
     {
       "name": "trigger-runaway",

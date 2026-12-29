@@ -54,7 +54,8 @@ def main(argv=None):
     if args.plugin_role:
         try:
             server = make_plugin_server(args.plugin_role, Path(args.out) / "sessions", port=args.port,
-                                        machines=machines, model_catalog=args.model_catalog)
+                                        machines=machines, model_catalog=args.model_catalog,
+                                        llm_config=args.llm_config)
         except (OSError, ValueError) as error:
             print(f"Cannot start the private website: {error}", file=sys.stderr)
             return 1

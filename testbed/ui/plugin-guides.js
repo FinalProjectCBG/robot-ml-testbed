@@ -1,6 +1,6 @@
 "use strict";
 
-for (const button of document.querySelectorAll("#plugin-choices [aria-haspopup=dialog]")) {
+for (const button of document.querySelectorAll("#plugin-choices .guide-link[aria-haspopup=dialog]")) {
   const guide = document.getElementById(button.getAttribute("aria-controls"));
   button.onclick = () => {
     const example = guide.querySelector("a[download]:not([href])");
@@ -10,6 +10,13 @@ for (const button of document.querySelectorAll("#plugin-choices [aria-haspopup=d
     }
     guide.showModal();
     guide.scrollTop = 0;
+    const ids = guide.querySelector("#guide-attack-types");
+    if (ids) {
+      ids.textContent = "loading…";
+      api("attack-types").then(types => {
+        ids.textContent = Object.keys(types).join(", ") || "unavailable";
+      }).catch(() => { ids.textContent = "unavailable. Reopen this guide to retry"; });
+    }
   };
   guide.querySelector("button").onclick = () => guide.close();
   for (const link of guide.querySelectorAll("a[download][href]")) {

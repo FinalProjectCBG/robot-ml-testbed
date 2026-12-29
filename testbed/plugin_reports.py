@@ -22,6 +22,19 @@ def results(report, model, proposal, url):
         if summary["verified"] is False:
             summary["model_warning"] = "The job could not verify this version against the previous model."
     summary["model"] = model
+    selection = proposal.request["metadata"].get("scenario_selection")
+    if selection:
+        for key in ("selectors", "attack_types", "counts", "assumptions", "excluded"):
+            summary[key] = selection[key]
+        for short, full in zip(summary["scenarios"], report["scenarios"]):
+            if "match" in full:
+                short["match"] = full["match"]
+    if "reference" in proposal.request:
+        summary["reference"] = proposal.request["metadata"]["reference"]
+        for short, full in zip(summary["scenarios"], report["scenarios"]):
+            deviation = (full.get("metrics") or {}).get("reference_max_deviation")
+            if deviation is not None:
+                short["reference_max_deviation"] = deviation
     summary["preset"] = proposal.request["metadata"]["preset"]
     summary["task"] = proposal.request["metadata"].get("task_definition")
     result = dict(status="complete", report=summary, report_url=url + "/report")
@@ -34,7 +47,9 @@ def results(report, model, proposal, url):
         result["replay_url"] = url + "/replay"
         if arm:
             options = proposal.request["environment_options"][summary["preset"]["simulator"]]
-            target = options.get("target", next(iter(arm.values())))
+            layout = next(iter(arm.values()))
+            result["link_lengths"] = layout["link_lengths"]
+            target = options.get("target", layout["target"])
             result["target"] = proposal.request.get("task", {}).get("goal", target)
     return result
 
@@ -50,7 +65,7 @@ def replay(folder, child):
             if not all(_angles(row.get("true_positions")) and _angles(row.get("perceived_positions", []))
                        for row in records):
                 continue
-            motion = _arm_motion(records, child["target"])
+            motion = _arm_motion(records, child["target"], child["link_lengths"])
         else:
             motion = _gripper_motion(records)
         if motion:
@@ -63,13 +78,37 @@ def readable(summary):
     lines = [model["name"], f'{summary["model_type"]} · {model.get("machine", "local")}', model["sha256"],
              f'{summary["preset"]["simulator"]} · {summary["preset"]["label"]}',
              f'{task["label"]} · {task["instruction"]}' if task else "Simulator task", ""]
+    preset = summary["preset"]
+    if "joint_names" in preset:
+        lines.append("Joints · " + ", ".join(preset["joint_names"]))
+        if "joint_target" in preset and (not task or task["success"]["kind"] == "simulator"):
+            lines.append("Simulator target · " + ", ".join(map(str, preset["joint_target"])) + " rad")
+    if task and task["success"]["kind"] == "joint-goal":
+        rule = task["success"]
+        goal = ", ".join(map(str, rule["goal"]))
+        lines.append(f'Joint goal {goal} rad within {rule["tolerance"]} rad')
+    if "reference" in summary:
+        ref = summary["reference"]
+        lines.append(f'Clean reference · {ref["name"]} · {ref["sha256"]} · Tolerance {ref["tolerance"]}')
     if "scene_sha256" in summary:
         lines.append(f'Scene SHA-256 declared by the simulator · {summary["scene_sha256"]}')
     if summary.get("model_warning"):
         lines.append(summary["model_warning"])
+    if "selectors" in summary:
+        names = summary["selectors"]["attacks"]
+        requested = [names] if isinstance(names, str) else list(names)
+        requested.extend(f"{name} ({key})" for key, name in summary["attack_types"].items())
+        lines.append("Requested · " + ", ".join(requested))
+        lines.extend(summary["assumptions"])
+        lines.extend(f"Excluded · {name} · {why}" for name, why in summary["excluded"].items())
     for entry in entries(summary):
         success = {True: "met", False: "missed", None: "unavailable"}[entry["task_success"]]
         lines.append(f'{entry["vulnerability"]} · {entry["outcome"]} · Task {success}')
+        if match := entry.get("match"):
+            groups = [f"{name} ({key})" for key, name in match["attack_types"].items()]
+            lines.append(" · ".join([match["kind"].title(), *groups, "SHA-256 " + match["digest"]]))
+        if "reference_max_deviation" in entry:
+            lines.append(f'Maximum reference deviation · {entry["reference_max_deviation"]}')
         if entry["error"]:
             lines.append(entry["error"])
         if entry["violations"]:

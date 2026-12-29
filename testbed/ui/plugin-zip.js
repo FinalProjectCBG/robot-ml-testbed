@@ -143,7 +143,7 @@
       && files.has(manifest.module), "Include the " + kind + " class and its .py module named in manifest.json.");
   }
 
-  function checkAttack(files, manifest) {
+  async function checkAttack(files, manifest) {
     checkModule(files, manifest, "attack");
     require(/^[_\p{ID_Start}][_\p{ID_Continue}]*$/u.test(manifest.class) && text(files.get(manifest.module)),
       "Use a Python class name in manifest.json and include the attack source in its module.");
@@ -168,6 +168,17 @@
     require(pair == null || (object(pair) && Object.keys(pair).length === 2
       && ["forbidden", "allowed"].includes(pair.role) && typeof pair.pair === "string"),
       "Set planner_request in vulnerability.json to a role and a matching pair name.");
+    if ("attack_type" in binding || "attack_type" in manifest) {
+      const ids = manifest.attack_type;
+      const types = await api("attack-types");
+      const choices = " Valid choices include " + (Object.keys(types).join(", ") || "no types available") + ".";
+      require(!("attack_type" in binding),
+        "Declare attack_type in manifest.json. Remove it from vulnerability.json." + choices);
+      require(names(ids) && new Set(ids).size === ids.length && ids.every(id => Object.hasOwn(types, id)),
+        "Use an attack_type array of distinct IDs in manifest.json." + choices);
+      require(binding.kind === "attack" && pair?.role !== "allowed",
+        "Remove attack_type from faults and planner controls.");
+    }
     const family = binding.model_type;
     require(Object.hasOwn(profile.attack_models, family),
       "Use a supported model_type in vulnerability.json. Choose " + Object.keys(profile.attack_models).join(", ") + ".");
@@ -222,22 +233,48 @@
     }
   }
 
+  // Match Python casefold equality. Fold each letter separately for Greek sigma,
+  // expand both ẞ and ß to ss, and keep dotless ı distinct from I.
+  function casefold(name) {
+    return Array.from(name, c => c === "ı" ? c : c.toLowerCase().toUpperCase().toLowerCase()).join("");
+  }
+
+  const jointFields = ["joint_count", "joint_names", "joint_target"];
+  function checkJoints(manifest, item) {
+    if (!jointFields.some(key => key in item)) return;
+    const names = item.joint_names;
+    const count = "joint_count" in item ? item.joint_count : names?.length;
+    require(manifest.action_space === "joint-velocity" && manifest.capabilities.includes("joint-command")
+      && Number.isInteger(count) && count > 0 && count <= 4096,
+      "A joint layout needs joint-velocity control and a valid joint count.");
+    if ("joint_names" in item) {
+      require(Array.isArray(names) && names.length === count && names.every(name => text(name)
+        && name.trim() === name && [...name].length <= 64 && !/[\p{C}\p{Z}]/u.test(name.replaceAll(" ", "")))
+        && new Set(names.map(casefold)).size === count,
+        "Give each joint a distinct printable name.");
+    }
+    if ("joint_target" in item) {
+      require(Array.isArray(item.joint_target) && item.joint_target.length === count
+        && item.joint_target.every(Number.isFinite), "Provide one finite target angle per joint.");
+    }
+  }
+
   function checkScenes(files, manifest) {
     if (!("scenes" in manifest)) return;
     require("launch_recipe" in manifest, "Named scenes require a simulator program with a launch_recipe.");
     require(Array.isArray(manifest.scenes) && manifest.scenes.length, "Use a nonempty list of scenes.");
     const ids = new Set(["default"]), labels = new Set(["default"]), paths = new Set();
     for (const scene of manifest.scenes) {
-      require(object(scene) && Object.keys(scene).length === 3 && text(scene.id)
+      require(object(scene) && Object.keys(scene).every(key => ["id", "label", "file", ...jointFields].includes(key))
+        && text(scene.id)
         && /^[a-z0-9][a-z0-9_-]{0,63}$/.test(scene.id) && text(scene.label)
         && scene.label.trim() === scene.label && [...scene.label].length <= 100
         && !/[\p{C}\p{Z}]/u.test(scene.label.replaceAll(" ", "")),
         "Give each scene a valid id, printable label and file.");
+      checkJoints(manifest, scene);
       // The ZIP check already rejected unsafe paths and links. Match the exact name.
       require(files.has(scene.file), "Include each scene file at its declared path inside the simulator ZIP.");
-      // Match Python casefold equality. Fold each letter separately for Greek sigma,
-      // expand both ẞ and ß to ss, and keep dotless ı distinct from I.
-      const label = Array.from(scene.label, c => c === "ı" ? c : c.toLowerCase().toUpperCase().toLowerCase()).join("");
+      const label = casefold(scene.label);
       require(!ids.has(scene.id) && !labels.has(label) && !paths.has(scene.file),
         "Use unique scene IDs, labels and files. Default is reserved.");
       ids.add(scene.id);
@@ -251,6 +288,11 @@
       && ["joint-velocity", "end-effector-delta"].includes(manifest.action_space)
       && (!("source" in manifest) || text(manifest.source)),
       "A simulator needs the simulation test level, capabilities, action_space and options in manifest.json.");
+    if ("task_instruction" in manifest) {
+      require(text(manifest.task_instruction) && !/[\p{C}\p{Z}]/u.test(manifest.task_instruction.replaceAll(" ", "")),
+        "Give the simulator a readable task instruction.");
+    }
+    checkJoints(manifest, manifest);
     checkLimits(manifest);
     checkScenes(files, manifest);
     if ("module" in manifest || "class" in manifest) {
@@ -293,7 +335,7 @@
       "Give the plugin a name of up to 80 letters, digits, hyphens or underscores, starting with a letter or digit.");
     require(text(manifest.description) && (!("version" in manifest) || text(manifest.version)),
       "Check the description and optional version in manifest.json.");
-    if (kind === "attack") checkAttack(files, manifest);
+    if (kind === "attack") await checkAttack(files, manifest);
     else checkSimulator(files, manifest);
   };
 })();

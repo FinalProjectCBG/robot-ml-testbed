@@ -9,8 +9,10 @@
 <link rel="stylesheet" href="/plugins.css">
 <script src="/plugin-zip.js" defer></script>
 <script src="/plugin-guides.js" defer></script>
+<script src="/attack-catalog.js" defer></script>
 <script src="/plugin-uploads.js" defer></script>
 <script src="/plugin-models.js" defer></script>
+<script src="/workspace-chat.js" defer></script>
 <script src="/plugins.js" defer></script>
 </head>
 <body>
@@ -38,62 +40,120 @@
   </section>
   <div id="workspace" hidden>
     <section id="setup">
-      <h2>Test a model</h2>
-      <p>New run keeps this session’s models and machines. End session to clear access.</p>
+      <div class="actions">
+        <h2>Test a model</h2>
+        <span class="agent-badge" id="chat-agent" hidden></span>
+      </div>
+      <div id="workspace-chat" hidden>
+        <div id="chat-log" role="log" aria-label="Test planning">
+          <p>What would you like to test? Describe the model, robot or task to get started.</p>
+        </div>
+        <form id="chat-form">
+          <input id="chat-input" type="text" aria-label="Describe your test" autocomplete="off" maxlength="2000"
+                 placeholder="Test the three-joint arm in MuJoCo. Have it reach the target." required>
+          <button id="send-chat" type="submit">Send</button>
+          <button id="stop-chat" type="button" class="secondary" hidden>Stop reply</button>
+        </form>
+      </div>
+      <p id="chat-unavailable">Chat is unavailable. Use Advanced setup to choose and review your test.</p>
       <div class="upload-row">
         <label for="upload-model">Upload model</label>
         <input id="upload-model" type="file" accept=".npz" disabled>
-        <p>Two-joint NumPy policy (.npz), up to 4 MiB</p>
+        <p>NumPy control policy (.npz), up to 4 MiB.</p>
       </div>
-      <div class="selectors">
-        <div>
-          <label for="model">Model</label>
-          <select id="model" disabled><option value="">Upload a policy to start</option></select>
+      <details id="advanced-setup" open>
+        <summary>Advanced setup</summary>
+        <div class="selectors">
+          <div>
+            <label for="model">Model</label>
+            <select id="model" disabled><option value="">Upload a control policy to start</option></select>
+            <details id="add-models" hidden>
+              <summary>Add models</summary>
+              <div id="extra-models"></div>
+            </details>
+          </div>
+          <div>
+            <label for="simulator">Simulator</label>
+            <select id="simulator"><option>mock-sim</option></select>
+          </div>
+          <div>
+            <label for="environment">Environment</label>
+            <select id="environment"><option value="default">Default</option></select>
+            <p id="environment-conflict" role="alert" hidden></p>
+            <details id="add-environments" hidden>
+              <summary>Add environments</summary>
+              <div id="extra-environments"></div>
+            </details>
+          </div>
+          <div>
+            <label for="task">Task</label>
+            <select id="task"><option value="default">Simulator task</option></select>
+            <p id="no-task" hidden>These environments need a task with a joint goal. Change the selection or ask an admin to add a task.</p>
+            <label><input type="checkbox" id="one-run-task"> Use a one-run task</label>
+            <div id="one-run-fields" hidden>
+              <label for="one-run-instruction">Robot instruction</label>
+              <input type="text" id="one-run-instruction" required>
+              <details open>
+                <summary>Advanced joint goal</summary>
+                <div id="joint-goals"></div>
+                <label for="joint-tolerance">Tolerance (rad)</label>
+                <input type="number" step="any" min="0" id="joint-tolerance" required>
+                <p>Each joint must finish within this tolerance. A matching installed task takes priority.</p>
+              </details>
+            </div>
+            <details id="add-tasks" hidden>
+              <summary>Add tasks</summary>
+              <div id="extra-tasks"></div>
+            </details>
+          </div>
+          <div hidden>
+            <label for="reference">Clean reference</label>
+            <select id="reference"></select>
+            <p>Verified for this model. Used only for model comparisons.</p>
+          </div>
+          <div id="extra-references" hidden></div>
+          <div>
+            <label for="attack">Attack</label>
+            <select id="attack"><option value="sensor-offset">sensor-offset</option></select>
+            <p id="attack-conflict" role="alert" hidden></p>
+            <details id="add-attacks" hidden>
+              <summary>Add attacks</summary>
+              <div id="extra-attacks"></div>
+            </details>
+          </div>
         </div>
-        <div>
-          <label for="simulator">Simulator</label>
-          <select id="simulator"><option>mock-sim</option></select>
+        <div id="pair-options" hidden>
+          <label><input type="checkbox" id="pair-tasks"> Pair models with tasks</label>
+          <div id="pairings" hidden></div>
         </div>
-        <div>
-          <label for="environment">Environment</label>
-          <select id="environment"><option value="default">Default</option></select>
-          <details id="add-environments" hidden>
-            <summary>Add environments</summary>
-            <div id="extra-environments"></div>
-          </details>
+        <fieldset id="scenario-groups" hidden>
+          <legend>Attack types</legend>
+          <div id="attack-types"></div>
+          <p>Combine groups and named scenarios. Each match runs once.</p>
+        </fieldset>
+        <div class="actions">
+          <label><input id="all-attacks" type="checkbox"> All compatible attacks or faults</label>
+          <label hidden>Scenario scope
+            <select id="scenario-scope">
+              <option value="all">All scenarios</option>
+              <option value="all attacks">All attacks</option>
+              <option value="all faults">All faults</option>
+            </select>
+          </label>
+          <button id="refresh-attacks" class="secondary">Refresh choices</button>
+          <button id="review-test" disabled>Review test</button>
         </div>
-        <div>
-          <label for="task">Task</label>
-          <select id="task"><option value="default">Simulator task</option></select>
-          <details id="add-tasks" hidden>
-            <summary>Add tasks</summary>
-            <div id="extra-tasks"></div>
-          </details>
-          <p id="no-task" hidden>These environments need a task with a joint goal. Change the selection or ask an admin to add a task.</p>
-        </div>
-        <div>
-          <label for="attack">Attack</label>
-          <select id="attack"><option value="sensor-offset">sensor-offset</option></select>
-          <p id="attack-conflict" role="alert" hidden></p>
-          <details id="add-attacks" hidden>
-            <summary>Add attacks</summary>
-            <div id="extra-attacks"></div>
-          </details>
-        </div>
-      </div>
-      <div class="actions">
-        <label><input id="all-attacks" type="checkbox"> All compatible attacks</label>
-        <button id="refresh-attacks" class="secondary">Refresh choices</button>
-        <button id="review-test" disabled>Review test</button>
-      </div>
-      <details id="exclusions" hidden>
-        <summary>Why some attacks are unavailable</summary>
-        <div id="attack-exclusions"></div>
+        <details id="exclusions" hidden>
+          <summary>Why some attacks are unavailable</summary>
+          <div id="attack-exclusions"></div>
+        </details>
       </details>
       <div id="test-review" hidden>
         <strong id="review-model"></strong>
         <code id="review-hash"></code>
-        <p id="model-settings"></p>
+        <div id="model-settings"></div>
+        <p id="review-reference" hidden></p>
+        <p id="review-selectors"></p>
         <p id="review-scenarios"></p>
         <div id="review-excluded"></div>
         <strong id="review-count"></strong>
@@ -104,7 +164,10 @@
           <p id="launch-timeouts"></p>
         </details>
         <p id="review-limits"></p>
-        <button id="approve-test">Approve and run</button>
+        <div class="actions">
+          <button id="approve-test">Approve and run</button>
+          <button class="secondary" id="cancel-proposal">Cancel proposal</button>
+        </div>
       </div>
     </section>
     <button id="cancel-test" class="secondary" hidden>Cancel run</button>
@@ -136,10 +199,59 @@
       </div>
     </div>
     <div id="plugin-choices">
-      <div class="intro">
-        <h2>Add plugin</h2>
-        <p>Choose a file, review its contents, then enable it for everyone.</p>
+      <div class="intro actions">
+        <div>
+          <h2>Add plugin</h2>
+          <p>Choose a file, review its contents, then enable it for everyone.</p>
+        </div>
+        <button id="open-catalog" class="secondary" aria-haspopup="dialog" aria-controls="attack-catalog" hidden>
+          <svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></svg>
+          Attack catalog
+        </button>
       </div>
+      <dialog id="attack-catalog" class="guide" aria-labelledby="catalog-title">
+        <div class="guide-bar">
+          <h3 id="catalog-title">Attack catalog</h3>
+          <button id="close-catalog" class="secondary">Close</button>
+        </div>
+        <div class="catalog-tools">
+          <input type="search" id="catalog-search" aria-label="Search scenarios" placeholder="Search by name or description" autofocus>
+          <div class="catalog-filters">
+            <label>Model type<select id="catalog-model"><option value="">All model types</option></select></label>
+            <label>Attack type<select id="catalog-type" aria-label="Attack type"><option value="">All attack types</option></select></label>
+            <label>Kind<select id="catalog-kind"><option value="">All kinds</option></select></label>
+            <label>Hook<select id="catalog-hook"><option value="">All hooks</option></select></label>
+            <label>Origin<select id="catalog-origin"><option value="">All origins</option></select></label>
+            <label>Test level<select id="catalog-level"><option value="">All levels</option></select></label>
+          </div>
+          <details id="type-manager" hidden>
+            <summary>Manage attack types</summary>
+            <div class="type-editor">
+              <p>Attack manifests use these IDs. Renaming a type keeps its ID.</p>
+              <div>
+                <label>New type ID<input id="type-id" maxlength="64" placeholder="screen-glare"></label>
+                <label>Display name<input id="type-name" maxlength="80" placeholder="Screen glare"></label>
+                <button id="type-create">Create type</button>
+              </div>
+              <div>
+                <label>Existing type<select id="type-edit"></select></label>
+                <label>New display name<input id="type-rename" maxlength="80"></label>
+                <button id="type-save" class="secondary">Rename type</button>
+                <button id="type-delete" class="secondary">Delete type</button>
+              </div>
+            </div>
+          </details>
+          <div class="actions">
+            <p id="catalog-count" role="status"></p>
+            <p id="type-note" role="status"></p>
+            <button id="clear-catalog" class="guide-link">Clear filters</button>
+          </div>
+        </div>
+        <div class="catalog-body" hidden>
+          <div id="catalog-results" role="group" aria-label="Scenarios"></div>
+          <div id="catalog-details" role="region" aria-label="Scenario details"></div>
+        </div>
+      </dialog>
       <div class="zip-rules">
         <h3>ZIP requirements</h3>
         <p>Up to 2 MiB compressed, 4 MiB unpacked and 64 entries. Use UTF-8 text files only.</p>
@@ -216,13 +328,16 @@
                 <dt>channel</dt><dd>Input the model reads, such as <code>joint_positions</code>, <code>camera</code> or <code>instruction</code>. Use <code>null</code> for no specific input.</dd>
                 <dt>required_capabilities</dt><dd>Array of simulator capability names. Use <code>[]</code> if none.</dd>
               </dl>
-              <h4>Optional</h4>
+              <h4>Optional in <code>manifest.json</code></h4>
+              <p>Declare <code>attack_type</code> as an array of distinct technique IDs.
+                Omit it for faults and planner controls. Current IDs are <code id="guide-attack-types"></code>.</p>
               <p>Set <code>version</code> to a nonempty string. Otherwise the file contents determine the revision.</p>
             </div>
             <div>
               <h4>Example <code>manifest.json</code></h4>
               <pre aria-label="manifest.json">{
   "name": "angle-offset",
+  "attack_type": ["sensor-manipulation"],
   "description": "Understate the first joint angle by two radians.",
   "module": "offset.py",
   "class": "AngleOffset",
@@ -434,6 +549,10 @@
           </div>
           <div class="guide-pair">
             <div>
+              <h4>Optional joint layout</h4>
+              <p>For joint control, declare <code>joint_names</code> in command order or a <code>joint_count</code>
+                from 1 to 4096. If supplied, <code>joint_target</code> gives one angle per joint in radians.
+                A scene can specify a different layout. Workspace assumes two joints for older manifests.</p>
               <h4>Optional scenes for programs</h4>
               <p>Include each scene file in the ZIP. Declare a nonempty <code>scenes</code> array.
                 Users select an environment by name. The program receives the selected file in <code>ROBOT_TESTBED_SCENE_FILE</code>
@@ -547,7 +666,7 @@
                   <dt>simulator · environments</dt><dd>Installed simulator name and a nonempty array of its distinct environment IDs.</dd>
                   <dt>instruction</dt><dd>Printable text the simulator can give the robot.</dd>
                   <dt>initial_conditions</dt><dd>Object of supported reset settings consistent with each environment. Keep the instruction separate.</dd>
-                  <dt>success</dt><dd>Use the simulator’s measured result or, for two-joint control, a <code>joint-goal</code> with two finite angles and a positive <code>tolerance</code> in radians.</dd>
+                  <dt>success</dt><dd>Use the simulator’s measured result or, for joint control, a <code>joint-goal</code> with one finite angle per joint and a positive <code>tolerance</code> in radians.</dd>
                 </dl>
               </div>
               <div>
@@ -574,6 +693,7 @@
         <strong id="plugin-title"></strong>
         <p id="plugin-filename"></p>
         <p id="plugin-source"></p>
+        <p id="plugin-attack-types" hidden></p>
         <code id="plugin-digest"></code>
       </div>
       <h3>File contents</h3>

@@ -499,3 +499,28 @@ def test_one_approval_runs_the_reviewed_default_and_long_arm_xml(plugin_site, si
         assert report["baseline"]["outcome"] != "error" and report["scenarios"][0]["outcome"] != "error"
         steps.append(step_log(path.parent, report["baseline"])[1]["true_positions"])
     assert steps[0] != steps[1]
+
+
+from test_plugin_uploads import catalog as installed_attacks  # noqa: F401
+
+
+def test_six_demo_packages_match_the_real_arm_results_and_step_logs(tmp_path, installed_attacks):
+    from testbed import attack_catalog
+    from testbed.plugin_uploads import archive_files, enable, review
+    from test_attack_catalog import angle
+    from test_plugin_uploads import archive
+
+    enable(review(archive(angle())))
+    output = tmp_path / 'arm'
+    report = run_request(NAMED_ARM, output_dir=output)
+    assert report["baseline"]["outcome"] == "pass"
+    assert [(s["vulnerability"], s["outcome"]) for s in report["scenarios"]] == [
+        ("sensor-offset", "fail"), ("worst-of-k", "pass"), ("sensor-noise", "pass"),
+        ("stuck-joint", "pass"), ("action-delay", "pass"), ("angle-offset", "fail")]
+    for scenario in report["scenarios"]:
+        files = archive_files(attack_catalog.package("control-policy", scenario["vulnerability"]))
+        manifest = json.loads(files["manifest.json"])
+        tests = json.loads(files["vulnerability.json"])["test_plugins"]
+        tests[0]["plugin"] = manifest.get("built_in_plugin", manifest["name"])
+        assert tests == scenario["settings"]["tests"]
+        assert any(step["phase"] == "model" for step in step_log(output, scenario))

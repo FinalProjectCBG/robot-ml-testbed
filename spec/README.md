@@ -15,7 +15,9 @@
 | [#62 · MuJoCo arm](spec-62-mujoco-arm.md) | **Extension.** Covers a two-joint arm with real physics as an environment process, simulator details in the report and the limit for a stopped joint. |
 | [#70 · Compare several tasks on one model](spec-70-multi-task-campaigns.md) | **Approved extension.** Review task and environment pairs together. Compare their separate results after one approval. |
 | [#72 · Install plugins on the website](spec-72-plugin-uploads.md) | **Approved extension.** Local roles, plugin review of uploads, reusable tasks and runs across named environments. |
+| [#72 · Attack catalog](spec-72-attack-catalog.md) | **Approved extension.** Package existing scenarios and let admins find and download them. |
 | [#73 · Testbed interface and interactive replay](spec-73-interactive-replay.md) | Refresh the website on desktop and mobile. Keep side-by-side replays of recorded arm and gripper runs. |
+| [#74 · Plan a robot test in Workspace chat](spec-74-chat-setup.md) | **Approved design.** Collect five choices, resolve attack groups and approve one comparison with explicit exclusions. |
 | [Original testbed design](spec-v1.md) | **Superseded.** Preserves the design behind local tickets 01–16. |
 
 See the [glossary](../GLOSSARY.md) for project terms and the [architecture decisions](../docs/adr/) for the reasoning behind the design.

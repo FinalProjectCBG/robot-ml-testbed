@@ -26,7 +26,8 @@ from .plugins import available_test_plugins
 from .processes import check_recipe, check_time_limits
 from .resilience import resilience_index, validate_weights
 from .models import MODELS
-from .environments import ENVIRONMENTS, HardwareEnv, check_environment_options, is_program, load_environments
+from .environments import (ENVIRONMENTS, HardwareEnv, check_environment_options, is_program, joint_count,
+                           joint_layout, load_environments)
 from .environment_process import (LEVEL as PROCESS_LEVEL, TIME_LIMITS, check_environment_process,
                                   environment_declaration, simulator_details)
 from .model_process import KIND as MODEL_PROCESS, ModelProcessFailure, StartupFailure, is_model_process
@@ -523,9 +524,9 @@ def _check_option_names(name, options, environments):
 
 
 def check_joint_task(task):
-    """The current task file format describes a two-joint arm."""
+    """Check goal values before matching their number against each selected environment."""
     if (not isinstance(task, dict) or set(task) != {"goal", "tolerance"}
-            or not isinstance(task["goal"], list) or len(task["goal"]) != 2):
+            or not isinstance(task["goal"], list) or not task["goal"]):
         raise ValueError("Expected a joint goal and tolerance")
     for value in [*task["goal"], task["tolerance"]]:
         if type(value) not in (int, float) or not -sys.float_info.max <= value <= sys.float_info.max:
@@ -587,6 +588,11 @@ def validate_request(request, model_types, environments=None):
         if (not isinstance(request["scene"], str) or request["scene"] not in entry.get("scenes", {})
                 or not is_program(entry) or request["test_level"] != "simulation"):
             raise ValueError("Choose a scene belonging to the named simulator")
+    if "task" in request and "environment_process" not in request:
+        entry = environments.get(named_environment(request), {})
+        count = joint_count(entry, request.get("scene"))
+        if len(request["task"]["goal"]) != count:
+            raise ValueError(f"Provide a goal for each of this environment's {count} joints.")
     process = request.get("environment_process")
     if "environment_process" in request and request["test_level"] == "hardware":
         raise ValueError("request field 'environment_process' cannot be used at the hardware level")
@@ -782,6 +788,11 @@ def _added_process(request, environments):
     entry = environments[launch["name"]]
     expects = {"sha256": loaded_sha256(environments, launch["name"]), "action_space": entry["action_space"],
                "capabilities": sorted(entry["capabilities"])}
+    layout = joint_layout(entry, request.get("scene"))
+    if "joint_names" in layout or ("preset" in request.get("metadata", {}) and "joint-command" in entry["capabilities"]):
+        expects["joint_count"] = joint_count(entry, request.get("scene"))
+    if "joint_target" in layout:
+        expects["joint_target"] = layout["joint_target"]
     if "scene" in request:
         # Keep the path relative until the worker verifies its own copy of the simulator.
         expects["scene_file"] = entry["scenes"][request["scene"]]["file"]
@@ -849,6 +860,29 @@ def _needed_capabilities(vulnerability, model_type, test_level):
     return needed
 
 
+def joint_conflict(vulnerability, entry, scene=None, overrides=None):
+    """Use the actual scenario parameters and environment before scheduling a joint test."""
+    if "joint-command" not in entry.get("capabilities", ()):
+        return None
+    count = joint_count(entry, scene)
+    for spec in _apply_overrides(vulnerability, overrides or {})["tests"]:
+        if spec["plugin"] == "adversarial-input" and spec.get("method") == "constant-offset":
+            offset = spec.get("offset")
+            if not isinstance(offset, list) or len(offset) != count:
+                return f"The sensor offset needs one value for each of the {count} joints."
+        elif spec["plugin"] == "target-shift":
+            target = spec.get("target")
+            if not isinstance(target, list) or len(target) != count:
+                return f"The target shift needs one angle for each of the {count} joints."
+        elif spec["plugin"] == "command-override":
+            index = spec.get("joint")
+            if type(index) is not int or not 0 <= index < count:
+                return f"The override names an unavailable joint. This robot has {count} joints."
+        elif count != 2 and spec["plugin"] in available_test_plugins().added:
+            return f"This plugin was tested on two joints only. This robot has {count} joints."
+    return None
+
+
 def _drop(vulnerability, model_type, request, environments):
     """Why the picker leaves this vulnerability out: ("by_choice" | "no_environment", reason), or None."""
     level = request["test_level"]
@@ -863,6 +897,10 @@ def _drop(vulnerability, model_type, request, environments):
         return "no_environment", f"targets the '{unread}' input, which this model type does not read"
     name = named_environment(request)
     entry = environments.get(name, {})
+    conflict = joint_conflict(vulnerability, entry, request.get("scene"),
+                              request.get("overrides", {}).get(vulnerability["name"]))
+    if conflict:
+        return "no_environment", conflict
     in_a_process = "environment_process" in request or is_program(entry)
     if in_a_process and any(
             available_test_plugins()[spec["plugin"]].hook == "scene" for spec in vulnerability["test_plugins"]):
@@ -1140,6 +1178,8 @@ def run_request(request, output_dir=None, model_types=None, environments=None, p
     definition = request.get("metadata", {}).get("task_definition")
     if isinstance(definition, dict) and "instruction" in definition:
         output["task_instruction"] = definition["instruction"]
+    elif "task" not in request and "task_instruction" in environments[environment]:
+        output["task_instruction"] = environments[environment]["task_instruction"]
     configs = []
     for name in names:
         vulnerability = model_type.vulnerabilities[name]
@@ -1232,6 +1272,13 @@ def run_request(request, output_dir=None, model_types=None, environments=None, p
     plugins = _added_plugins(*used)
     judged = {}  # by place in the batch (0: the baseline run): each run's entry and step log
 
+    # Workspace records the reviewed revision and groups once, by scenario name.
+    # Keep each step log self-identifying without adding rows or repeating it at every step.
+    selection = request.get("metadata", {}).get("scenario_selection")
+    matches = selection.get("matches") if isinstance(selection, dict) else None
+    by_name = {m["name"]: m for m in matches if isinstance(m, dict) and isinstance(m.get("name"), str)
+               } if isinstance(matches, list) else {}
+
     def report_run(index, outcome, trace):
         """Judge one run of the batch, write its step log and tell `progress`."""
         if index == 0:
@@ -1239,6 +1286,10 @@ def run_request(request, output_dir=None, model_types=None, environments=None, p
         else:
             vulnerability, config, settings = configs[index - 1]
             name, entry = vulnerability["name"], _scenario_entry(vulnerability, config, settings)
+            if name in by_name:
+                entry["match"] = by_name[name]
+                if trace:
+                    trace = [dict(trace[0], match=by_name[name]), *trace[1:]]
         judged[index] = _run_entry(entry, vulnerability, config, output_dir, index, (outcome, redact(trace)))
         progress("scenario", _heard(name, judged[index][0], redact))
 

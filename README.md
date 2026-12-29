@@ -58,6 +58,20 @@ With the safe-state fallback enabled, the testbed records a stop once every join
 
 Earlier reports used 0.000000001 rad/s. In `sensor-offset` with the bundled control policy, the mock arm still stops in 0.05 s by default or 0.20 s with a maximum joint acceleration of 5 rad/s². If simulated motors settle gradually, the new threshold can shorten reported stop times. Rerun older requests before comparing them.
 
+## Plan a test in Workspace
+
+Start the private user website with a [configured chat provider](#choose-a-chat-agent). The operator supplies a trusted configuration for a model that supports tool calls. Use the existing secret store for any required key. An operator can also supply a [model registry](docs/named-models.md) with `--model-catalog`.
+
+```sh
+python scripts/chat_ui.py --plugin-role user --llm-config ~/.config/robot-testbed/agent-llm.personal.json --port 0 --open
+```
+
+Describe your test in any order. Name an available model or upload a small NumPy control policy. A GitHub or Hugging Face link needs [model preparation](https://github.com/FinalProjectCBG/robot-ml-testbed/issues/78) before testing. Ask for a named scenario, a group such as “Sensor manipulation”, all attacks, all faults or all scenarios. Chat asks for missing choices. You can delegate choices like the environment or scenario, correct the proposal in chat or open **Advanced setup**.
+
+The configured provider receives your message, recent conversation, public catalog choices, draft and the latest test outcomes. Keep credentials and private details out of messages. The provider can suggest choices. Workspace checks them and starts a campaign only when you click **Approve and run** or approve an explicitly marked partial selection. Check exclusions before you decide. **New run** clears the conversation and keeps this session’s models. **End session** clears access.
+
+Without `--llm-config`, the private website opens **Advanced setup**. These controls also remain available if the provider fails. For a local walkthrough with a scripted chat provider and real simulation, see [Workspace chat with MuJoCo](examples/plugin-website/README.md#7-workspace-chat-with-mujoco).
+
 ## Add plugins through the website
 
 See [what goes in a manifest](docs/plugin-packages.md) for complete attack and simulator examples, how to include scene files and what the testbed checks before enabling an attack.
@@ -127,7 +141,7 @@ The agent writes the test request. The model under test is a separate choice. On
 3. Optionally click **Test connection**. A live check can cost money. It sends one fixed sentence without any conversation history and waits up to 15 seconds. A failed check warns you. A missing key, missing package or invalid setting blocks saving.
 4. Click **Save for next run**, close the dialog and choose **New run** when ready. Saving leaves the current conversation with its original model.
 
-Both `scripts/chat_ui.py` and `scripts/chat.py` read the choice from `~/.config/robot-testbed/agent-selection.json`. Only a configuration identifier and the chosen overrides are saved. Without a saved choice they use [the default configuration](config/agent-llm.json). A missing or broken saved choice stops startup. Fix the configuration, remove the saved selection to restore the default, or pass `--llm-config FILE` to either script. That option wins for the session and disables switching in the browser.
+Outside the role-based website, both `scripts/chat_ui.py` and `scripts/chat.py` read the choice from `~/.config/robot-testbed/agent-selection.json`. Only a configuration identifier and the chosen overrides are saved. Without a saved choice they use [the default configuration](config/agent-llm.json). A missing or broken saved choice stops startup. Fix the configuration, remove the saved selection to restore the default, or pass `--llm-config FILE` to either script. That option wins for the session and disables switching in the browser.
 
 To add a provider that uses an existing backend, copy [the Gemini example](config/agent-llm.gemini.json) to `~/.config/robot-testbed/agent-llm.personal.json`. Edit the model, `options.base_url` and `api_key_secret` in your copy. Use a trusted endpoint without embedded credentials or query parameters. Set the key separately using the command below. Restart the website to pick up edits. It lists `agent-llm*.json` in [config/](config/) and the private folder. Only a configuration file can specify an address, key name, executable or local model folder.
 

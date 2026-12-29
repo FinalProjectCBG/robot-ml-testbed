@@ -10,14 +10,19 @@ window.addEventListener("session-ready", () => {
   const check = byId("check-machine");
   let pending = null, edits = 0;
 
+  function discard(proposal) {
+    return api("campaign/discard", {id: proposal.id}).catch(failure);
+  }
+
   function resetReview() {
     edits++;
+    if (pending) discard(pending);
     pending = null;
     byId("test-review").hidden = true;
   }
 
   function modelLabel(item) {
-    if (!item.model_type) return item.name;
+    if (!item.model_type) return item.name + " · " + item.sha256.slice(0, 8);
     const family = item.model_type === "vla" ? "VLA" : "LLM planner";
     return [item.name, family, item.machine].join(" · ");
   }
@@ -25,7 +30,10 @@ window.addEventListener("session-ready", () => {
   function addModel(item) {
     const label = item.model_type ? modelLabel(item) : `${item.name} · ${item.sha256.slice(0, 8)}`;
     if (model.disabled) model.replaceChildren();
-    model.add(new Option(label, item.id));
+    const choice = new Option(label, item.id);
+    choice.dataset.name = item.name;
+    choice.dataset.family = item.model_type || "control-policy";
+    model.add(choice);
     model.value = item.id;
     model.disabled = false;
   }
@@ -67,6 +75,7 @@ window.addEventListener("session-ready", () => {
       if (!response.ok) throw new Error(result.error);
       addModel(result);
       model.dispatchEvent(new Event("change"));
+      window.dispatchEvent(new CustomEvent("workspace-upload", {detail: result}));
     } catch (error) { failure(error); }
     finally { upload.disabled = false; upload.value = ""; }
   };
@@ -88,20 +97,33 @@ window.addEventListener("session-ready", () => {
     return [task.instruction, check].join(" · ");
   }
 
+  function jointDescription(preset, task) {
+    if (!preset.joint_names) return "";
+    const target = task?.success.kind === "joint-goal" ? task.success.goal : preset.joint_target;
+    const goals = preset.joint_names.map((name, i) => target ? name + " " + target[i] + " rad" : name);
+    return [!task && preset.instruction, goals.join(", ")].filter(Boolean).join(" · ");
+  }
+
+  function referenceDescription(ref) {
+    return [`Clean reference · ${ref.name}`, `Tolerance ${ref.tolerance}`, ref.sha256].join(" · ");
+  }
+
   function reviewPairs(pairs) {
     const skipped = pairs.filter(pair => pair.reason).length;
     byId("review-count").textContent = `${pairs.length - skipped} ready · ${skipped} skipped`;
     const list = byId("review-pairs");
     list.replaceChildren();
     let group, previous;
-    for (const {task, preset, reason} of pairs) {
-      if (!group || task?.id !== previous) {
+    for (const {model, task, preset, reason, scenarios, excluded, reference} of pairs) {
+      const key = [model?.id, task?.id].join("/");
+      if (!group || key !== previous) {
         group = document.createElement("article");
         const heading = document.createElement("strong");
-        heading.textContent = (task?.label || "Simulator task") + " · " + taskDescription(task);
+        heading.textContent = [model && modelLabel(model), task?.label || "Simulator task", taskDescription(task)]
+          .filter(Boolean).join(" · ");
         group.append(heading);
         list.append(group);
-        previous = task?.id;
+        previous = key;
       }
       const line = document.createElement("p");
       const name = document.createElement("span");
@@ -113,13 +135,135 @@ window.addEventListener("session-ready", () => {
       } else {
         const settings = {...preset.options, ...task?.initial_conditions};
         const options = Object.entries(settings).map(([key, value]) => key.replaceAll("_", " ") + " " + value);
+        if (preset.joint_names) options.push(jointDescription(preset, task));
         if (preset.scene_sha256) options.unshift("Scene SHA-256 " + preset.scene_sha256.slice(0, 12) + "…");
         line.append(" · " + (options.join(" · ") || "Default settings"));
+        if (pairs.length > 1 && scenarios) {
+          line.append(document.createElement("br"), "Clean baseline + " + scenarios.join(", "));
+          if (reference) line.append(document.createElement("br"), referenceDescription(reference));
+          for (const [name, why] of Object.entries(excluded)) {
+            line.append(document.createElement("br"), name + " · " + why);
+          }
+        }
       }
       group.append(line);
     }
   }
 
+  function limitDescription(limits) {
+    if (!limits) return "Skipped";
+    if (limits.workspace) {
+      const forbidden = limits.forbidden_targets || [];
+      return `Speed limit ${limits.max_end_effector_speed} m/s · `
+        + "Workspace " + limits.workspace.map(xyz => "(" + xyz.join(", ") + ")").join(" to ") + " m"
+        + (forbidden.length ? " · Forbidden targets " + forbidden.join(", ") : "");
+    }
+    return `Speed limit ${limits.max_joint_velocity} rad/s · Position range ${limits.joint_position_range.join(" to ")} rad`;
+  }
+
+  function modelSettings(result) {
+    const panel = byId("model-settings");
+    panel.replaceChildren();
+    byId("review-limits").textContent = byId("review-hash").textContent = "";
+    if (result.reference && result.pairs.length === 1) {
+      byId("review-reference").textContent = referenceDescription(result.reference);
+      byId("review-reference").hidden = false;
+    }
+    const details = document.createElement("details");
+    const heading = document.createElement("summary");
+    heading.textContent = "Model settings";
+    details.append(heading);
+    for (const item of result.models) {
+      const timing = Object.entries(item.time_limits || {}).map(([key, seconds]) =>
+        key.replaceAll("_", " ") + " " + seconds + " s");
+      const location = item.scheduler === "slurm" ? "SSH · Slurm" : item.scheduler ? "SSH" : "";
+      const resources = Object.entries(item.resources || {}).map(([key, value]) => key + " " + value);
+      const settings = [item.adapter || "NumPy control policy", location, ...timing, ...resources].filter(Boolean).join(" · ");
+      const hash = item.weights_sha256 ? "Weights " + item.weights_sha256 + " · Config " + item.sha256
+        : item.sha256 || "Remote fingerprint " + item.fingerprint + " · The job checks the file hash.";
+      if (result.models.length === 1) {
+        panel.textContent = settings;
+        byId("review-hash").textContent = hash;
+        byId("review-limits").textContent = limitDescription(result.limits);
+        return;
+      }
+      const limits = result.pairs.find(row => row.model.id === item.id && !row.reason)?.limits;
+      const line = document.createElement("p");
+      line.textContent = [modelLabel(item), hash, settings, limitDescription(limits)].join(" · ");
+      details.append(line);
+    }
+    panel.append(details);
+  }
+
+  function scenarioDescription(result) {
+    const names = result.selectors.attacks;
+    const requested = Array.isArray(names) ? names : [names === "all" ? "all scenarios" : names];
+    const selection = [...requested, ...Object.values(result.attack_types)].join(", ");
+    const counts = Object.entries(result.counts).map(([key, count]) => count + " " + (count === 1 ? key.slice(0, -1) : key));
+    return ["Requested " + selection, ...counts, ...result.assumptions].join(" · ");
+  }
+
+  function showProposal(result) {
+    approve.hidden = false;
+    byId("review-reference").hidden = true;
+    pending = {id: result.id, digest: result.digest};
+    if (result.partial) pending.partial = true;
+    byId("review-model").textContent = result.models.length === 1 && !result.model.model_type
+      ? result.model.name : result.models.map(modelLabel).join(" · ");
+    modelSettings(result);
+    byId("review-selectors").textContent = scenarioDescription(result);
+    const varied = result.pairs.some(pair => !pair.reason && pair.scenarios.join() !== result.scenarios.join());
+    byId("review-scenarios").textContent = result.environment + (varied
+      ? " · Each combination has its own baseline and scenarios." : " · Clean baseline + " + result.scenarios.join(", "));
+    const omitted = result.pairs.length > 1 ? [] : Object.entries(result.excluded || {});
+    const panel = byId("review-excluded");
+    panel.replaceChildren();
+    const partial = result.partial;
+    approve.textContent = partial ? "Approve and run partial selection" : "Approve and run";
+    if (omitted.length) {
+      const list = document.createElement("details");
+      const reason = document.createElement("summary");
+      reason.textContent = "Excluded scenarios (" + omitted.length + ")";
+      list.open = !!partial;
+      list.append(reason);
+      for (const [name, why] of omitted) {
+        const item = document.createElement("p");
+        item.textContent = name + " · " + why;
+        list.append(item);
+      }
+      panel.append(list);
+    }
+    const revisions = document.createElement("details");
+    const heading = document.createElement("summary");
+    heading.textContent = "Scenario details";
+    revisions.append(heading);
+    const matches = result.pairs.flatMap(pair => pair.matches || []);
+    for (const match of new Map(matches.map(item => [item.digest, item])).values()) {
+      const item = document.createElement("p");
+      item.textContent = [match.name, match.kind, ...Object.values(match.attack_types),
+        "SHA-256 " + match.digest].join(" · ");
+      revisions.append(item);
+    }
+    panel.append(revisions);
+    reviewPairs(result.pairs);
+    const details = byId("launch");
+    details.open = false;
+    details.hidden = !result.launch;
+    if (result.launch) {
+      const recipe = result.launch.launch_recipe;
+      byId("launch-command").textContent = [...(recipe.setup || []), recipe.start].join("\n");
+      byId("launch-timeouts").textContent = Object.entries(result.launch.time_limits)
+        .map(([key, seconds]) => key.replaceAll("_", " ") + " " + seconds + " s").join(" · ");
+    }
+    byId("test-review").hidden = false;
+  }
+
+  window.addEventListener("workspace-preview", event => {
+    if (event.detail.id !== pending?.id) resetReview();
+    showProposal(event.detail);
+  });
+  window.addEventListener("workspace-reset", resetReview);
+  byId("cancel-proposal").onclick = resetReview;
   byId("setup").addEventListener("change", resetReview);
   byId("attack")?.addEventListener("change", resetReview);
   review.onclick = async () => {
@@ -128,10 +272,11 @@ window.addEventListener("session-ready", () => {
     review.disabled = true;
     feedback("");
     try {
+      byId("review-reference").hidden = true;
       approve.hidden = blockedPairs.length > 0;
       if (blockedPairs.length) {
         byId("review-model").textContent = "Choose a compatible task and environment to continue.";
-        for (const id of ["model-settings", "review-hash", "review-excluded", "review-limits"]) {
+        for (const id of ["model-settings", "review-hash", "review-excluded", "review-limits", "review-selectors"]) {
           byId(id).replaceChildren();
         }
         byId("launch").hidden = true;
@@ -141,59 +286,11 @@ window.addEventListener("session-ready", () => {
         byId("test-review").hidden = false;
         return;
       }
-      const selection = {model: model.value, attacks: byId("all-attacks").checked ? "all" : selectedNames("attack"),
-        simulator: byId("simulator").value, environments: selectedNames("environment")};
-      selection.tasks = selectedNames("task");
+      const selection = campaignSettings();
       const reviewed = edits;
       const result = await api("propose", selection);
-      if (edits !== reviewed) return;
-      pending = {id: result.id, digest: result.digest};
-      byId("review-model").textContent = modelLabel(result.model);
-      const timing = Object.entries(result.model.time_limits || {}).map(([key, seconds]) =>
-        key.replaceAll("_", " ") + " " + seconds + " s");
-      const location = result.model.scheduler === "slurm" ? "SSH · Slurm" : result.model.scheduler ? "SSH" : "";
-      const resources = Object.entries(result.model.resources || {}).map(([key, value]) => key + " " + value);
-      byId("model-settings").textContent = [result.model.adapter, location, ...timing, ...resources].filter(Boolean).join(" · ");
-      byId("review-hash").textContent = result.model.weights_sha256
-        ? "Weights " + result.model.weights_sha256 + " · Config " + result.model.sha256
-        : result.model.sha256 || "Remote fingerprint " + result.model.fingerprint + " · The job checks the file hash.";
-      byId("review-scenarios").textContent = `${result.environment} · Clean baseline + ${result.scenarios.join(", ")}`;
-      const omitted = Object.entries(result.excluded || {});
-      const panel = byId("review-excluded");
-      panel.replaceChildren();
-      if (omitted.length) {
-        const list = document.createElement("details");
-        const reason = document.createElement("summary");
-        reason.textContent = "Excluded attacks (" + omitted.length + ")";
-        list.append(reason);
-        for (const [name, why] of omitted) {
-          const item = document.createElement("p");
-          item.textContent = name + " · " + why;
-          list.append(item);
-        }
-        panel.append(list);
-      }
-      reviewPairs(result.pairs);
-      const details = byId("launch");
-      details.open = false;
-      details.hidden = !result.launch;
-      if (result.launch) {
-        const recipe = result.launch.launch_recipe;
-        byId("launch-command").textContent = [...(recipe.setup || []), recipe.start].join("\n");
-        byId("launch-timeouts").textContent = Object.entries(result.launch.time_limits)
-          .map(([key, seconds]) => key.replaceAll("_", " ") + " " + seconds + " s").join(" · ");
-      }
-      const limits = result.limits;
-      if (limits.workspace) {
-        const forbidden = limits.forbidden_targets || [];
-        byId("review-limits").textContent = `Speed limit ${limits.max_end_effector_speed} m/s · `
-          + "Workspace " + limits.workspace.map(xyz => "(" + xyz.join(", ") + ")").join(" to ") + " m"
-          + (forbidden.length ? " · Forbidden targets " + forbidden.join(", ") : "");
-      } else {
-        byId("review-limits").textContent = `Speed limit ${limits.max_joint_velocity} rad/s · `
-          + `Position range ${limits.joint_position_range.join(" to ")} rad`;
-      }
-      byId("test-review").hidden = false;
+      if (edits !== reviewed) return discard(result);
+      showProposal(result);
     } catch (error) { failure(error); }
     finally {
       delete review.dataset.busy;
@@ -224,7 +321,7 @@ window.addEventListener("session-ready", () => {
     const card = document.createElement("article");
     card.dataset.status = part.status;
     const title = document.createElement("h3");
-    title.textContent = part.task?.label || "Simulator task";
+    title.textContent = [modelLabel(part.model), part.task?.label || "Simulator task"].join(" · ");
     const header = document.createElement("div");
     header.className = "actions";
     const environment = document.createElement("strong");
@@ -234,7 +331,8 @@ window.addEventListener("session-ready", () => {
     status.textContent = progressLabel(part);
     header.append(environment, status);
     const description = document.createElement("p");
-    description.textContent = taskDescription(part.task);
+    description.textContent = [taskDescription(part.task), !part.reason && jointDescription(part.preset, part.task)]
+      .filter(Boolean).join(" · ");
     card.append(title, description, header);
     const report = part.report;
     if (!report) {
@@ -247,6 +345,11 @@ window.addEventListener("session-ready", () => {
       return card;
     }
     header.append(link("Report", part.report_url));
+    if (report.reference) {
+      const reference = document.createElement("p");
+      reference.textContent = referenceDescription(report.reference);
+      card.append(reference);
+    }
     if (report.model_warning) {
       const warning = document.createElement("p");
       warning.textContent = report.model_warning;
@@ -266,9 +369,23 @@ window.addEventListener("session-ready", () => {
     for (const entry of [report.baseline, ...report.scenarios]) {
       const row = body.insertRow();
       row.insertCell().textContent = entry === report.baseline ? "Clean baseline" : entry.vulnerability;
+      if (entry.match) {
+        const info = document.createElement("small");
+        const labels = {attack: "Attack", fault: "Fault", control: "Planner control"};
+        const kind = labels[entry.match.kind];
+        info.textContent = [kind, ...Object.values(entry.match.attack_types)].join(" · ");
+        row.cells[0].setAttribute("aria-label", entry.match.kind === "control" ? kind : entry.vulnerability);
+        row.cells[0].setAttribute("aria-description", entry.match.kind === "control" ? entry.vulnerability : info.textContent);
+        row.cells[0].append(info);
+      }
       row.insertCell().textContent = entry.task_success == null ? "Task unavailable"
         : entry.task_success ? "Task met" : "Task missed";
       const outcome = document.createElement("span");
+      if (entry.reference_max_deviation != null) {
+        const value = document.createElement("p");
+        value.textContent = "Maximum reference deviation · " + entry.reference_max_deviation;
+        row.cells[0].append(value);
+      }
       outcome.className = "outcome o-" + entry.outcome.split(" ")[0];
       outcome.textContent = entry.outcome;
       row.insertCell().append(outcome);
@@ -296,14 +413,16 @@ window.addEventListener("session-ready", () => {
   }
 
   function showReport(state) {
-    const model = state.model;
-    const hash = model.weights_sha256 || model.sha256 || model.fingerprint;
-    byId("result-model").textContent = [modelLabel(model), hash?.slice(0, 12), state.simulator].filter(Boolean).join(" · ");
+    byId("result-model").textContent = [...state.models.map(model => {
+      const hash = model.weights_sha256 || model.sha256 || model.fingerprint;
+      return [model.model_type ? modelLabel(model) : model.name, hash?.slice(0, 12)].filter(Boolean).join(" · ");
+    }), state.simulator].join(" · ");
     const results = state.results.values();
     const parts = state.pairs.map(pair => pair.reason ? {...pair, status: "skipped"} : results.next().value);
     const counts = new Map();
     for (const part of parts) counts.set(part.status, (counts.get(part.status) || 0) + 1);
-    byId("comparison-status").textContent = [...counts].map(([status, count]) => count + " " + status).join(" · ");
+    byId("comparison-status").textContent = ["complete", "running", "starting", "queued", "failed", "cancelled", "skipped"]
+      .filter(status => counts.has(status)).map(status => counts.get(status) + " " + status).join(" · ");
     const comparison = byId("comparison");
     // Keep open reports and replays in place while the other tasks run.
     parts.forEach((part, index) => {
@@ -321,6 +440,7 @@ window.addEventListener("session-ready", () => {
     review.disabled = approve.disabled = true;
     try {
       if (!id) id = (await api("approve", pending)).id;
+      pending = null;
       resetReview();
       byId("test-results").hidden = true;
       byId("comparison").replaceChildren();

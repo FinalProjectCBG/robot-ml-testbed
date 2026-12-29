@@ -1,0 +1,78 @@
+"use strict";
+
+window.addEventListener("session-ready", () => {
+  if (!profile.chat) return;
+  const log = byId("chat-log");
+  const form = byId("chat-form");
+  const input = byId("chat-input");
+  const send = byId("send-chat");
+  const stop = byId("stop-chat");
+  const approve = byId("approve-test");
+  const advanced = byId("advanced-setup");
+  const badge = byId("chat-agent");
+  badge.textContent = profile.chat;
+  badge.classList.toggle("scripted", profile.chat === "Scripted demo");
+  byId("chat-unavailable").hidden = true;
+  byId("workspace-chat").hidden = badge.hidden = advanced.open = false;
+  form.onchange = event => event.stopPropagation();
+
+  function line(role, text) {
+    const item = document.createElement("div");
+    item.className = "msg " + role;
+    item.textContent = text;
+    log.append(item);
+    log.scrollTop = log.scrollHeight;
+  }
+
+  let current = 0;
+  async function submit(body, text) {
+    const turn = ++current;
+    if (text) line("user", text);
+    input.placeholder = "Reply or change the test…";
+    send.disabled = send.hidden = approve.disabled = true;
+    stop.hidden = false;
+    stop.disabled = !!body.cancel;
+    try {
+      const result = await api("workspace/chat", {conversation: profile.conversation, ...body});
+      if (turn !== current) return;
+      line("agent", result.reply);
+      if (!body.cancel && !result.preserve && !result.fallback) {
+        window.dispatchEvent(new CustomEvent("workspace-draft", {detail: result.draft}));
+      }
+      if (result.proposal) {
+        window.dispatchEvent(new CustomEvent("workspace-preview", {detail: result.proposal}));
+      } else if (!result.preserve) {
+        window.dispatchEvent(new Event("workspace-reset"));
+      }
+      if (result.fallback) advanced.open = true;
+    } catch (error) {
+      if (turn !== current) return;
+      window.dispatchEvent(new Event("workspace-reset"));
+      line("agent", error.message);
+    } finally {
+      if (turn === current) {
+        send.disabled = send.hidden = false;
+        stop.hidden = true;
+        approve.disabled = !byId("cancel-test").hidden;
+        if (!body.cancel) input.focus({preventScroll: true});
+      }
+    }
+  }
+
+  function cancelReply() {
+    if (!stop.hidden && !stop.disabled) submit({cancel: true});
+  }
+  stop.onclick = cancelReply;
+  advanced.addEventListener("input", cancelReply);
+  byId("cancel-proposal").addEventListener("click", cancelReply);
+  form.onsubmit = event => {
+    event.preventDefault();
+    const message = input.value.trim();
+    if (!message || send.disabled) return;
+    input.value = "";
+    submit({message}, message);
+  };
+  window.addEventListener("workspace-upload", ({detail}) => {
+    if (!advanced.open) submit({upload: detail.id}, "Uploaded " + detail.name);
+  });
+});
