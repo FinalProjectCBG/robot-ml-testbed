@@ -150,6 +150,62 @@ def test_picker_and_proposal_exclude_incompatible_offsets_and_two_joint_uploads(
     assert "3 joints" in review["excluded"]["sensor-offset"]
 
 
+def moving_target_campaign(plugin_site, path, target):
+    from test_plugin_simulators import enable, grid, preview_simulator
+
+    admin, user = visitor(plugin_site("admin")), visitor(plugin_site())
+    files = grid()
+    manifest = json.loads(files["manifest.json"])
+    del manifest["launch_recipe"], manifest["time_limits"]
+    manifest["capabilities"].append("target-motion")
+    manifest.update({"module": "grid_world.py", "class": "Grid", "joint_count": len(target), "joint_target": target})
+    files["manifest.json"] = json.dumps(manifest)
+    files["grid_world.py"] = f"""from testbed.mock_sim import MockArmSim
+
+class Grid(MockArmSim):
+    OPTIONS = ("target",)
+
+    def __init__(self, trigger_at_step=None, target=None):
+        super().__init__(joint_count={len(target)}, trigger_at_step=trigger_at_step, target=target or {target})
+
+    def set_target(self, target):
+        if len(target) != self.joint_count:
+            raise ValueError("Need one target angle per joint")
+        super().set_target(target)
+"""
+    enable(admin, preview_simulator(admin, files)[1])
+    model = upload(user, path.read_bytes(), path.name)[1]
+    return user, {"models": [model["id"]], "simulator": "grid-world", "environments": ["default"],
+                  "tasks": ["default"], "attacks": ["target-shift"]}
+
+
+def test_target_shift_requires_one_angle_per_joint_before_approval(plugin_site, simulators):
+    user, choice = moving_target_campaign(plugin_site, THREE, [1, -.5, .75])
+    code, denial = user.request("/api/campaign", choice)
+    assert code == 400 and "3 joints" in denial["error"]
+    assert user.request("/api/approve", {})[0] == 409
+    code, review = user.request("/api/campaign", dict(choice, attacks=["sensor-noise", "target-shift"]))
+    assert code == 200 and review["partial"]
+    assert review["scenarios"] == ["sensor-noise"] and "3 joints" in review["excluded"]["target-shift"]
+
+
+def test_step_log_tracks_the_live_target_after_a_shift(plugin_site, simulators):
+    user, choice = moving_target_campaign(plugin_site, POLICY, [1, -.5])
+    code, review = user.request("/api/campaign", choice)
+    assert code == 200 and not review["partial"]
+    code, run = user.request("/api/approve", approval(review))
+    assert code == 202
+    report = await_report(user, run["id"])
+    fault, = report["scenarios"]
+    assert fault["vulnerability"] == "target-shift" and fault["outcome"] != "error"
+    code, log = user.request(fault["log_url"])
+    assert code == 200
+    rows = [json.loads(line) for line in log.splitlines()]
+    assert rows[39]["task_target"] == [1, -.5]
+    assert rows[40]["task_target"] == [-1, 1]
+    assert rows[-1]["task_target"] == [-1, 1]
+
+
 def test_invalid_joint_layouts_are_rejected_and_declared_widths_drive_task_checks(plugin_site, simulators):
     from test_plugin_scenes import WEST, worlds
     from test_plugin_simulators import enable, preview_simulator

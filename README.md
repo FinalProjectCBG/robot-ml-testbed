@@ -60,7 +60,7 @@ Earlier reports used 0.000000001 rad/s. In `sensor-offset` with the bundled cont
 
 ## Plan a test in Workspace
 
-Start the private user website with a [configured chat provider](#choose-a-chat-agent). The operator supplies a trusted configuration for a model that supports tool calls. Use the existing secret store for any required key. An operator can also supply a [registered model catalog](docs/named-models.md) with `--model-catalog`.
+Start the private user website with a [configured chat provider](#choose-a-chat-agent). The operator supplies a trusted configuration for a model that supports tool calls. Use the existing secret store for any required key. An operator can also supply a [model registry](docs/named-models.md) with `--model-catalog`.
 
 ```sh
 python scripts/chat_ui.py --plugin-role user --llm-config ~/.config/robot-testbed/agent-llm.personal.json --port 0 --open

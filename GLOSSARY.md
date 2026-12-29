@@ -165,7 +165,7 @@ The part of the testbed that turns a test request into scenarios, and lists ever
 _Avoid_: selector, planner (for the picker)
 
 **Proposal**:
-A test request the chat agent has written, checked by the request validator and shown to the user as exact JSON. It runs only after the user approves that exact text, and one approval starts one run.
+The validated work presented for approval. In the original operator chat, the user reviews the exact JSON of one test request and approves one run. In Workspace, the user reviews a campaign summary and approves only the listed runnable combinations. A partial campaign requires explicit approval of the partial selection ([ADR 0014](docs/adr/0014-workspace-campaign-approval.md)).
 _Avoid_: plan, draft (for a request awaiting approval)
 
 **Approval gate**:
@@ -254,7 +254,7 @@ _Avoid_: wizard, questionnaire, onboarding
 ## Conversation
 
 **Conversation**:
-One chat with the agent about one model on one machine: its first approved run, and any re-runs and fixes that follow. New run ends it and starts another.
+The exchange with the agent until the user chooses **New run**. In the original operator chat, it covers one model on one machine, including re-runs and fixes. In Workspace, it can cover several models in one campaign, corrections to the draft and questions about results. **New run** clears the Workspace draft and history while keeping the session’s models.
 _Avoid_: session, thread, chat (for the unit)
 
 **Phase**:

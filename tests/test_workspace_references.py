@@ -92,6 +92,26 @@ def test_self_comparisons_and_incompatible_reference_files_cannot_be_offered(plu
     assert "backdoor-trigger" not in catalog["available"]
 
 
+def test_camera_reference_requires_an_environment_with_a_camera(plugin_site):
+    import hashlib
+
+    camera = POLICY.with_name("perception_policy.npz")
+    pair = {"name": "Camera", "for_sha256": SHA, "sha256": hashlib.sha256(camera.read_bytes()).hexdigest(),
+            "path": str(camera), "tolerance": .25}
+    user = visitor(plugin_site(model_catalog={"models": [], "references": [pair]}))
+    model = upload(user)[1]["id"]
+    for simulator, expected in [("mock-sim", ["Camera"]), ("mujoco", [])]:
+        choice = {"model": model, "simulator": simulator, "environment": "default"}
+        code, catalog = user.request("/api/attacks", choice)
+        assert code == 200
+        assert [ref["name"] for ref in catalog["references"]] == expected, simulator
+        code, review = user.request("/api/propose", dict(choice, attack="backdoor-trigger"))
+        if simulator == "mujoco":
+            assert code == 400 and "verified reference" in review["error"]
+        else:
+            assert code == 200 and review["reference"]["name"] == "Camera"
+
+
 def two_clean_models():
     pair = json.loads(DEMO.read_text())["references"][0]
     second = dict(pair, path=str(POLICY.with_name("language_policy.npz")), name="Language policy",
