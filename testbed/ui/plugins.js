@@ -35,6 +35,7 @@ async function start() {
   try {
     profile = await api("session", accountSite ? undefined : {});
     if (accountSite) {
+      watchSession(profile.csrf);
       byId("account").hidden = false;
       byId("demo").hidden = !profile.offline_demo;
       byId("end-session").textContent = "Sign out";

@@ -435,8 +435,10 @@ def approve(handler, session):
         expected["partial"] = True
     if approval != expected:
         return handler.error(409, "The proposal has changed. Review it again.")
-    if handler.worker_block or not jobs:
-        return handler.error(503, handler.worker_block or "An isolated worker is required.")
+    if handler.worker_block:
+        return handler.approve_preview(session, ticket, summary)
+    if not jobs:
+        return handler.error(503, "An isolated worker is required.")
     session.pending = None
     simulator = summary["environment"]
     children = []

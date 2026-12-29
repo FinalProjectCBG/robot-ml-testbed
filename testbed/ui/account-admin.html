@@ -63,8 +63,13 @@
               <option value="admin">Admin</option>
             </select>
             <button id="change-role">Change role</button>
+            <button id="suspend">Suspend access</button>
           </div>
-          <small>A role change signs this account out of all sessions.</small>
+          <small>Changing a role or suspending access ends all sessions and cancels unfinished work.</small>
+        </div>
+        <div id="suspension">
+          <button id="reinstate">Reinstate access</button>
+          <small id="restore-role"></small>
         </div>
       </form>
       <p id="notice" role="status"></p>

@@ -8,7 +8,7 @@ h4 { width: 100%; border-top: 1px solid var(--line); padding-top: 18px; font-siz
 .layout { display: grid; grid-template-columns: minmax(210px, 29%) 1fr; align-items: start; gap: 30px; }
 nav { min-width: 0; }
 #accounts { display: grid; gap: 6px; margin-top: 15px; }
-#accounts button, #refresh, #reject { padding: 10px 14px; min-height: 40px; color: var(--ink);
+#accounts button, #refresh, #reject, #suspend { padding: 10px 14px; min-height: 40px; color: var(--ink);
   background: var(--panel); border: 1px solid var(--line); }
 #accounts button { min-width: 0; overflow-wrap: anywhere; text-align: left; }
 #accounts span { font-weight: 500; color: var(--muted); font-size: 13px; }
@@ -21,13 +21,13 @@ section { width: 100%; align-items: stretch; padding: 22px 26px; background: var
 #request { background: var(--raised); padding: 12px 15px; border-radius: 9px; }
 p { max-width: none; font-size: 15px; white-space: pre-line; }
 #reason { margin-top: 3px; color: var(--ink); }
-#pending, #permissions { display: grid; gap: 8px; }
+#pending, #permissions, #suspension { display: grid; gap: 8px; }
 label { font-size: 14px; }
 label small { font-weight: 400; margin-left: 8px; }
 textarea, select { background: var(--bg); padding: 9px 12px; font-size: 15px; }
 .actions { justify-content: start; flex-wrap: wrap; }
 .actions button { margin-top: 3px; }
-#reject { color: var(--fail); border-color: var(--edge); min-height: 46px; }
+#reject, #suspend { color: var(--fail); border-color: var(--edge); min-height: 46px; }
 #role { width: min(230px, 100%); }
 #history { padding: 0; margin: 0; list-style: none; color: var(--muted); font-size: 14px; }
 #history strong { color: var(--ink); margin-right: 10px; }
