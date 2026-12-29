@@ -284,14 +284,15 @@ window.addEventListener("session-ready", () => {
     byId("setup").dispatchEvent(new Event("change"));
     if (!task.disabled) refreshAttacks().catch(failure);
   };
-  function jointControls(scene) {
+  function jointControls(scene, goal) {
     const available = choices[scene.simulator] || [];
     const selected = scene.environments.map(id => available.find(item => item.id === id));
     const notice = byId("environment-conflict");
     notice.textContent = selected.map(item => item?.reason).filter(Boolean).join(" ");
     notice.hidden = !notice.textContent;
-    const primary = selected[0];
-    const names = primary?.joint_names || ["Joint 1", "Joint 2"];
+    // A partial campaign can skip the first environment. Keep the selection order for review.
+    const layout = selected.find(item => item && (item.joint_count ?? 2) === goal?.length) || selected[0];
+    const names = layout?.joint_names || ["Joint 1", "Joint 2"];
     const container = byId("joint-goals");
     const ids = selectedNames("model");
     custom.parentElement.hidden = !!model.value && ![...model.options].some(option =>
@@ -309,7 +310,7 @@ window.addEventListener("session-ready", () => {
     if (container.dataset.layout === key) return;
     container.dataset.layout = key;
     const instruction = byId("one-run-instruction");
-    instruction.value = primary?.instruction || "";
+    instruction.value = layout?.instruction || "";
     byId("joint-tolerance").value = "";
     container.replaceChildren();
     names.forEach((name, index) => {
@@ -343,7 +344,8 @@ window.addEventListener("session-ready", () => {
   };
   async function refreshTasks(selected, draft) {
     const scene = {simulator: simulator.value, environments: selectedNames("environment")};
-    jointControls(scene);
+    const oneRun = draft ? draft.one_run_task : taskSettings()?.one_run_task;
+    jointControls(scene, oneRun?.success.goal);
     if (draft?.one_run_task) {
       const {instruction, success} = draft.one_run_task;
       byId("one-run-instruction").value = instruction || "";
