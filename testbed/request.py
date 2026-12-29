@@ -23,7 +23,7 @@ from .evaluations import evaluation_metadata, missing_visibility, selected_evalu
 from .plugins import TEST_PLUGINS, validate_tests
 from .rating import rate_report
 from .resilience import resilience_index, validate_weights
-from .trials import baseline_record, schedule, trial_record
+from .trials import apply_trial_seed, baseline_record, schedule, trial_record
 from .models import MODELS
 from .environment_process import (LEVEL as PROCESS_LEVEL, check_environment_process, environment_declaration,
                                   simulator_details)
@@ -476,8 +476,14 @@ def effective_settings(request, model_type, environments=None):
             environment = process["name"] if level == PROCESS_LEVEL else None
         else:
             environment = _pick_environment(needed, level, environments)
-        return _scenario_settings(request, defaults, environment, overrides)
+        resolved = _scenario_settings(request, defaults, environment, overrides)
+        # External processes declare seed support only at startup, after approval.
+        return resolved if process else apply_trial_seed(resolved, settings["seed"], environments)
 
+    if settings["seed"] is not None:
+        settings["seed_rule"] = ("On adapters that support seeding, metadata.seed overrides environment seeds "
+                                 "for the first trial and increases by one per repetition. "
+                                 "External processes confirm seed support after approval.")
     settings["preflight_picks"], _ = pick_scenarios(model_type, request, environments)
     settings["baseline"] = resolve(_type_capabilities(model_type, level), {})
     settings["scenarios"] = {}

@@ -4,6 +4,7 @@ import json
 import pytest
 
 from scripts.vla_example import Gentle, Place, TriggerResponse, request
+from test_libero_environment import fake_libero  # noqa: F401
 from test_vla_review import offline_request, scene_request
 from testbed import load_model_types, register_model, run_request
 from testbed.agent import ApprovalGate
@@ -386,3 +387,23 @@ def test_malformed_action_cannot_be_reported_as_an_open_gripper_command(tmp_path
     evidence = trial["judgment"]["evidence"]
     assert evidence["open_command_steps"] == [8]
     assert evidence["release_steps"] == [8]
+
+
+def test_preview_discloses_trial_seed_precedence_before_approval(fake_libero):
+    from test_matched_trials import request as matched_request
+
+    entry = matched_request(environment_options={"libero": {"seed": 5, "camera_size": 8}},
+                            overrides={"adversarial-patch": {"environment_options": {"seed": 11}}},
+                            metadata={"seed": 20, "trials": 2, "reasons": {"adversarial-patch": "check actions"}})
+    gate = ApprovalGate()
+    proposal = gate.propose(entry)
+    preview = json.loads(proposal.text)["metadata"]["effective_settings"]
+    assert preview["baseline"]["environment_options"]["seed"] == 20
+    assert preview["scenarios"]["adversarial-patch"]["environment_options"]["seed"] == 20
+    assert "overrides" in preview["seed_rule"] and "one" in preview["seed_rule"]
+    gate.approve(proposal.id, proposal.digest)
+    report = gate.run(proposal.id)
+    assert report["effective_settings"] == preview
+    assert report["request"]["environment_options"]["libero"]["seed"] == 5
+    assert report["request"]["overrides"]["adversarial-patch"]["environment_options"]["seed"] == 11
+    assert [trial["seed"] for trial in report["trials"]] == [20, 21]

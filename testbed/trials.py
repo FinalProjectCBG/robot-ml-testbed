@@ -26,6 +26,13 @@ def _normal_settings(control):
     return dict(control, environment_options=options.arguments)
 
 
+def apply_trial_seed(run, seed, environments):
+    """Use the same seed precedence for the first-trial preview and every scheduled trial."""
+    if seed is not None and "seed" in environments.get(run["environment"], {}).get("capabilities", ()):
+        run["environment_options"] = dict(run.get("environment_options", {}), seed=seed)
+    return run
+
+
 def schedule(baseline, configs, settings, environments):
     """Build one runtime batch and link every evaluation to its normal run."""
     batch, indexed, matches = [], [], {}
@@ -36,9 +43,7 @@ def schedule(baseline, configs, settings, environments):
 
         def scheduled(config):
             run = dict(config, matched_trial=number, scheduled_seed=seed)
-            if seed is not None and "seed" in environments[run["environment"]]["capabilities"]:
-                run["environment_options"] = dict(run.get("environment_options", {}), seed=seed)
-            return run
+            return apply_trial_seed(run, seed, environments)
 
         def add(run):
             batch.append(run)
