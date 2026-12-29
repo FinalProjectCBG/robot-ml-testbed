@@ -487,6 +487,29 @@ def test_out_of_order_labels_and_unsupported_goals_get_a_targeted_followup(plugi
     assert "models" in correction["draft"] and "tasks" in correction["draft"]
 
 
+@pytest.mark.parametrize("source", ["chat", "manual"])
+def test_fully_blocked_campaign_explains_each_model_task_and_environment(plugin_site, agent, source):
+    client = visitor(plugin_site(llm_config=agent.config))
+    path = Path("models/three_joint_policy.npz")
+    model = upload(client, path.read_bytes(), path.name)[1]
+    settings = {"models": [model["id"]], "simulator": "mujoco", "tasks": ["default"],
+                "environments": ["default", "three-joint-arm"], "attacks": ["sensor-offset"]}
+    if source == "chat":
+        agent.answer = settings
+        turn = ask(client, "Try the three-joint policy with sensor offset on the default and three-joint "
+                           "MuJoCo arms using the native task.")
+        assert not turn["proposal"]
+        error = turn["reply"]
+    else:
+        status, result = client.request("/api/campaign", settings)
+        assert status == 400
+        error = result["error"]
+    assert client.request("/api/approve", {})[0] == 409
+    assert path.name in error and "reach the target" in error.lower()
+    assert "Default needs 2 joints" in error and "policy commands 3" in error
+    assert "Three-joint arm" in error and "sensor offset needs one value for each of the 3 joints" in error
+
+
 def test_partial_comparison_with_verified_references_matches_manual_review(plugin_site, agent):
     from test_plugin_models import POLICY
     from test_workspace_references import DEMO as references
