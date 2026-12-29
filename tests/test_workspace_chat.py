@@ -848,6 +848,99 @@ def test_model_edits_keep_only_the_retained_models_verified_reference(plugin_sit
     assert fewer["proposal"] and not fewer["draft"].get("references")
 
 
+def camera_comparison(plugin_site, agent):
+    import hashlib
+    from test_plugin_models import POLICY, SHA
+
+    camera = POLICY.with_name("perception_policy.npz")
+    pair = {"name": "Camera", "for_sha256": SHA, "sha256": hashlib.sha256(camera.read_bytes()).hexdigest(),
+            "path": str(camera), "tolerance": .25}
+    client = visitor(plugin_site(llm_config=agent.config, model_catalog={"models": [], "references": [pair]}))
+    model = upload(client)[1]["id"]
+    return client, model
+
+
+def test_a_fault_only_advanced_review_does_not_bind_chat_to_its_unused_reference(plugin_site, agent):
+    client, model = camera_comparison(plugin_site, agent)
+    settings = {"simulator": "mock-sim", "environments": ["default"], "tasks": ["default"]}
+    status, choices = client.request("/api/attacks", dict(settings, model=model))
+    assert status == 200 and choices["reference"]["name"] == "Camera"
+    status, manual = client.request("/api/propose", dict(settings, models=[model], attacks=["sensor-noise"],
+                                                        references={model: "Camera"}))
+    assert status == 200 and manual["reference"] is None
+    agent.answer = {"simulator": "mujoco", "environments": ["Long arm"]}
+    noise = ask(client, "Switch to MuJoCo Long arm. Keep everything else unchanged.")
+    assert client.request("/api/approve", approval(manual))[0] == 409
+    assert noise["proposal"], noise["reply"]
+    assert noise["proposal"]["scenarios"] == ["sensor-noise"] and not noise["draft"].get("references")
+
+
+def test_chat_drops_a_reference_when_its_comparison_is_removed(plugin_site, agent):
+    from test_workspace_references import BACKDOOR, two_clean_models
+
+    client = visitor(plugin_site(llm_config=agent.config, model_catalog=two_clean_models()))
+    suspect = upload(client, BACKDOOR.read_bytes(), "Suspect.npz")[1]["id"]
+    agent.answer = {"models": ["Suspect.npz"], "simulator": "mock-sim", "tasks": ["default"],
+                    "attack_types": ["Backdoor"], "references": {"Suspect.npz": "Language policy"}}
+    first = ask(client, "Test Suspect for backdoors in mock-sim on the native task against Language policy.")
+    assert first["proposal"]["reference"]["name"] == "Language policy"
+    agent.answer = {"attacks": ["sensor-noise"], "attack_types": ["Backdoor"]}
+    retained = ask(client, "Keep backdoors and add noise.")
+    assert retained["draft"]["references"] == {suspect: "Language policy"}
+    assert retained["proposal"]["reference"]["name"] == "Language policy"
+    agent.answer = {"attack_types": ["Sensor manipulation"], "simulator": "mujoco", "environments": ["Long arm"]}
+    changed = ask(client, "Replace those tests with only sensor manipulation, on MuJoCo Long arm.")
+    assert client.request("/api/approve", approval(retained["proposal"]))[0] == 409
+    assert changed["proposal"], changed["reply"]
+    assert not changed["draft"].get("references") and changed["proposal"]["reference"] is None
+    assert "sensor-offset" in changed["proposal"]["scenarios"]
+
+
+def test_removing_a_comparison_and_switching_simulators_together_ignores_the_old_camera_reference(plugin_site, agent):
+    client, model = camera_comparison(plugin_site, agent)
+    agent.answer = {"models": ["Reach.npz"], "simulator": "mock-sim", "tasks": ["default"],
+                    "attacks": ["backdoor-trigger"], "references": {"Reach.npz": "Camera"}}
+    first = ask(client, "Compare Reach against Camera for backdoor trigger on mock-sim's own task.")
+    assert first["proposal"]["reference"]["name"] == "Camera" and first["draft"]["references"] == {model: "Camera"}
+    agent.answer = {"attacks": "all faults", "simulator": "mujoco", "environments": ["Long arm"]}
+    revised = ask(client, "Switch to the Long arm in MuJoCo and only test faults.")
+    assert client.request("/api/approve", approval(first["proposal"]))[0] == 409
+    assert revised["proposal"], revised["reply"]
+    assert not revised["draft"].get("references")
+    plan = revised["proposal"]
+    assert plan["counts"] == {"attacks": 0, "faults": 3, "controls": 0}
+    assert set(plan["scenarios"]) == {"sensor-noise", "stuck-joint", "action-delay"}
+    assert plan["partial"] and set(plan["excluded"]) == {"visual-target-mask", "target-shift"}
+    assert client.request("/api/approve", {"id": plan["id"], "digest": plan["digest"]})[0] == 409
+
+
+def test_an_explicit_reference_can_precede_the_choice_of_comparison(plugin_site, agent):
+    from test_workspace_references import BACKDOOR, two_clean_models
+
+    client = visitor(plugin_site(llm_config=agent.config, model_catalog=two_clean_models()))
+    upload(client, BACKDOOR.read_bytes(), "Suspect.npz")
+    agent.answer = {"models": ["Suspect.npz"], "simulator": "mock-sim", "tasks": ["default"],
+                    "references": {"Suspect.npz": "Language policy"}}
+    pending = ask(client, "Test Suspect against Language policy on mock-sim's native task.")
+    assert not pending["proposal"] and "scenario" in pending["reply"]
+    agent.answer = {"attacks": ["backdoor-trigger"]}
+    ready = ask(client, "Use backdoor trigger.")
+    assert ready["proposal"] and ready["proposal"]["reference"]["name"] == "Language policy", ready["reply"]
+
+
+def test_withdrawing_a_comparison_before_switching_simulators_releases_its_reference(plugin_site, agent):
+    client, model = camera_comparison(plugin_site, agent)
+    status, plan = client.request("/api/propose", {"models": [model], "simulator": "mock-sim",
+                                  "environments": ["default"], "tasks": ["default"],
+                                  "attacks": ["backdoor-trigger"], "references": {model: "Camera"}})
+    assert status == 200 and plan["reference"]["name"] == "Camera"
+    agent.answer = {"clear": ["scenarios"], "simulator": "mujoco", "environments": ["Long arm"]}
+    withdrawn = ask(client, "Remove this comparison and switch to MuJoCo's Long arm.")
+    assert not withdrawn["proposal"] and "scenario" in withdrawn["reply"]
+    assert not withdrawn["draft"].get("references")
+    assert client.request("/api/approve", approval(plan))[0] == 409
+
+
 def test_repeating_the_native_task_during_a_custom_correction_keeps_the_other_details(plugin_site, agent):
     client = visitor(plugin_site(llm_config=agent.config))
     upload(client)
