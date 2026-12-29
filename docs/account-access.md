@@ -47,7 +47,9 @@ Check for skipped browser tests. The [Chrome walkthrough](../tests/test_account_
 
 ## AWS readiness and cost limits
 
-**Deployment is on hold.** The personal AWS Free Tier account has a **$0 out-of-pocket budget**. On 29 December 2026, after the account owner updated permissions for `robot-student`, STS verified the caller and Cognito `ListUserPools` succeeded. The complete response contained **zero user pools in `us-east-1`**. Live sign-in in that region needs a user pool, an app client and a hosted domain. No resources were created and no live registration was tested.
+**Live sign-in is pending.** The personal AWS Free Tier account has a **$0 out-of-pocket budget**. After the owner created a pool in CloudShell, the latest read-only Cognito `ListUserPools` check found **one pool in `us-east-1`**. The restricted profile could list the pool but lacked permission to inspect its settings or MFA configuration. The creation script requested Lite, username sign-in with a verified email alias, email recovery and required authenticator codes. Verify these settings before relying on them.
+
+The pool creation step did not create a hosted domain or app client. Confirm the client, hosted domain, lab HTTPS origin and callback before testing real sign-up. The offline walkthrough uses fictional accounts.
 
 Before any separately authorized live work, recheck the temporary login with `aws sts get-caller-identity --profile robot-student` privately. Keep account identifiers out of reports. An authorized operator with access to the specific pool must verify its settings, regional availability, plan and quotas. The application needs no AWS CLI profile, IAM keys or permission to enumerate pools.
 
