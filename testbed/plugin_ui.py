@@ -189,6 +189,15 @@ class PluginHandler(BaseHTTPRequestHandler):
             self.authorized(session)
 
     def authorized(self, session):
+        if self.command == "GET" and self.path == "/api/attack-types":
+            from . import attack_types
+            return self.send(200, attack_types.read()["types"])
+        if self.command == "POST" and self.path == "/api/admin/attack-types":
+            from . import attack_types
+            return self.send(200, attack_types.update(self.read_json()))
+        if self.command == "POST" and self.path == "/api/admin/attacks/assign":
+            from . import attack_types
+            return self.send(200, attack_types.update(self.read_json(), assign=True))
         if self.command == "GET" and self.path == "/api/admin/attacks":
             from .attack_catalog import catalog
             return self.send(200, catalog())

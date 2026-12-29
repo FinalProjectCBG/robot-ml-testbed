@@ -55,6 +55,8 @@ Give each plugin a unique name of 1–80 ASCII letters, digits, hyphens or under
 
 Use `control-policy`, `vla` or `llm-planner` for the website. Specify `kind` as `attack` or `fault` and `medium` as `digital` or `physical`. Include `simulation` to run from Workspace. The failure description explains the scenario to a reader. The runner measures actual outcomes using its checks.
 
+An attack can suggest one or more techniques with an optional array such as `"attack_type": ["adversarial-image", "adversarial-patch"]`. **Add plugin → Attack manifest** lists the current IDs. Use each ID once. Leave the field out for faults and planner controls. Both the browser and server check the suggestions before review. The server checks again when enabling the ZIP.
+
 **3. [`offset.py`](../examples/plugin-website/angle-offset/offset.py) implements the attack.** Extend [`TestPlugin`](../testbed/plugins.py). Use one of these hooks and implement `realized(self)` to return a boolean indicating whether the attack took effect.
 
 | Hook | Method on the plugin | Expected behavior |
@@ -79,7 +81,11 @@ The check has five seconds, including imports. The arm and VLA trials run 256 st
 
 As an admin, open **Add plugin** and choose **Attack catalog**. Search by name or description and combine filters for model type, kind, hook, origin and test level. Select a scenario to inspect the failure rule, source and requirements. Expand **Settings** for the exact parameters, then choose **Download ZIP**. Use the arrow keys to move between scenarios or Escape to close the catalog. Reopen it to see newly enabled uploads. If the selected package changed, the server refuses the download until you review the current entry.
 
-The catalog is read-only and loads only on request. Moderators keep their existing upload and review permissions. The full catalog and package downloads require an admin session.
+The catalog loads on request. Only admins can inspect all scenarios, download packages and manage attack types. Moderators can still upload, review and enable their own packages.
+
+Open **Manage attack types** to create a type with a permanent lowercase ID and a display name. Renaming the display name preserves the ID and all memberships. Use the **Attack type** filter to find members. In a scenario’s details, check the applicable types and choose **Save membership**. Clear all boxes and save to ungroup the attack. Reassign or ungroup every member before deleting a type.
+
+These changes persist in `test_plugins/.attack-types.json` in the checkout. Each assignment replaces the suggestions for that exact package digest. The approved files and downloadable ZIP remain unchanged. A new package revision uses its own suggestions.
 
 The Attack catalog identifies a scenario by its model type and name. For example, both the control policy and stand-in have a `sensor-noise` scenario. The six MuJoCo scenarios comprise five built-ins and the `angle-offset` upload once enabled. An example appears only after it has passed review and its installation trial.
 

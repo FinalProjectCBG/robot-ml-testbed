@@ -6,15 +6,67 @@ window.addEventListener("session-ready", () => {
   const dialog = byId("attack-catalog");
   const search = byId("catalog-search");
   const count = byId("catalog-count");
+  const manager = byId("type-manager");
+  const edit = byId("type-edit");
+  const rename = byId("type-rename");
+  const typeFilter = byId("catalog-type");
+  let selected;
+  let types;
   let entries;
   let current;
   const results = byId("catalog-results");
   const filters = [
+    [typeFilter, "attack_type"],
     [byId("catalog-model"), "model_type"], [byId("catalog-kind"), "kind"], [byId("catalog-hook"), "hook"],
     [byId("catalog-origin"), "origin"], [byId("catalog-level"), "test_levels"],
   ];
 
   const details = byId("catalog-details");
+
+  edit.onchange = () => {
+    rename.value = types[edit.value] || "";
+    rename.disabled = byId("type-save").disabled = byId("type-delete").disabled = !edit.value;
+  };
+
+  function showTypes(labels, preferred) {
+    types = labels;
+    const filter = typeFilter.value;
+    typeFilter.options.length = 1;
+    edit.replaceChildren();
+    for (const [id, label] of Object.entries(types)) {
+      typeFilter.add(new Option(label, id));
+      edit.add(new Option(label + " · " + id, id));
+    }
+    if (Object.hasOwn(types, filter)) typeFilter.value = filter;
+    if (Object.hasOwn(types, preferred)) edit.value = preferred;
+    edit.onchange();
+  }
+
+  async function changeType(action) {
+    const request = current;
+    const id = action === "create" ? byId("type-id").value.trim() : edit.value;
+    const name = action === "create" ? byId("type-name").value.trim() : rename.value.trim();
+    const body = action === "delete" ? {action, id} : {action, id, name};
+    manager.inert = true;
+    feedback("Saving…", false, "type-note");
+    try {
+      const labels = await api("admin/attack-types", body);
+      if (current !== request) return;
+      const message = {create: "Created " + name, rename: "Renamed to " + name, delete: "Deleted " + types[id]};
+      if (action === "create") byId("type-id").value = byId("type-name").value = "";
+      showTypes(labels, id);
+      render(selected);
+      feedback(message[action] + ".", false, "type-note");
+    } catch (error) {
+      if (current === request) feedback(error.message, true, "type-note");
+    } finally {
+      if (current === request) manager.inert = false;
+    }
+  }
+
+  byId("type-create").onclick = () => changeType("create");
+  byId("type-save").onclick = () => changeType("rename");
+  byId("type-delete").onclick = () => changeType("delete");
 
   function element(tag, text) {
     const node = document.createElement(tag);
@@ -22,7 +74,50 @@ window.addEventListener("session-ready", () => {
     return node;
   }
 
+  function membership(entry) {
+    const group = document.createElement("fieldset");
+    group.className = "catalog-membership";
+    const options = document.createElement("div");
+    for (const [id, name] of Object.entries(types)) {
+      const box = document.createElement("input");
+      box.type = "checkbox";
+      box.value = id;
+      box.defaultChecked = entry.attack_type.includes(id);
+      const label = document.createElement("label");
+      label.append(box, name);
+      options.append(label);
+    }
+    const save = element("button", "Save membership");
+    save.disabled = true;
+    const boxes = [...options.querySelectorAll("input")];
+    options.onchange = () => {
+      save.disabled = boxes.every(box => box.checked === box.defaultChecked);
+    };
+    save.onclick = async () => {
+      const request = current;
+      const {model_type, name, digest} = entry;
+      const attack_type = boxes.filter(box => box.checked).map(box => box.value);
+      group.disabled = true;
+      feedback("Saving…", false, "type-note");
+      try {
+        await api("admin/attacks/assign", {model_type, name, digest, attack_type});
+        if (current !== request) return;
+        entry.attack_type = attack_type;
+        if (save.isConnected) render(entry);
+        feedback((attack_type.length ? "Saved membership for " : "Ungrouped ") + name + ".", false, "type-note");
+      } catch (error) {
+        group.disabled = false;
+        if (current === request) feedback(error.message, true, "type-note");
+      }
+    };
+    const actions = document.createElement("footer");
+    actions.append(save, element("span", "Clear all and save to ungroup this revision."));
+    group.append(element("legend", "Attack types · revision " + entry.digest.slice(0, 12)), options, actions);
+    return group;
+  }
+
   function select(button, entry) {
+    selected = entry;
     for (const item of results.children) {
       item.setAttribute("aria-pressed", item === button);
       item.tabIndex = item === button ? 0 : -1;
@@ -61,6 +156,7 @@ window.addEventListener("session-ready", () => {
       details.append(message);
     }
 
+    if (entry.kind === "attack" && v.planner_request?.role !== "allowed") details.append(membership(entry));
     const facts = document.createElement("dl");
     const rows = [
       ["Model type", entry.model_type], ["Kind", entry.kind + " · " + entry.origin],
@@ -91,7 +187,7 @@ window.addEventListener("session-ready", () => {
     }
   };
 
-  function render() {
+  function render(preferred) {
     if (!entries) return;
     const term = search.value.trim().toLowerCase();
     const matches = entries.filter(entry =>
@@ -112,8 +208,11 @@ window.addEventListener("session-ready", () => {
       button.onclick = () => select(button, entry);
       results.append(button);
     }
-    if (matches.length) select(results.firstElementChild, matches[0]);
-    results.scrollTop = 0;
+    if (matches.length) {
+      const index = Math.max(0, matches.indexOf(preferred));
+      select(results.children[index], matches[index]);
+      results.scrollTop = index ? results.children[index].offsetTop - results.firstElementChild.offsetTop : 0;
+    }
   }
 
   function reset() {
@@ -131,14 +230,17 @@ window.addEventListener("session-ready", () => {
 
   open.hidden = false;
   open.onclick = async () => {
-    const request = current = api("admin/attacks");
+    const request = current = Promise.all([api("admin/attacks"), api("attack-types")]);
     count.textContent = "Loading scenarios…";
     dialog.showModal();
     try {
-      const data = await request;
+      const [data, labels] = await request;
       if (request !== current) return;
+      showTypes(labels);
+      manager.hidden = false;
       entries = data;
       for (const [control, key] of filters) {
+        if (key === "attack_type") continue;
         const options = new Set(entries.flatMap(entry => entry[key]));
         for (const value of [...options].sort()) control.add(new Option(value, value));
       }
@@ -147,9 +249,16 @@ window.addEventListener("session-ready", () => {
       if (request === current) count.textContent = "Could not load the catalog. Close and reopen to retry.";
     }
   };
-  byId("close-catalog").onclick = () => dialog.close();
-  dialog.onclose = () => {
+  function clearCatalog() {
+    if (dialog.open) return;
     current = null;
+    manager.inert = manager.open = false;
+    manager.hidden = true;
+    selected = null;
+    edit.replaceChildren();
+    for (const input of manager.querySelectorAll("input")) input.value = "";
+    types = null;
+    byId("type-note").textContent = "";
     entries = null;
     reset();
     for (const [control] of filters) control.options.length = 1;
@@ -157,5 +266,10 @@ window.addEventListener("session-ready", () => {
     results.replaceChildren();
     details.replaceChildren();
     count.textContent = "";
+  }
+  byId("close-catalog").onclick = () => {
+    dialog.close();
+    clearCatalog();
   };
+  dialog.onclose = clearCatalog;
 });

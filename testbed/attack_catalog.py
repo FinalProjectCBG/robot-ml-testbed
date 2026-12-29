@@ -6,7 +6,7 @@ import json
 import re
 import zipfile
 
-from . import plugins, request
+from . import attack_types, plugins, request
 from .plugin_folders import Plugins, _same, folder_files, read_manifest
 from .plugin_uploads import ZIP_LIMIT, attack_models, digest as files_digest, record, validate_attack_contents
 
@@ -158,11 +158,25 @@ def _packages():
     yield from _uploads(reserved, contracts)
 
 
+def memberships():
+    """Return the active type names and exact scenario memberships without package contents."""
+    state = attack_types.read()
+    entries = {}
+    for binding, origin, files in _packages():
+        digest = files_digest(files)
+        entries[binding["model_type"], binding["name"]] = {
+            "digest": digest, "attack_type": attack_types.membership(binding, origin, digest, state),
+        }
+    return state["types"], entries
+
+
 def catalog():
     """List the current scenario records and the identity of their downloadable contents."""
+    state = attack_types.read()
     entries = []
     settings = ("test_plugins", "scenario", "failure_checks", "planner_request", "requires_reference")
     for binding, origin, files in _packages():
+        digest = files_digest(files)
         manifest = record(files["manifest.json"])
         # Format before the browser rounds integers larger than Number.MAX_SAFE_INTEGER.
         settings_json = json.dumps({key: binding[key] for key in settings if key in binding})
@@ -173,7 +187,8 @@ def catalog():
                             required_capabilities=sorted(set(manifest["required_capabilities"])
                                                          | set(binding.get("required_capabilities", []))),
                             requirements=manifest["requirements"] if origin == "built-in" else _pairing(binding),
-                            vulnerability=binding, settings_json=settings_json, digest=files_digest(files)))
+                            vulnerability=binding, settings_json=settings_json, digest=digest,
+                            attack_type=attack_types.membership(binding, origin, digest, state)))
     return entries
 
 
