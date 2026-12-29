@@ -119,19 +119,25 @@ class MachinePool:
                 return self._worker(row)
         raise RequestError(401, "Worker authentication required.")
 
-    def check_in(self, authorization, report):
+    @staticmethod
+    def quarantine(db, worker):
+        db.execute("UPDATE workers SET quarantine=1, generation=generation+1 WHERE id=?", (worker["id"],))
+
+    def check_in(self, authorization, report, *, observe):
         with self.transaction() as db:
             worker = self.authenticate(db, authorization)
             if not _valid_report(report):
                 raise RequestError(400, "Invalid worker check-in.")
             # Remember a missed heartbeat even after contact resumes. A zero busy
             # count alone does not prove that the old processes have been stopped.
-            quarantine = worker["cleanup_required"] and not report["clean"]
+            failed = worker["health"] == "healthy" and not (report["isolation"] and report["offline"])
+            quarantine = (worker["cleanup_required"] or failed) and not report["clean"]
             db.execute("""UPDATE workers SET report=?, boot=?, last_seen=?, quarantine=?,
                           generation=generation+?, drained=? WHERE id=?""",
-                       (json.dumps(report), self.boot, self.clock(), quarantine, worker["health"] == "offline",
+                       (json.dumps(report), self.boot, self.clock(), quarantine, failed or worker["health"] == "offline",
                         worker["mode"] == "draining" and report["clean"], worker["id"]))
             updated = self.authenticate(db, authorization)
+            observe(updated)
             return {"ready": updated["ready"], "cleanup_required": updated["cleanup_required"],
                     "interval": 10, "limits": updated["limits"]}
 

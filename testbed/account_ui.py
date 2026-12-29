@@ -2,6 +2,7 @@
 import fcntl
 import hmac
 import html
+import json
 import math
 import os
 import re
@@ -19,6 +20,7 @@ from . import linked_models, model_sources
 from .accounts import Accounts
 from .cognito import Cognito
 from .machine_pool import MachinePool
+from .pool_jobs import PoolJobs
 from .plugin_ui import ASSETS, EXAMPLES, PLUGIN_ROLES, PluginHandler, RequestError, Session, UI, shared_catalog_root
 from .plugin_uploads import publication
 
@@ -93,6 +95,7 @@ class AccountServer(ThreadingHTTPServer):
         with self.session_lock:
             session = self.sessions.pop(token, None)
             if session:
+                self.jobs.revoke(session)
                 for cancel in session.cancellations.values():
                     cancel.set()
         if session is not None:
@@ -142,6 +145,11 @@ class AccountServer(ThreadingHTTPServer):
                 continue
             if not self.accounts.valid_access(session, accounts.get(session.account_id)):
                 self.revoke(token)
+        try:
+            self.jobs.sweep()
+        except sqlite3.Error:
+            # Retry at the next sweep. Every worker request also checks access.
+            pass
 
     def check_session(self, token, session, *, active=False):
         with self.session_lock:
@@ -310,7 +318,8 @@ class AccountHandler(PluginHandler):
 
     def account_route(self):
         server = self.server
-        if self.command == "POST" and self.path in ("/api/worker/enroll", "/api/worker/check-in"):
+        if self.command == "POST" and self.path in ("/api/worker/enroll", "/api/worker/check-in",
+                                                    "/api/worker/claim", "/api/worker/job"):
             if any(self.headers.get_all("Cookie", [])):
                 return self.error(403, "Use a separate worker client.")
             auth = self.headers.get_all("Authorization", [])
@@ -320,7 +329,17 @@ class AccountHandler(PluginHandler):
                 return self.send(201, server.pool.enroll(self.read_json()))
             if len(auth) != 1:
                 return self.error(401, "Worker authentication required.")
-            return self.send(200, server.pool.check_in(auth[0], self.read_json()))
+            if self.path == "/api/worker/job":
+                # Authenticate before accepting a large report. Check again at commit.
+                with server.accounts.connect() as db:
+                    server.pool.authenticate(db, auth[0])
+                data = json.loads(self.read_body(limit=17 * 1024**2).decode())
+                if not isinstance(data, dict):
+                    raise RequestError(400, "Expected an assignment event.")
+                return self.send(200, server.jobs.event(auth[0], data))
+            if self.path == "/api/worker/claim":
+                return self.send(200, server.jobs.claim(auth[0], self.read_json()))
+            return self.send(200, server.pool.check_in(auth[0], self.read_json(), observe=server.jobs.observe))
         cookie = SimpleCookie(self.headers.get("Cookie", "")).get(self.cookie_name)
         if self.command == "GET" and server.cognito:
             if self.path == "/auth/login":
@@ -542,6 +561,7 @@ def make_account_server(state_dir, port=8765, *, offline_demo=False, cognito=Non
     server.references = ()
     try:
         server.pool = MachinePool(accounts, clock)
+        server.jobs = PoolJobs(server, IDLE_TIMEOUT)
         server.root = server.resources.enter_context(private_visits(Path(state_dir) / "sessions", offline_demo))
     except Exception:
         server.server_close()
