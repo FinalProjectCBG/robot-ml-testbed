@@ -42,10 +42,14 @@ async function start() {
 }
 
 byId("new-run").onclick = async () => {
+  byId("workspace-chat").hidden = true;
   try {
     await api("new-run", {});
     location.reload();
-  } catch (error) { feedback(error.message, true, "session-note"); }
+  } catch (error) {
+    byId("workspace-chat").hidden = !profile.chat;
+    feedback(error.message, true, "session-note");
+  }
 };
 byId("end-session").onclick = async () => {
   try {

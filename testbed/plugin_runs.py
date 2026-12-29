@@ -375,6 +375,7 @@ def approve(handler, session):
                              "scenarios": list(proposal.picked)})
     except (OSError, ValueError, KeyError, RequestError):
         return handler.error(409, "The approved selection changed. Review a fresh proposal.")
+    session.last_run = ticket
     session.runs[ticket] = {"status": "starting", "simulator": simulator, "preset": children[0]["preset"],
                             "model": children[0]["model"], "task": children[0]["task"], "models": summary["models"],
                             "pairs": summary["pairs"], "results": children}

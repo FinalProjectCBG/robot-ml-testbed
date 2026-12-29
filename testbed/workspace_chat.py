@@ -170,6 +170,20 @@ def validated(response):
     return edit
 
 
+def outcomes(session):
+    """Only measured values from this conversation. Never forward logs, commands or operator details."""
+    latest = session.runs.get(session.last_run, {})
+    results = []
+    for row in latest.get("results", []):
+        item = {"model": row["model"]["name"], "environment": row["preset"]["label"], "status": row["status"]}
+        report = row.get("report")
+        if report:
+            item["outcomes"] = {scenario.get("vulnerability") or "baseline": scenario["outcome"]
+                                for scenario in [report["baseline"], *report["scenarios"]]}
+        results.append(item)
+    return results
+
+
 def begin(session, body):
     if not session.chat or body.get("conversation") != session.conversation:
         raise RequestError(409, "Refresh the Workspace.")
@@ -185,7 +199,7 @@ def begin(session, body):
     if set(body) != {"conversation", "message"} or not isinstance(body["message"], str) or not body["message"].strip():
         raise RequestError(400, "Describe your test.")
     choices = catalog(session)
-    context = json.dumps({"catalog": choices, "draft": session.draft})
+    context = json.dumps({"catalog": choices, "draft": session.draft, "results": outcomes(session)})
     messages = [*session.history, {"role": "user", "content": body["message"]}]
     draft = session.draft.copy()
 

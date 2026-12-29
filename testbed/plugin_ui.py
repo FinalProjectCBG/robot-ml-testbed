@@ -15,7 +15,7 @@ from pathlib import Path
 PLUGIN_ROLES = ("user", "moderator", "admin")
 UI = Path(__file__).resolve().parent / "ui"
 ASSETS = {"plugins.html": "text/html", "plugins.js": "text/javascript", "plugins.css": "text/css",
-          "attack-catalog.js": "text/javascript",
+          "attack-catalog.js": "text/javascript", "workspace-chat.js": "text/javascript",
           "plugin-zip.js": "text/javascript", "plugin-uploads.js": "text/javascript", "replay.css": "text/css",
           "replay.js": "text/javascript", "scene.js": "text/javascript", "vendor/three.js": "text/javascript",
           "testbed.css": "text/css", "plugin-models.js": "text/javascript", "plugin-guides.js": "text/javascript"}
@@ -59,6 +59,7 @@ class Session:
     lock: threading.RLock = field(default_factory=threading.RLock, repr=False)
     csrf: str = field(default_factory=secrets.token_urlsafe, repr=False)
     conversation: str = field(default_factory=secrets.token_urlsafe)
+    last_run: str = None
     chat: str = None
     chat_turn: object = None
     draft: dict = field(default_factory=dict)
@@ -259,6 +260,7 @@ class PluginHandler(BaseHTTPRequestHandler):
                 return self.error(409, "Finish or cancel the current test before starting a new run.")
             session.pending = None
             session.chat_turn = None
+            session.last_run = None
             session.history.clear()
             session.assumptions.clear()
             session.delegate.clear()

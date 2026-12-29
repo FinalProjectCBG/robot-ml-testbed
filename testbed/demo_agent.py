@@ -69,7 +69,12 @@ class ScriptedDemoLLM:
         return {"stop_reason": "tool_use",
                 "content": [{"type": "tool_use", "id": f"toolu_demo_{self._ids}", "name": name, "input": tool_input}]}
 
-    def _workspace(self, text):
+    def _workspace(self, text, context):
+        if "how did it do" in text:
+            measured = [f"{name} {value}" for row in context["results"]
+                        for name, value in row.get("outcomes", {}).items()]
+            answer = "Recorded outcomes — " + ", ".join(measured) + "." if measured else "No results in this run yet."
+            return self._call("workspace_draft", intent="answer", answer=answer)
         choices = {}
         if "mujoco" in text:
             choices["simulator"] = "mujoco"
@@ -89,7 +94,7 @@ class ScriptedDemoLLM:
     def respond(self, system, messages, tools):
         last = messages[-1]["content"]
         if tools and tools[0]["name"] == "workspace_draft":
-            return self._workspace(last.lower())
+            return self._workspace(last.lower(), json.loads(system.splitlines()[-1]))
         if isinstance(last, str):
             last = _without_context(last)
             if EXPLAIN_MARKER in last:
