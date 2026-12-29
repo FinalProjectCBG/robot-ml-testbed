@@ -70,8 +70,10 @@ def choices(references, model, selection, capabilities):
                 continue
             with open(item.model["path"], "rb") as file:
                 data = file.read(MAX_MODEL_BYTES + 1)
-            if (len(data) <= MAX_MODEL_BYTES and hashlib.sha256(data).hexdigest() == item.summary["sha256"]
-                    and set(policy_inputs(data)) <= capabilities):
+            if len(data) > MAX_MODEL_BYTES or hashlib.sha256(data).hexdigest() != item.summary["sha256"]:
+                continue
+            count, inputs = policy_inputs(data)
+            if count == model["joint_count"] and set(inputs) <= capabilities:
                 available.append(item)
         except (OSError, ValueError):
             continue

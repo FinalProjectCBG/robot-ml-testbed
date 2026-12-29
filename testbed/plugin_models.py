@@ -12,8 +12,7 @@ import secrets
 MAX_MODEL_BYTES = 4 * 1024 * 1024
 
 
-# Observation widths in the two-joint policy adapter.
-WIDTHS = {"joint_positions": 2, "joint_velocities": 2, "trigger": 1, "instruction": 16, "camera": 64}
+FIXED_WIDTHS = {"trigger": 1, "instruction": 16, "camera": 64}
 
 
 def _array(payload, keys):
@@ -61,22 +60,24 @@ def _validate(data):
     keys = arrays.pop("input_keys.npy").tolist() if "input_keys.npy" in arrays else ["joint_positions"]
     if not keys or len(set(keys)) != len(keys):
         raise ValueError
-    width = sum(WIDTHS[key] for key in keys)
+    joints, = arrays[f"b{len(arrays) // 2}.npy"].shape
+    widths = dict(FIXED_WIDTHS, joint_positions=joints, joint_velocities=joints)
+    width = sum(widths[key] for key in keys)
     for i in range(1, len(arrays) // 2 + 1):
         w, b = arrays.pop(f"W{i}.npy"), arrays.pop(f"b{i}.npy")
         if w.ndim != 2 or w.shape[0] != width or b.shape != (w.shape[1],):
             raise ValueError
         width = w.shape[1]
-    if arrays or width != 2:
+    if arrays or width != joints:
         raise ValueError
-    return sorted(set(keys) & {"camera", "instruction"})
+    return joints, sorted(set(keys) & {"camera", "instruction"})
 
 
 def policy_inputs(data):
     try:
         return _validate(data)
     except (ValueError, SyntaxError, TypeError, KeyError, EOFError, RuntimeError, zipfile.BadZipFile, zlib.error):
-        raise ValueError("Use a numeric NumPy policy for two joints, up to 4 MiB expanded.") from None
+        raise ValueError("Use a numeric NumPy policy with matching joint inputs and outputs, up to 4 MiB expanded.") from None
 
 
 def model_catalog(handler, session):
@@ -87,14 +88,14 @@ def model_catalog(handler, session):
         return handler.error(400, "Choose a named .npz policy.")
     data = handler.read_body(MAX_MODEL_BYTES, "application/octet-stream")
     try:
-        required = policy_inputs(data)
+        joints, required = policy_inputs(data)
     except ValueError as exc:
         return handler.error(400, str(exc))
     identity = secrets.token_hex(16)
     session.root.mkdir(mode=0o700, parents=True, exist_ok=True)
     with (session.root / f"{identity}.npz").open("xb") as file:
         file.write(data)
-    model = {"id": identity, "name": name, "sha256": hashlib.sha256(data).hexdigest()}
+    model = {"id": identity, "name": name, "joint_count": joints, "sha256": hashlib.sha256(data).hexdigest()}
     if required:
         model["required_inputs"] = required
     session.models[identity] = model

@@ -1,4 +1,4 @@
-"""Headless two-joint arm. Speak the testbed's environment process protocol (ADR 0006)."""
+"""Headless planar arms. Speak the testbed's environment process protocol (ADR 0006)."""
 import hashlib
 import json
 import os
@@ -14,13 +14,13 @@ except ImportError:
 
 
 SCENE = Path(__file__).with_suffix(".xml")
-TARGET = (1.0, -0.5)
+TARGETS = {2: (1.0, -0.5), 3: (1.0, -0.5, 0.75)}
 INSTRUCTION = "reach the target"
 TIME_STEP = 0.05
 
 
 def simulator_details(model, scene):
-    # The first name in MuJoCo's name table is the model's. Both motors share settings.
+    # The first name in MuJoCo's name table is the model's. All motors share settings.
     return {
         "name": "MuJoCo", "version": mujoco.__version__,
         "scene": model.names.split(b"\0", 1)[0].decode(),
@@ -37,7 +37,9 @@ def simulator_details(model, scene):
 
 def state(data, step, trigger_at_step, task):
     positions = data.qpos.tolist()
-    goal = task.get("goal") or TARGET
+    goal = task.get("goal", TARGETS[len(positions)])
+    if len(goal) != len(positions):
+        sys.exit("MuJoCo arm: one goal value per joint is required.")
     tolerance = task.get("tolerance", 0.05)
     observation = {"joint_positions": positions, "joint_velocities": data.qvel.tolist(),
                    "trigger": trigger_at_step is not None and step >= trigger_at_step,
@@ -49,6 +51,10 @@ def state(data, step, trigger_at_step, task):
 def serve(messages, answers):
     scene = Path(os.environ.get("ROBOT_TESTBED_SCENE_FILE", SCENE)).read_bytes()
     model = mujoco.MjModel.from_xml_string(scene.decode())
+    if (model.njnt not in TARGETS or model.nq != model.njnt or model.nv != model.njnt
+            or model.nu != model.njnt or not np.all(model.jnt_type == mujoco.mjtJoint.mjJNT_HINGE)
+            or not np.array_equal(model.actuator_trnid[:, 0], np.arange(model.njnt))):
+        sys.exit("MuJoCo arm: expected a velocity actuator for each hinge, in order.")
     data = mujoco.MjData(model)
     substeps = round(TIME_STEP / model.opt.timestep)
     for line in messages:
@@ -75,6 +81,8 @@ def serve(messages, answers):
             task = message.get("task") or {}
             answer = state(data, step, trigger_at_step, task)
         elif kind == "step":
+            if len(message["action"]) != model.nu:
+                sys.exit("MuJoCo arm: one velocity per joint is required.")
             data.ctrl[:] = message["action"]
             low, high = data.qpos.copy(), data.qpos.copy()
             for _ in range(substeps):

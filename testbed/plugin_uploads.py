@@ -332,7 +332,7 @@ if __name__ == "__main__":
     (candidate.parent / "checked").touch()
 
 
-def attacks(gate, simulator, model_type, reference=None):
+def attacks(gate, simulator, model_type, reference=None, scene=None):
     """Show each option against the selected simulator and the website's supported model type."""
     from .plugins import available_test_plugins
     from .request import pick_scenarios
@@ -340,6 +340,8 @@ def attacks(gate, simulator, model_type, reference=None):
     models = gate.model_types
     selected = models[model_type]
     request = {"test_level": "simulation", "environment": simulator, "scenarios": "all"}
+    if scene:
+        request["scene"] = scene
     if reference:
         request["reference"] = reference.request()
     names, skipped = pick_scenarios(selected, request, gate.environments)

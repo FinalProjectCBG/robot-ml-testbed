@@ -69,9 +69,15 @@ def readable(summary):
     lines = [model["name"], f'{summary["model_type"]} · {model.get("machine", "local")}', model["sha256"],
              f'{summary["preset"]["simulator"]} · {summary["preset"]["label"]}',
              f'{task["label"]} · {task["instruction"]}' if task else "Simulator task", ""]
+    preset = summary["preset"]
+    if "joint_names" in preset:
+        lines.append("Joints · " + ", ".join(preset["joint_names"]))
+        if "joint_target" in preset and (not task or task["success"]["kind"] == "simulator"):
+            lines.append("Simulator target · " + ", ".join(map(str, preset["joint_target"])) + " rad")
     if task and task["success"]["kind"] == "joint-goal":
         rule = task["success"]
-        lines.append(f'Joint goal {rule["goal"][0]}, {rule["goal"][1]} rad within {rule["tolerance"]} rad')
+        goal = ", ".join(map(str, rule["goal"]))
+        lines.append(f'Joint goal {goal} rad within {rule["tolerance"]} rad')
     if "reference" in summary:
         ref = summary["reference"]
         lines.append(f'Clean reference · {ref["name"]} · {ref["sha256"]} · Tolerance {ref["tolerance"]}')

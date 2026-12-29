@@ -13,11 +13,11 @@ from .named_models import planner_weights, remote_identity
 from . import plugin_references, plugin_reports
 from .plugin_folders import added_sha256
 from .plugins import available_test_plugins
-from .plugin_presets import check_options, presets
+from .plugin_presets import check_options, model_mismatch, presets
 from .plugin_uploads import attacks as available_attacks
 from .plugin_tasks import IncompatibleTask, matching_task, one_run_task, task_request, tasks
 from .plugin_ui import RequestError
-from .request import simulator_launch
+from .request import joint_conflict, simulator_launch
 
 
 def policy_fields(session, model, simulator):
@@ -82,6 +82,10 @@ def resolved_requests(gate, simulator, model, selection):
     for task in selected:
         for preset in chosen:
             pair = {"task": task, "preset": preset}
+            mismatch = model_mismatch(preset, model.get("joint_count"))
+            if mismatch:
+                pairs.append(dict(pair, reason=mismatch))
+                continue
             try:
                 requests.append(task_request(gate, preset, task))
             except IncompatibleTask as exc:
@@ -96,7 +100,8 @@ def compatible_attacks(gate, simulator, model, selection, requests, reference=No
     excluded = {}
     include_all = selection.get("attacks") == "all" and "attack" not in selection
     if include_all:
-        catalog = available_attacks(gate, simulator, model.get("model_type", "control-policy"), reference)
+        catalog = available_attacks(gate, simulator, model.get("model_type", "control-policy"), reference,
+                                    requests[0].get("scene"))
         attacks, excluded = catalog["available"], catalog["excluded"]
     else:
         attacks = selected_ids(selection, "attack", "sensor-offset")
@@ -116,6 +121,9 @@ def compatible_attacks(gate, simulator, model, selection, requests, reference=No
     for name in attacks:
         if name not in vulnerabilities:
             raise RequestError(400, "Choose a known attack.")
+        reason = joint_conflict(vulnerabilities[name], gate.environments[simulator], requests[0].get("scene"))
+        if reason:
+            raise RequestError(400, reason)
         changed = vulnerabilities[name].get("scenario", {}).get("environment_options", {})
         if not changed:
             continue
@@ -143,7 +151,7 @@ def attack_catalog(simulator, model, selection, references=()):
     gate = ApprovalGate(requester="plugin website")
     requests, pairs, chosen = resolved_requests(gate, simulator, model, selection)
     # With no runnable pair, show environment-level attack choices for editing only.
-    settings = requests or [{"environment_options": {simulator: p["options"]}} for p in chosen]
+    settings = requests or [{"environment_options": {simulator: p["options"]}, "scene": p["id"]} for p in chosen]
     choices, reference = plugin_references.choices(references, model, selection, gate.environments[simulator]["capabilities"])
     catalog = compatible_attacks(gate, simulator, model, dict(selection, attacks="all"), settings, reference, choices)
     catalog["references"] = choices
@@ -168,6 +176,8 @@ def propose(handler, session):
     gate.machines = {}
     requests, pairs, chosen = resolved_requests(gate, simulator, model, selection)
     if not requests:
+        if all(model_mismatch(pair["preset"], model.get("joint_count")) for pair in pairs):
+            raise RequestError(400, pairs[0]["reason"])
         if "one_run_task" in selection:
             raise RequestError(400, pairs[-1]["reason"] + " Choose a compatible task.")
         raise RequestError(400, "Choose at least one compatible task and environment.")
