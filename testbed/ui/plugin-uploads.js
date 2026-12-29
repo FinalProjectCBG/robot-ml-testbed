@@ -65,10 +65,13 @@ window.addEventListener("session-ready", () => {
   }
 
   const conflict = byId("attack-conflict");
-  let chosenAttacks, chosenFor;
+  let chosenAttacks, chosenFor, draftExclusions = [];
+  function attackScope() {
+    return JSON.stringify([currentAttacks, selectedNames("model"), selectedReferences()]);
+  }
   function chooseAttacks() {
     chosenAttacks = selectedNames("attack");
-    chosenFor = JSON.stringify(currentAttacks);
+    chosenFor = attackScope();
     conflict.hidden = true;
     updateAvailability();
   }
@@ -230,14 +233,17 @@ window.addEventListener("session-ready", () => {
     if (catalog.references) referenceChoices(catalog);
     const previous = attack.value;
     const unavailable = (chosenAttacks || []).filter(name => name && !catalog.available.includes(name));
-    const missing = unavailable.filter(name => !catalog.unavailable_comparisons?.includes(name));
-    // Reconfirm partial coverage after a task or environment edit. A refresh
-    // with the same settings keeps an explicit selection.
-    const scope = JSON.stringify(settings);
-    if (draft) chosenFor = scope;
+    // An unchanged draft can be reviewed with its original exclusions.
+    // Reconfirm partial coverage after an edit or a new conflict.
+    const scope = attackScope();
+    if (draft) {
+      chosenFor = scope;
+      draftExclusions = unavailable;
+    } else if (chosenFor !== scope) draftExclusions = [];
+    const missing = unavailable.filter(name => !draftExclusions.includes(name) && !catalog.unavailable_comparisons?.includes(name));
     const partial = chosenFor === scope ? [] : (chosenAttacks || []).filter(name => catalog.partial_matches?.[name]);
     scenarioChoices(catalog, draft);
-    // Keep requested comparisons in the proposal so their exclusion requires partial approval.
+    // Keep requested exclusions in the proposal so they require partial approval.
     for (const name of unavailable) {
       if (!missing.includes(name)) attack.add(new Option(name + " (unavailable)", name));
     }
