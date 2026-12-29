@@ -96,6 +96,14 @@ class PoolJobs:
         self.turns = {}
         self.sequence = 0
         self.cached = {}
+        self.other_busy = {}
+
+    def observe(self, worker):
+        """Called inside the heartbeat transaction, before another grant is possible."""
+        with self.server.session_lock:
+            managed = sum(j.worker == worker["id"] and j.generation == worker["generation"]
+                          and j.executor is not None for j in self.jobs)
+            self.other_busy[worker["id"]] = max(0, worker["report"]["busy"] - managed)
 
     def _release(self, job, status):
         job.status = status
@@ -180,7 +188,7 @@ class PoolJobs:
         for job in self.jobs:
             if job.session is session and job.assignment:
                 job.session = job.campaign = None
-                job.status = "stopping"
+                job.status, job.after_stop = "stopping", "cancelled"
                 job.spec = JobSpec(job.spec.need, {})
         self.jobs = [job for job in self.jobs if job.session is not session]
 
@@ -259,7 +267,7 @@ class PoolJobs:
         if not worker["ready"] or not _eligible(worker, need):
             return None
         active = [j for j in self.jobs if j.worker == worker["id"] and j.executor is not None]
-        limit = worker["limits"]["executors"]
+        limit = worker["limits"]["executors"] - self.other_busy.get(worker["id"], 0)
         if (len(active) >= limit or need.cpu + sum(j.spec.need.cpu for j in active) > _capacity(worker, "cpu")
                 or need.ram_mib + sum(j.spec.need.ram_mib for j in active) > _capacity(worker, "ram_mib")):
             return None
@@ -290,7 +298,7 @@ class PoolJobs:
                 raise RequestError(404, "Unknown job.")
             for job in jobs if index is None else [jobs[index]]:
                 if job.assignment:
-                    job.status = "stopping"
+                    job.status, job.after_stop = "stopping", "cancelled"
                 elif job.status == "queued":
                     self._release(job, "cancelled")
 

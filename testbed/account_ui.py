@@ -339,7 +339,7 @@ class AccountHandler(PluginHandler):
                 return self.send(200, server.jobs.event(auth[0], data))
             if self.path == "/api/worker/claim":
                 return self.send(200, server.jobs.claim(auth[0], self.read_json()))
-            return self.send(200, server.pool.check_in(auth[0], self.read_json()))
+            return self.send(200, server.pool.check_in(auth[0], self.read_json(), observe=server.jobs.observe))
         cookie = SimpleCookie(self.headers.get("Cookie", "")).get(self.cookie_name)
         if self.command == "GET" and server.cognito:
             if self.path == "/auth/login":

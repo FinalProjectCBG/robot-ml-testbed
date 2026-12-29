@@ -565,3 +565,38 @@ def test_invalid_profiles_duplicate_approval_and_negative_job_indices_are_reject
             queue.cancel(site.visit, "campaign", index)
     assert claim(worker)["payload"] == {"run": "first"}
     assert not claim(worker)
+
+
+def test_cancellation_overrides_pending_reassignment_and_never_queues_a_revoked_visit(site):
+    from testbed.pool_jobs import JobSpec, Needs
+    from test_machine_pool import manage
+
+    queue, worker = site.server.jobs, site.worker
+    spare = machine(site, "other")
+    registered = site.admin.request("/api/admin/pool")[1][0]
+    queue.submit(site.visit, "moving", [JobSpec(Needs(1, 512), {})] * 2)
+    cancelled, ended = claim(worker), claim(worker)
+    assert manage(site.admin, registered, "drain") == 200
+    assert event(worker, cancelled, "poll")["stop"]
+    queue.cancel(site.visit, "moving", 0)
+    event(worker, cancelled, "failure", cleaned=True)
+    assert not claim(spare)
+    assert site.admin.request("/api/end-session", {})[0] == 200
+    event(worker, ended, "failure", cleaned=True)
+    assert not claim(spare)
+
+
+def test_worker_reported_occupancy_limits_new_starts_without_counting_managed_jobs_twice(site):
+    from testbed.pool_jobs import JobSpec, Needs
+
+    worker, queue = site.worker, site.server.jobs
+    worker.check_in(report(busy=2))
+    queue.submit(site.visit, "available", [JobSpec(Needs(1, 512), {})] * 3)
+    first, second, third = [claim(worker) for _ in range(3)]
+    start(worker, first)
+    assert start(worker, second) == {"wait": True}
+    worker.check_in(report(busy=1))
+    assert "executor" in start(worker, second)
+    worker.check_in(report(busy=2))
+    assert "executor" in start(worker, third)
+    assert queue.availability(Needs(1, 512)) == "busy"

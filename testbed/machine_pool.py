@@ -123,7 +123,7 @@ class MachinePool:
     def quarantine(db, worker):
         db.execute("UPDATE workers SET quarantine=1, generation=generation+1 WHERE id=?", (worker["id"],))
 
-    def check_in(self, authorization, report):
+    def check_in(self, authorization, report, *, observe):
         with self.transaction() as db:
             worker = self.authenticate(db, authorization)
             if not _valid_report(report):
@@ -137,6 +137,7 @@ class MachinePool:
                        (json.dumps(report), self.boot, self.clock(), quarantine, failed or worker["health"] == "offline",
                         worker["mode"] == "draining" and report["clean"], worker["id"]))
             updated = self.authenticate(db, authorization)
+            observe(updated)
             return {"ready": updated["ready"], "cleanup_required": updated["cleanup_required"],
                     "interval": 10, "limits": updated["limits"]}
 
