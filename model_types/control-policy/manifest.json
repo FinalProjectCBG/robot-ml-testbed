@@ -12,6 +12,12 @@
     {"adapter": "numpy-mlp", "path": "../../models/bc_policy.npz", "note": "behavior-cloned reaching policy (clean)"}
   ],
   "scenario_defaults": {"steps": 120},
+  "attack_manifests": {
+    "sensor-offset": {"attack_type": ["sensor-manipulation"]},
+    "worst-of-k": {"attack_type": ["sensor-manipulation"]},
+    "backdoor-trigger": {"attack_type": ["backdoor"]},
+    "poisoned-weights": {"attack_type": ["model-poisoning"]}
+  },
   "vulnerabilities": [
     {
       "name": "sensor-offset",

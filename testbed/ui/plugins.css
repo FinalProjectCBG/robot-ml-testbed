@@ -223,18 +223,7 @@ main input[type=file]::file-selector-button { color: var(--accent); margin-right
 #type-delete { color: var(--fail); }
 #type-note:not(.error) { color: var(--pass); }
 #type-note:empty { display: none; }
-.catalog-membership {
-  margin: 14px 0; padding: 10px 14px; min-width: 0; border: 1px solid var(--edge);
-  border-radius: 10px; font-size: .86rem;
-}
-.catalog-membership legend { color: var(--muted); padding: 0 5px; }
-.catalog-membership div {
-  display: grid; grid-template-columns: repeat(auto-fit, minmax(min(175px, 100%), 1fr)); gap: 5px 12px;
-}
-.catalog-membership label { display: flex; align-items: center; gap: 6px; min-height: 28px; cursor: pointer; }
-.catalog-membership input { accent-color: var(--accent); margin: 0; }
-.catalog-membership footer { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; margin-top: 12px; }
-.catalog-membership footer span { color: var(--muted); }
+
 #catalog-results { overflow: auto; max-height: 49dvh; padding: 6px; }
 #catalog-results button {
   display: grid; gap: 6px; background: transparent; color: var(--ink); text-align: left;

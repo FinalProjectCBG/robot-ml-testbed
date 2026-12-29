@@ -329,6 +329,9 @@ window.addEventListener("session-ready", () => {
       byId("plugin-filename").textContent = file.name;
       byId("plugin-title").textContent = review.name + " · " + review.version;
       byId("plugin-source").textContent = review.source;
+      const types = Object.entries(review.attack_types || {}).map(([id, name]) => name + " (" + id + ")");
+      byId("plugin-attack-types").hidden = !types.length;
+      byId("plugin-attack-types").textContent = types.length ? "Attack types · " + types.join(", ") : "";
       byId("plugin-digest").textContent = "SHA-256 " + review.digest;
       byId("plugin-warning").textContent = review.warning;
       for (const [name, content] of Object.entries(review.files)) {

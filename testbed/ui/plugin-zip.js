@@ -168,12 +168,14 @@
     require(pair == null || (object(pair) && Object.keys(pair).length === 2
       && ["forbidden", "allowed"].includes(pair.role) && typeof pair.pair === "string"),
       "Set planner_request in vulnerability.json to a role and a matching pair name.");
-    if ("attack_type" in binding) {
-      const ids = binding.attack_type;
+    if ("attack_type" in binding || "attack_type" in manifest) {
+      const ids = manifest.attack_type;
       const types = await api("attack-types");
+      const choices = " Valid choices include " + (Object.keys(types).join(", ") || "no types available") + ".";
+      require(!("attack_type" in binding),
+        "Declare attack_type in manifest.json. Remove it from vulnerability.json." + choices);
       require(names(ids) && new Set(ids).size === ids.length && ids.every(id => Object.hasOwn(types, id)),
-        "Use an attack_type array of distinct IDs in vulnerability.json. Valid choices include "
-        + (Object.keys(types).join(", ") || "no types available") + ".");
+        "Use an attack_type array of distinct IDs in manifest.json." + choices);
       require(binding.kind === "attack" && pair?.role !== "allowed",
         "Remove attack_type from faults and planner controls.");
     }
