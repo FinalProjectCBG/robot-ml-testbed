@@ -2,9 +2,11 @@
 import json
 import math
 import re
+import unicodedata
 
-from . import attack_catalog, attack_types, plugin_runs, plugin_scenarios
+from . import attack_catalog, attack_types, plugin_runs, plugin_scenarios, secrets
 from .environments import load_environments
+from .machines import blank_secrets
 from .plugin_presets import definitions, simulator_catalog
 from .request import load_model_types
 from .plugin_tasks import task_catalog
@@ -78,10 +80,16 @@ def resolve(name, options, field):
 
 
 def normalize(edit, draft, choices):
-    if any(re.match(r"https?://(?:www\.)?(?:github\.com|huggingface\.co)/", name, re.I)
-           for name in edit.get("models", [])):
-        edit.pop("models")
-        edit["pending_link"] = True
+    if "models" in edit:
+        ready = [name for name in edit["models"]
+                 if not re.match(r"https?://(?:www\.)?(?:github\.com|huggingface\.co)/", name, re.I)]
+        if ready != edit["models"]:
+            edit["pending_link"] = True
+            if ready:
+                edit["models"] = ready
+            else:
+                edit.pop("models")
+
     def resolve_list(key, options, field, category=None):
         if key not in edit:
             return
@@ -109,7 +117,7 @@ def normalize(edit, draft, choices):
             # Names can arrive before their simulator. Bind them against that simulator now.
             for key in ("environments", "tasks", "pairings"):
                 if key in draft and key not in edit.get("clear", []):
-                    edit.setdefault(key, draft[key])
+                    edit.setdefault(key, [pair.copy() for pair in draft[key]] if key == "pairings" else draft[key])
         environments = choices["simulators"][simulator]
         options = [(item["id"], item["label"]) for item in environments]
         resolve_list("environments", options, "environment")
@@ -140,6 +148,14 @@ def number(value):
     return type(value) in (int, float) and math.isfinite(value)
 
 
+# Approval and execution status come from the application, never a provider answer.
+UNSAFE_ANSWER = re.compile(
+    r"[{}\[\]`?/\\]|\b(?:approv(?:e[ds]?|al|ing)|authori[sz](?:ed|ation)|accepted|"
+    r"started|starting|running|launched|executed|executing|queued|submitted|underway|in progress|"
+    r"pass[ -]?(?:words?|codes?|phrases?)|credentials?|secrets?|tokens?|"
+    r"(?:api|access|private|ssh)[ _-]?keys?)\b", re.I)
+
+
 def validated(response):
     block, = response["content"]
     if (response["stop_reason"] != "tool_use" or block["type"] != "tool_use" or block["name"] != TOOL["name"]
@@ -150,7 +166,7 @@ def validated(response):
     if intent in ("cancel", "repeat", "redirect") and not edit:
         return {"intent": intent}
     if intent == "answer" and set(edit) == {"answer"} and text(edit["answer"]):
-        if not any(c in edit["answer"] for c in "{}[]`?/\\"):
+        if not UNSAFE_ANSWER.search(unicodedata.normalize("NFKC", edit["answer"])):
             return {"intent": intent, **edit}
     if intent != "update" or not edit or "answer" in edit:
         raise ValueError
@@ -188,7 +204,8 @@ def outcomes(session):
     latest = session.runs.get(session.last_run, {})
     results = []
     for row in latest.get("results", []):
-        item = {"model": row["model"]["name"], "environment": row["preset"]["label"], "status": row["status"]}
+        item = {"model": row["model"]["name"], "environment": row["preset"]["label"], "status": row["status"],
+                "task": row["task"]["label"] if row.get("task") else row["preset"].get("instruction") or "Simulator task"}
         report = row.get("report")
         if report:
             item["outcomes"] = {scenario.get("vulnerability") or "baseline": scenario["outcome"]
@@ -211,15 +228,17 @@ def begin(session, body):
         return session.chat_turn
     if set(body) != {"conversation", "message"} or not isinstance(body["message"], str) or not body["message"].strip():
         raise RequestError(400, "Describe your test.")
-    choices = catalog(session)
-    context = json.dumps({"catalog": choices, "draft": session.draft, "results": outcomes(session)})
-    messages = [*session.history, {"role": "user", "content": body["message"]}]
+    redact = secrets.Redactor(secrets.read_all())
+    body["message"] = redact(body["message"])
+    choices = redact(catalog(session))
+    context = json.dumps({"catalog": choices, "draft": redact(session.draft), "results": redact(outcomes(session))})
+    messages = [*redact(session.history), {"role": "user", "content": body["message"]}]
     draft = session.draft.copy()
 
     def interpret(agent):
         try:
             response = agent.respond(SYSTEM + "\n" + context, messages, [TOOL])
-            return normalize(validated(response), draft, choices)
+            return normalize(validated(redact(response)), draft, choices)
         except (RuntimeError, ValueError, OverflowError, KeyError, TypeError):
             return None
 
@@ -233,9 +252,16 @@ def choose(server, session):
     catalogs = [simulator_catalog(m.get("model_type", "control-policy"), m.get("required_inputs", ()),
                                   m.get("joint_count")) for m in models]
     if "simulator" not in draft and "simulator" in session.delegate and models:
+        choices = catalog(session)
         for name in catalogs[0]:
             if all(any("reason" not in env for env in c.get(name, [])) for c in catalogs):
-                draft["simulator"] = name
+                try:
+                    bound = normalize({"simulator": name}, draft, choices)
+                except ValueError:
+                    continue  # A deferred pairing may belong to another simulator.
+                if "problem" in bound:
+                    continue
+                draft.update(bound)
                 session.assumptions["simulator"] = f"Selected compatible simulator {name}."
                 break
     if "simulator" not in draft:
@@ -308,7 +334,7 @@ def alternatives(draft):
 
 def question(draft):
     if not draft.get("models"):
-        return "Which model should we test? You can upload a policy."
+        return "Which model should we test? You can upload a control policy."
     if not draft.get("simulator"):
         return "Which simulator should we use?"
     if not draft.get("environments"):
@@ -337,10 +363,11 @@ def task_question(draft):
 
 
 def respond(session, body, reply, proposal=None, **flags):
+    turn = blank_secrets({"draft": session.draft, "reply": reply, "proposal": proposal, **flags})
     if "message" in body:
-        session.history.extend([{"role": "user", "content": body["message"]}, {"role": "assistant", "content": reply}])
+        session.history.extend([{"role": "user", "content": body["message"]}, {"role": "assistant", "content": turn["reply"]}])
         session.history = session.history[-12:]
-    return {"draft": session.draft, "reply": reply, "proposal": proposal, **flags}
+    return turn
 
 
 def finish(server, session, body, edit):
@@ -358,7 +385,9 @@ def finish(server, session, body, edit):
     problem = edit.pop("problem", None)
     pending_link = edit.pop("pending_link", False)
     clear = edit.pop("clear", [])
-    if pending_link:
+    if pending_link or "models" in clear or "models" in edit:
+        session.pending_link = pending_link
+    if pending_link and "models" not in edit:
         clear.append("models")
     if "simulator" in session.draft and "simulator" in edit and edit["simulator"] != session.draft["simulator"]:
         clear.append("environments")
@@ -392,8 +421,9 @@ def finish(server, session, body, edit):
     reply = question(session.draft)
     if problem:
         reply = problem + (" " + reply if reply else "")
-    if pending_link:
-        reply = "This link needs model preparation (#78). Your other choices are saved. " + reply
+    if session.pending_link:
+        reply = "This link needs model preparation (#78). Your other choices are saved. " + (
+            reply or "Which ready models should we use for now?")
     proposal = None
     if not reply:
         try:

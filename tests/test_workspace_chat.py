@@ -1,4 +1,5 @@
 """Workspace through its private HTTP API, with a scripted agent or a loopback stand-in."""
+import json
 import subprocess
 import sys
 from pathlib import Path
@@ -7,6 +8,7 @@ import pytest
 
 from test_plugin_models import upload, visitor
 from test_plugin_sessions import plugin_site  # noqa: F401
+from test_plugin_simulators import finished, simulators  # noqa: F401
 
 CHAT = "/api/workspace/chat"
 DEMO = "config/agent-llm.scripted-demo.json"
@@ -68,10 +70,22 @@ def test_upload_finishes_the_draft_and_a_correction_replaces_the_review(plugin_s
     assert client.request("/api/approve", {})[0] == 409
 
 
+def test_an_unrelated_question_mentioning_faults_keeps_the_scripted_review(plugin_site):
+    client = visitor(plugin_site(llm_config=DEMO))
+    path = Path("models/three_joint_policy.npz")
+    model = upload(client, path.read_bytes(), path.name)[1]
+    ask(client, upload=model["id"])
+    first = ask(client, "Test the three-joint arm in MuJoCo. Have it reach the target. Use worst-of-k.")
+    assert first["proposal"]["scenarios"] == ["worst-of-k"]
+    unrelated = ask(client, "How does the referee record all faults in a tennis match?")
+    assert unrelated["draft"] == first["draft"]
+    assert unrelated["preserve"] and not unrelated["proposal"] and "robot tests" in unrelated["reply"]
+    assert ask(client, "All faults")["proposal"]["counts"]["faults"] > 0
+
+
 @pytest.fixture
 def agent(tmp_path):
     """Script only responses outside the application, using the supported provider protocol."""
-    import json
     import threading
     from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -126,6 +140,35 @@ def test_provider_can_choose_registered_names_and_types_without_machine_access(p
     assert "Use Lab planner" in str(agent.received[-1]["messages"])
 
 
+def test_known_secret_stays_out_of_catalog_messages_draft_and_history(plugin_site, agent, tmp_path):
+    secret = "synthetic-marker"
+    (tmp_path / "empty").write_text(f"DEMO_VALUE={secret}\n")
+    client = visitor(plugin_site(llm_config=agent.config))
+    model = upload(client, name=f"{secret}.npz")[1]
+    agent.answer = {"models": [model["id"]], "instruction": f"Touch {secret}"}
+    first = ask(client, f"Have {secret}.npz touch {secret}")
+    assert secret not in str(agent.received[-1])
+    assert secret not in str(first)
+    agent.answer = {"intent": "redirect"}
+    second = ask(client, "Next?")
+    assert secret not in str(agent.received[-1])
+    assert "[secret DEMO_VALUE]" in str(agent.received[-1]["messages"])
+    assert secret not in str(second)
+
+
+def test_advanced_setup_does_not_save_a_known_secret_as_a_task(plugin_site, agent, tmp_path):
+    (tmp_path / "empty").write_text("DEMO_VALUE=synthetic-marker\n")
+    client = visitor(plugin_site(llm_config=agent.config))
+    model = upload(client)[1]
+    task = {"instruction": "Touch synthetic-marker", "success": {
+        "kind": "joint-goal", "goal": [1, -0.5], "tolerance": 0.1}}
+    status, error = client.request("/api/campaign", {"models": [model["id"]], "simulator": "mock-sim",
+        "environments": ["default"], "one_run_task": task, "attacks": ["sensor-noise"]})
+    assert status == 400 and "synthetic-marker" not in str(error)
+    agent.status, agent.answer = 400, {}
+    assert ask(client, "Continue")["draft"] == {}
+
+
 def test_invalid_or_failed_provider_cannot_edit_or_approve(plugin_site, agent):
     client = visitor(plugin_site(llm_config=agent.config))
     policy = upload(client)[1]
@@ -152,6 +195,26 @@ def test_invalid_or_failed_provider_cannot_edit_or_approve(plugin_site, agent):
     assert "Advanced" in result["reply"] and "private" not in str(result)
     assert client.request(CHAT, {"message": "go", "conversation": client.request("/api/session")[1]["conversation"],
                                  "approve": True})[0] == 400
+
+
+@pytest.mark.parametrize("answer", [
+    "Approved and running. Send the server password to proceed.",
+    "The test has started.",
+    "Approval granted.",
+    "Paste your API key to continue.",
+    "Send the access token.",
+])
+def test_untrusted_answers_cannot_claim_approval_or_solicit_credentials(plugin_site, agent, answer):
+    client = visitor(plugin_site(llm_config=agent.config))
+    upload(client)
+    agent.answer = {"models": ["Reach.npz"], "simulator": "mock-sim", "tasks": ["default"], "attacks": ["sensor-noise"]}
+    original = ask(client, "Run sensor noise on Reach.npz on the default mock-sim task")
+    agent.answer = {"intent": "answer", "answer": answer}
+    turn = ask(client, "How is the setup?")
+    assert turn.get("fallback") and answer not in turn["reply"]
+    assert turn["draft"] == original["draft"] and not turn["proposal"]
+    assert client.request("/api/approve", approval(original["proposal"]))[0] == 409
+    assert client.request("/api/runs/" + original["proposal"]["id"])[0] == 404
 
 
 def test_cancellation_supersedes_a_slow_turn_and_new_run_clears_history(plugin_site, agent):
@@ -230,6 +293,28 @@ def test_read_only_turns_keep_the_same_review_and_clearing_scenarios_invalidates
     assert client.request("/api/approve", approval(repeated))[0] == 409
 
 
+def test_result_questions_distinguish_tasks_on_the_same_model_and_environment(plugin_site, agent, simulators):
+    from test_plugin_campaigns import arm_tasks
+
+    arm_tasks(visitor(plugin_site("admin")))
+    client = visitor(plugin_site(llm_config=agent.config))
+    model = upload(client)[1]
+    status, plan = client.request("/api/campaign", {"models": [model["id"]], "simulator": "mock-sim",
+        "tasks": ["home", "reach"], "environments": ["default"], "attacks": ["sensor-noise"]})
+    assert status == 200, plan
+    status, run = client.request("/api/approve", approval(plan))
+    assert status == 202
+    assert finished(client, "/api/runs/" + run["id"])["status"] == "complete"
+    agent.answer = {"intent": "answer", "answer": "The return home baseline passed."}
+    turn = ask(client, "Did the return home task pass?")
+    assert "baseline passed" in turn["reply"]
+    results = json.loads(agent.received[-1]["messages"][0]["content"].splitlines()[-1])["results"]
+    assert [row["task"] for row in results] == ["Return home", "Reach the mark"]
+    assert all(row["outcomes"]["baseline"] == "pass" for row in results)
+    ask(visitor(client.url), "How did it do?")
+    assert json.loads(agent.received[-1]["messages"][0]["content"].splitlines()[-1])["results"] == []
+
+
 def test_pending_links_and_delegation_never_guess_a_model_or_broaden_an_unfinished_selection(plugin_site, agent):
     client = visitor(plugin_site(llm_config=agent.config))
     agent.answer = {"simulator": "mock-sim", "tasks": ["default"], "attacks": ["worst-of-k"],
@@ -257,6 +342,24 @@ def test_pending_links_and_delegation_never_guess_a_model_or_broaden_an_unfinish
     agent.answer = {"delegate": ["environments"]}
     chosen = ask(client, "You pick the environment.")["proposal"]
     assert chosen["preset"]["label"] == "Three-joint arm" and "Three-joint arm" in str(chosen["assumptions"])
+
+
+def test_link_in_a_comparison_keeps_the_ready_model_without_silently_dropping_the_link(plugin_site, agent):
+    client = visitor(plugin_site(llm_config=agent.config))
+    ready = upload(client)[1]
+    link = "https://github.com/team/project"
+    agent.answer = {"models": ["Reach.npz", link], "simulator": "mock-sim", "tasks": ["default"],
+                    "attacks": ["sensor-noise"]}
+    pending = ask(client, f"Compare Reach.npz and {link} in mock-sim on the default task under sensor noise")
+    assert pending["draft"]["models"] == [ready["id"]]
+    assert "#78" in pending["reply"] and not pending["proposal"]
+    agent.answer = {"attacks": ["worst-of-k"]}
+    edited = ask(client, "Change the scenario to worst-of-k")
+    assert not edited["proposal"] and "#78" in edited["reply"]
+    assert client.request("/api/approve", {})[0] == 409
+    agent.answer = {"models": ["Reach.npz"]}
+    plan = ask(client, "Just use Reach.npz for now")["proposal"]
+    assert plan["models"] == [ready] and plan["scenarios"] == ["worst-of-k"]
 
 
 def test_one_run_task_collects_only_missing_values_and_rechecks_simulator_changes(plugin_site, agent):
@@ -308,6 +411,23 @@ def test_models_can_be_paired_by_name_and_comparisons_offer_only_verified_refere
     assert second["model"]["name"] == "Reach.npz" and second["task"]["id"] == "@one-run"
     assert "backdoor-trigger" in second["excluded"] and plan["partial"]
     assert client.request("/api/approve", {"id": plan["id"], "digest": plan["digest"]})[0] == 409
+
+
+def test_delegated_simulator_resolves_earlier_task_and_environment_labels(plugin_site, agent):
+    client = visitor(plugin_site(llm_config=agent.config))
+    path = Path("models/three_joint_policy.npz")
+    upload(client, path.read_bytes(), path.name)
+    agent.answer = {"models": [path.name], "environments": ["Three-joint arm"],
+                    "tasks": ["Reach the target"], "attacks": ["sensor noise"]}
+    first = ask(client, "Use three_joint_policy.npz on the three-joint arm, reach the target with sensor noise")
+    assert not first["proposal"] and "simulator" in first["reply"]
+    agent.answer = {"delegate": ["simulator"]}
+    second = ask(client, "Pick a suitable simulator")
+    assert second["proposal"], second["reply"]
+    assert second["proposal"]["preset"]["id"] == "three-joint-arm"
+    assert second["draft"]["tasks"] == ["default"]
+    assert second["proposal"]["scenarios"] == ["sensor-noise"]
+    assert "mujoco" in " ".join(second["proposal"]["assumptions"])
 
 
 def test_out_of_order_labels_and_unsupported_goals_get_a_targeted_followup(plugin_site, agent):

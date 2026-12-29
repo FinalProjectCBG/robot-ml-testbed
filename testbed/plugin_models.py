@@ -77,7 +77,7 @@ def policy_inputs(data):
     try:
         return _validate(data)
     except (ValueError, SyntaxError, TypeError, KeyError, EOFError, RuntimeError, zipfile.BadZipFile, zlib.error):
-        raise ValueError("Use a numeric NumPy policy with matching joint inputs and outputs, up to 4 MiB expanded.") from None
+        raise ValueError("Use a numeric NumPy control policy with matching joint inputs and outputs, up to 4 MiB expanded.") from None
 
 
 def model_catalog(handler, session):

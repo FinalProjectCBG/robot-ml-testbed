@@ -71,6 +71,42 @@ def test_every_model_owns_its_ordered_tasks_skips_and_evidence(plugin_site, simu
             assert user.request(entry["log_url"])[1] == (path.parent / entry["step_log"]).read_text()
 
 
+def test_missing_model_inputs_skip_only_that_model_and_require_partial_approval(plugin_site):
+    user = visitor(plugin_site())
+    regular = upload(user)[1]["id"]
+    camera = upload(user, POLICY.with_name("perception_policy.npz").read_bytes(), "Camera.npz")[1]["id"]
+    selection = {"simulator": "mujoco", "environments": ["default"], "tasks": ["default"], "attacks": ["sensor-noise"]}
+    for models in ([regular, camera], [camera, regular]):
+        status, plan = user.request("/api/campaign", dict(selection, models=models))
+        assert status == 200 and plan["partial"], plan
+        assert plan["model"]["id"] == regular
+        rows = {row["model"]["id"]: row for row in plan["pairs"]}
+        assert rows[regular]["scenarios"] == ["sensor-noise"]
+        assert "camera" in rows[camera]["reason"]
+        assert user.request("/api/approve", approval(plan))[0] == 409
+    status, error = user.request("/api/campaign", dict(selection, models=[camera]))
+    assert status == 400 and "camera" in error["error"]
+    assert user.request("/api/approve", dict(approval(plan), partial=True))[0] == 409
+
+
+def test_partial_review_summarizes_the_first_runnable_task_and_environment(plugin_site, simulators):
+    arm_tasks(visitor(plugin_site("admin")))
+    user = visitor(plugin_site())
+    model = upload(user)[1]
+    status, plan = user.request("/api/campaign", {"models": [model["id"]], "simulator": "mock-sim",
+        "tasks": ["home", "reach"], "environments": ["limited"], "attacks": ["sensor-noise"]})
+    assert status == 200 and plan["partial"]
+    assert "reason" in plan["pairs"][0] and plan["pairs"][0]["task"]["id"] == "home"
+    assert plan["task"]["id"] == "reach"
+    status, run = user.request("/api/approve", dict(approval(plan), partial=True))
+    assert status == 202
+    state = finished(user, "/api/runs/" + run["id"])
+    assert state["task"] == plan["task"] and state["preset"] == plan["preset"]
+    status, plan = user.request("/api/campaign", {"models": [model["id"]], "simulator": "mock-sim",
+        "tasks": ["home"], "environments": ["limited", "default"], "attacks": ["sensor-noise"]})
+    assert status == 200 and plan["partial"] and plan["preset"]["id"] == "default"
+
+
 def test_explicit_pairs_cover_only_the_selected_models_and_tasks(plugin_site, simulators):
     user, selection = policies(plugin_site)
     a, b = selection["models"]
@@ -100,6 +136,14 @@ def test_only_the_compatible_environment_runs_a_target_specific_attack(plugin_si
     enable(admin, preview(admin, archive(files))[1])
     choice = {"models": [selection["model"]], "simulator": "grid-world", "environments": ["west", "east"],
               "tasks": ["reach"], "attacks": ["sensor-noise", "joint-drift"]}
+    for environments in (["west", "east"], ["east", "west"], ["west"]):
+        status, picker = user.request("/api/attacks", {"model": selection["model"], "simulator": "grid-world",
+                                                       "environments": environments, "tasks": ["reach"]})
+        assert status == 200
+        if environments == ["west"]:
+            assert "joint-drift" not in picker["available"] and "conflict" in picker["excluded"]["joint-drift"]
+        else:
+            assert picker["available"].count("joint-drift") == 1 and "joint-drift" not in picker["excluded"]
     status, proposal = user.request("/api/campaign", choice)
     assert status == 200, proposal
     west, east = proposal["pairs"]

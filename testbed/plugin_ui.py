@@ -63,6 +63,7 @@ class Session:
     chat: str = None
     chat_turn: object = None
     draft: dict = field(default_factory=dict)
+    pending_link: bool = False
     history: list = field(default_factory=list)
     assumptions: dict = field(default_factory=dict)
     delegate: set = field(default_factory=set)
@@ -272,6 +273,7 @@ class PluginHandler(BaseHTTPRequestHandler):
             session.assumptions.clear()
             session.delegate.clear()
             session.draft.clear()
+            session.pending_link = False
             session.conversation = secrets.token_urlsafe()
             return self.send(200, session.profile())
         if self.path == "/api/tasks" and self.command == "POST":

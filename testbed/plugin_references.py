@@ -45,7 +45,7 @@ def registrations(items, models):
                 spec["sha256"] = sha
         else:
             if not isinstance(item["path"], str) or not item["path"].strip():
-                raise ValueError("Supply a clean policy file.")
+                raise ValueError("Supply a clean control policy file.")
             spec = {"adapter": "numpy-mlp", "source": name, "path": item["path"], "sha256": sha}
         key = (tested, target, name.casefold())
         if key in seen:

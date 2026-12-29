@@ -62,7 +62,7 @@ def presets(catalog, model_type="control-policy"):
 def model_mismatch(preset, joints):
     expected = preset.get("joint_count", 2)
     if joints and joints != expected:
-        return f'{preset["label"]} needs {expected} joints. This policy commands {joints}.'
+        return f'{preset["label"]} needs {expected} joints. This control policy commands {joints}.'
 
 
 def simulator_catalog(model_type="control-policy", required_inputs=(), joint_count=None):
