@@ -249,6 +249,16 @@ window.addEventListener("session-ready", () => {
     const primary = selected[0];
     const names = primary?.joint_names || ["Joint 1", "Joint 2"];
     const container = byId("joint-goals");
+    const family = model.selectedOptions[0]?.dataset.family;
+    custom.parentElement.hidden = !!family && family !== "control-policy";
+    if (custom.parentElement.hidden) {
+      custom.checked = false;
+      task.hidden = false;
+      byId("one-run-fields").hidden = true;
+      delete container.dataset.layout;
+      container.replaceChildren();
+      return;
+    }
     const key = JSON.stringify([scene.simulator, names]);
     if (container.dataset.layout === key) return;
     container.dataset.layout = key;

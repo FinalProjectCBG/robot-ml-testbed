@@ -185,3 +185,35 @@ def test_server_preview_and_manual_edits_share_one_approval_panel(page, plugin_s
         preview.get_by_role("button", name="Approve and run").click()
     assert approved.value.request.post_data_json["id"] == ticket
     page.locator("#test-results").get_by_role("cell", name="sensor-offset").wait_for()
+
+
+def test_edit_or_cancel_discards_only_that_review_at_the_server(page, plugin_site):
+    page.set_default_timeout(5000)
+    page.goto(plugin_site())
+    select_model_file(page, POLICY)
+
+    def review():
+        with page.expect_response("**/api/propose") as response:
+            page.get_by_role("button", name="Review test").click()
+        page.locator("#approve-test").wait_for()
+        proposal = response.value.json()
+        return {"id": proposal["id"], "digest": proposal["digest"]}
+
+    def status(path, body):
+        return page.evaluate("""async ([path, body]) => {
+          try { await api(path, body); return 200; } catch (error) { return error.status; }
+        }""", [path, body])
+
+    old = review()
+    with page.expect_response("**/api/campaign/discard"):
+        page.get_by_label("Attack", exact=True).select_option("sensor-noise")
+    assert status("approve", old) == 409
+    current = review()
+    with page.expect_response("**/api/campaign/discard"):
+        page.get_by_role("button", name="Cancel proposal").click()
+    assert not page.locator("#test-review").is_visible()
+    assert status("approve", current) == 409
+    review()
+    assert status("campaign/discard", {"id": old["id"]}) == 200
+    page.get_by_role("button", name="Approve and run").click()
+    page.locator("#test-results").get_by_role("cell", name="sensor-noise").wait_for()

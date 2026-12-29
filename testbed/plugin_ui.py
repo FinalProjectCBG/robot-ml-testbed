@@ -242,6 +242,12 @@ class PluginHandler(BaseHTTPRequestHandler):
         if self.path in ("/api/propose", "/api/campaign") and self.command == "POST":
             session.chat_turn = None
             return plugin_runs.propose(self, session)
+        if self.path == "/api/campaign/discard" and self.command == "POST":
+            selection = self.read_json()
+            # A delayed edit must never revoke the next proposal.
+            if session.pending and selection == {"id": session.pending[0]}:
+                session.pending = None
+            return self.send(200, {})
         if self.path == "/api/approve" and self.command == "POST":
             if session.chat_turn:
                 return self.error(409, "Wait for the current message before approving.")
