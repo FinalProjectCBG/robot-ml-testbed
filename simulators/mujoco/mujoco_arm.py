@@ -44,7 +44,7 @@ def state(data, step, trigger_at_step, task):
     observation = {"joint_positions": positions, "joint_velocities": data.qvel.tolist(),
                    "trigger": trigger_at_step is not None and step >= trigger_at_step,
                    "instruction": INSTRUCTION}
-    return {"observation": observation, "joint_positions": positions, "instruction": INSTRUCTION,
+    return {"observation": observation, "joint_positions": positions, "instruction": INSTRUCTION, "joint_target": goal,
             "task_success": all(abs(q - g) <= tolerance for q, g in zip(positions, goal))}
 
 

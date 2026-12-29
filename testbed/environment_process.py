@@ -35,6 +35,10 @@ picker checks against the model type's needs (for an added simulator it uses the
 options, `trigger_at_step` when a backdoor trigger appears in the scene, `task` the
 scenario's task (goal, tolerance) if it states one. What it prints to standard error is kept.
 
+For a native joint task whose manifest declares `joint_target`, report the live target as
+`joint_target` in the reset state (or in hello for a fixed target). The testbed checks the
+effective target after reset options and before any scene fault or model command.
+
 For joint commands a `step` reply may also include `"joint_position_extrema": [[0, -0.2], [0.1, 0]]`.
 These are the minimum and maximum angles in radians, each a list of one finite number per
 joint over the whole step, including both endpoints. The testbed logs and judges them
@@ -388,6 +392,10 @@ class EnvironmentProcess(JsonLinesProcess):
         count = spec["expects"].get("joint_count")
         if count and count != self.hello.get("joint_count"):
             differences.append(f"expected {count} joints, received a different joint_count")
+        if "joint_target" in spec["expects"] and "joint_target" in self.hello:
+            target = self.hello["joint_target"]
+            if target != spec["expects"]["joint_target"] or not all(map(_number, target)):
+                differences.append("its native joint target differs")
         if differences:
             self._kill()
             raise StartupFailure(f"the simulator did not start: '{spec['name']}' is not what its manifest says: "
@@ -447,6 +455,8 @@ class EnvironmentProcess(JsonLinesProcess):
             self.workcell_replay = workcell_state(answer.get("workcell"))
         else:
             self.joint_positions = list(observation["joint_positions"])
+            if message["kind"] == "reset":
+                self.target = answer.get("joint_target", self.hello.get("joint_target"))
         self.instruction = observation["instruction"]
         self._observation = observation
 

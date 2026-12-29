@@ -1178,6 +1178,8 @@ def run_request(request, output_dir=None, model_types=None, environments=None, p
     definition = request.get("metadata", {}).get("task_definition")
     if isinstance(definition, dict) and "instruction" in definition:
         output["task_instruction"] = definition["instruction"]
+    elif "task" not in request and "task_instruction" in environments[environment]:
+        output["task_instruction"] = environments[environment]["task_instruction"]
     configs = []
     for name in names:
         vulnerability = model_type.vulnerabilities[name]
