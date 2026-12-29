@@ -1,4 +1,6 @@
 """Real Workspace setup through the browser, with only the chat provider scripted."""
+import pytest
+
 from plugin_page import select_model_file
 from test_joint_scenes import POLICY, THREE
 from test_mujoco_arm import pytestmark as needs_mujoco
@@ -109,6 +111,38 @@ def test_fallback_keeps_the_chat_choices_in_the_editable_form(page, plugin_site,
     page.locator("#test-review").wait_for()
     assert "0.08" in page.locator("#test-review").inner_text()
     assert "worst-of-k" in page.locator("#test-review").inner_text()
+
+
+@pytest.mark.parametrize("names", [["sensor-noise", "sensor-offset"], ["sensor-offset", "sensor-noise"]])
+def test_fallback_preserves_named_exclusions_for_partial_review(page, plugin_site, agent, names):
+    page.set_default_timeout(6000)
+    page.goto(plugin_site(llm_config=agent.config))
+    with page.expect_response("**/api/workspace/chat"):
+        select_model_file(page, THREE)
+    agent.answer = {"simulator": "mujoco", "environments": ["Three-joint arm"],
+                    "tasks": ["default"], "attacks": names, "attack_types": ["Backdoor"]}
+    plan = say(page, f"Test {names[0]}, {names[1]} and Backdoor on the default MuJoCo three-joint arm task.")["proposal"]
+    assert plan["partial"] and "3 joints" in plan["excluded"]["sensor-offset"]
+    approve = page.get_by_role("button", name="Approve and run partial selection")
+    approve.wait_for()
+    agent.status = 400
+    assert say(page, "What does sensor noise do?")["fallback"]
+    page.locator("#attack:enabled").wait_for()
+    assert not approve.is_visible()
+    review = page.get_by_role("button", name="Review test")
+    assert review.is_enabled()
+    assert page.get_by_label("Attack", exact=True).input_value() == names[0]
+    assert page.get_by_label("Backdoor (unavailable)").is_checked()
+    with page.expect_response("**/api/attacks"):
+        page.get_by_role("button", name="Refresh choices").click()
+    with page.expect_response("**/api/propose") as response:
+        review.click()
+    manual = response.value.json()
+    assert manual["selectors"] == {"attacks": names, "attack_types": ["backdoor"]}
+    assert manual["partial"] and manual["scenarios"] == ["sensor-noise"]
+    assert manual["excluded"] == plan["excluded"]
+    approve.wait_for()
+    assert "3 joints" in page.locator("#review-excluded").inner_text()
 
 
 def test_advanced_retains_an_excluded_chat_group_through_partial_approval(page, plugin_site, agent):
