@@ -76,3 +76,11 @@ function selectedNames(field) {
   const extra = byId("extra-" + field + "s").querySelectorAll("input:checked");
   return [byId(field).value, ...Array.from(extra, item => item.value)];
 }
+
+function scenarioSettings() {
+  if (byId("all-attacks").checked) return {attacks: byId("scenario-scope").value};
+  const attacks = selectedNames("attack").filter(Boolean);
+  const groups = Array.from(byId("attack-types").querySelectorAll("input:checked"), item => item.value);
+  if (!groups.length) return {attacks};
+  return {attacks: attacks.length ? attacks : undefined, attack_types: groups};
+}

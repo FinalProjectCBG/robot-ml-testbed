@@ -1232,6 +1232,13 @@ def run_request(request, output_dir=None, model_types=None, environments=None, p
     plugins = _added_plugins(*used)
     judged = {}  # by place in the batch (0: the baseline run): each run's entry and step log
 
+    # Workspace records the reviewed revision and groups once, by scenario name.
+    # Keep each step log self-identifying without adding rows or repeating it at every step.
+    selection = request.get("metadata", {}).get("scenario_selection")
+    matches = selection.get("matches") if isinstance(selection, dict) else None
+    by_name = {m["name"]: m for m in matches if isinstance(m, dict) and isinstance(m.get("name"), str)
+               } if isinstance(matches, list) else {}
+
     def report_run(index, outcome, trace):
         """Judge one run of the batch, write its step log and tell `progress`."""
         if index == 0:
@@ -1239,6 +1246,10 @@ def run_request(request, output_dir=None, model_types=None, environments=None, p
         else:
             vulnerability, config, settings = configs[index - 1]
             name, entry = vulnerability["name"], _scenario_entry(vulnerability, config, settings)
+            if name in by_name:
+                entry["match"] = by_name[name]
+                if trace:
+                    trace = [dict(trace[0], match=by_name[name]), *trace[1:]]
         judged[index] = _run_entry(entry, vulnerability, config, output_dir, index, (outcome, redact(trace)))
         progress("scenario", _heard(name, judged[index][0], redact))
 
