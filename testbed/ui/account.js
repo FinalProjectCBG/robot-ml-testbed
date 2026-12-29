@@ -3,6 +3,13 @@ const byId = id => document.getElementById(id);
 const welcome = byId("detail").textContent;
 let csrf = "";
 
+// Another tab can finish signing in after this one has already cleared its visit.
+// Share only the notification. The server identifies the new visit on a fresh page.
+const signIns = window.BroadcastChannel ? new BroadcastChannel("testbed-sign-in") : null;
+signIns?.addEventListener("message", () => {
+  if (!csrf) location.replace("/");
+});
+
 function show(title, detail, action, profile) {
   if (action !== "signup") byId("signup").reset();
   byId("title").textContent = title;
@@ -17,6 +24,7 @@ function show(title, detail, action, profile) {
   byId("manage-accounts").hidden = profile?.role !== "admin";
   byId("username").textContent = profile?.username || "";
   byId("email").textContent = profile?.email || "";
+  if (profile && !csrf) signIns?.postMessage("signed-in");
   csrf = profile?.csrf || "";
   watchSession(csrf);
 }

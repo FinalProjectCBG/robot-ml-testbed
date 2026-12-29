@@ -633,7 +633,19 @@ def test_session_renewal_needs_current_proof_and_a_completed_request_before_expi
     assert maya.request("/api/account")[0] == 401
 
 
-def test_chrome_discards_private_work_when_another_tab_replaces_the_login(lab, browser):
+def test_chrome_sign_in_works_without_cross_tab_notifications(lab, browser):
+    base, _, _ = lab
+    chrome, expect = browser
+    tab = chrome.new_page()
+    tab.add_init_script("delete window.BroadcastChannel")
+    tab.goto(base)
+    expect(tab.locator("#sign-in")).to_be_visible()
+    sign_in(tab)
+    expect(tab.locator("#username")).to_have_text("maya")
+
+
+@pytest.mark.parametrize("wait_for_sign_out", [False, True])
+def test_chrome_discards_private_work_when_another_tab_replaces_the_login(lab, browser, wait_for_sign_out):
     base, _, _ = lab
     chrome, expect = browser
     tab = chrome.new_context().new_page()
@@ -645,6 +657,9 @@ def test_chrome_discards_private_work_when_another_tab_replaces_the_login(lab, b
     other.goto(base)
     expect(other.locator("#username")).to_have_text("maya")
     other.locator("#sign-out").click()
+    if wait_for_sign_out:
+        # An in-flight Workspace request can return 401 before the next login.
+        expect(tab.locator("#sign-in")).to_be_visible(timeout=8000)
     sign_in(other, "alex")
     expect(tab.locator("#username")).to_have_text("alex", timeout=8000)
     expect(tab.locator("#workspace")).not_to_be_visible()
