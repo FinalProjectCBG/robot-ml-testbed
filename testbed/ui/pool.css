@@ -1,0 +1,21 @@
+.layout { grid-template-columns: minmax(250px, 31%) minmax(0, 1fr); gap: 22px; }
+.layout > * { min-width: 0; }
+#workers, #ticket, .limits { display: grid; gap: 14px; }
+#workers { margin-top: 14px; }
+#code { font: 14px var(--mono); color: var(--accent); }
+#ticket { gap: 9px; }
+.bar { flex-wrap: wrap; }
+input { width: 100%; min-width: 0; background: var(--bg); color: var(--ink); font-size: 15px;
+  padding: 11px 12px; border: 1px solid var(--edge); border-radius: 9px; }
+progress { width: 100%; height: 10px; }
+.kv { margin: 0; }
+.warning { margin: 0; font-size: 14px; }
+.limits { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.limits input { margin-top: 6px; font-weight: 400; }
+.controls-help { border-top: 1px solid var(--line); padding-top: 14px; font-size: 14px; }
+.secondary, .danger { color: var(--ink); background: var(--raised); border: 1px solid var(--edge); }
+.danger { color: var(--fail); }
+@media (max-width: 800px) {
+  .layout { grid-template-columns: 1fr; }
+  .limits { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}

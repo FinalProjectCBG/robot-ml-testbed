@@ -21,7 +21,7 @@ function show(title, detail, action, profile) {
   }
   byId("sign-out").hidden = byId("identity").hidden = !profile;
   byId("account-actions").hidden = !profile?.role;
-  byId("manage-accounts").hidden = profile?.role !== "admin";
+  byId("manage-pool").hidden = byId("manage-accounts").hidden = profile?.role !== "admin";
   byId("username").textContent = profile?.username || "";
   byId("email").textContent = profile?.email || "";
   if (profile && !csrf) signIns?.postMessage("signed-in");
