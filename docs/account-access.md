@@ -1,0 +1,95 @@
+# Account approval walkthrough
+
+**Use the offline demo for the walkthrough.** It runs on loopback with fictional identities. Anyone who can reach it can pick any profile, including the first Admin. Keep it on a private computer. No AWS login, real email, authenticator, chat provider or simulator installation is needed.
+
+## Appoint the first Admin
+
+From the repository root, use the [quick-start Python environment](../README.md#get-your-first-report) with `requirements.txt` installed. Keep this terminal open so you can reuse the same directory.
+
+```sh
+umask 077
+demo=$(mktemp -d)
+python scripts/account_ui.py --offline-demo --state-dir "$demo" --port 0
+```
+
+Open the printed loopback URL. Check for **Offline demo**. Choose **Sign in or request access**, select **alex** and click **Continue**. This first visit records the simulated verified identity. Leave the request blank and sign out. Press Ctrl+C in the terminal, then run both commands in that shell.
+
+```sh
+python scripts/account_admin.py bootstrap --offline-demo --state-dir "$demo" \
+  --issuer urn:testbed:offline --subject alex --reason "Appoint the lab lead"
+python scripts/account_ui.py --offline-demo --state-dir "$demo" --port 0
+```
+
+Open the **new** URL in two independent browser profiles, such as a regular window for Alex and a private window for Maya. Tabs in the same profile share cookies. Sign in as Alex again. **Manage accounts** should now appear. Bootstrap works only once per installation.
+
+## Review a request and withdraw access
+
+1. **Maya** selects **maya**, enters “Compare arm controllers” under **Reason for access** and clicks **Submit request**. Check for **Request pending**. A pending account cannot open Workspace, even by direct link.
+2. **Alex** opens **Manage accounts**, refreshes if necessary and selects **maya**. Check the verified email, request time and reason. To try rejection, enter a private note and a separate applicant explanation, then click **Reject**. Maya can **Check status** to see the explanation. Alex can enter a new note and **Reopen request**.
+3. **Alex** enters a private note and clicks **Approve as User**. **Maya** checks status again or reloads after a rejection. To enter Workspace, sign out and choose **maya** again. Account approval never starts a test.
+4. **Maya** clicks **Open Workspace**, uploads [bc_policy.npz](../models/bc_policy.npz) under **Upload model**, selects `mujoco` and `sensor-offset`, keeps the default environment and task, then clicks **Review test**. Check the settings and the disabled **Approve and run** button. Click **Cancel proposal**.
+5. **Alex** selects **Moderator** under **New role**, enters a note and clicks **Change role**. The old session closes. **Maya** signs back in and opens **Workspace → Add plugin → Attack manifest**. Download `angle-offset.zip`, close the guide and select **Upload attack ZIP**. Inspect the files. The site blocks trials and activation of executable code.
+6. **Alex** changes Maya back to **User** with a reason. The open review clears within a few seconds. Maya must sign in again and loses **Add plugin**. Try **Suspend access** and **Reinstate access** with separate notes. Each ends Maya’s sessions. Only Alex can see the private notes.
+7. Sign out, stop the server with Ctrl+C and repeat only the `account_ui.py` command with the same `"$demo"`. At the new URL, sign in as Alex and select **Manage accounts → maya**. Check **Decision history** for the decisions, actor, time and reasons. A new directory starts an independent demo.
+
+Both account modes require an [isolated worker](https://github.com/FinalProjectCBG/robot-ml-testbed/issues/78) for test runs, executable trials and activation. Neither CLI mode supplies one. Admins can manage accounts, attack type names, environment data and task definitions. Keep operator chat, fixed-role `chat_ui.py --plugin-role` servers, machine connections and CLI tools private. Never proxy these tools into the account site.
+
+## Check the walkthrough offline
+
+Use an environment with `requirements-dev.txt`, Python Playwright and Google Chrome installed. Run from the repository root.
+
+```sh
+ROBOT_TESTBED_ENV_FILE=/dev/null DOCKER_HOST=unix:///nonexistent/docker.sock \
+  python -m pytest -q -rs tests/test_account_*.py tests/test_plugin_sessions.py
+```
+
+Check for skipped browser tests. The [Chrome walkthrough](../tests/test_account_decisions.py) starts the CLI twice and checks the durable history. [Workspace tests](../tests/test_account_workspace.py) check isolation, role restrictions and private operator routes. [Session tests](../tests/test_account_sessions.py) use a non-executing test worker to check that cancellation is requested and old links fail even if the worker ignores it. [Hosted login tests](../tests/test_account_cognito.py) use a loopback provider, including an outage. Failed verification or an unavailable provider must leave the visitor without a session or demo option.
+
+## AWS readiness and cost limits
+
+**Deployment is on hold.** The personal AWS Free Tier account has a **$0 out-of-pocket budget**. On 29 December 2026, after reconnecting the restricted `robot-student` profile in `us-east-1`, STS verified the caller. A read-only Cognito `ListUserPools` request limited to one result returned `AccessDeniedException`. Pool inventory remains unknown. That denial does not establish whether an existing pool’s public sign-in endpoints work. The profile has no deployment or billing permissions.
+
+Before any separately authorized live work, recheck the temporary login with `aws sts get-caller-identity --profile robot-student` privately. Keep account identifiers out of reports. An authorized operator with access to the specific pool must verify its settings, regional availability, plan and quotas. The application needs no AWS CLI profile, IAM keys or permission to enumerate pools.
+
+- Have the account owner confirm remaining allowance, shared usage, Free Tier or credit expiry, and the cost after expiry. Stop if anything is unknown. Obtain explicit approval before any potential charge or plan upgrade. Do not create resources or widen permissions for this walkthrough.
+- [Cognito pricing](https://aws.amazon.com/cognito/pricing/) lists 10,000 monthly active users for direct sign-in on Lite and Essentials, shared at account or organization level outside GovCloud. [Default email delivery](https://docs.aws.amazon.com/cognito/latest/developerguide/quotas.html) is limited to 50 messages per account per day. Count verification, resends and recovery. Neither figure confirms remaining capacity. Avoid paid delivery, SMS, premium protection and new hosting.
+- Real registration, email delivery and recovery, authenticator enrollment, hosted redirects, logout, TLS and production isolation remain unverified. Check them separately before enabling the corresponding service.
+
+## Hosted configuration reference
+
+Use only with an authorized existing [Cognito user pool](https://docs.aws.amazon.com/cognito/latest/developerguide/cognito-user-pools.html) and a trusted lab HTTPS proxy. All values below are examples. Store this JSON outside the checkout.
+
+```json
+{
+  "origin": "https://lab.example.test",
+  "domain_prefix": "testbed",
+  "pool_id": "us-east-1_Example",
+  "client_id": "exampleclient",
+  "totp_required": true
+}
+```
+
+1. Confirm username and password registration, verified email, [email recovery](https://docs.aws.amazon.com/cognito/latest/developerguide/managing-users-passwords.html) and mandatory [authenticator app codes](https://docs.aws.amazon.com/cognito/latest/developerguide/user-pool-settings-mfa-totp.html) for everyone. Disable remembered-device bypass and alternative identity providers. `totp_required` records the operator’s confirmation. It cannot configure the pool or prove enrollment.
+2. Use a public client without a client secret, the [authorization code flow](https://docs.aws.amazon.com/cognito/latest/developerguide/authorization-endpoint.html) with S256 PKCE and scopes `openid email`. Register the exact callback `https://lab.example.test/auth/callback` and sign-out URL `https://lab.example.test/`. Leave the trailing slash off `origin`. Set `domain_prefix` to the prefix alone. Allow outbound HTTPS to the pool’s hosted domain for token exchange and its regional issuer for [signing keys](https://docs.aws.amazon.com/cognito/latest/developerguide/amazon-cognito-user-pools-using-tokens-verifying-a-jwt.html).
+3. The server command is `python scripts/account_ui.py --cognito /private/pool.json --state-dir /private/lab --port 8765`. Use a dedicated operator-only directory and one listener. Proxy the configured HTTPS origin to `127.0.0.1:8765`, preserving Host and Origin. Open the HTTPS URL. Exclude callback queries, cookies, headers and bodies from logs. Never store passwords, codes, tokens or authenticator secrets in notes, chat or reports.
+4. Login attempts are browser-bound, single-use and expire after five minutes. Keep clocks synchronized. [Lite’s classic UI](https://docs.aws.amazon.com/cognito/latest/developerguide/cognito-sign-in-feature-plans.html) can ignore `prompt=login`. The backend checks signed authentication time. If a stale login fails, use **Sign out of Cognito and try again**. **Sign out** revokes the local session before redirecting to [Cognito logout](https://docs.aws.amazon.com/cognito/latest/developerguide/logout-endpoint.html). Provider outages never select the offline demo.
+
+## Operator access and recovery
+
+Keep the hosted `accounts.sqlite3`, catalog and private session directory protected and separate from the demo’s `demo.sqlite3`. Only the operator runs `scripts/account_admin.py`. For hosted accounts omit `--offline-demo` and use the lab state directory. After the first verified sign-in, obtain the verified [issuer and subject](https://docs.aws.amazon.com/cognito/latest/developerguide/amazon-cognito-user-pools-using-the-id-token.html) through an authorized identity check. Use the stable subject, never a username or email.
+
+```sh
+python scripts/account_admin.py bootstrap --state-dir /private/lab \
+  --issuer "https://cognito-idp.us-east-1.amazonaws.com/us-east-1_Example" \
+  --subject "$verified_subject" --reason "Appoint the verified lab lead"
+```
+
+For subsequent actions replace `bootstrap` with the command below, use the affected identity and an appropriate audit reason, and add `--verified-offline` **only after checking identity offline**. These commands change local records only.
+
+| Situation | Operator action |
+| --- | --- |
+| Lost authenticator | Run `lock-authenticator` to revoke access. Have an authorized provider operator handle the reset and verify enrollment separately. Then run `restore-authenticator`. Approval and role stay unchanged. |
+| No usable Admin remains | Use `recover` for a verified Admin or verified replacement. It grants Admin and unlocks that account. It fails before bootstrap or while an Admin remains usable. |
+| Verified email changes | The next verified login suspends an approved account for Admin review. A recreated identity with a new subject must apply again. |
+
+Session warnings begin in the last five minutes. Inactivity ends a visit after 30 minutes. Active work can extend it only to eight hours. Sign-out, expiry and access changes invalidate private work. Use the site to suspend an account promptly. [Provider token revocation](https://docs.aws.amazon.com/cognito/latest/developerguide/token-revocation.html) alone cannot invalidate an existing local session.
