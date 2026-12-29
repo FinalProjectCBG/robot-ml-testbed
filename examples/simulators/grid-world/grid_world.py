@@ -46,6 +46,7 @@ class GridWorld:
             "observation": {"joint_positions": self.positions, "joint_velocities": self.velocities,
                             "trigger": self.trigger_at_step is not None and self.steps >= self.trigger_at_step},
             "joint_positions": self.positions,
+            "joint_target": goal,
             "task_success": all(abs(q - g) <= tolerance for q, g in zip(self.positions, goal)),
             "instruction": "reach the target",
         }

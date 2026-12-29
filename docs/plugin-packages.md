@@ -146,7 +146,16 @@ For a `joint-velocity` simulator with `joint-command`, give the manifest a `join
 }
 ```
 
-Optional `joint_target` describes the simulator’s own target in radians, one finite angle per joint. The simulator still scores the native task. A one-run joint goal sets an explicit success check. The simulator program must report the declared joint count in its startup `hello`. Workspace checks control policy input and output widths, reference eligibility, sensor offsets and command override indices against the selected layout. Uploaded joint attacks trialled only on two joints are unavailable on other layouts. [Try both arm sizes in Workspace](../examples/plugin-website/README.md#6-compare-the-mujoco-arms).
+Optional `joint_target` describes the simulator’s own target in radians, one finite angle per joint. The simulator scores the native task. A one-run joint goal sets an explicit success check.
+
+Report the declared joint count in the program’s startup `hello`. If the manifest or selected scene declares `joint_target`, the testbed checks the live native target before the first command. Include any approved reset override in the target you report.
+
+- A simulator program returns `joint_target` alongside `joint_positions` in its `reset` reply. A fixed target can instead be reported in `hello`.
+- A simulator class exposes the angles in `self.target` after `reset()`.
+
+A missing or conflicting declared target stops the scenario before motion. If the manifest specifies `task_instruction`, return the same `instruction` in each state or class observation for the native task. Simulators without a declared target can keep their existing protocol.
+
+Workspace checks control policy input and output widths, reference eligibility, sensor offsets and command override indices against the selected layout. Uploaded joint attacks trialled only on two joints are unavailable on other layouts. [Try both arm sizes in Workspace](../examples/plugin-website/README.md#6-compare-the-mujoco-arms).
 
 ## Separate environment settings
 

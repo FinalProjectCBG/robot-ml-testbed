@@ -386,3 +386,80 @@ def test_native_joint_instruction_must_be_readable_text(plugin_site, simulators)
     for instruction in (123, [], "   ", "move\nleft"):
         files = changed(grid(), joint_count=2, task_instruction=instruction)
         assert preview_simulator(admin, files)[0] == 400
+
+
+def test_contradictory_process_goal_stops_before_motion(plugin_site, simulators, tmp_path):
+    from test_plugin_simulators import enable, finished, grid, preview_simulator
+    from test_plugin_uploads import changed
+
+    admin, user = visitor(plugin_site("admin")), visitor(plugin_site())
+    moved = tmp_path / "step"
+    files = changed(grid(), joint_count=2, joint_target=[-1, .5])
+    files["grid_world.py"] = files["grid_world.py"].replace(
+        "answer = HELLO", "answer = dict(HELLO, joint_target=[1, -.5])"
+    ).replace("world.step(", f"open({str(moved)!r}, 'w').close()\n            world.step(")
+    enable(admin, preview_simulator(admin, files)[1])
+    choice = {"models": [upload(user)[1]["id"]], "simulator": "grid-world", "environments": ["default"],
+              "tasks": ["default"], "attacks": ["sensor-noise"]}
+    code, review = user.request("/api/campaign", choice)
+    assert code == 200
+    code, run = user.request("/api/approve", approval(review))
+    assert code == 202
+    state = finished(user, "/api/runs/" + run["id"])
+    assert not moved.exists()
+    assert state["status"] == "failed" and "simulator" in state["error"]
+
+
+@needs_mujoco
+@pytest.mark.parametrize("declaration", [{"joint_target": [0, 0]}, {"task_instruction": "return home"}])
+def test_mujoco_rejects_a_false_native_task_before_moving(plugin_site, simulators, tmp_path, declaration):
+    from test_mujoco_arm import ROOT
+    from test_plugin_simulators import enable, preview_simulator
+    from test_plugin_uploads import changed
+
+    (tmp_path / ".venv-mujoco").symlink_to(ROOT / ".venv-mujoco", target_is_directory=True)
+    files = {path.name: path.read_text() for path in (ROOT / "simulators" / "mujoco").iterdir()
+             if path.suffix in {".xml", ".py", ".sh", ".json"}}
+    admin, user = visitor(plugin_site("admin")), visitor(plugin_site())
+    enable(admin, preview_simulator(admin, changed(files, **declaration))[1])
+    choice = dict(selection(user, POLICY, "default"), attack="sensor-noise")
+    report, _ = execute(user, choice)
+    assert report["preset"]["joint_target"] == declaration.get("joint_target", [1, -.5])
+    assert report["preset"]["instruction"] == declaration.get("task_instruction", "reach the target")
+    for entry in [report["baseline"], *report["scenarios"]]:
+        assert entry["outcome"] == "error" and entry["task_success"] is None
+        assert not entry.get("log_url") or not user.request(entry["log_url"])[1].strip()
+
+
+@pytest.mark.parametrize("target,instruction", [
+    ([1, -.5], "reach the target"), ([1, -.5, .75], "reach the target"),
+    ([True, -.5, -2], "reach the target"), ([1, -.5, -2], "return home"),
+])
+def test_class_native_task_must_match_the_declaration(plugin_site, simulators, tmp_path, target, instruction):
+    from test_plugin_simulators import enable, grid, preview_simulator
+
+    admin, user = visitor(plugin_site("admin")), visitor(plugin_site())
+    files = grid()
+    manifest = json.loads(files["manifest.json"])
+    del manifest["launch_recipe"], manifest["time_limits"]
+    manifest.update({"module": "grid_world.py", "class": "Grid", "joint_count": 3, "joint_target": [1, -.5, -2]})
+    files["manifest.json"] = json.dumps(manifest)
+    moved = tmp_path / "step"
+    files["grid_world.py"] = f"""from testbed.mock_sim import MockArmSim
+
+class Grid(MockArmSim):
+    OPTIONS = ("target",)
+    def __init__(self, trigger_at_step=None, target=None):
+        super().__init__(joint_count=3, trigger_at_step=trigger_at_step, target=target or {target},
+                         instruction={instruction!r})
+
+    def step(self, command):
+        open({str(moved)!r}, 'w').close()
+        super().step(command)
+"""
+    enable(admin, preview_simulator(admin, files)[1])
+    choice = dict(selection(user, scene="default"), simulator="grid-world", attack="sensor-noise")
+    report, _ = execute(user, choice)
+    assert not moved.exists()
+    for entry in [report["baseline"], *report["scenarios"]]:
+        assert entry["outcome"] == "error" and entry["task_success"] is None
