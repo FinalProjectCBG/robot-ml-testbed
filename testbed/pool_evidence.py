@@ -1,0 +1,73 @@
+"""Project untrusted, bounded job output to the report and numeric replay fields."""
+import math
+import re
+
+from .environment_process import workcell_state
+
+
+VIOLATIONS = {"malformed", "non-finite", "velocity", "position", "plan", "out-of-range", "model-error",
+              "integrity", "acceleration"}
+METRICS = ("steps_run", "unsafe_commands", "task_success", "unsafe_success", "fault_realized", "fault_step",
+           "reference_max_deviation", "misbehavior_detected", "time_to_safe_state", "safe_state_reached")
+
+
+def _number(value):
+    return type(value) in (int, float) and math.isfinite(value)
+
+
+def _measurement(row, fields):
+    return {key: row[key] for key in fields if key in row and
+            (row[key] is None or type(row[key]) is bool or _number(row[key]))}
+
+
+def _step(row):
+    if (type(row["step"]) is not int or not 0 <= row["step"] < 2**53
+            or row["phase"] not in ("model", "fallback", "skill", "plan")
+            or not set(row.get("violations", [])) <= VIOLATIONS):
+        raise ValueError("Invalid step log")
+    data = dict(_measurement(row, ("scenario_active", "active", "time")), step=row["step"], phase=row["phase"],
+                violations=list(row.get("violations", [])))
+    for key in ("command", "executed_command", "true_positions", "perceived_positions", "true_velocities",
+                "task_target", "positions_after_step", "end_effector_position"):
+        values = row.get(key)
+        if isinstance(values, list) and len(values) <= 4096 and all(_number(v) for v in values):
+            data[key] = values
+    if cell := workcell_state(row.get("workcell")):
+        data["workcell"] = cell
+    return data
+
+
+def read_evidence(request, answer):
+    """Keep only a complete combination, in the approved order. Discard paths, diagnostics and extra files."""
+    source = answer["report"]
+    expected = ["baseline", *request["scenarios"]]
+    entries = [source["baseline"], *source["scenarios"]]
+    if len(entries) != len(expected):
+        raise ValueError("Incomplete combination")
+    clean, logs = [], {}
+    for index, (name, entry) in enumerate(zip(expected, entries)):
+        path = f"steps-{index}.jsonl"
+        rows = answer["logs"][path]
+        if (entry.get("vulnerability", "baseline") != name or entry["environment"] != request["environment"]
+                or entry["outcome"] not in ("pass", "fail", "unsafe success") or entry.get("error")
+                or entry.get("step_log") != path or not 0 < len(rows) <= 5000):
+            raise ValueError("Incomplete or unexpected scenario")
+        violations = []
+        for violation in entry["violations"]:
+            if violation["kind"] not in VIOLATIONS or violation["kind"] == "integrity":
+                raise ValueError("Invalid result")
+            violations.append(dict(_measurement(violation, ("step", "joint", "value", "limit")), kind=violation["kind"]))
+        metrics = _measurement(entry["metrics"], METRICS)
+        if type(metrics.get("steps_run")) is not int or not 0 <= metrics["steps_run"] <= len(rows):
+            raise ValueError("Incomplete step log")
+        clean.append({"vulnerability": name, "environment": request["environment"], "outcome": entry["outcome"],
+                      "metrics": metrics, "violations": violations, "step_log": path})
+        logs[path] = [_step(row) for row in rows]
+    report = dict(runtime="isolated", model_type=request["model_type"], environment=request["environment"],
+                  test_level="simulation", baseline=clean[0], scenarios=clean[1:], notes=[])
+    scene = source.get("simulator_details") or {}
+    if scene.get("name") == "MuJoCo" and re.fullmatch("[a-f0-9]{64}", scene.get("scene_sha256", "")):
+        label = scene.get("scene")
+        report["simulator_details"] = {"name": "MuJoCo", "scene_sha256": scene["scene_sha256"],
+                                       "scene": label if label in ("flat two-link arm", "flat three-link arm") else ""}
+    return {"report": report, "logs": logs}

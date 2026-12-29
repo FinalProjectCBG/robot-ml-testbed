@@ -16,6 +16,7 @@ from http.cookies import SimpleCookie
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 
+from . import linked_models, model_sources
 from .accounts import Accounts
 from .cognito import Cognito
 from .machine_pool import MachinePool
@@ -112,6 +113,8 @@ class AccountServer(ThreadingHTTPServer):
     def clear_private_data(session):
         session.pending = session.review = None
         session.models.clear()
+        session.model_links.clear()
+        session.checkpoints.clear()
         session.runs.clear()
         shutil.rmtree(session.root, ignore_errors=True)
 
@@ -200,6 +203,7 @@ def account_page(offline_demo, admin=False):
 
 def workspace_page(role):
     page = (UI / "plugins.html").read_text().replace("<body>", "<body data-account>")
+    page = page.replace("<!-- model links -->", (UI / "linked-models.html").read_text())
     page = page.replace("<!-- account trial -->", "<p>You can review the source here. "
                         "Trials and installation require an isolated worker.</p>")
     hidden = ["operator"]
@@ -472,7 +476,10 @@ class AccountHandler(PluginHandler):
             if self.command == "POST" and self.read_json():
                 return self.error(400, "Session settings are controlled by the server.")
             return self.send(200, dict(session.profile(), worker_block=self.worker_block,
-                                       offline_demo=self.server.offline_demo))
+                                       offline_demo=self.server.offline_demo, checkpoints=linked_models.checkpoints(session),
+                                       named_models=list(self.server.named_models)))
+        if self.path == "/api/model-links" and self.command == "POST":
+            return self.send(200, linked_models.select(self.server, session, self.read_json()))
         # Never dispatch an unlisted operation to the private operator website.
         if self.path == "/api/new-run" and self.command == "POST":
             if self.read_json():
@@ -500,6 +507,13 @@ class AccountHandler(PluginHandler):
         server = self.server
         if not server.offline_demo or server.demo_worker is None:
             return self.error(503, self.worker_block)
+        try:
+            for model in summary["models"]:
+                if "manifest" in model:
+                    model_sources.recheck(model["manifest"], metadata=server.model_metadata)
+        except ValueError:
+            session.pending = None
+            return self.error(409, "A reviewed model changed or is no longer public. Review the selection again.")
         with server.session_lock:
             self.check_access(*self.workspace_session)
             session.pending = None
@@ -522,11 +536,16 @@ class AccountHandler(PluginHandler):
 
 
 def make_account_server(state_dir, port=8765, *, offline_demo=False, cognito=None, clock=time.monotonic,
-                        demo_worker=None):
+                        demo_worker=None, model_metadata=None, named_models=None):
     if demo_worker is not None and not offline_demo:
         raise ValueError("Worker fixtures require the offline demo.")
     if offline_demo == (cognito is not None):
         raise ValueError("Configure Cognito or explicitly choose the offline demo.")
+    if model_metadata is not None and not offline_demo:
+        raise ValueError("Model fixtures require the offline demo.")
+    if offline_demo and model_metadata is None:
+        model_metadata = {}.__getitem__
+    catalog_links = linked_models.catalog(named_models)
     provider = None if offline_demo else Cognito(cognito)
     catalog = Path(state_dir) / ("demo-catalog" if offline_demo else "lab-catalog")
     if catalog.is_symlink():
@@ -535,6 +554,8 @@ def make_account_server(state_dir, port=8765, *, offline_demo=False, cognito=Non
     server = AccountServer(("127.0.0.1", port), AccountHandler)
     server.clock = clock
     server.demo_worker = demo_worker
+    server.model_metadata = model_metadata
+    server.named_models = catalog_links
     server.cognito = provider
     server.accounts = accounts
     server.references = ()

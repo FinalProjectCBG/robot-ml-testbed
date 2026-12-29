@@ -4,7 +4,7 @@ Use **Machine pool** on the [shared account website](account-access.md) after si
 
 ## Enroll a trusted Linux machine
 
-1. Install the trusted checkout and its dependencies on the worker. Use a locally installed, approved isolation image. Keep worker credentials, the browser session and the account store outside every job.
+1. Install the trusted checkout and its dependencies on the worker. Use a locally installed, [approved isolation image](worker-isolation.md). Keep worker credentials, the browser session and the account store outside every job.
 2. Enter a unique machine name in **Machine pool** and click **Issue code**. The code expires in ten minutes. A replacement for that name cancels the previous code. A backend restart invalidates unused codes.
 3. Enter the code in the trusted host process at its private prompt. Keep the code out of command arguments, logs, shell history and recordings. Use a real terminal with echo disabled. Run the following Python from a private script in the checkout, using the exact lab origin and the approved local image ID. The HTTP option is for a local loopback demo only.
 

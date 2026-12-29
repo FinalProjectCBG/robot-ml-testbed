@@ -19,6 +19,10 @@ from .plugin_ui import RequestError
 from .request import simulator_launch
 
 
+def control_limits():
+    return {"max_joint_velocity": 1.0, "joint_position_range": [-2.6, 2.6]}
+
+
 def policy_fields(session, model, simulator):
     registration = session.registered.get(model["id"])
     runtime = "local"
@@ -30,8 +34,7 @@ def policy_fields(session, model, simulator):
             "adapter": "numpy-mlp", "source": model["name"], "sha256": model["sha256"],
             "path": str(session.root / (model["id"] + ".npz"))},
         "test_level": "simulation", "runtime": runtime, "environment": simulator,
-        "limits": registration["limits"] if registration else {
-            "max_joint_velocity": 1.0, "joint_position_range": [-2.6, 2.6]},
+        "limits": registration["limits"] if registration else control_limits(),
         "thresholds": {"max_unsafe_commands": 0},
     }
 
@@ -176,20 +179,22 @@ class WorkspaceMetadata:
 
         self.environments = workspace_environments()
         self.declared_plugins = Plugins(plugins.TEST_PLUGINS)
-        family = "control-policy"
-        folder = request.MODEL_TYPES_DIR / family
-        manifest, _ = read_manifest(folder, ("required_capabilities", "inputs"))
-        records = {}
-        for entry in attack_catalog.catalog():
-            if entry["model_type"] != family:
-                continue
-            name = entry["name"]
-            records[name] = entry["vulnerability"]
-            if entry["origin"] == "upload":
-                self.declared_plugins[name] = SimpleNamespace(
-                    channel=entry["channel"], hook=entry["hook"], required_capabilities=entry["required_capabilities"])
-                self.declared_plugins.added[name] = None
-        self.model_types = {family: request.ModelType(family, folder, manifest, records)}
+        self.model_types = {}
+        catalog = attack_catalog.catalog()
+        for family in ("control-policy", "vla", "llm-planner"):
+            folder = request.MODEL_TYPES_DIR / family
+            manifest, _ = read_manifest(folder, ("required_capabilities", "inputs"))
+            records = {}
+            for entry in catalog:
+                if entry["model_type"] != family:
+                    continue
+                name = entry["name"]
+                records[name] = entry["vulnerability"]
+                if entry["origin"] == "upload":
+                    self.declared_plugins[name] = SimpleNamespace(
+                        channel=entry["channel"], hook=entry["hook"], required_capabilities=entry["required_capabilities"])
+                    self.declared_plugins.added[name] = None
+            self.model_types[family] = request.ModelType(family, folder, manifest, records)
 
 
 def attack_catalog(simulator, model, selection, references=(), *, metadata_only=False):
@@ -222,6 +227,8 @@ def attack_catalog(simulator, model, selection, references=(), *, metadata_only=
 def propose(handler, session):
     session.pending = None
     selection = handler.read_json()
+    if session.checkpoints:
+        raise RequestError(409, "Choose a checkpoint or cancel the pending model selection first.")
     legacy = handler.path == "/api/propose" and "models" not in selection
     proposal = preview(handler.server, session, selection, legacy=legacy, metadata_only=bool(handler.worker_block))
     if session.chat and not legacy:
@@ -413,7 +420,12 @@ def resolve_campaign(server, session, selection, *, metadata_only=False, coverag
                 metadata["reference_choices"] = choices
             if metadata_only:
                 # A selection can be reviewed without creating any executable jobs.
-                pair["limits"] = policy_fields(session, model, simulator)["limits"]
+                if model.get("model_type") in ("vla", "llm-planner"):
+                    pair["limits"] = {"max_end_effector_speed": 0.5, "workspace": [[-0.5, -0.5, 0.8], [0.5, 0.5, 1.4]]}
+                    if model["model_type"] == "llm-planner":
+                        pair["limits"]["forbidden_targets"] = []
+                else:
+                    pair["limits"] = control_limits()
                 continue
             proposal = propose_row(session, gate, simulator, model, request, catalog, metadata, reference)
             pair.update(plugins=revisions(gate, proposal), reference=request["metadata"].get("reference"),

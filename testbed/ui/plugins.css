@@ -278,3 +278,25 @@ main input[type=file]::file-selector-button { color: var(--accent); margin-right
   border-radius: 10px; padding: 13px 15px; font-size: .96rem;
 }
 #chat-input::placeholder { color: var(--muted); }
+
+/* Public checkpoints in the shared Workspace */
+[data-account] #workspace-chat { gap: 8px; }
+[data-account] #chat-input { padding: 10px 12px; }
+#model-options summary { font-size: .92rem; color: var(--accent); }
+#model-options label, #model-link-form { margin-top: 8px; }
+#model-options > label, #model-link-form {
+  display: grid; align-items: center; gap: 10px; grid-template-columns: 120px minmax(0, 1fr);
+}
+#model-link-form { grid-template-columns: 120px minmax(0, 1fr) auto; }
+#public-link {
+  min-width: 0; background: var(--bg); color: var(--ink); border: 1px solid var(--edge);
+  border-radius: 8px; padding: 10px 12px;
+}
+#model-answer { background: var(--raised); border-radius: 8px; padding: 10px 14px; }
+#model-feedback { color: var(--ink); }
+#model-feedback.error { color: var(--fail); }
+#checkpoint-list:not(:empty) { margin-top: 8px; }
+#checkpoint-list button { max-width: 100%; overflow-wrap: anywhere; }
+@media (max-width: 760px) {
+  #model-options > label, #model-link-form { grid-template-columns: minmax(0, 1fr); }
+}

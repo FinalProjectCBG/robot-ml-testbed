@@ -34,6 +34,8 @@ Open the **new** URL in two independent browser profiles, such as a regular wind
 
 Both account modes require an [isolated worker](https://github.com/FinalProjectCBG/robot-ml-testbed/issues/78) for test runs, executable trials and activation. Neither CLI mode supplies one. Admins can manage the [machine pool](machine-pool.md), accounts, attack type names, environment data and task definitions. Keep operator chat, fixed-role `chat_ui.py --plugin-role` servers, machine connections and CLI tools private. Never proxy these tools into the account site.
 
+For a second Workspace example, [review a model link or named model](model-links.md) using recorded public metadata.
+
 ## Check the walkthrough offline
 
 Use an environment with `requirements-dev.txt`, Python Playwright and Google Chrome installed. Run from the repository root.
