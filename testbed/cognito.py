@@ -93,7 +93,10 @@ class Cognito:
                     or not all(isinstance(claims[field], str) and claims[field].strip()
                                for field in ("sub", "cognito:username", "email"))):
                 raise ValueError
-            return self.issuer, claims["sub"], claims["cognito:username"], claims["email"]
+            # Both this browser's login and the provider authentication must follow
+            # any grant of access. A delayed callback cannot upgrade an old login.
+            return (self.issuer, claims["sub"], claims["cognito:username"], claims["email"],
+                    min(login.started, claims["auth_time"]))
         except (http.client.HTTPException, OSError):
             raise RequestError(503, "Sign-in is unavailable.") from None
         except (KeyError, TypeError, ValueError, OverflowError, jwt.PyJWTError):

@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Manage accounts · Robot AI Security Testbed</title>
+<link rel="stylesheet" href="/testbed.css">
+<link rel="stylesheet" href="/account.css">
+<link rel="stylesheet" href="/admin/accounts.css">
+<script src="/admin/accounts.js" defer></script>
+</head>
+<body>
+<header>
+  <h1><svg aria-hidden="true" viewBox="0 0 36 36" fill="none">
+    <path fill="currentColor" d="M18 1 33 9.5 18 18 3 9.5zM2 12l14.5 8.3V35L2 26.8z"/>
+    <path d="M34 12 19.5 20.3V35L34 26.8z" fill="currentColor" opacity=".58"/>
+  </svg>Robot AI Security Testbed</h1>
+  {{badge}}
+  <a href="/">My account</a>
+  <button id="sign-out">Sign out</button>
+</header>
+<main>
+  <div class="bar">
+    <h2>Manage accounts</h2>
+    <button id="refresh">Refresh</button>
+  </div>
+  <p id="error" role="alert"></p>
+  <div class="layout">
+    <nav aria-label="Lab accounts">
+      <div class="eyebrow" id="count"></div>
+      <div id="accounts"></div>
+    </nav>
+    <section aria-labelledby="name" id="review" hidden>
+      <div class="bar">
+        <h3 id="name"></h3>
+        <span id="state" class="agent-badge"></span>
+      </div>
+      <p id="email"></p>
+      <div id="request">
+        <small id="requested"></small>
+        <p id="reason"></p>
+      </div>
+      <p id="locked" hidden>The operator must verify this account’s authenticator before you can make changes.</p>
+      <form id="decision" autocomplete="off">
+        <label for="note">Private admin note</label>
+        <textarea id="note" rows="2" maxlength="500" required placeholder="Why are you making this decision?"></textarea>
+        <div id="pending">
+          <label for="explanation">Explanation for the applicant <small>Required for rejection only</small></label>
+          <textarea id="explanation" rows="2" maxlength="500" placeholder="What should the applicant know?"></textarea>
+          <div class="actions">
+            <button id="approve">Approve as User</button>
+            <button id="reject">Reject</button>
+          </div>
+        </div>
+        <button id="reopen">Reopen request</button>
+        <div id="permissions">
+          <label for="role">New role</label>
+          <div class="actions">
+            <select id="role">
+              <option value="">Select a role</option>
+              <option value="user">User</option>
+              <option value="moderator">Moderator</option>
+              <option value="admin">Admin</option>
+            </select>
+            <button id="change-role">Change role</button>
+          </div>
+          <small>A role change signs this account out of all sessions.</small>
+        </div>
+      </form>
+      <p id="notice" role="status"></p>
+      <h4>Decision history</h4>
+      <ol id="history"></ol>
+    </section>
+  </div>
+</main>
+</body>
+</html>

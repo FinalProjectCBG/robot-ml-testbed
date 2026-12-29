@@ -12,6 +12,7 @@ function show(title, detail, action, profile) {
     if (byId(id)) byId(id).hidden = id !== action;
   }
   byId("sign-out").hidden = byId("identity").hidden = !profile;
+  byId("manage-accounts").hidden = profile?.role !== "admin";
   byId("username").textContent = profile?.username || "";
   byId("email").textContent = profile?.email || "";
   csrf = profile?.csrf || "";
@@ -37,6 +38,13 @@ async function refresh() {
     show("Request access", "Tell the lab admin why you need access to Workspace.", "signup", profile);
   } else if (profile.status === "pending") {
     show("Request pending", "A lab admin will review your request. Check back here for a decision before you enter Workspace.", "check-status", profile);
+  } else if (profile.status === "rejected") {
+    show("Request rejected", profile.explanation, null, profile);
+  } else if (profile.status === "approved" && !profile.role) {
+    show("Access approved", "Sign out and sign in again with your authenticator app to use your new access.", null, profile);
+  } else if (profile.status === "approved") {
+    const role = profile.role[0].toUpperCase() + profile.role.slice(1);
+    show("Access approved", `You’re signed in as a lab ${role}.`, null, profile);
   }
 }
 

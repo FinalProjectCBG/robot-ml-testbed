@@ -1,9 +1,10 @@
 """Persist verified accounts and their signup requests. No login material is stored."""
 import sqlite3
+import time
 from contextlib import closing, contextmanager
 from pathlib import Path
 
-from .plugin_ui import RequestError
+from .plugin_ui import PLUGIN_ROLES, RequestError
 
 
 class Accounts:
@@ -11,13 +12,26 @@ class Accounts:
         directory = Path(state_dir)
         directory.mkdir(parents=True, exist_ok=True, mode=0o700)
         self.path = directory / ("demo.sqlite3" if offline_demo else "accounts.sqlite3")
-        with closing(sqlite3.connect(self.path)) as db:
+        with closing(sqlite3.connect(self.path)) as db, db:
+            db.execute("BEGIN IMMEDIATE")
             db.execute("""CREATE TABLE IF NOT EXISTS accounts (
                 id INTEGER PRIMARY KEY, issuer TEXT NOT NULL, subject TEXT NOT NULL,
                 username TEXT NOT NULL, email TEXT NOT NULL,
                 status TEXT NOT NULL DEFAULT 'applicant', requested_at REAL, reason TEXT,
                 window_start REAL NOT NULL DEFAULT 0, attempts INTEGER NOT NULL DEFAULT 0,
                 UNIQUE (issuer, subject)
+            )""")
+            # Upgrade existing signup stores without dropping verified identities.
+            columns = {column[1] for column in db.execute("PRAGMA table_info(accounts)")}
+            for column, definition in (("role", "TEXT"), ("version", "INTEGER NOT NULL DEFAULT 0"),
+                                       ("access_changed", "REAL"), ("explanation", "TEXT"),
+                                       ("locked", "INTEGER NOT NULL DEFAULT 0"), ("revoked_at", "REAL")):
+                if column not in columns:
+                    db.execute(f"ALTER TABLE accounts ADD COLUMN {column} {definition}")
+            db.execute("""CREATE TABLE IF NOT EXISTS decisions (
+                id INTEGER PRIMARY KEY, actor INTEGER, target INTEGER NOT NULL,
+                action TEXT NOT NULL, decided_at REAL NOT NULL, note TEXT NOT NULL,
+                status TEXT NOT NULL, role TEXT, explanation TEXT
             )""")
 
     @contextmanager
@@ -44,6 +58,103 @@ class Accounts:
                 raise RequestError(401, "Sign in again.")
             return account
 
+    @contextmanager
+    def as_admin(self, session, *, write=False):
+        with self.connect() as db:
+            db.execute("BEGIN IMMEDIATE" if write else "BEGIN")
+            if session.role != "admin" or not db.execute(
+                    """SELECT 1 FROM accounts WHERE id=? AND version=?
+                       AND status='approved' AND role='admin' AND locked=0""",
+                    (session.account_id, session.version)).fetchone():
+                raise RequestError(403, "Only an admin can do that.")
+            yield db
+
+    def review(self, session):
+        with self.as_admin(session) as db:
+            accounts = db.execute("""SELECT id,version,username,email,status,requested_at,reason,role,locked
+                                     FROM accounts WHERE status != 'applicant'
+                                     ORDER BY status='pending' DESC, requested_at, id""")
+            history = db.execute("""SELECT d.actor AS actor_id, COALESCE(a.username,'Operator') AS actor,
+                                           d.target,d.action,d.decided_at,d.note,d.status,d.role,d.explanation
+                                    FROM decisions d LEFT JOIN accounts a ON a.id=d.actor ORDER BY d.id DESC""")
+            return {"accounts": [dict(row) for row in accounts], "history": [dict(row) for row in history]}
+
+    def decide(self, session, data):
+        with self.as_admin(session, write=True) as db:
+            action = data.get("action")
+            fields = {"id", "version", "action", "note"}
+            if action == "reject":
+                fields.add("explanation")
+            if action == "role":
+                fields.add("role")
+            if (set(data) != fields or action not in ("approve", "reject", "reopen", "role")
+                    or any(type(data[k]) is not int or not 0 <= data[k] < 2**63 for k in ("id", "version"))):
+                raise RequestError(400, "Invalid account decision.")
+            row = db.execute("SELECT * FROM accounts WHERE id=? AND version=?",
+                             (data["id"], data["version"])).fetchone()
+            expected = {"reopen": "rejected", "role": "approved"}.get(action, "pending")
+            if row is None or row["status"] != expected or row["locked"]:
+                raise RequestError(409, "This request has changed. Refresh the accounts list.")
+            explanation = None
+            if action == "reject":
+                explanation = data["explanation"]
+                if not isinstance(explanation, str) or not 1 <= len(explanation.strip()) <= 500:
+                    raise RequestError(400, "Give the applicant an explanation of up to 500 characters.")
+                explanation = explanation.strip()
+            status = {"approve": "approved", "reject": "rejected", "reopen": "pending", "role": "approved"}[action]
+            role = "user" if action == "approve" else None
+            if action == "role":
+                role = data["role"]
+                if role not in PLUGIN_ROLES or role == row["role"]:
+                    raise RequestError(400, "Choose a different role.")
+                if row["role"] == "admin" and not self.has_admin(db, row["id"]):
+                    raise RequestError(409, "The last usable admin must keep access.")
+            self.record(db, session.account_id, row["id"], action, data["note"], status, role, explanation)
+
+    @staticmethod
+    def has_admin(db, exclude=0):
+        return db.execute("""SELECT 1 FROM accounts
+                             WHERE status='approved' AND role='admin' AND locked=0 AND id!=?""", (exclude,)).fetchone()
+
+    def operate(self, action, issuer, subject, note, verified_offline):
+        with self.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            account = db.execute("SELECT * FROM accounts WHERE issuer=? AND subject=?",
+                                 (issuer, subject)).fetchone()
+            if account is None:
+                raise RequestError(404, "Sign in with the verified identity first.")
+            target = account["id"]
+            appointed = db.execute("SELECT 1 FROM decisions WHERE action='bootstrap'").fetchone()
+            if action == "bootstrap":
+                if account["locked"] or appointed or self.has_admin(db):
+                    raise RequestError(409, "Cannot appoint the first admin.")
+                return self.record(db, None, target, action, note, "approved", "admin")
+            if not verified_offline:
+                raise RequestError(400, "Check the identity offline first and confirm with --verified-offline.")
+            if action == "recover":
+                if not appointed or self.has_admin(db):
+                    raise RequestError(409, "Recovery requires an existing lab with no usable admin.")
+                db.execute("UPDATE accounts SET locked=0 WHERE id=?", (target,))
+                return self.record(db, None, target, action, note, "approved", "admin")
+            lock = action == "lock-authenticator"
+            if action not in ("lock-authenticator", "restore-authenticator") or account["locked"] == lock:
+                raise RequestError(409, "The authenticator is already in that state.")
+            db.execute("UPDATE accounts SET locked=? WHERE id=?", (lock, target))
+            self.record(db, None, target, action, note, account["status"], account["role"], account["explanation"])
+
+    @staticmethod
+    def record(db, actor, target, action, note, status, role, explanation=None):
+        if not isinstance(note, str) or not 1 <= len(note.strip()) <= 500:
+            raise RequestError(400, "Give a reason of up to 500 characters.")
+        now = time.time()
+        if action in ("role", "lock-authenticator", "restore-authenticator", "recover"):
+            db.execute("UPDATE accounts SET revoked_at=? WHERE id=?", (now, target))
+        db.execute("""UPDATE accounts SET status=?, role=?, version=version+1, access_changed=?, explanation=?
+                      WHERE id=?""", (status, role, now, explanation, target))
+        db.execute("""INSERT INTO decisions (actor,target,action,decided_at,note,status,role,explanation)
+                      VALUES (?,?,?,?,?,?,?,?)""",
+                   (actor, target, action, now, note.strip(), status, role, explanation))
+
     def request_access(self, account_id, data, now):
         with self.connect() as db:
             counted = db.execute("""UPDATE accounts SET
@@ -57,7 +168,7 @@ class Accounts:
         if set(data) != {"reason"} or not isinstance(reason, str) or not 1 <= len(reason.strip()) <= 500:
             raise RequestError(400, "Give a short reason of up to 500 characters.")
         with self.connect() as db:
-            updated = db.execute("""UPDATE accounts SET status='pending', requested_at=?, reason=?
+            updated = db.execute("""UPDATE accounts SET status='pending', requested_at=?, reason=?, version=version+1
                                     WHERE id=? AND status='applicant'""", (now, reason.strip(), account_id))
             if updated.rowcount != 1:
                 raise RequestError(409, "This account already has a request.")

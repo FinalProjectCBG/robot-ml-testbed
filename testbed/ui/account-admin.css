@@ -1,0 +1,42 @@
+header a { color: var(--muted); margin-left: auto; }
+#sign-out { margin-left: 0; }
+main { flex-direction: column; width: min(92%, 1060px); padding: 4vh 0; align-items: stretch; justify-content: start; }
+h2 { font-size: clamp(30px, 3.5vw, 44px); }
+h3 { font-size: 26px; letter-spacing: -.04em; margin: 0; }
+h4 { width: 100%; border-top: 1px solid var(--line); padding-top: 18px; font-size: 17px; margin: 5px 0 0; }
+.bar, .actions, #accounts button { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.layout { display: grid; grid-template-columns: minmax(210px, 29%) 1fr; align-items: start; gap: 30px; }
+nav { min-width: 0; }
+#accounts { display: grid; gap: 6px; margin-top: 15px; }
+#accounts button, #refresh, #reject { padding: 10px 14px; min-height: 40px; color: var(--ink);
+  background: var(--panel); border: 1px solid var(--line); }
+#accounts button { min-width: 0; overflow-wrap: anywhere; text-align: left; }
+#accounts span { font-weight: 500; color: var(--muted); font-size: 13px; }
+#accounts button[aria-current=true] { background: var(--soft); border-color: #32695f; }
+#accounts button[aria-current=true] span { color: var(--accent); }
+#accounts button:hover { border-color: var(--accent); }
+section { width: 100%; align-items: stretch; padding: 22px 26px; background: var(--panel);
+  border: 1px solid var(--line); gap: 14px; }
+#email { margin-top: -9px; font-size: 14px; }
+#request { background: var(--raised); padding: 12px 15px; border-radius: 9px; }
+p { max-width: none; font-size: 15px; white-space: pre-line; }
+#reason { margin-top: 3px; color: var(--ink); }
+#pending, #permissions { display: grid; gap: 8px; }
+label { font-size: 14px; }
+label small { font-weight: 400; margin-left: 8px; }
+textarea, select { background: var(--bg); padding: 9px 12px; font-size: 15px; }
+.actions { justify-content: start; flex-wrap: wrap; }
+.actions button { margin-top: 3px; }
+#reject { color: var(--fail); border-color: var(--edge); min-height: 46px; }
+#role { width: min(230px, 100%); }
+#history { padding: 0; margin: 0; list-style: none; color: var(--muted); font-size: 14px; }
+#history strong { color: var(--ink); margin-right: 10px; }
+#history li + li { margin-top: 14px; }
+#history p { margin-top: 4px; }
+@media (max-width: 780px) {
+  .layout { grid-template-columns: 1fr; gap: 18px; }
+  #accounts { max-height: 200px; overflow-y: auto; }
+  section { padding: 18px; }
+  header { padding-inline: 14px; gap: 10px; }
+  h1 { flex-shrink: 1; }
+}
