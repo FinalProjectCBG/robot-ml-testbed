@@ -22,7 +22,7 @@ Start in Workspace chat. The agent keeps five choices behind the conversation an
 6. As a tester I can correct a choice in ordinary language, inspect technical settings and approve the exact work.
 7. As a tester I can discuss a result or a setup error without unrelated requests changing the test.
 8. As a plugin author I can use existing attack types in my package and see the allowed choices if I make a mistake.
-9. As an admin I can maintain attack types and assign them to existing attacks without altering reviewed code or package contents.
+9. As an admin I can maintain the allowed types and filter the catalog by the groups declared in each attack manifest.
 10. As a reviewer I can see each baseline, attack, fault and planner control, with its own evidence, in one comparison.
 
 ## Implementation decisions
@@ -43,10 +43,10 @@ Start in Workspace chat. The agent keeps five choices behind the conversation an
 
 See [the attack type membership decision](../docs/adr/0012-attack-type-membership.md).
 
-- Admin assignments replace package suggestions for the exact scenario revision. Keep approved ZIP contents intact. Renaming a group preserves its membership. Reassign or explicitly ungroup all members before deleting a group. Preserve the approved group names and membership in historical reports.
+- The reviewed attack manifest determines group membership. Show those groups read-only in the catalog. A change in membership requires a revised manifest. Keep approved ZIP contents intact. Renaming a group preserves its identity. Block deletion while any installed or bundled manifest uses the group. Preserve the approved group names and membership in historical reports.
 
 - Attack type describes a technique. Kind distinguishes attack from fault. The hook and channel explain where the test acts. A scenario can have several attack types.
-- Admins manage the list in the catalog. A plugin may declare attack type IDs in vulnerability.json. Validate the IDs during package checks and give known choices when one is unknown. Existing ungrouped attacks remain available by name and in inclusive selections.
+- Admins manage the list in the catalog. An attack package may include an `attack_type` array of group IDs in its `manifest.json`. Reject a misplaced `attack_type` in `vulnerability.json`. Validate the IDs during package checks and give known choices when one is unknown. Existing ungrouped attacks remain available by name and in inclusive selections.
 - Use the union of names and types. Run a matching scenario once for each selected model, task and environment. Resolve ambiguous names against the selected model types. Display the requested selectors and exact matches before approval. Never broaden a missing group to “all”.
 - “All” and “all scenarios” include compatible attacks and faults. “All attacks” selects attacks only. “All faults” selects faults only. Include paired harmless planner controls automatically and count them separately.
 - Preserve individual scenario results and the matched attack types in the report.
@@ -86,7 +86,7 @@ Check conversations and proposals on the website and at the HTTP boundary. Inspe
 
 - Submit an incomplete request directly. Verify that it cannot run even if the agent attempts approval. Check both chat and the manual fallback.
 - Correct a selection after review, change a package or change the matching group. Reject the old approval. Preserve earlier results after a group rename.
-- Try adding an unknown group in a ZIP and assigning a group as a moderator. Preserve ordinary upload permissions for authorized roles. Verify the original approved package remains byte-identical after an admin assignment.
+- Try adding an unknown or repeated group and a misplaced declaration. Verify that an authorized uploader can review and enable an attack with valid types. Only admins may manage the allowed names. Verify the downloaded package remains byte-identical after a group rename and the catalog has no membership editor.
 - Try a model link that has no ready checkpoint. Preserve the other answers, explain the pending setup and avoid any machine or terminal prompt.
 
 ## Out of scope

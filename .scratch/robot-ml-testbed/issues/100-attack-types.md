@@ -4,12 +4,12 @@ GitHub issue [#74](https://github.com/FinalProjectCBG/robot-ml-testbed/issues/74
 
 **What to build**
 
-Group scenarios by attack technique without modifying installed code or package contents.
+Read attack groups from the reviewed attack manifest and preserve that declaration through installation and download.
 
 **Blocked by** None
 
 **Status** ready-for-agent
 
-- [ ] Seed the eight approved attack types with the memberships from the spec. Keep faults separate. Authors can declare optional attack_type IDs in vulnerability.json. Reject unknown, repeated or invalid IDs at ZIP checks with valid choices. Preserve ungrouped installs.
-- [ ] Let admins maintain types and replace membership for an exact scenario revision in the optional catalog. Renames preserve membership. Prevent deletion until members are reassigned or explicitly ungrouped. Persist across sessions and restarts.
-- [ ] Verify browser and HTTP permissions, including moderator uploads, ordinary users, catalog filtering, unchanged ZIPs and the assignment rules.
+- [ ] Seed the eight approved attack types with the memberships from the spec. Keep faults separate. Authors can declare optional `attack_type` IDs in `manifest.json`. Reject unknown, repeated, invalid or misplaced IDs at ZIP checks with valid choices. Preserve ungrouped installs.
+- [ ] Let admins maintain the allowed names. Show the manifest’s groups read-only in the optional catalog. Renames preserve membership. Prevent deletion while a manifest uses the type. Persist across sessions and restarts.
+- [ ] Verify browser and HTTP permissions, including moderator uploads, ordinary users, catalog filtering, unchanged ZIPs and the manifest as the sole source of membership.
