@@ -57,11 +57,17 @@ def selected_ids(selection, key, default):
 
 def resolved_requests(gate, simulator, model, selection):
     """Resolve the same clean starting conditions for the picker and the proposal."""
-    available = presets(gate.environments, model.get("model_type", "control-policy")).get(simulator, {})
+    family = model.get("model_type", "control-policy")
+    comparing = len(selection.get("models", [])) > 1
+    available = presets(gate.environments, None if comparing else family).get(simulator, {})
+    incompatible = None
     if available:
-        missing = set(model.get("required_inputs", ())) - gate.environments[simulator]["capabilities"]
+        required = set(gate.model_types[family].manifest["required_capabilities"])
+        missing = required.union(model.get("required_inputs", ())) - gate.environments[simulator]["capabilities"]
         if missing:
-            raise RequestError(400, "Choose a simulator that provides " + ", ".join(sorted(missing)) + ".")
+            incompatible = "Choose a simulator that provides " + ", ".join(sorted(missing)) + "."
+            if not comparing:
+                raise RequestError(400, incompatible)
     names = selected_ids(selection, "environment", "default")
     if any(name not in available for name in names):
         raise RequestError(400, "Choose environments from this simulator.")
@@ -82,12 +88,14 @@ def resolved_requests(gate, simulator, model, selection):
     for task in selected:
         for preset in chosen:
             pair = {"task": task, "preset": preset}
-            mismatch = model_mismatch(preset, model.get("joint_count"))
+            mismatch = incompatible or model_mismatch(preset, model.get("joint_count"))
             if mismatch:
                 pairs.append(dict(pair, reason=mismatch))
                 continue
             try:
-                requests.append(task_request(gate, preset, task))
+                request = task_request(gate, preset, task)
+                pair["preset"] = request["metadata"]["preset"]
+                requests.append(request)
             except IncompatibleTask as exc:
                 if "tasks" not in selection and "one_run_task" not in selection:  # Legacy requests must run every selected environment.
                     raise RequestError(400, str(exc)) from exc
@@ -96,11 +104,38 @@ def resolved_requests(gate, simulator, model, selection):
     return requests, pairs, chosen
 
 
-def compatible_attacks(gate, simulator, model, selection, requests, reference=None, choices=()):
+def attack_options(gate, simulator, family, request, reference):
+    catalog = available_attacks(gate, simulator, family.name, reference, request.get("scene"))
+    excluded = catalog["excluded"]
+    options = request["environment_options"][simulator]
+    for name in catalog["available"]:
+        changed = family.vulnerabilities[name].get("scenario", {}).get("environment_options", {})
+        if not changed:
+            continue
+        effective = {**options, **changed}
+        try:
+            check_options(gate.environments[simulator], effective, request.get("scene"))
+        except (ValueError, TypeError, OverflowError):
+            excluded[name] = "Invalid attack settings for the selected simulator."
+        else:
+            # An attack cannot set a starting condition left to the simulator by the clean baseline.
+            if effective != options:
+                excluded[name] = "Attack settings conflict with the selected task or environment."
+    return [name for name in catalog["available"] if name not in excluded], excluded
+
+
+def compatible_attacks(gate, simulator, model, selection, requests, reference=None, choices=(), *, picker=False):
     family = gate.model_types[model.get("model_type", "control-policy")]
-    catalog = available_attacks(gate, simulator, family.name, reference, requests[0].get('scene'))
-    attacks, excluded = catalog["available"], catalog["excluded"]
-    vulnerabilities = family.vulnerabilities
+    available, excluded = {}, {}
+    for request in requests:
+        matches, rejected = attack_options(gate, simulator, family, request, reference)
+        available.update(dict.fromkeys(matches))
+        excluded.update(rejected)
+    # A picker offers the union. Legacy batches require a common list for every row.
+    if picker:
+        for name in available:
+            excluded.pop(name, None)
+    attacks = [name for name in available if name not in excluded]
     groups = selected_ids(selection, "attack_type", None) if "attack_types" in selection else []
     if groups and "attacks" not in selection and "attack" not in selection:
         names = []
@@ -115,30 +150,13 @@ def compatible_attacks(gate, simulator, model, selection, requests, reference=No
                   "No compatible verified reference is available for this model.")
         if choices:
             reason = "Choose a verified reference for this model."
-        for name, vulnerability in vulnerabilities.items():
+        for name, vulnerability in family.vulnerabilities.items():
             if vulnerability.get("requires_reference"):
                 if name in excluded:
                     excluded[name] = reason
-    for name in attacks:
-        changed = vulnerabilities[name].get("scenario", {}).get("environment_options", {})
-        if not changed:
-            continue
-        for request in requests:
-            options = request["environment_options"][simulator]
-            effective = {**options, **changed}
-            try:
-                check_options(gate.environments[simulator], effective)
-            except (ValueError, TypeError, OverflowError):
-                reason = "Invalid attack settings for the selected simulator."
-            else:
-                # An attack cannot set a starting condition left to the simulator by the clean baseline.
-                if effective == options:
-                    continue
-                reason = "Attack settings conflict with the selected task or environment."
-            excluded[name] = reason
-            break
-    attacks = [name for name in attacks if name not in excluded]
-    return plugin_scenarios.resolve(family, names, groups, attacks, excluded)
+    # A singular legacy request names exactly one scenario, just like the CLI.
+    single = "model" in selection and "attack" in selection and not groups
+    return plugin_scenarios.resolve(family, names, groups, attacks, excluded, include_controls=not single)
 
 
 def attack_catalog(simulator, model, selection, references=()):
@@ -147,7 +165,8 @@ def attack_catalog(simulator, model, selection, references=()):
     # With no runnable pair, show environment-level attack choices for editing only.
     settings = requests or [{"environment_options": {simulator: p["options"]}, "scene": p["id"]} for p in chosen]
     choices, reference = plugin_references.choices(references, model, selection, gate.environments[simulator]["capabilities"])
-    catalog = compatible_attacks(gate, simulator, model, dict(selection, attacks="all"), settings, reference, choices)
+    catalog = compatible_attacks(gate, simulator, model, dict(selection, attacks="all"), settings, reference, choices,
+                                 picker=True)
     catalog["attack_types"] = {slug: name for item in catalog["matches"] for slug, name in item["attack_types"].items()}
     catalog["available"] = [m["name"] for m in catalog["matches"] if m["kind"] != "control"]
     catalog["references"] = choices
@@ -162,7 +181,13 @@ def propose(handler, session):
     session.pending = None
     selection = handler.read_json()
     legacy = handler.path == "/api/propose" and "models" not in selection
-    handler.send(200, preview(handler.server, session, selection, legacy=legacy))
+    proposal = preview(handler.server, session, selection, legacy=legacy)
+    if session.chat and not legacy:
+        session.draft = selection
+        session.pending_link = False
+        session.assumptions.clear()
+        session.delegate.clear()
+    handler.send(200, proposal)
 
 
 def preview(server, session, selection, *, legacy=False):
@@ -337,7 +362,7 @@ def resolve_campaign(server, session, selection):
     gate, proposal, model = jobs[0]
     partial = strict and any(row.get("reason") or row.get("excluded") for row in rows)
     summary = dict(first, models=models, pairs=rows, partial=partial, environment=simulator, presets=chosen,
-                   task=rows[0]["task"], preset=chosen[0], simulator_revision=metadata["simulator_revision"],
+                   simulator_revision=metadata["simulator_revision"],
                    launch=simulator_launch(proposal.request, gate.environments),
                    thresholds=proposal.request["thresholds"])
     if strict:
@@ -375,6 +400,7 @@ def approve(handler, session):
                              "scenarios": list(proposal.picked)})
     except (OSError, ValueError, KeyError, RequestError):
         return handler.error(409, "The approved selection changed. Review a fresh proposal.")
+    session.last_run = ticket
     session.runs[ticket] = {"status": "starting", "simulator": simulator, "preset": children[0]["preset"],
                             "model": children[0]["model"], "task": children[0]["task"], "models": summary["models"],
                             "pairs": summary["pairs"], "results": children}

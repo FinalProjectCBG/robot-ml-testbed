@@ -142,9 +142,12 @@ def check_joints(manifest, item):
             or len({n.casefold() for n in names}) != count):
         raise ValueError("Provide a distinct name for each joint")
     if "joint_target" in item:
-        target = item["joint_target"]
-        if not isinstance(target, list) or len(target) != count or not all(map(_number, target)):
-            raise ValueError("Provide one finite target angle per joint")
+        check_joint_target(item["joint_target"], count)
+
+
+def check_joint_target(target, count):
+    if not isinstance(target, list) or len(target) != count or not all(map(_number, target)):
+        raise ValueError("Provide one finite target angle per joint")
 
 
 def joint_layout(entry, scene=None):
@@ -191,6 +194,10 @@ def _check_manifest(manifest):
             raise ValueError(f"manifest field '{key}' must be a list of names")
     if manifest["action_space"] not in ACTION_SPACES:
         raise ValueError(f"manifest field 'action_space' must be {' or '.join(ACTION_SPACES)}")
+    if "task_instruction" in manifest:
+        text = manifest["task_instruction"]
+        if not isinstance(text, str) or not text.strip() or not text.isprintable():
+            raise ValueError("Expected a readable simulator task instruction")
     check_joints(manifest, manifest)
     if "class" in manifest or "module" in manifest:
         for key in ("class", "module"):

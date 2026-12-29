@@ -11,6 +11,7 @@ user's click on Approve, with the digest of the text shown, starts the run.
     python scripts/chat_ui.py --llm-config config/agent-llm.scripted-demo.json
 """
 import json
+import re
 from pathlib import Path
 
 from .agent import CONTEXT_MARKER, EXPLAIN_MARKER
@@ -69,8 +70,38 @@ class ScriptedDemoLLM:
         return {"stop_reason": "tool_use",
                 "content": [{"type": "tool_use", "id": f"toolu_demo_{self._ids}", "name": name, "input": tool_input}]}
 
+    def _workspace(self, text, context):
+        if text.strip(" .?!") == "how did it do":
+            measured = [f"{name} {value}" for row in context["results"]
+                        for name, value in row.get("outcomes", {}).items()]
+            answer = "Recorded outcomes — " + ", ".join(measured) + "." if measured else "No results in this run yet."
+            return self._call("workspace_draft", intent="answer", answer=answer)
+        # The demo only understands its scripted requests. A keyword in another
+        # sentence (for example, faults in a tennis match) is not a selection.
+        if not re.fullmatch(r"(?:[\s.,!]|\b(?:test|the|use|try|run|on|in|and|with|have|it|instead|please|"
+                            r"mujoco|three-joint arm|reach the target|all faults|all attacks|all scenarios|"
+                            r"worst-of-k|cancel|this|proposal|review)\b)+", text):
+            return self._call("workspace_draft", intent="redirect")
+        choices = {}
+        if "mujoco" in text:
+            choices["simulator"] = "mujoco"
+        if "three-joint arm" in text:
+            choices["environments"] = ["three-joint-arm"]
+        if "reach the target" in text:
+            choices["tasks"] = ["default"]
+        for scope in ("all faults", "all attacks", "all scenarios"):
+            if scope in text:
+                choices["attacks"] = scope
+        if "worst-of-k" in text:
+            choices["attacks"] = ["worst-of-k"]
+        if text.startswith("cancel"):
+            choices = {"intent": "cancel"}
+        return self._call("workspace_draft", **(choices or {"intent": "redirect"}))
+
     def respond(self, system, messages, tools):
         last = messages[-1]["content"]
+        if tools and tools[0]["name"] == "workspace_draft":
+            return self._workspace(last.lower(), json.loads(system.splitlines()[-1]))
         if isinstance(last, str):
             last = _without_context(last)
             if EXPLAIN_MARKER in last:

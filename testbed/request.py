@@ -862,7 +862,7 @@ def _needed_capabilities(vulnerability, model_type, test_level):
 
 def joint_conflict(vulnerability, entry, scene=None, overrides=None):
     """Use the actual scenario parameters and environment before scheduling a joint test."""
-    if "joint_names" not in joint_layout(entry, scene):
+    if "joint-command" not in entry.get("capabilities", ()):
         return None
     count = joint_count(entry, scene)
     for spec in _apply_overrides(vulnerability, overrides or {})["tests"]:
@@ -870,6 +870,10 @@ def joint_conflict(vulnerability, entry, scene=None, overrides=None):
             offset = spec.get("offset")
             if not isinstance(offset, list) or len(offset) != count:
                 return f"The sensor offset needs one value for each of the {count} joints."
+        elif spec["plugin"] == "target-shift":
+            target = spec.get("target")
+            if not isinstance(target, list) or len(target) != count:
+                return f"The target shift needs one angle for each of the {count} joints."
         elif spec["plugin"] == "command-override":
             index = spec.get("joint")
             if type(index) is not int or not 0 <= index < count:

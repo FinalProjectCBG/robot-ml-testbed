@@ -42,10 +42,14 @@ async function start() {
 }
 
 byId("new-run").onclick = async () => {
+  byId("workspace-chat").hidden = true;
   try {
     await api("new-run", {});
     location.reload();
-  } catch (error) { feedback(error.message, true, "session-note"); }
+  } catch (error) {
+    byId("workspace-chat").hidden = !profile.chat;
+    feedback(error.message, true, "session-note");
+  }
 };
 byId("end-session").onclick = async () => {
   try {
@@ -83,4 +87,25 @@ function scenarioSettings() {
   const groups = Array.from(byId("attack-types").querySelectorAll("input:checked"), item => item.value);
   if (!groups.length) return {attacks};
   return {attacks: attacks.length ? attacks : undefined, attack_types: groups};
+}
+
+function selectedReferences() {
+  const references = {};
+  for (const select of document.querySelectorAll("#reference, #extra-references select")) {
+    if (select.value) references[select.dataset.model] = select.value;
+  }
+  return references;
+}
+
+function campaignSettings() {
+  const models = selectedNames("model");
+  const selection = {models, simulator: byId("simulator").value, environments: selectedNames("environment"),
+    ...taskSettings(), ...scenarioSettings()};
+  const references = selectedReferences();
+  if (Object.keys(references).length) selection.references = references;
+  if (byId("pair-tasks").checked) {
+    selection.pairings = Array.from(byId("pairings").querySelectorAll("input:checked"),
+      box => ({model: box.dataset.model, task: box.value}));
+  }
+  return selection;
 }

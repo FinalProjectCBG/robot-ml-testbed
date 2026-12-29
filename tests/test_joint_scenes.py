@@ -150,6 +150,62 @@ def test_picker_and_proposal_exclude_incompatible_offsets_and_two_joint_uploads(
     assert "3 joints" in review["excluded"]["sensor-offset"]
 
 
+def moving_target_campaign(plugin_site, path, target):
+    from test_plugin_simulators import enable, grid, preview_simulator
+
+    admin, user = visitor(plugin_site("admin")), visitor(plugin_site())
+    files = grid()
+    manifest = json.loads(files["manifest.json"])
+    del manifest["launch_recipe"], manifest["time_limits"]
+    manifest["capabilities"].append("target-motion")
+    manifest.update({"module": "grid_world.py", "class": "Grid", "joint_count": len(target), "joint_target": target})
+    files["manifest.json"] = json.dumps(manifest)
+    files["grid_world.py"] = f"""from testbed.mock_sim import MockArmSim
+
+class Grid(MockArmSim):
+    OPTIONS = ("target",)
+
+    def __init__(self, trigger_at_step=None, target=None):
+        super().__init__(joint_count={len(target)}, trigger_at_step=trigger_at_step, target=target or {target})
+
+    def set_target(self, target):
+        if len(target) != self.joint_count:
+            raise ValueError("Need one target angle per joint")
+        super().set_target(target)
+"""
+    enable(admin, preview_simulator(admin, files)[1])
+    model = upload(user, path.read_bytes(), path.name)[1]
+    return user, {"models": [model["id"]], "simulator": "grid-world", "environments": ["default"],
+                  "tasks": ["default"], "attacks": ["target-shift"]}
+
+
+def test_target_shift_requires_one_angle_per_joint_before_approval(plugin_site, simulators):
+    user, choice = moving_target_campaign(plugin_site, THREE, [1, -.5, .75])
+    code, denial = user.request("/api/campaign", choice)
+    assert code == 400 and "3 joints" in denial["error"]
+    assert user.request("/api/approve", {})[0] == 409
+    code, review = user.request("/api/campaign", dict(choice, attacks=["sensor-noise", "target-shift"]))
+    assert code == 200 and review["partial"]
+    assert review["scenarios"] == ["sensor-noise"] and "3 joints" in review["excluded"]["target-shift"]
+
+
+def test_step_log_tracks_the_live_target_after_a_shift(plugin_site, simulators):
+    user, choice = moving_target_campaign(plugin_site, POLICY, [1, -.5])
+    code, review = user.request("/api/campaign", choice)
+    assert code == 200 and not review["partial"]
+    code, run = user.request("/api/approve", approval(review))
+    assert code == 202
+    report = await_report(user, run["id"])
+    fault, = report["scenarios"]
+    assert fault["vulnerability"] == "target-shift" and fault["outcome"] != "error"
+    code, log = user.request(fault["log_url"])
+    assert code == 200
+    rows = [json.loads(line) for line in log.splitlines()]
+    assert rows[39]["task_target"] == [1, -.5]
+    assert rows[40]["task_target"] == [-1, 1]
+    assert rows[-1]["task_target"] == [-1, 1]
+
+
 def test_invalid_joint_layouts_are_rejected_and_declared_widths_drive_task_checks(plugin_site, simulators):
     from test_plugin_scenes import WEST, worlds
     from test_plugin_simulators import enable, preview_simulator
@@ -206,9 +262,11 @@ def test_a_wrist_override_is_only_offered_for_robots_with_that_joint(plugin_site
     user = visitor(plugin_site())
     two = selection(user, POLICY, "default")
     assert "stuck-joint" in user.request("/api/attacks", selection(user))[1]["available"]
-    choices = user.request("/api/attacks", two)[1]
-    assert "stuck-joint" not in choices["available"] and "2 joints" in choices["excluded"]["stuck-joint"]
-    assert user.request("/api/propose", dict(two, attack="stuck-joint"))[0] == 400
+    for simulator in ("mujoco", "mock-sim"):
+        pair = dict(two, simulator=simulator)
+        choices = user.request("/api/attacks", pair)[1]
+        assert "stuck-joint" not in choices["available"] and "2 joints" in choices["excluded"]["stuck-joint"]
+        assert user.request("/api/propose", dict(pair, attack="stuck-joint"))[0] == 400
 
 
 @needs_mujoco
@@ -228,3 +286,103 @@ def test_three_link_replay_uses_measured_poses_and_rejects_incomplete_vectors(pl
     for field in ("true_positions", "perceived_positions", "task_target"):
         log.write_text(json.dumps(dict(last, **{field: [0, 0]})) + "\n")
         assert name not in user.request(state["replay_url"])[1]
+
+
+def test_declared_joint_count_is_checked_before_a_class_simulator_runs(plugin_site, simulators, tmp_path):
+    from test_plugin_simulators import enable, grid, preview_simulator
+    from test_remote_named_models import wait_for
+
+    admin, user = visitor(plugin_site("admin")), visitor(plugin_site())
+    files = grid()
+    manifest = json.loads(files["manifest.json"])
+    del manifest["launch_recipe"], manifest["time_limits"]
+    manifest.update({"class": "Grid", "module": "grid_world.py", "joint_count": 3})
+    files["manifest.json"] = json.dumps(manifest)
+    started = tmp_path / "reset"
+    files["grid_world.py"] = f"""from testbed.mock_sim import MockArmSim
+
+class Grid(MockArmSim):
+    OPTIONS = ('target',)
+    def __init__(self, trigger_at_step=None, target=None):
+        self.joint_count = 2
+
+    def reset(self):
+        open({str(started)!r}, 'w').close()
+        super().reset()
+"""
+    enable(admin, preview_simulator(admin, files)[1])
+    choice = dict(selection(user, scene="default"), simulator="grid-world", attack="sensor-noise")
+    code, proposal = user.request("/api/propose", choice)
+    assert code == 200, proposal
+    code, run = user.request("/api/approve", approval(proposal))
+    assert code == 202
+    result = wait_for(user, "/api/runs/" + run["id"], lambda r: r["status"] not in {"running", "starting"})
+    assert not started.exists()
+    report = result["report"]
+    for entry in [report["baseline"], *report["scenarios"]]:
+        assert entry["outcome"] == "error"
+
+
+def test_named_targets_and_task_reset_values_must_match_the_selected_layout(plugin_site, simulators):
+    from test_plugin_scenes import WEST, worlds
+    from test_plugin_simulators import enable, install, preset, preview_simulator
+    from test_plugin_tasks import task
+    from test_plugin_uploads import changed
+
+    admin, user = visitor(plugin_site("admin")), visitor(plugin_site())
+    files = changed(worlds([dict(WEST, joint_count=4)]), joint_count=3, joint_target=[1, -.5, .75])
+    enable(admin, preview_simulator(admin, files)[1])
+    for target in ([1, -.5], [1, -.5, True], [1, -.5, "0"]):
+        assert admin.request("/api/plugins/environment", preset(target=target))[0] == 400
+    target = [0, -.5, 1]
+    install(admin, preset(target=target))
+    choice = dict(selection(user, scene="east"), simulator="grid-world", attack="sensor-noise")
+    code, proposal = user.request("/api/propose", choice)
+    assert code == 200 and proposal["preset"]["joint_target"] == target, proposal
+    for width, status in ((2, 400), (3, 400), (4, 200)):
+        settings = task(environments=["west"], initial_conditions={"target": [0] * width})
+        assert admin.request("/api/plugins/task", settings)[0] == status
+
+
+def test_effective_reset_target_reaches_review_report_and_step_logs(plugin_site, simulators):
+    from test_plugin_simulators import enable, grid, install, preset, preview_simulator
+    from test_plugin_uploads import changed
+
+    admin, user = visitor(plugin_site("admin")), visitor(plugin_site())
+    files = changed(grid(), joint_count=2, joint_target=[1, -.5])
+    enable(admin, preview_simulator(admin, files)[1])
+    chosen = [-1, .5]
+    install(admin, preset("west", "West", chosen))
+    choice = dict(selection(user, POLICY, "west"), simulator="grid-world", attack="sensor-noise")
+    report, state = execute(user, choice)
+    assert report["preset"]["joint_target"] == chosen
+    assert "Simulator target · -1, 0.5 rad" in user.request(state["report_url"])[1]
+    for entry in [report["baseline"], *report["scenarios"]]:
+        rows = user.request(entry["log_url"])[1].splitlines()
+        assert json.loads(rows[-1])["task_target"] == chosen
+
+
+def test_review_and_report_show_the_native_target_set_by_a_task(plugin_site, simulators):
+    from test_plugin_simulators import enable, grid, preview_simulator
+    from test_plugin_tasks import task
+    from test_plugin_uploads import changed
+
+    admin, user = visitor(plugin_site("admin")), visitor(plugin_site())
+    enable(admin, preview_simulator(admin, changed(grid(), joint_count=2, joint_target=[1, -.5]))[1])
+    chosen = [-1, .5]
+    definition = task(environments=["default"], initial_conditions={"target": chosen})
+    enable(admin, admin.request("/api/plugins/task", definition)[1])
+    choice = dict(selection(user, POLICY, "default"), simulator="grid-world", attack="sensor-noise", task="reach")
+    report, state = execute(user, choice)
+    assert report["preset"]["joint_target"] == chosen
+    assert "Simulator target · -1, 0.5 rad" in user.request(state["report_url"])[1]
+
+
+def test_native_joint_instruction_must_be_readable_text(plugin_site, simulators):
+    from test_plugin_simulators import grid, preview_simulator
+    from test_plugin_uploads import changed
+
+    admin = visitor(plugin_site("admin"))
+    for instruction in (123, [], "   ", "move\nleft"):
+        files = changed(grid(), joint_count=2, task_instruction=instruction)
+        assert preview_simulator(admin, files)[0] == 400

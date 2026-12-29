@@ -130,7 +130,23 @@ Include the startup script, Python process and **both** XML files in the ZIP. Th
   - For `joint-velocity`, expose `joint_positions` and `joint_velocities` as simulator attributes and return both as keys in the dictionary from `observe()`, with one value per joint.
   - For `end-effector-delta`, expose `end_effector_position` as `[x, y, z]` in metres.
 
-Only simulators with a launch recipe can declare scene files. For these simulators the optional `scenes` list maps each selectable name to a file in this package. Give each entry a unique ID and label, leaving `default` reserved. The process reads the selected file from `ROBOT_TESTBED_SCENE_FILE` before startup completes. When it is unset the simulator uses its original default. Only the plugin author specifies the paths. The tester selects a name. The long arm uses two 0.45 m links. Its report and step logs are available, while the 3D arm replay is reserved for the original geometry.
+Only simulators with a launch recipe can declare scene files. For these simulators the optional `scenes` list maps each selectable name to a file in this package. Give each entry a unique ID and label, leaving `default` reserved. The process reads the selected file from `ROBOT_TESTBED_SCENE_FILE` before startup completes. When it is unset the simulator uses its original default. Only the plugin author specifies the paths. The tester selects a name. The long arm uses two 0.45 m links. Its report and step logs are available. The built-in default and three-joint arms have replays for their recorded geometry.
+
+### Describing the joints
+
+For a `joint-velocity` simulator with `joint-command`, give the manifest a `joint_names` array in command order or a `joint_count` from 1 to 4096. Names must be distinct. If you provide both, the count must match. With just a count, Workspace uses **Joint 1**, **Joint 2** and so on. Legacy manifests default to two joints in Workspace. A scene inherits this layout unless it declares its own. Here is the [bundled wrist scene](../simulators/mujoco/manifest.json).
+
+```json
+{
+  "id": "three-joint-arm",
+  "label": "Three-joint arm",
+  "file": "three_joint_arm.xml",
+  "joint_names": ["Shoulder", "Elbow", "Wrist"],
+  "joint_target": [1, -0.5, 0.75]
+}
+```
+
+Optional `joint_target` describes the simulator’s own target in radians, one finite angle per joint. The simulator still scores the native task. A one-run joint goal sets an explicit success check. The simulator program must report the declared joint count in its startup `hello`. Workspace checks control policy input and output widths, reference eligibility, sensor offsets and command override indices against the selected layout. Uploaded joint attacks trialled only on two joints are unavailable on other layouts. [Try both arm sizes in Workspace](../examples/plugin-website/README.md#6-compare-the-mujoco-arms).
 
 ## Separate environment settings
 

@@ -73,10 +73,40 @@ Choose each model in turn with **demo-table**, **Default** and **Simulator task*
 
 For your own VLA or LLM planner, prepare its files on the selected work machine. An operator supplies a [trusted local or SSH catalog](../../docs/named-models.md). The website uses existing files in place. The generated example catalog refers to this checkout and Python installation. Regenerate it if you move them.
 
+## 6. Compare the MuJoCo arms
+
+With [headless MuJoCo installed](../../README.md#run-the-arm-with-mujoco), start the user server from the checkout root.
+
+```sh
+python scripts/chat_ui.py --plugin-role user --port 0 --open
+```
+
+1. Open **Workspace**, click **Upload model** and select [three_joint_policy.npz](../../models/three_joint_policy.npz) in the checkout’s `models` folder.
+2. Choose **mujoco**, **Three-joint arm**, **Reach the target** and **worst-of-k**. The bundled simulator already has a launch recipe. The native task needs no numeric inputs.
+3. Click **Review test**. Check the shoulder, elbow and wrist targets, then click **Approve and run**. Open **Replay** to compare the clean and attacked motions. The blue dot projects the tip onto the target plane. Compare the recorded positions and commands in **Step log** with the outcome in **Report**.
+4. For a different success check, choose **Use a one-run task**. Keep the instruction `reach the target`. Under **Advanced joint goal**, enter `1`, `-0.5`, `-0.5` and tolerance `0.05` radians. Choose **sensor-noise** and repeat review and approval. Even the clean run misses the new wrist goal.
+5. Upload [bc_policy.npz](../../models/bc_policy.npz) and choose **Default** for the two-joint arm. Turn off the one-run task and try **Reach the target** with **sensor-noise**. The control policy and scene must have the same joint count.
+
+The three-joint sample is a fixed feedback control policy. For each joint it commands `0.94 * tanh(1.25 * (goal - position))` toward `[1, -0.5, 0.75]` radians. A custom success check changes the score and replay target. The control policy still drives toward its original goal.
+
+## 7. Workspace chat with MuJoCo
+
+With [headless MuJoCo installed](../../README.md#run-the-arm-with-mujoco), start the user website from the checkout root. **Scripted demo** recognizes the prompts below and requires no API key. The upload, validation, approval, simulation and results use the regular Workspace code.
+
+```sh
+python scripts/chat_ui.py --plugin-role user --llm-config config/agent-llm.scripted-demo.json --port 0 --open
+```
+
+1. Send “Test the three-joint arm in MuJoCo. Have it reach the target.”
+2. When asked for the model, click **Upload model** and select [three_joint_policy.npz](../../models/three_joint_policy.npz).
+3. Send “All faults” and inspect the proposal. Send “Use worst-of-k instead.” Check that the new proposal shows a baseline and only `worst-of-k`. Open **Launch settings** to inspect the installed recipe.
+4. Click **Approve and run**. Watch progress, then open **Replay**, **Report** and **Step log**. Send “How did it do?” to see the recorded outcomes in chat.
+5. Use **New run** to start a fresh conversation or **End session** to clear access. For ordinary conversation, [configure a chat provider](../../README.md#plan-a-test-in-workspace).
+
 ## File formats and retries
 
 - **Code** uses a ZIP up to 2 MiB with at most 64 entries and 4 MiB of extracted UTF-8 files. Put `manifest.json` at the root or inside one enclosing folder. Include the source and, for an attack, a matching `vulnerability.json`. See [angle-offset](angle-offset/) and [demo-table](demo-table/). Omit links, compiled files and editor metadata. The preview shows the manifest version or a digest prefix.
-- **Environment and task files** are UTF-8 JSON up to 8 KiB each. [The packager](prepare.py) shows the exact shapes. Use a unique ID and label, an installed simulator and supported reset options. The task names existing environments, a robot instruction, initial conditions and a success rule. Use simulator success or a two-joint goal with a positive tolerance where supported.
-- **Uploaded policies** use numeric `.npz` weights for two joints, up to 4 MiB compressed and expanded. Include consecutive `W1`, `b1` through `Wn`, `bn` pairs for up to 16 layers. An optional `input_keys` array names the inputs. The operator catalog is separate from uploads.
+- **Environment and task files** are UTF-8 JSON up to 8 KiB each. [The packager](prepare.py) shows the exact shapes. Use a unique ID and label, an installed simulator and supported reset options. The task names existing environments, a robot instruction, initial conditions and a success rule. Use simulator success or, where supported, a goal with one angle per joint and a positive tolerance.
+- **Uploaded control policies** use numeric `.npz` weights with one output per joint, up to 4 MiB compressed and expanded. Include consecutive `W1`, `b1` through `Wn`, `bn` pairs for up to 16 layers. An optional `input_keys` array names the inputs. Positions and velocities each contribute one input per joint. Positions alone are the default. The operator catalog is separate from uploads.
 - **If validation fails**, check the required files and install the simulator before its environments and tasks. Correct the source and generate another folder with `python examples/plugin-website/prepare.py --out runs/plugin-retry`. Review the new version before enabling it. Existing names are protected against replacement. Use **Refresh choices** to see enabled entries in another open session.
 - **For a clean repeat**, use another fresh checkout. Installations live under `test_plugins/`, `simulators/`, `environment_presets/` and `task_definitions/` in the checkout. Keep these separate from the example uploads.

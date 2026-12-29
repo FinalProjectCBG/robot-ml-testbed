@@ -53,15 +53,16 @@ def presets(catalog, model_type="control-policy"):
             if "joint_names" in layout:
                 item.update(joint_names=layout["joint_names"], joint_count=len(layout["joint_names"]),
                             instruction=entry.get("task_instruction"))
-                if "joint_target" in layout:
-                    item["joint_target"] = layout["joint_target"]
+                target = item["options"].get("target", layout.get("joint_target"))
+                if target is not None:
+                    item["joint_target"] = target
     return choices
 
 
 def model_mismatch(preset, joints):
     expected = preset.get("joint_count", 2)
     if joints and joints != expected:
-        return f'{preset["label"]} needs {expected} joints. This policy commands {joints}.'
+        return f'{preset["label"]} needs {expected} joints. This control policy commands {joints}.'
 
 
 def simulator_catalog(model_type="control-policy", required_inputs=(), joint_count=None):
@@ -86,7 +87,7 @@ def check_identity(item):
         raise ValueError("Invalid simulator")
 
 
-def check_options(entry, options):
+def check_options(entry, options, scene=None):
     # A program manifest gives keys but no types. Accept only known, bounded reset settings.
     if not isinstance(options, dict) or set(options) - set(entry.get("options", ())):
         raise ValueError("Unsupported reset options")
@@ -98,9 +99,10 @@ def check_options(entry, options):
                 or options.get("camera_size", 0) > 2048 or options.get("settle_steps", 0) > 1000):
             raise ValueError("Unsupported scene or camera settings")
     else:
-        MockArmSim.check_options(options)
-        numbers = [*options.get("target", []), options.get("max_joint_acceleration", 1)]
-        if not all(math.isfinite(value) for value in numbers):
+        if "target" in options:
+            environments.check_joint_target(options["target"], environments.joint_count(entry, scene))
+        MockArmSim.check_options({key: value for key, value in options.items() if key != "target"})
+        if not math.isfinite(options.get("max_joint_acceleration", 1)):
             raise ValueError("Expected finite settings")
     if "adapter" in entry:
         entry["adapter"].check_options(options)
