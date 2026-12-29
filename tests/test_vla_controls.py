@@ -438,3 +438,19 @@ def test_libero_seeding_uses_the_environment_option_without_advertising_a_scenar
     assert "seed" not in environments["libero"]["capabilities"]
     report = run_request(matched_request(metadata={"trials": 2, "seed": 12}))
     assert [trial["seed"] for trial in report["trials"]] == [12, 13]
+
+
+@pytest.mark.parametrize("changes", [{}, {"setup": [], "resources": {}}, {"setup": [], "resources": {"gpus": 1}}])
+def test_process_defaults_and_resource_hints_cannot_create_a_clean_reference(tmp_path, changes):
+    from test_model_types_as_processes import as_process, model_file
+
+    process = as_process(model_file(tmp_path, "def act(observation): return [0] * 6 + [1]", "same.py"))
+    entry = offline_request()
+    entry["model"] = dict(process, variant="backdoored")
+    reference_recipe = {"start": process["launch_recipe"]["start"], **changes}
+    entry["reference"]["model"] = dict(process, launch_recipe=reference_recipe, variant="clean")
+    del entry["metadata"]["model_record"], entry["metadata"]["reference_record"]
+    entry["metadata"]["reasons"] = {"adversarial-patch": "compare actions", "backdoor-trigger": "compare controls"}
+    entry["scenarios"] = {"papers": ["AttackVLA"]}
+    assert ApprovalGate().propose(entry).picked == ("adversarial-patch",)
+    assert run_request(entry)["rating"]["families"]["backdoor"]["skipped"] == 1

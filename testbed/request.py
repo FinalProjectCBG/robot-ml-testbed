@@ -23,7 +23,7 @@ from .plugin_folders import (MANIFEST, REPO, added_sha256, broken_among, check_r
                              load_plugins, loaded_sha256, plugin_folders, read_manifest, why_broken)
 from .plugin_code import code_files, import_code, note_folder
 from .plugins import available_test_plugins, validate_tests
-from .processes import check_recipe, check_time_limits
+from .processes import check_recipe, check_time_limits, launch_script
 from .evaluations import effective_settings as evaluation_settings
 from .evaluations import evaluation_metadata, missing_visibility, selected_evaluations
 from .rating import rate_report
@@ -1035,7 +1035,11 @@ def _same_checkpoint(subject, reference):
     """Compare execution inputs, without trusting different labels or declarations."""
     if not isinstance(subject, dict) or not isinstance(reference, dict):
         return False
-    if any(subject.get(key) != reference.get(key) for key in ("machine", "adapter", "launch_recipe")):
+    if any(subject.get(key) != reference.get(key) for key in ("machine", "adapter")):
+        return False
+    if is_model_process(subject) != is_model_process(reference):
+        return False
+    if is_model_process(subject) and launch_script(subject["launch_recipe"]) != launch_script(reference["launch_recipe"]):
         return False
     if is_remote(subject):
         return subject["path"] == reference["path"]
