@@ -246,10 +246,10 @@ class PluginHandler(BaseHTTPRequestHandler):
             if self.path == "/api/simulators" and not settings:
                 return self.send(200, simulators)
             simulator = settings.pop("simulator", None) if self.command == "POST" else "mock-sim"
-            if (self.path != "/api/attacks" or set(settings) - {"environment", "environments", "task", "tasks", "one_run_task"}
+            if (self.path != "/api/attacks" or set(settings) - {"environment", "environments", "task", "tasks", "one_run_task", "reference"}
                     or not isinstance(simulator, str) or simulator not in simulators):
                 return self.error(400, "Choose an available simulator for this model.")
-            return self.send(200, plugin_runs.attack_catalog(simulator, model, settings))
+            return self.send(200, plugin_runs.attack_catalog(simulator, model, settings, self.server.references))
         if self.path.startswith("/api/plugins/") and self.command == "POST":
             if session.role not in ("admin", "moderator"):
                 return self.error(403, "Only an admin or moderator can install a plugin.")
@@ -314,11 +314,12 @@ def make_plugin_server(role, root, port=8765, *, session_seconds=8 * 3600, machi
     if role not in PLUGIN_ROLES:
         raise ValueError("Select user, moderator or admin.")
     from .named_models import registrations
-    models = registrations(model_catalog, machines or {})
+    models, references = registrations(model_catalog, machines or {})
     server = ThreadingHTTPServer(("127.0.0.1", port), PluginHandler)
     server.root = Path(root)
     server.machines = dict(machines or {})
     server.model_catalog = models
+    server.references = references
     server.role = role
     server.session_lock = threading.Lock()
     server.session_seconds = session_seconds

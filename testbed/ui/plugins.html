@@ -84,6 +84,11 @@
           </details>
           <p id="no-task" hidden>These environments need a task with a joint goal. Change the selection or ask an admin to add a task.</p>
         </div>
+        <div hidden>
+          <label for="reference">Clean reference</label>
+          <select id="reference"></select>
+          <p>Verified for this model. Used only for model comparisons.</p>
+        </div>
         <div>
           <label for="attack">Attack</label>
           <select id="attack"><option value="sensor-offset">sensor-offset</option></select>
@@ -107,6 +112,7 @@
         <strong id="review-model"></strong>
         <code id="review-hash"></code>
         <p id="model-settings"></p>
+        <p id="review-reference" hidden></p>
         <p id="review-scenarios"></p>
         <div id="review-excluded"></div>
         <strong id="review-count"></strong>

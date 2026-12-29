@@ -76,3 +76,23 @@ def test_matching_installed_task_wins_and_changes_require_fresh_review(plugin_si
     code, run = user.request("/api/approve", approval(proposed))
     assert code == 202
     assert await_report(user, run["id"])["task"] == proposed["task"]
+
+
+def test_one_run_goal_is_in_the_readable_report_and_conflicting_resets_are_explained(plugin_site, simulators):
+    from test_plugin_simulators import install
+
+    admin, user = visitor(plugin_site("admin")), visitor(plugin_site())
+    install(admin, {"kind": "environment", "id": "other", "label": "Other mark", "simulator": "mock-sim",
+                    "options": {"instruction": "touch a different spot"}})
+    choice = {"model": upload(user)[1]["id"], "simulator": "mock-sim", "environments": ["default", "other"],
+              "one_run_task": one_run(), "attacks": ["sensor-noise"]}
+    code, proposal = user.request("/api/propose", choice)
+    assert code == 200 and "different instruction" in proposal["pairs"][1]["reason"]
+    code, run = user.request("/api/approve", approval(proposal))
+    assert code == 202
+    await_report(user, run["id"])
+    result = user.request("/api/runs/" + run["id"])[1]
+    assert len(result["results"]) == 1
+    code, report = user.request(result["report_url"])
+    assert code == 200 and "touch the marked spot" in report
+    assert "Joint goal 1, -0.5 rad within 0.5 rad" in report

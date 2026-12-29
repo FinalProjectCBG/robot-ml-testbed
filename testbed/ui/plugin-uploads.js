@@ -5,6 +5,8 @@ window.addEventListener("session-ready", () => {
   const simulator = byId("simulator");
   const environment = byId("environment");
   const attack = byId("attack");
+  const reference = byId("reference");
+  reference.onchange = () => refreshAttacks().catch(failure);
   const panel = byId("source-review");
   const enable = byId("enable-plugin");
   const dismiss = byId("dismiss-plugin");
@@ -55,13 +57,19 @@ window.addEventListener("session-ready", () => {
   async function refreshAttacks(selected) {
     const tasks = taskSettings();
     const settings = {simulator: simulator.value, model: model.value || undefined,
-      environments: selectedNames("environment"), ...tasks};
+      environments: selectedNames("environment"), reference: reference.value || undefined, ...tasks};
     currentAttacks = settings;
     attack.disabled = true;
     updateAvailability();
     const catalog = tasks && task.value ? await api("attacks", settings) : {available: [], excluded: {}};
     if (currentAttacks !== settings) return;
     blockedPairs = catalog.blocked || [];
+    if (catalog.references) {
+      reference.replaceChildren(...catalog.references.map(item => new Option(item.name, item.name)));
+      if (catalog.references.length > 1) reference.prepend(new Option("Choose for comparisons", ""));
+      reference.value = catalog.reference?.name || "";
+      reference.parentElement.hidden = !catalog.references.length;
+    }
     const previous = attack.value;
     const missing = (chosenAttacks || []).filter(name => !catalog.available.includes(name));
     attack.replaceChildren(...catalog.available.map(id => new Option(id, id)));
@@ -190,9 +198,13 @@ window.addEventListener("session-ready", () => {
   }
 
   function failure(error) { feedback(error.message, true); }
-  model.onchange = () => refresh().catch(failure);
+  function clearReference() {
+    reference.replaceChildren();
+    reference.parentElement.hidden = true;
+  }
+  model.onchange = () => { clearReference(); refresh().catch(failure); };
   byId("review-test").addEventListener("ready", updateAvailability);
-  simulator.onchange = () => refreshEnvironments();
+  simulator.onchange = () => { clearReference(); refreshEnvironments(); };
   byId("refresh-attacks").onclick = () => refresh().catch(failure);
   refresh().catch(failure);
 

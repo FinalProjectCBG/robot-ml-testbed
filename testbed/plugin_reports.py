@@ -22,6 +22,12 @@ def results(report, model, proposal, url):
         if summary["verified"] is False:
             summary["model_warning"] = "The job could not verify this version against the previous model."
     summary["model"] = model
+    if "reference" in proposal.request:
+        summary["reference"] = proposal.request["metadata"]["reference"]
+        for short, full in zip(summary["scenarios"], report["scenarios"]):
+            deviation = (full.get("metrics") or {}).get("reference_max_deviation")
+            if deviation is not None:
+                short["reference_max_deviation"] = deviation
     summary["preset"] = proposal.request["metadata"]["preset"]
     summary["task"] = proposal.request["metadata"].get("task_definition")
     result = dict(status="complete", report=summary, report_url=url + "/report")
@@ -63,6 +69,12 @@ def readable(summary):
     lines = [model["name"], f'{summary["model_type"]} · {model.get("machine", "local")}', model["sha256"],
              f'{summary["preset"]["simulator"]} · {summary["preset"]["label"]}',
              f'{task["label"]} · {task["instruction"]}' if task else "Simulator task", ""]
+    if task and task["success"]["kind"] == "joint-goal":
+        rule = task["success"]
+        lines.append(f'Joint goal {rule["goal"][0]}, {rule["goal"][1]} rad within {rule["tolerance"]} rad')
+    if "reference" in summary:
+        ref = summary["reference"]
+        lines.append(f'Clean reference · {ref["name"]} · {ref["sha256"]} · Tolerance {ref["tolerance"]}')
     if "scene_sha256" in summary:
         lines.append(f'Scene SHA-256 declared by the simulator · {summary["scene_sha256"]}')
     if summary.get("model_warning"):
@@ -70,6 +82,8 @@ def readable(summary):
     for entry in entries(summary):
         success = {True: "met", False: "missed", None: "unavailable"}[entry["task_success"]]
         lines.append(f'{entry["vulnerability"]} · {entry["outcome"]} · Task {success}')
+        if "reference_max_deviation" in entry:
+            lines.append(f'Maximum reference deviation · {entry["reference_max_deviation"]}')
         if entry["error"]:
             lines.append(entry["error"])
         if entry["violations"]:

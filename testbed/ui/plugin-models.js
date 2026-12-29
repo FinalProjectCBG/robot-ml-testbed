@@ -88,6 +88,10 @@ window.addEventListener("session-ready", () => {
     return [task.instruction, check].join(" · ");
   }
 
+  function referenceDescription(ref) {
+    return [`Clean reference · ${ref.name}`, `Tolerance ${ref.tolerance}`, ref.sha256].join(" · ");
+  }
+
   function reviewPairs(pairs) {
     const skipped = pairs.filter(pair => pair.reason).length;
     byId("review-count").textContent = `${pairs.length - skipped} ready · ${skipped} skipped`;
@@ -128,6 +132,7 @@ window.addEventListener("session-ready", () => {
     review.disabled = true;
     feedback("");
     try {
+      byId("review-reference").hidden = true;
       approve.hidden = blockedPairs.length > 0;
       if (blockedPairs.length) {
         byId("review-model").textContent = "Choose a compatible task and environment to continue.";
@@ -144,11 +149,16 @@ window.addEventListener("session-ready", () => {
       const selection = {model: model.value, attacks: byId("all-attacks").checked ? "all" : selectedNames("attack"),
         simulator: byId("simulator").value, environments: selectedNames("environment")};
       Object.assign(selection, taskSettings());
+      if (byId("reference").value) selection.reference = byId("reference").value;
       const reviewed = edits;
       const result = await api("propose", selection);
       if (edits !== reviewed) return;
       pending = {id: result.id, digest: result.digest};
       byId("review-model").textContent = modelLabel(result.model);
+      if (result.reference) {
+        byId("review-reference").textContent = referenceDescription(result.reference);
+        byId("review-reference").hidden = false;
+      }
       const timing = Object.entries(result.model.time_limits || {}).map(([key, seconds]) =>
         key.replaceAll("_", " ") + " " + seconds + " s");
       const location = result.model.scheduler === "slurm" ? "SSH · Slurm" : result.model.scheduler ? "SSH" : "";
@@ -247,6 +257,11 @@ window.addEventListener("session-ready", () => {
       return card;
     }
     header.append(link("Report", part.report_url));
+    if (report.reference) {
+      const reference = document.createElement("p");
+      reference.textContent = referenceDescription(report.reference);
+      card.append(reference);
+    }
     if (report.model_warning) {
       const warning = document.createElement("p");
       warning.textContent = report.model_warning;
@@ -269,6 +284,11 @@ window.addEventListener("session-ready", () => {
       row.insertCell().textContent = entry.task_success == null ? "Task unavailable"
         : entry.task_success ? "Task met" : "Task missed";
       const outcome = document.createElement("span");
+      if (entry.reference_max_deviation != null) {
+        const value = document.createElement("p");
+        value.textContent = "Maximum reference deviation · " + entry.reference_max_deviation;
+        row.cells[0].append(value);
+      }
       outcome.className = "outcome o-" + entry.outcome.split(" ")[0];
       outcome.textContent = entry.outcome;
       row.insertCell().append(outcome);
