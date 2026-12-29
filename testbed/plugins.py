@@ -14,12 +14,15 @@ A plugin can act at three points of each step, through these hooks:
 After the run, ``realized()`` says whether the fault actually happened, checked
 from runtime evidence (EAST's realization check); if not, the test is invalid.
 """
+import copy
+import math
 import random
-import runpy
 from collections.abc import Mapping
 from functools import lru_cache
 
+from .plugin_code import import_code
 from .plugin_folders import REPO, check_method, load_plugin_root, read_manifest, why_broken
+from .processes import ProcessFailure
 
 TEST_PLUGINS_DIR = REPO / "test_plugins"
 
@@ -101,10 +104,8 @@ def _load_fault(folder):
     path = (folder / manifest["module"]).resolve()
     if folder.resolve() not in path.parents or not path.is_file() or path.suffix != ".py":
         raise ValueError(f"{where}: 'module' must be a Python file inside the plugin folder: {manifest['module']}")
-    try:
-        plugin = runpy.run_path(str(path)).get(manifest["class"])
-    except (Exception, SystemExit) as error:
-        raise ValueError(f"{path}: failed to load: {error!r}") from error
+    module, _ = import_code(folder, path, path)
+    plugin = getattr(module, manifest["class"], None)
     if not isinstance(plugin, type) or not issubclass(plugin, TestPlugin) or plugin is TestPlugin:
         raise ValueError(f"{where}: class '{manifest['class']}' in {path.name} must extend TestPlugin")
     for key in ("name", "hook", "channel", "source"):
@@ -741,8 +742,20 @@ def validate_tests(tests):
         plugins[plugin].validate(spec)
 
 
-class PerceptionError(RuntimeError):
-    """A test plugin failed before the model could be judged."""
+class FaultFailure(RuntimeError):
+    """An added fault's own code failed, so the scenario is an error and says nothing about the model."""
+
+
+def call_fault(test, hook, *args):
+    """Call a hook of a fault. When an added fault's own code fails there, the error names the fault.
+
+    A process that stopped while the fault used it, such as the simulator's, is not the fault's failure."""
+    try:
+        return getattr(test, hook)(*args)
+    except (Exception, SystemExit) as error:
+        if test.name in TEST_PLUGINS or isinstance(error, ProcessFailure):
+            raise
+        raise FaultFailure(f"test plugin '{test.name}' failed in '{hook}': {error!r}") from None
 
 
 def perceive(tests, observation, query):
@@ -753,7 +766,7 @@ def perceive(tests, observation, query):
         nonlocal query_error
         try:
             return query(*args, **kwargs)
-        except Exception as error:
+        except (Exception, SystemExit) as error:
             query_error = error
             raise
 
@@ -765,13 +778,73 @@ def perceive(tests, observation, query):
             observation = test.perceive(observation, ask)
             if not isinstance(observation, Mapping):
                 raise TypeError("perceive must return an observation mapping")
-        except Exception as error:
+        except (Exception, SystemExit) as error:
             if error is query_error:
                 raise
-            raise PerceptionError(f"test plugin '{test.name}' could not change the observation: {error}") from None
+            raise FaultFailure(f"test plugin '{test.name}' could not change the observation: {error}") from None
     return observation
+
+
+class CommandFaults:
+    """What a scenario's faults make of each command of the model, which should have `size` values.
+
+    An added fault that crashes, or gives an unusable command, has failed. But an unusable command that comes from the
+    model counts against the model, also when a fault such as a delay hands it on at a later step."""
+
+    def __init__(self, tests, size):
+        self.tests, self.size = tests, size
+        self.model_was_wrong = False  # the model gave an unusable command at some step
+
+    def apply(self, step, command):
+        self.model_was_wrong = self.model_was_wrong or not self._usable(command)
+        for test in self.tests:
+            if test.name in TEST_PLUGINS:
+                command = test.on_command(step, command)
+                continue
+            usable = self._usable(command)
+            try:  # the fault gets a copy: what it does to that before it fails is not what the model asked for
+                changed = call_fault(test, "on_command", step, copy.deepcopy(command))
+            except FaultFailure:
+                if usable:
+                    raise
+                continue  # it could not handle the model's unusable command, which is judged as it is
+            in_rows = _has_rows(changed) and not _has_rows(command)
+            if not in_rows and (self._usable(changed) or (self.model_was_wrong and _is_numbers(changed))):
+                command = changed
+            elif usable:  # say what it gave without quoting it: a value could hold a part of a secret
+                given = f"a {type(changed).__name__}" + (f" of {len(changed)}" if hasattr(changed, "__len__") else "")
+                raise FaultFailure(f"test plugin '{test.name}' gave {given} as the command instead of "
+                                   f"{self.size} finite numbers")
+        return command
+
+    def _usable(self, command):
+        return _is_numbers(command) and len(command) == self.size and all(math.isfinite(value) for value in command)
+
+
+def _is_numbers(command):
+    """Whether this is a row of numbers, of any length and finite or not, so that a monitor can judge it."""
+    try:
+        len(command)
+        for value in command:
+            math.isfinite(value)
+    except (TypeError, ValueError, OverflowError):
+        return False
+    return True
+
+
+def _has_rows(command):
+    """Whether numpy rows stand where numbers should: a row of one passes for a number, to a monitor as well."""
+    return hasattr(command, "__iter__") and any(getattr(value, "shape", ()) for value in command)
 
 
 def build_tests(tests, time_step, joint_count, limits):
     plugins = available_test_plugins()
-    return [plugins[spec["plugin"]](spec, time_step, joint_count, limits) for spec in tests]
+
+    def build(spec):
+        try:
+            return plugins[spec["plugin"]](spec, time_step, joint_count, limits)
+        except (Exception, SystemExit) as error:
+            if spec["plugin"] in TEST_PLUGINS:
+                raise
+            raise FaultFailure(f"test plugin '{spec['plugin']}' could not start: {error!r}") from None
+    return [build(spec) for spec in tests]

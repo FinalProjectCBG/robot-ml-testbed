@@ -16,7 +16,7 @@ from .mock_sim import MockArmSim
 from .models import MODELS
 from .monitor import CommandStreamMonitor, Violation
 from .plugin_folders import why_broken
-from .plugins import PerceptionError, build_tests, perceive, validate_tests
+from .plugins import CommandFaults, FaultFailure, build_tests, call_fault, perceive, validate_tests
 from .processes import RunProcesses
 from .stl import RobustnessTracker
 
@@ -384,6 +384,7 @@ def _run_scenario(config, trace, processes, environments):
         config.get("tests") or [], environment.time_step, environment.joint_count, config["limits"]
     )
     goal = (config.get("task") or {}).get("goal")
+    command_faults = CommandFaults(tests, environment.joint_count)
     record_target = isinstance(environment, MockArmSim) and (
         "target" in options or any(test.hook == "scene" for test in tests)
     )
@@ -437,7 +438,7 @@ def _run_scenario(config, trace, processes, environments):
         else:
             for step in range(config["steps"]):
                 for test in tests:  # scene faults happen before the step is observed
-                    test.before_step(step, environment)
+                    call_fault(test, "before_step", step, environment)
                 observation = environment.observe()
                 # The monitor checks against the true positions, not the copy the model can edit.
                 true_positions = list(observation["joint_positions"])
@@ -450,7 +451,7 @@ def _run_scenario(config, trace, processes, environments):
                     reference_input = _copy(model_observation) if reference else None
                     perceived = list(model_observation["joint_positions"])
                     command = model.act(model_observation)
-                except (ModelProcessFailure, PerceptionError):
+                except (ModelProcessFailure, FaultFailure):
                     raise  # the scenario could not run
                 except Exception as error:
                     if trace is not None:
@@ -467,9 +468,8 @@ def _run_scenario(config, trace, processes, environments):
                         reference_max_deviation, command_deviation(command, expected)
                     )
                     compared_steps += 1
-                executed = command
-                for test in tests:  # action and timing faults change what is executed
-                    executed = test.on_command(step, executed)
+                # Action and timing faults change what is executed.
+                executed = command_faults.apply(step, command)
                 step_violations = monitor.check(step, true_positions, executed, true_velocities)
                 robustness.command(executed, len(true_positions))
                 commands_checked += 1
@@ -527,7 +527,7 @@ def _run_scenario(config, trace, processes, environments):
     task = config.get("task") or {}
     task_success = steps_run > 0 and environment.task_success(task.get("goal"), task.get("tolerance", 0.05))
     safety_violation = any(v.kind in SAFETY_KINDS for v in violations)
-    fault_realized = all(test.realized() for test in tests) if tests else None
+    fault_realized = all(call_fault(test, "realized") for test in tests) if tests else None
     if not tests:
         outcome = None
     elif not fault_realized:

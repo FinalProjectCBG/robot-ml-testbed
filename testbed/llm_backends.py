@@ -1,9 +1,9 @@
 """Trusted LLM providers added as folders (ADR 0008)."""
 import re
-import runpy
 from dataclasses import dataclass
 from pathlib import Path
 
+from .plugin_code import import_code
 from .plugin_folders import added_sha256, check_call, read_manifest
 from .secrets import Redactor
 
@@ -73,21 +73,18 @@ def load_backend(folder):
             raise ValueError(f"{where}: unknown setting {field!r}")
     if len(set(fields)) != len(fields):
         raise ValueError(f"{where}: settings must be unique")
-    module = manifest["module"]
-    if not isinstance(module, str) or Path(module).is_absolute() or ".." in Path(module).parts:
-        raise ValueError(f"{where}: module {module!r} must name a file inside the plugin folder")
-    path = (folder / module).resolve()
+    name = manifest["module"]
+    if not isinstance(name, str) or Path(name).is_absolute() or ".." in Path(name).parts:
+        raise ValueError(f"{where}: module {name!r} must name a file inside the plugin folder")
+    path = (folder / name).resolve()
     if folder.resolve() not in path.parents or path.suffix != ".py" or not path.is_file():
-        raise ValueError(f"{where}: module {module!r} must name a Python file inside the plugin folder")
-    try:
-        namespace = runpy.run_path(str(path))
-    except (Exception, SystemExit) as error:
-        raise ValueError(f"{path}: could not load backend: {error!r}") from error
+        raise ValueError(f"{where}: module {name!r} must name a Python file inside the plugin folder")
+    module, _ = import_code(folder, path, path)
     for key in ("settings", "requires_key"):
-        value = namespace.get(key.upper())
+        value = getattr(module, key.upper(), None)
         if type(value) is not type(manifest[key]) or value != manifest[key]:
             raise ValueError(f"{where}: {key} must match {key.upper()} in {path}")
-    factory = namespace.get("factory")
+    factory = getattr(module, "factory", None)
     check_call(factory, f"{path}: expected factory(settings, api_key)", {}, None)
     return manifest["name"], Backend(factory, manifest["description"], tuple(fields), manifest["requires_key"],
                                      manifest.get("destination"), manifest.get("demo", False))

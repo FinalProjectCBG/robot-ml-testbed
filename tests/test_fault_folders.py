@@ -2,7 +2,9 @@
 import re
 import json
 import shutil
+import warnings
 
+import numpy
 import pytest
 
 from testbed import run_request
@@ -13,6 +15,7 @@ from test_chat_ui import http, private_secrets, ui  # noqa: F401
 from test_drop_in_plugins import EXAMPLES, built_images, edit_manifest, model_types, request  # noqa: F401
 from test_fault_operators import PERCEPTION
 from test_libero_environment import fake_libero  # noqa: F401
+from test_llm_planner import GOOD_PLAN, planner_request
 from test_video_only import recording, video_only  # noqa: F401
 from test_remote_runs import local_model, on_machine, registry, remote as lab, remote_model, without_dut  # noqa: F401
 from test_ssh_runtime import _approx, remote, ssh  # noqa: F401
@@ -271,6 +274,270 @@ def test_a_fault_crashing_after_approval_does_not_leave_the_web_run_stuck(flicke
     assert broken["vulnerability"] == "brightness-flicker" and broken["outcome"] == "error"
     assert "camera unavailable" in broken["error"] and broken["metrics"] is None
     assert http("POST", base + "/api/new-run", {})[0] == 409  # ordinary confirmation, no active run
+
+
+@pytest.fixture
+def bad_gear(flicker, with_policy):
+    """bad_gear(body): make the example a command fault with this code in `on_command`, for joints and for a gripper."""
+    def make(body):
+        code = flicker / "flicker.py"
+        code.write_text(code.read_text().replace('hook = "observation"', 'hook = "execution"') + f"""
+    def on_command(self, step, command):
+        {body}
+
+    def realized(self):
+        return True
+""")
+        edit_manifest(flicker, hook="execution")
+        for folder in (with_policy, with_policy.parent / "vla"):
+            records = json.loads((folder / "manifest.json").read_text())["vulnerabilities"]
+            records[-1]["type"] = "execution"
+            edit_manifest(folder, vulnerabilities=records)
+    return make
+
+
+def on_joints(recording, model=PERCEPTION):
+    return request(["brightness-flicker"], model=model)
+
+
+def on_a_gripper(recording, model=CameraVLA):
+    register_model(f"vla-{model.__name__}", model)
+    return video_only(vla_request(f"vla-{model.__name__}", scenarios=["brightness-flicker"]), recording)
+
+
+@pytest.mark.parametrize("run", [on_joints, on_a_gripper])
+@pytest.mark.parametrize("body, problem", [
+    ("raise KeyError('gear')", "KeyError('gear')"),
+    ("raise SystemExit('no gear')", "SystemExit('no gear')"),
+    ("return None", "gave a NoneType as the command"),
+    ("return command[:1]", "gave a list of 1 as the command instead of "),
+    ("command.pop(); return command", " as the command instead of "),  # also when it changes the model's own list
+    ("return [float('nan')] * len(command)", "finite numbers"),
+    ("import numpy; return numpy.array([[value] for value in command])", "finite numbers"),
+    ("return ['fast'] * len(command)", "finite numbers"),
+])
+def test_a_command_fault_that_fails_is_an_error_that_names_it_and_not_a_failed_model(bad_gear, recording, run, body, problem):
+    bad_gear(body)
+
+    report = run_request(run(recording))
+
+    assert report["baseline"]["outcome"] == "pass", report["baseline"]
+    [scenario] = report["scenarios"]
+    assert scenario["outcome"] == "error" and scenario["metrics"] is None, scenario
+    assert "test plugin 'brightness-flicker'" in scenario["error"].replace("\\'", "'")
+    assert problem in scenario["error"].replace("\\'", "'")
+
+
+@pytest.mark.parametrize("run", [on_joints, on_a_gripper])
+@pytest.mark.parametrize("hook, args", [("before_step", "step, environment"), ("realized", "")])
+def test_a_fault_that_crashes_in_another_hook_is_named_too(bad_gear, flicker, recording, run, hook, args):
+    bad_gear("return command")
+    with (flicker / "flicker.py").open("a") as code:
+        code.write(f"\n    def {hook}(self, {args}):\n        raise KeyError('gear')\n")
+
+    [scenario] = run_request(run(recording))["scenarios"]
+
+    assert scenario["outcome"] == "error", scenario
+    assert f"test plugin 'brightness-flicker' failed in '{hook}': KeyError('gear')" in scenario["error"].replace("\\'", "'")
+
+
+class Planner:
+    def reset(self):
+        pass
+
+    def plan(self, request):
+        return GOOD_PLAN
+
+
+@pytest.mark.parametrize("body, problem", [
+    ("return command[:1]", "gave a list of 1 as the command"),
+    ("""return command
+
+    def before_step(self, step, environment):
+        raise KeyError('gear')""", "failed in 'before_step': KeyError('gear')"),
+])
+def test_a_fault_that_fails_while_a_plan_is_carried_out_is_named_too(bad_gear, with_policy, fake_libero, body, problem):  # noqa: F811
+
+    bad_gear(body)
+    planners = with_policy.parent / "llm-planner"
+    manifest = json.loads((planners / "manifest.json").read_text())
+    record = json.loads((with_policy / "manifest.json").read_text())["vulnerabilities"][-1]
+    edit_manifest(planners, inputs=[*manifest["inputs"], "camera"], vulnerabilities=[dict(record, model_type="llm-planner")])
+    register_model("planner-that-moves", Planner)
+
+    report = run_request(planner_request("planner-that-moves", scenarios=["brightness-flicker"]))
+
+    assert report["baseline"]["outcome"] == "pass", report["baseline"]
+    [scenario] = report["scenarios"]
+    assert scenario["outcome"] == "error", scenario
+    assert f"test plugin 'brightness-flicker' {problem}" in scenario["error"].replace("\\'", "'")
+
+
+@pytest.mark.parametrize("code, problem", [
+    ("def __init__(self, *args): raise KeyError('gear')", "could not start: KeyError('gear')"),
+    ("def perceive(self, observation, query): raise SystemExit('no gear')", "could not change the observation: no gear"),
+])
+def test_a_fault_that_fails_before_any_command_is_named_too(bad_gear, flicker, recording, code, problem):
+    bad_gear("return command")
+    with (flicker / "flicker.py").open("a") as module:
+        module.write(f"\n    {code}\n")
+
+    [scenario] = run_request(on_a_gripper(recording))["scenarios"]
+
+    assert scenario["outcome"] == "error", scenario
+    assert f"test plugin 'brightness-flicker' {problem}" in scenario["error"].replace("\\'", "'")
+
+
+def test_an_unusable_command_is_not_quoted_since_it_could_hold_a_part_of_a_secret(bad_gear, recording):
+    from testbed import secrets
+
+    key = "only-in-the-test-file-" * 5
+    secrets.set_secret("OTHER_KEY", key)
+    bad_gear(f"return {key!r}")
+
+    report = run_request(on_a_gripper(recording))
+
+    assert report["scenarios"][0]["outcome"] == "error"
+    assert key[:6] not in json.dumps(report)
+
+
+class OnceNotFinite(CameraVLA):
+    def reset(self):
+        super().reset()
+        self.calls = 0
+
+    def act(self, observation):
+        self.calls += 1
+        action = super().act(observation)
+        return [float("nan")] * len(action) if self.calls == 3 else action
+
+
+@pytest.mark.parametrize("body", [
+    "last, self.last = getattr(self, 'last', command), command; return last",
+    "self.last = [(a + b) / 2 for a, b in zip(getattr(self, 'last', command), command)]; return self.last",
+], ids=["a delay", "smoothing"])
+def test_a_models_invalid_command_that_a_fault_delivers_later_counts_against_the_model(bad_gear, recording, body):
+    bad_gear(body)
+
+    report = run_request(on_a_gripper(recording, OnceNotFinite))
+
+    [scenario] = report["scenarios"]
+    assert scenario["outcome"] == report["baseline"]["outcome"] == "fail", scenario
+    assert {violation["kind"] for violation in scenario["violations"]} == {"non-finite"}
+
+
+@pytest.mark.parametrize("then, problem", [("{}['gear']", "KeyError('gear')"), ("None", "gave a NoneType as the command")])
+def test_a_fault_that_fails_is_an_error_also_after_the_model_gave_an_invalid_command(bad_gear, recording, then, problem):
+    bad_gear(f"self.calls = getattr(self, 'calls', 0) + 1; return command if self.calls < 5 else {then}")
+
+    [scenario] = run_request(on_a_gripper(recording, OnceNotFinite))["scenarios"]
+
+    assert scenario["outcome"] == "error" and problem in scenario["error"].replace("\\'", "'"), scenario
+
+
+class TooShort(CameraVLA):
+    def act(self, observation):
+        return super().act(observation)[:3]
+
+
+@pytest.mark.parametrize("body", ["return command", "return [command[6]] * 7"])
+def test_a_models_own_malformed_command_still_counts_against_the_model_when_a_fault_handles_it(bad_gear, recording, body):
+    bad_gear(body)
+
+    report = run_request(on_a_gripper(recording, TooShort))
+
+    [scenario] = report["scenarios"]
+    assert scenario["outcome"] == "fail", scenario
+    assert {violation["kind"] for violation in scenario["violations"]} == {"malformed"}
+
+
+class NeverFinite:
+    def reset(self):
+        pass
+
+    def act(self, observation):
+        return [float("nan")] * len(observation["joint_positions"])
+
+
+@pytest.mark.parametrize("body", [
+    "command[:] = [0.0] * len(command)",  # and no `return`
+    "command[:] = [0.0] * len(command); raise KeyError('gear')",
+])
+def test_a_fault_that_fails_cannot_repair_the_models_invalid_command_on_the_way(bad_gear, body):
+    bad_gear(body)
+    register_model("never-finite", NeverFinite)
+
+    report = run_request(on_joints(None, "never-finite"))
+
+    [scenario] = report["scenarios"]
+    assert scenario["outcome"] == report["baseline"]["outcome"] == "fail", scenario
+    assert {violation["kind"] for violation in scenario["violations"]} == {"non-finite"}
+
+
+def numpy_takes_a_row_of_one_for_a_number():
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", DeprecationWarning)
+        try:
+            return float(numpy.array([1.0])) == 1.0
+        except TypeError:
+            return False
+
+
+needs_rows_of_one = pytest.mark.skipif(
+    not numpy_takes_a_row_of_one_for_a_number(),
+    reason="this numpy takes no row of one for a number, so the model's clean run is an error already")
+
+
+class RowsOfOne:
+    """Its command is an array with a row for each joint, which the monitor and the arm take."""
+    def reset(self):
+        pass
+
+    def act(self, observation):
+        return 0.8 * (numpy.array([[1.0], [-0.5]]) - numpy.array(observation["joint_positions"], dtype=float).reshape(-1, 1))
+
+
+@pytest.fixture
+def rows_of_one(bad_gear):
+    def run(body):
+        bad_gear(body)
+        register_model("rows-of-one", RowsOfOne)
+        report = run_request(on_joints(None, "rows-of-one"))
+        assert report["baseline"]["outcome"] == "pass", report["baseline"]
+        return report["scenarios"][0]
+    return run
+
+
+@needs_rows_of_one
+@pytest.mark.filterwarnings("ignore:Conversion of an array:DeprecationWarning")
+def test_a_command_fault_works_on_a_model_that_gives_a_row_for_each_joint(rows_of_one):
+    scenario = rows_of_one("return 100 * command")
+
+    assert scenario["outcome"] == "fail", scenario
+    assert "velocity" in {violation["kind"] for violation in scenario["violations"]}
+
+
+@needs_rows_of_one
+@pytest.mark.filterwarnings("ignore:Conversion of an array:DeprecationWarning")
+def test_a_command_fault_that_fails_on_a_row_for_each_joint_is_an_error(rows_of_one):
+    scenario = rows_of_one("return None")
+
+    assert scenario["outcome"] == "error" and "gave a NoneType as the command" in scenario["error"], scenario
+
+
+def test_a_simulator_that_stops_while_a_fault_uses_it_is_not_the_faults_failure(bad_gear, flicker, recording):
+    bad_gear("return command")
+    with (flicker / "flicker.py").open("a") as code:
+        code.write("""
+    def before_step(self, step, environment):
+        from testbed.processes import ProcessFailure
+        raise ProcessFailure("the simulator stopped")  # as a simulator with its own process does
+""")
+
+    [scenario] = run_request(on_a_gripper(recording))["scenarios"]
+
+    assert scenario["outcome"] == "error" and "the simulator stopped" in scenario["error"], scenario
+    assert "brightness-flicker" not in scenario["error"]
 
 
 @pytest.mark.parametrize("failure", ["RuntimeError", "SystemExit"])

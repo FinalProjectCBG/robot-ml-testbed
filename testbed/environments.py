@@ -21,13 +21,13 @@ for its environment process (ADR 0006). The picker only uses an added simulator 
 """
 import copy
 import math
-import runpy
 
 from . import secrets
 from .end_effector import LIMITS as END_EFFECTOR_LIMITS
 from .environment_process import ACTION_SPACES, LEVEL as PROCESS_LEVEL, TIME_LIMITS
 from .libero_env import OPTIONS as LIBERO_OPTIONS, LiberoEnv
 from .mock_sim import MockArmSim
+from .plugin_code import import_code
 from .plugin_folders import REPO, check_method, check_runtime_section, load_plugin_root, read_manifest
 from .processes import check_recipe, check_time_limits
 from .recording import OPTIONS as RECORDING_OPTIONS, RecordingEnv
@@ -173,10 +173,8 @@ def _load_class(folder, manifest, where):
     path = (folder / manifest["module"]).resolve()
     if folder.resolve() not in path.parents or not path.is_file() or path.suffix != ".py":
         raise ValueError(f"{where}: 'module' must be a Python file inside the plugin folder: {manifest['module']}")
-    try:
-        adapter = runpy.run_path(str(path)).get(manifest["class"])
-    except (Exception, SystemExit) as error:
-        raise ValueError(f"{path}: failed to load: {error!r}") from error
+    module, _ = import_code(folder, path, path)
+    adapter = getattr(module, manifest["class"], None)
     if not isinstance(adapter, type):
         raise ValueError(f"{where}: 'class' must name a class in {path.name}")
     if getattr(adapter, "action_space", None) != manifest["action_space"]:

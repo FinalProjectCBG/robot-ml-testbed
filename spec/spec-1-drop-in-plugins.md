@@ -95,6 +95,7 @@ In the chat UI, an **Agent model** page shows the LLM in use, lets the user pick
 ### One way to load plugins
 
 - **Four kinds, one loader:** model types and the three new kinds share the same discovery, checks and errors.
+- **Each plugin runs its own files.** A plugin's module can import other files of its folder at load. It gets its own, also when another plugin has a file of the same name, whatever kind either one is. If it would get another plugin's file instead of its own, it is a broken plugin. A file it imports only later, while it runs, isn't covered.
 - **Only the repo's own plugin folders are searched.** A plugin's files must stay inside its folder, as for model types today.
 - **Loading happens once, when the program starts.** Edits need a restart.
 - **A broken plugin is skipped.** Its folder, file and problem are shown at start-up and in the plugin lists. A request that needs it is refused with the same message. This now holds for model types too.
@@ -118,6 +119,7 @@ Every manifest gives a name, a description and the file or recipe that provides 
 ### Test plugins
 
 - A fault does nothing by itself. A **vulnerability** record in a model type's manifest names it, as today, and any model type can use any test plugin.
+- **A fault that fails is not the model's failure.** If one of an added fault's methods crashes, gives something that isn't an observation, or makes a usable command unusable, the scenario is an error that names the fault. A model whose own command is unusable still fails, also when the fault delays that command. What a fault puts into an observation, or leaves out, is the fault's effect, so a model that can't handle it fails.
 - Ticket 49 proposed defining faults inside a model type's code. That is dropped, so that there is one place for them.
 - **Scene faults need a matching capability.** Moving the target becomes a declared capability: the mock simulator provides it and `target-shift` requires it. On other simulators `target-shift` is skipped with its reason. Its results on the mock don't change.
 
