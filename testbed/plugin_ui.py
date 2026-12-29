@@ -6,11 +6,16 @@ import secrets
 import threading
 import time
 import zipfile
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from http.cookies import CookieError, SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+
+# Per-request location for declarative edits. Neither a demo nor a lab may
+# publish into the operator checkout or the other installation's catalog.
+shared_catalog_root = ContextVar("shared_catalog_root", default=None)
 
 PLUGIN_ROLES = ("user", "moderator", "admin")
 UI = Path(__file__).resolve().parent / "ui"
@@ -93,6 +98,7 @@ class RequestError(Exception):
 
 class PluginHandler(BaseHTTPRequestHandler):
     secure_cookie = False
+    worker_block = None
 
     def log_message(self, format, *args):
         pass
@@ -302,7 +308,8 @@ class PluginHandler(BaseHTTPRequestHandler):
             if (self.path != "/api/attacks" or set(settings) - {"environment", "environments", "task", "tasks", "one_run_task", "reference"}
                     or not isinstance(simulator, str) or simulator not in simulators):
                 return self.error(400, "Choose an available simulator for this model.")
-            return self.send(200, plugin_runs.attack_catalog(simulator, model, settings, self.server.references))
+            return self.send(200, plugin_runs.attack_catalog(simulator, model, settings, self.server.references,
+                                                             metadata_only=bool(self.worker_block)))
         if self.path.startswith("/api/plugins/") and self.command == "POST":
             if session.role not in ("admin", "moderator"):
                 return self.error(403, "Only an admin or moderator can install a plugin.")
@@ -312,6 +319,8 @@ class PluginHandler(BaseHTTPRequestHandler):
                 try:
                     kind = self.path.rsplit("/", 1)[-1]
                     session.review = review(self.read_body(ZIP_LIMIT, "application/zip"), kind)
+                    if self.worker_block:
+                        session.review["warning"] = self.worker_block
                 except ValueError:
                     return self.error(400, "Choose a valid plugin ZIP with a manifest and source.")
                 return self.send(200, session.review)
@@ -332,6 +341,10 @@ class PluginHandler(BaseHTTPRequestHandler):
                 if self.path == "/api/plugins/discard":
                     session.review = None
                     return self.send(200, {})
+                if session.review["kind"] in ("environment", "task") and session.role != "admin":
+                    return self.error(403, "Only admins may add named environments or tasks.")
+                if self.worker_block and session.review["kind"] not in ("environment", "task"):
+                    return self.error(503, self.worker_block)
                 from .plugin_uploads import enable
                 approved, session.review = session.review, None
                 try:

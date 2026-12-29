@@ -48,12 +48,14 @@ window.addEventListener("session-ready", () => {
   }
 
   async function initialize() {
-    const [catalog, machines] = await Promise.all([api("models"), api("machines")]);
+    const [catalog, machines] = await Promise.all([api("models"), accountSite ? {allowed: []} : api("machines")]);
     catalog.forEach(addModel);
     if (catalog.length) model.dispatchEvent(new Event("change"));
-    machines.allowed.forEach(name => machine.add(new Option(name, name)));
-    if (machines.last) showCheck(machines.last);
-    byId("connection").hidden = !machines.allowed.length;
+    if (machine) {
+      machines.allowed.forEach(name => machine.add(new Option(name, name)));
+      if (machines.last) showCheck(machines.last);
+      byId("connection").hidden = !machines.allowed.length;
+    }
     upload.disabled = false;
   }
 
@@ -80,7 +82,7 @@ window.addEventListener("session-ready", () => {
     finally { upload.disabled = false; upload.value = ""; }
   };
 
-  check.onclick = async () => {
+  if (check) check.onclick = async () => {
     check.disabled = machine.disabled = true;
     byId("machine-result").textContent = "Checking connection…";
     try { showCheck(await api("machines", {machine: machine.value})); }
@@ -256,6 +258,7 @@ window.addEventListener("session-ready", () => {
         .map(([key, seconds]) => key.replaceAll("_", " ") + " " + seconds + " s").join(" · ");
     }
     byId("test-review").hidden = false;
+    if (accountSite) byId("test-review").scrollIntoView({block: "nearest"});
   }
 
   window.addEventListener("workspace-preview", event => {

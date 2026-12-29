@@ -2,6 +2,7 @@
 
 const byId = id => document.getElementById(id);
 const changes = new BroadcastChannel("testbed-session");
+const accountSite = document.body.hasAttribute("data-account");
 let profile;
 let blockedPairs = [];
 
@@ -11,6 +12,7 @@ function feedback(message, error = false, target = "run-note") {
 }
 
 function ended() {
+  if (accountSite) return location.replace("/");
   sessionStorage.setItem("testbed-ended", "yes");
   location.reload();
 }
@@ -31,7 +33,18 @@ async function api(path, body) {
 
 async function start() {
   try {
-    profile = await api("session", {});
+    profile = await api("session", accountSite ? undefined : {});
+    if (accountSite) {
+      byId("account").hidden = false;
+      byId("demo").hidden = !profile.offline_demo;
+      byId("end-session").textContent = "Sign out";
+      byId("chat-unavailable").hidden = true;
+      byId("worker-note").textContent = "You can upload models and review test settings. Running a test requires an isolated worker.";
+      byId("approval-note").textContent = profile.worker_block;
+      byId("worker-note").hidden = byId("approval-note").hidden = false;
+      byId("approve-test").disabled = true;
+      if (byId("plugin-help")) byId("plugin-help").textContent = "Review package contents here. An isolated worker is required to test or enable code.";
+    }
     feedback("", false, "session-note");
     sessionStorage.removeItem("testbed-ended");
     byId("ended").hidden = true;
@@ -53,15 +66,16 @@ byId("new-run").onclick = async () => {
 };
 byId("end-session").onclick = async () => {
   try {
-    await api("end-session", {});
+    const result = await api("end-session", {});
     changes.postMessage("ended");
-    ended();
+    if (result.logout) location.replace(result.logout);
+    else ended();
   } catch (error) { feedback(error.message, true, "session-note"); }
 };
 byId("start").onclick = start;
 changes.onmessage = ended;
 window.onpageshow = event => { if (event.persisted) location.reload(); };
-if (sessionStorage.getItem("testbed-ended")) byId("ended").hidden = false;
+if (!accountSite && sessionStorage.getItem("testbed-ended")) byId("ended").hidden = false;
 else start();
 
 

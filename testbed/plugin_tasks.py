@@ -1,6 +1,5 @@
 """Resolve a task by name in its simulator's environment."""
-from . import environments
-from .plugin_presets import check_identity, check_options, definitions, presets
+from .plugin_presets import check_identity, check_options, definitions, presets, workspace_environments
 from .plugin_ui import RequestError
 from .request import check_joint_task
 
@@ -18,7 +17,7 @@ def task_catalog(selection):
     if (set(selection) != {"simulator", "environment"} or not isinstance(simulator, str)
             or not isinstance(environment, str)):
         raise ValueError("Unknown environment")
-    preset = presets(environments.load_environments(), None).get(simulator, {}).get(environment)
+    preset = presets(workspace_environments(), None).get(simulator, {}).get(environment)
     if not preset:
         raise ValueError("Unknown environment")
     instruction = preset.get("instruction")
@@ -67,7 +66,7 @@ def check_task(item):
     if set(item) != fields or item["kind"] != "task":
         raise ValueError("Expected a task definition")
     check_identity(item)
-    catalog = environments.load_environments()
+    catalog = workspace_environments()
     available = presets(catalog, None).get(item["simulator"])
     selected = item["environments"]
     if (not available or not isinstance(selected, list) or not selected

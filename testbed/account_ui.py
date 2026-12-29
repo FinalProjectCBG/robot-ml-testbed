@@ -1,17 +1,19 @@
 """Loopback account website. Separate from the operator's fixed-role server."""
 import hmac
 import html
+import re
 import secrets
 import sqlite3
 import threading
 import time
+from contextlib import ExitStack
 from http.cookies import SimpleCookie
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 
 from .accounts import Accounts
 from .cognito import Cognito
-from .plugin_ui import PluginHandler, RequestError, Session, UI
+from .plugin_ui import ASSETS, EXAMPLES, PLUGIN_ROLES, PluginHandler, RequestError, Session, UI, shared_catalog_root
 
 
 PUBLIC = {"/account.js": "text/javascript", "/account.css": "text/css", "/testbed.css": "text/css",
@@ -36,7 +38,22 @@ def account_page(offline_demo, admin=False):
     return page.replace("{{welcome}}", welcome).replace("{{badge}}", badge).replace("{{profiles}}", profiles).encode()
 
 
+def workspace_page(role):
+    page = (UI / "plugins.html").read_text().replace("<body>", "<body data-account>")
+    hidden = ["operator"]
+    if role != "admin":
+        hidden.append("admin")
+    if role == "user":
+        hidden.append("reviewer")
+    for section in hidden:
+        page = re.sub(f"<!-- {section} -->.*?<!-- /{section} -->", "", page, flags=re.DOTALL)
+    return page.encode()
+
+
 class AccountHandler(PluginHandler):
+    workspace_session = None
+    worker_block = "An isolated worker is required to run tests, try plugins or enable them."
+
     def valid_site(self):
         if self.server.offline_demo:
             return super().valid_site()
@@ -93,6 +110,33 @@ class AccountHandler(PluginHandler):
         except sqlite3.Error:
             self.error(503, "Account information is unavailable.")
 
+    def checked_account(self, session):
+        account = self.server.accounts.get(session.account_id)
+        if account["locked"] or session.revoked_at != account["revoked_at"]:
+            raise RequestError(401, "Your access has changed. Sign in again.")
+        if session.role and (account["status"] != "approved" or session.role != account["role"]
+                             or session.version != account["version"]):
+            raise RequestError(401, "Your access has changed. Sign in again.")
+        return account
+
+    def check_workspace(self):
+        token, session = self.workspace_session
+        with self.server.session_lock:
+            if self.server.sessions.get(token) is not session or session.expires <= time.monotonic():
+                raise RequestError(401, "Sign in again.")
+        self.checked_account(session)
+
+    def read_body(self, *args, **kwargs):
+        data = super().read_body(*args, **kwargs)
+        if self.workspace_session:
+            # Authorization may have changed while we waited for an upload.
+            self.check_workspace()
+            _, session = self.workspace_session
+            if session.role == "admin" and self.path in ("/api/admin/attack-types", "/api/plugins/enable"):
+                # Serialize publication with role changes, including in another server.
+                self.access.enter_context(self.server.accounts.as_admin(session, write=True))
+        return data
+
     def account_route(self):
         server = self.server
         cookie = SimpleCookie(self.headers.get("Cookie", "")).get(self.cookie_name)
@@ -128,12 +172,7 @@ class AccountHandler(PluginHandler):
             session = server.sessions.get(cookie.value) if cookie else None
         if not session or session.expires <= time.monotonic():
             return self.error(401, "Sign in first.")
-        account = server.accounts.get(session.account_id)
-        if account["locked"] or session.revoked_at != account["revoked_at"]:
-            return self.error(401, "Your access has changed. Sign in again.")
-        if session.role and (account["status"] != "approved" or session.role != account["role"]
-                             or session.version != account["version"]):
-            return self.error(401, "Your access has changed. Sign in again.")
+        account = self.checked_account(session)
         if self.command == "POST" and not hmac.compare_digest(
                 session.csrf.encode(), self.headers.get("X-CSRF-Token", "").encode()):
             return self.error(403, "Refresh this page to use the current session.")
@@ -172,7 +211,54 @@ class AccountHandler(PluginHandler):
         if self.command == "POST" and self.path == "/api/request-access":
             server.accounts.request_access(session.account_id, self.read_json(), time.time())
             return self.send(201, {"status": "pending"})
-        return self.error(403, "Account approval required.")
+        if session.role not in PLUGIN_ROLES:
+            return self.error(403, "Account approval required.")
+        with session.lock, ExitStack() as self.access:
+            self.workspace_session = cookie.value, session
+            self.check_workspace()
+            scope = shared_catalog_root.set(server.catalog_root)
+            try:
+                return self.workspace(session)
+            finally:
+                self.workspace_session = None
+                shared_catalog_root.reset(scope)
+
+    def workspace(self, session):
+        if self.command == "GET":
+            if self.path == "/attack-catalog.js" and session.role != "admin":
+                return self.error(403, "Only an admin can do that.")
+            if self.path in ("/plugins.html", "/plugin-zip.js", "/plugin-guides.js") and session.role == "user":
+                return self.error(403, "Only an admin or moderator can add plugins.")
+            asset = "plugins.html" if self.path == "/workspace" else self.path.removeprefix("/")
+            if asset == "plugins.html":
+                return self.send(200, workspace_page(session.role), kind=ASSETS[asset])
+            if asset in ASSETS:
+                return self.send(200, (UI / asset).read_bytes(), kind=ASSETS[asset])
+        if self.path == "/api/session":
+            if self.command == "POST" and self.read_json():
+                return self.error(400, "Session settings are controlled by the server.")
+            return self.send(200, dict(session.profile(), worker_block=self.worker_block,
+                                       offline_demo=self.server.offline_demo))
+        # Never dispatch an unlisted operation to the private operator website.
+        if self.path == "/api/new-run" and self.command == "POST":
+            if self.read_json():
+                return self.error(400, "This operation takes no settings.")
+            return self.authorized(session)
+        if self.path.startswith("/api/admin/") or self.path in ("/api/plugins/environment", "/api/plugins/task"):
+            if session.role != "admin":
+                return self.error(403, "Only an admin can do that.")
+        if self.path in ("/api/attack-types", "/api/admin/attacks", "/api/admin/attacks/download", "/api/admin/attack-types"):
+            return self.authorized(session)
+        if self.path in ("/api/simulators", "/api/attacks", "/api/tasks", "/api/plugins/task", "/api/plugins/environment"):
+            return self.authorized(session)
+        if self.path in ("/api/propose", "/api/campaign", "/api/campaign/discard", "/api/approve"):
+            return self.authorized(session)
+        if self.path in EXAMPLES or self.path in ("/api/plugins/attack", "/api/plugins/simulator",
+                                                  "/api/plugins/discard", "/api/plugins/enable"):
+            return self.authorized(session)
+        if self.path == "/api/models" or self.path.startswith("/api/runs/"):
+            return self.authorized(session)
+        return self.error(404, "Unknown operation.")
 
 
 def make_account_server(state_dir, port=8765, *, offline_demo=False, cognito=None):
@@ -183,7 +269,9 @@ def make_account_server(state_dir, port=8765, *, offline_demo=False, cognito=Non
     server = ThreadingHTTPServer(("127.0.0.1", port), AccountHandler)
     server.cognito = provider
     server.accounts = accounts
+    server.references = ()
     server.root = Path(state_dir) / "sessions"
+    server.catalog_root = Path(state_dir) / ("demo-catalog" if offline_demo else "lab-catalog")
     server.offline_demo = offline_demo
     server.session_lock = threading.Lock()
     server.sessions = {}

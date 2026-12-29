@@ -6,7 +6,7 @@ import tempfile
 
 from . import plugins
 from .plugin_uploads import publication
-from .plugin_ui import RequestError
+from .plugin_ui import RequestError, shared_catalog_root
 
 INITIAL_TYPES = {
     "backdoor": "Backdoor",
@@ -23,7 +23,7 @@ FILE = ".attack-types.json"
 
 
 def read():
-    path = plugins.TEST_PLUGINS_DIR / FILE
+    path = (shared_catalog_root.get() or plugins.TEST_PLUGINS_DIR) / FILE
     if path.parent.is_symlink() or path.is_symlink():
         raise RequestError(409, "Use a local attack type catalog.")
     try:
@@ -57,7 +57,7 @@ def _edit(types, body):
 
 
 def update(body):
-    root = plugins.TEST_PLUGINS_DIR
+    root = shared_catalog_root.get() or plugins.TEST_PLUGINS_DIR
     try:
         # Share the installer lock so a ZIP cannot become invalid mid-publication.
         with publication(root):

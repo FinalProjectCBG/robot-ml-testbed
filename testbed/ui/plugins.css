@@ -5,8 +5,9 @@ h2 { margin: 0; font-size: 1.35rem; letter-spacing: -.02em; }
 p { margin: 0; color: var(--muted); line-height: 1.6; font-size: .92rem; }
 .actions { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
 #session { margin-left: auto; }
-#switch-screen { color: var(--accent); padding: 9px 5px; text-decoration: none; font-size: .88rem; font-weight: 600; }
-#switch-screen:hover { text-decoration: underline; }
+#worker-note, #approval-note { padding: 10px 14px; border-radius: 8px; background: var(--warn-bg); color: var(--warn); }
+#account, #switch-screen { color: var(--accent); padding: 9px 5px; text-decoration: none; font-size: .88rem; font-weight: 600; }
+#account:hover, #switch-screen:hover { text-decoration: underline; }
 button { min-height: 36px; }
 .secondary { border: 1px solid var(--edge); background: var(--raised); color: var(--ink); }
 #feedback > :not(:empty) { margin-bottom: 16px; color: var(--accent); }
