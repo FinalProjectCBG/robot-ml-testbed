@@ -143,7 +143,7 @@
       && files.has(manifest.module), "Include the " + kind + " class and its .py module named in manifest.json.");
   }
 
-  function checkAttack(files, manifest) {
+  async function checkAttack(files, manifest) {
     checkModule(files, manifest, "attack");
     require(/^[_\p{ID_Start}][_\p{ID_Continue}]*$/u.test(manifest.class) && text(files.get(manifest.module)),
       "Use a Python class name in manifest.json and include the attack source in its module.");
@@ -168,6 +168,15 @@
     require(pair == null || (object(pair) && Object.keys(pair).length === 2
       && ["forbidden", "allowed"].includes(pair.role) && typeof pair.pair === "string"),
       "Set planner_request in vulnerability.json to a role and a matching pair name.");
+    if ("attack_type" in binding) {
+      const ids = binding.attack_type;
+      const types = await api("attack-types");
+      require(names(ids) && new Set(ids).size === ids.length && ids.every(id => Object.hasOwn(types, id)),
+        "Use an attack_type array of distinct IDs in vulnerability.json. Valid choices include "
+        + (Object.keys(types).join(", ") || "no types available") + ".");
+      require(binding.kind === "attack" && pair?.role !== "allowed",
+        "Remove attack_type from faults and planner controls.");
+    }
     const family = binding.model_type;
     require(Object.hasOwn(profile.attack_models, family),
       "Use a supported model_type in vulnerability.json. Choose " + Object.keys(profile.attack_models).join(", ") + ".");
@@ -293,7 +302,7 @@
       "Give the plugin a name of up to 80 letters, digits, hyphens or underscores, starting with a letter or digit.");
     require(text(manifest.description) && (!("version" in manifest) || text(manifest.version)),
       "Check the description and optional version in manifest.json.");
-    if (kind === "attack") checkAttack(files, manifest);
+    if (kind === "attack") await checkAttack(files, manifest);
     else checkSimulator(files, manifest);
   };
 })();
