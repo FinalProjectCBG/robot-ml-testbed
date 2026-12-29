@@ -10,8 +10,13 @@ window.addEventListener("session-ready", () => {
   const check = byId("check-machine");
   let pending = null, edits = 0;
 
+  function discard(proposal) {
+    return api("campaign/discard", {id: proposal.id}).catch(failure);
+  }
+
   function resetReview() {
     edits++;
+    if (pending) discard(pending);
     pending = null;
     byId("test-review").hidden = true;
   }
@@ -252,10 +257,11 @@ window.addEventListener("session-ready", () => {
   }
 
   window.addEventListener("workspace-preview", event => {
-    resetReview();
+    if (event.detail.id !== pending?.id) resetReview();
     showProposal(event.detail);
   });
   window.addEventListener("workspace-reset", resetReview);
+  byId("cancel-proposal").onclick = resetReview;
   byId("setup").addEventListener("change", resetReview);
   byId("attack")?.addEventListener("change", resetReview);
   review.onclick = async () => {
@@ -281,7 +287,7 @@ window.addEventListener("session-ready", () => {
       const selection = campaignSettings();
       const reviewed = edits;
       const result = await api("propose", selection);
-      if (edits !== reviewed) return;
+      if (edits !== reviewed) return discard(result);
       showProposal(result);
     } catch (error) { failure(error); }
     finally {
@@ -432,6 +438,7 @@ window.addEventListener("session-ready", () => {
     review.disabled = approve.disabled = true;
     try {
       if (!id) id = (await api("approve", pending)).id;
+      pending = null;
       resetReview();
       byId("test-results").hidden = true;
       byId("comparison").replaceChildren();
