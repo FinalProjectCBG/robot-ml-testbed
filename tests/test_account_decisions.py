@@ -285,6 +285,8 @@ def test_chrome_shows_private_decisions_and_a_separate_role_change(account_site,
         expect(admin.locator("#change-role")).to_be_visible()
         maya.reload()
         expect(maya.locator("#title")).to_have_text("Access approved")
+        expect(maya.locator("#detail")).to_contain_text("same demo profile")
+        expect(maya.locator("#open-workspace")).not_to_be_visible()
         expect(maya.locator("#manage-accounts")).not_to_be_visible()
         admin.locator("#role").select_option("moderator")
         admin.locator("#note").fill("Course assistant")
