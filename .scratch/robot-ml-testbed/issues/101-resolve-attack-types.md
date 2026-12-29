@@ -8,8 +8,8 @@ Select named attacks and types together or request all compatible scenarios and 
 
 **Blocked by** 100
 
-**Status** ready-for-agent
+**Status** Built locally, awaiting review
 
-- [ ] Accept names and group IDs together. Resolve against the model type. Deduplicate by scenario. Distinguish all, all attacks and all faults in the browser and API. Include paired harmless planner controls once and count separately.
-- [ ] Show requested selectors, assumptions, names, counts and exclusions in proposals and give useful alternatives on no matches. Never widen unknown or empty groups.
-- [ ] Pin matched type membership, names and revisions through approval. Preserve selections and group data with each separate outcome in reports and logs where applicable. Old reports remain readable.
+- [x] Accept names and group IDs together. Resolve against the model type. Deduplicate by scenario. Distinguish all, all attacks and all faults in the browser and API. Include paired harmless planner controls once and count separately.
+- [x] Show requested selectors, assumptions, names, counts and exclusions in proposals and give useful alternatives on no matches. Never widen unknown or empty groups.
+- [x] Pin matched type membership, names and revisions through approval. Preserve selections and group data with each separate outcome in reports and logs where applicable. Old reports remain readable.
