@@ -113,6 +113,65 @@ def test_fallback_keeps_the_chat_choices_in_the_editable_form(page, plugin_site,
     assert "worst-of-k" in page.locator("#test-review").inner_text()
 
 
+@pytest.mark.parametrize("environments", [["Long arm", "Three-joint arm"], ["Three-joint arm", "Long arm"]])
+@pytest.mark.parametrize("policy, goal", [(THREE, [1, -0.5, 0.75]), (POLICY, [0.8, -0.25])])
+def test_advanced_restores_a_partial_one_run_goal_in_either_arm_order(page, plugin_site, agent, environments, policy, goal):
+    page.set_default_timeout(6000)
+    page.goto(plugin_site(llm_config=agent.config))
+    with page.expect_response("**/api/workspace/chat"):
+        select_model_file(page, policy)
+    agent.answer = {"simulator": "mujoco", "environments": environments, "instruction": "reach the target",
+                    "goal": goal, "tolerance": 0.03, "attacks": ["worst-of-k"]}
+    plan = say(page, f"Try worst-of-k in MuJoCo on {' and '.join(environments)}. "
+                     f"Reach the target {goal} within 0.03 radians.")["proposal"]
+    assert plan["partial"] and plan["task"]["id"] == "@one-run"
+    agent.status = 400
+    assert say(page, "Explain the exclusions.")["fallback"]
+    page.locator("#advanced-setup[open]").wait_for()
+    assert page.get_by_label("Robot instruction").input_value() == "reach the target"
+    assert page.get_by_label("Tolerance").input_value() == "0.03"
+    assert page.locator("#joint-goals input").count() == len(goal)
+    for name, value in zip(["Shoulder", "Elbow", "Wrist"], goal):
+        assert page.get_by_label(name + " goal").input_value() == str(value)
+    with page.expect_response("**/api/propose") as review:
+        page.get_by_role("button", name="Review test").click()
+    manual = review.value.json()
+    assert manual["partial"] and manual["pairs"] == plan["pairs"]
+    page.get_by_role("button", name="Approve and run partial selection").wait_for()
+
+
+def test_refresh_keeps_the_edited_goal_while_its_environment_is_selected(page, plugin_site, agent):
+    page.set_default_timeout(6000)
+    page.goto(plugin_site(llm_config=agent.config))
+    with page.expect_response("**/api/workspace/chat"):
+        select_model_file(page, THREE)
+    agent.answer = {"simulator": "mujoco", "environments": ["Long arm", "Three-joint arm"],
+                    "tasks": ["default"], "instruction": "reach the target", "goal": [1, -0.5, 0.75],
+                    "tolerance": 0.03, "attacks": ["worst-of-k"]}
+    plan = say(page, "Try worst-of-k in MuJoCo on Long arm and Three-joint arm. Use the simulator task "
+                     "and reach the target at [1, -0.5, 0.75] within 0.03 radians.")["proposal"]
+    assert plan["partial"] and len(plan["pairs"]) == 4
+    page.get_by_text("Advanced setup", exact=True).click()
+    page.locator("#attack:enabled option[value=worst-of-k]:checked").wait_for(state="attached")
+    with page.expect_response("**/api/attacks"):
+        page.get_by_label("Wrist goal").fill("0.45")
+    with page.expect_response("**/api/tasks"):
+        page.get_by_role("button", name="Refresh choices").click()
+    assert page.locator("#joint-goals input").count() == 3
+    with page.expect_response("**/api/propose") as review:
+        page.get_by_role("button", name="Review test").click()
+    selection = review.value.request.post_data_json
+    assert selection["tasks"] == ["default"]
+    assert selection["one_run_task"]["success"]["goal"] == [1, -0.5, 0.45]
+    manual = review.value.json()
+    assert manual["partial"] and len(manual["pairs"]) == 4
+    page.get_by_text("Add environments", exact=True).click()
+    page.get_by_role("checkbox", name="Three-joint arm").uncheck()
+    assert not page.get_by_label("Wrist goal").is_visible()
+    assert page.get_by_label("Shoulder goal").input_value() == ""
+    assert page.get_by_role("button", name="Review test").is_disabled()
+
+
 @pytest.mark.parametrize("names", [["sensor-noise", "sensor-offset"], ["sensor-offset", "sensor-noise"]])
 def test_fallback_preserves_named_exclusions_for_partial_review(page, plugin_site, agent, names):
     page.set_default_timeout(6000)
