@@ -47,7 +47,9 @@ def results(report, model, proposal, url):
         result["replay_url"] = url + "/replay"
         if arm:
             options = proposal.request["environment_options"][summary["preset"]["simulator"]]
-            target = options.get("target", next(iter(arm.values())))
+            layout = next(iter(arm.values()))
+            result["link_lengths"] = layout["link_lengths"]
+            target = options.get("target", layout["target"])
             result["target"] = proposal.request.get("task", {}).get("goal", target)
     return result
 
@@ -63,7 +65,7 @@ def replay(folder, child):
             if not all(_angles(row.get("true_positions")) and _angles(row.get("perceived_positions", []))
                        for row in records):
                 continue
-            motion = _arm_motion(records, child["target"])
+            motion = _arm_motion(records, child["target"], child["link_lengths"])
         else:
             motion = _gripper_motion(records)
         if motion:

@@ -65,9 +65,9 @@ function taskSettings() {
   const tasks = selectedNames("task");
   if (!byId("one-run-task").checked) return {tasks};
   const instruction = byId("one-run-instruction").value.trim();
-  const goal = [byId("joint-goal-1").valueAsNumber, byId("joint-goal-2").valueAsNumber];
+  const goal = Array.from(byId("joint-goals").querySelectorAll("input"), input => input.valueAsNumber);
   const tolerance = byId("joint-tolerance").valueAsNumber;
-  if (!instruction || !goal.every(Number.isFinite) || !(tolerance > 0)) return null;
+  if (!instruction || !goal.length || !goal.every(Number.isFinite) || !(tolerance > 0)) return null;
   const success = {kind: "joint-goal", goal, tolerance};
   return {one_run_task: {instruction, success}, tasks: tasks.length > 1 ? tasks.slice(1) : undefined};
 }

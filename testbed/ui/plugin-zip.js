@@ -233,17 +233,39 @@
     }
   }
 
+  const jointFields = ["joint_count", "joint_names", "joint_target"];
+  function checkJoints(manifest, item) {
+    if (!jointFields.some(key => key in item)) return;
+    const names = item.joint_names;
+    const count = "joint_count" in item ? item.joint_count : names?.length;
+    require(manifest.action_space === "joint-velocity" && manifest.capabilities.includes("joint-command")
+      && Number.isInteger(count) && count > 0 && count <= 4096,
+      "A joint layout needs joint-velocity control and a valid joint count.");
+    if ("joint_names" in item) {
+      require(Array.isArray(names) && names.length === count && names.every(name => text(name)
+        && name.trim() === name && [...name].length <= 64 && !/[\p{C}\p{Z}]/u.test(name.replaceAll(" ", "")))
+        && new Set(names.map(name => name.toLowerCase().toUpperCase())).size === count,
+        "Give each joint a distinct printable name.");
+    }
+    if ("joint_target" in item) {
+      require(Array.isArray(item.joint_target) && item.joint_target.length === count
+        && item.joint_target.every(Number.isFinite), "Provide one finite target angle per joint.");
+    }
+  }
+
   function checkScenes(files, manifest) {
     if (!("scenes" in manifest)) return;
     require("launch_recipe" in manifest, "Named scenes require a simulator program with a launch_recipe.");
     require(Array.isArray(manifest.scenes) && manifest.scenes.length, "Use a nonempty list of scenes.");
     const ids = new Set(["default"]), labels = new Set(["default"]), paths = new Set();
     for (const scene of manifest.scenes) {
-      require(object(scene) && Object.keys(scene).length === 3 && text(scene.id)
+      require(object(scene) && Object.keys(scene).every(key => ["id", "label", "file", ...jointFields].includes(key))
+        && text(scene.id)
         && /^[a-z0-9][a-z0-9_-]{0,63}$/.test(scene.id) && text(scene.label)
         && scene.label.trim() === scene.label && [...scene.label].length <= 100
         && !/[\p{C}\p{Z}]/u.test(scene.label.replaceAll(" ", "")),
         "Give each scene a valid id, printable label and file.");
+      checkJoints(manifest, scene);
       // The ZIP check already rejected unsafe paths and links. Match the exact name.
       require(files.has(scene.file), "Include each scene file at its declared path inside the simulator ZIP.");
       // Match Python casefold equality. Fold each letter separately for Greek sigma,
@@ -262,6 +284,7 @@
       && ["joint-velocity", "end-effector-delta"].includes(manifest.action_space)
       && (!("source" in manifest) || text(manifest.source)),
       "A simulator needs the simulation test level, capabilities, action_space and options in manifest.json.");
+    checkJoints(manifest, manifest);
     checkLimits(manifest);
     checkScenes(files, manifest);
     if ("module" in manifest || "class" in manifest) {
