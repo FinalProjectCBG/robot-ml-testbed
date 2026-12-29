@@ -110,6 +110,5 @@ No further grilling is planned for their closed scope. Check the linked tickets 
 | [#57 · Fake server and remote demo](https://github.com/shay7210/robot-ml-testbed/issues/57) | [48](../.scratch/robot-ml-testbed/issues/48-demo-fake-server-and-video.md) | No |
 | [#58 · Hide tool output](https://github.com/shay7210/robot-ml-testbed/issues/58) | [53](../.scratch/robot-ml-testbed/issues/53-hide-agent-tool-lines.md) | No |
 | [#59 · Show results after the run](https://github.com/shay7210/robot-ml-testbed/issues/59) | [55](../.scratch/robot-ml-testbed/issues/55-results-only-after-the-run.md) | No |
-| [#60 · YOLO demo (closed as not planned)](https://github.com/FinalProjectCBG/robot-ml-testbed/issues/60) | [47 model](../.scratch/robot-ml-testbed/issues/47-yolo-as-a-vla-model-process.md) · [47 demo](../.scratch/robot-ml-testbed/issues/47-yolo-perception-demo.md) | No |
 
 </details>
