@@ -58,15 +58,16 @@ def selected_ids(selection, key, default):
 def resolved_requests(gate, simulator, model, selection):
     """Resolve the same clean starting conditions for the picker and the proposal."""
     family = model.get("model_type", "control-policy")
-    comparing = len(selection.get("models", [])) > 1
-    available = presets(gate.environments, None if comparing else family).get(simulator, {})
+    # Workspace can compare tasks or environments even for a single model.
+    campaign = "models" in selection
+    available = presets(gate.environments, None if campaign else family).get(simulator, {})
     incompatible = None
     if available:
         required = set(gate.model_types[family].manifest["required_capabilities"])
         missing = required.union(model.get("required_inputs", ())) - gate.environments[simulator]["capabilities"]
         if missing:
             incompatible = "Choose a simulator that provides " + ", ".join(sorted(missing)) + "."
-            if not comparing:
+            if not campaign:
                 raise RequestError(400, incompatible)
     names = selected_ids(selection, "environment", "default")
     if any(name not in available for name in names):
@@ -295,7 +296,17 @@ def selected_pairs(selection, identities):
     return pairs
 
 
-def resolve_campaign(server, session, selection):
+def blocked_combination(row):
+    preset = row["preset"]
+    task = row["task"]["label"] if row["task"] else preset.get("instruction") or "Simulator task"
+    reason = row["reason"]
+    if not reason.startswith(preset["label"] + " "):
+        reason = f'{preset["label"]} · {reason}'
+    return f'{row["model"]["name"]} · {task} · {reason}'
+
+
+def resolve_campaign(server, session, selection, *, coverage_only=False):
+    """For delegated choices, check the same combinations without contacting hosts or proposing jobs."""
     simulator = selection.get("simulator", "mock-sim")
     strict = "models" in selection
     allowed = {"simulator", "environments", "tasks", "one_run_task", "attacks", "attack_types"}
@@ -327,7 +338,8 @@ def resolve_campaign(server, session, selection):
                 settings.pop("one_run_task", None)
         requests, pairs, chosen = resolved_requests(gate, simulator, model, settings)
         metadata = {"simulator_revision": added_sha256(gate.environments, simulator)}
-        model = checked_model(server, session, gate, model, metadata)
+        if not coverage_only:
+            model = checked_model(server, session, gate, model, metadata)
         models.append(model)
         for pair in pairs:
             pair["model"] = model
@@ -348,6 +360,8 @@ def resolve_campaign(server, session, selection):
             if not pair["scenarios"]:
                 pair["reason"] = catalog["no_match"]
                 continue
+            if coverage_only:
+                continue
             vulnerabilities = gate.model_types[model.get("model_type", "control-policy")].vulnerabilities
             if ("reference" not in settings and server.references
                     and any(vulnerabilities.get(name, {}).get("requires_reference")
@@ -357,14 +371,17 @@ def resolve_campaign(server, session, selection):
             pair.update(plugins=revisions(gate, proposal), reference=request["metadata"].get("reference"),
                         limits=request["limits"])
             jobs.append((gate, proposal, model))
+    if coverage_only:
+        return rows
     if not jobs:
-        if reason := next((p["reason"] for p in rows if "scenarios" in p), None):
+        if len(rows) == 1:
+            row = rows[0]
+            reason = row["reason"]
+            if "scenarios" not in row and not model_mismatch(row["preset"], row["model"].get("joint_count")):
+                reason += (" Choose a compatible task." if "one_run_task" in selection
+                           else " Choose at least one compatible task and environment.")
             raise RequestError(400, reason)
-        if all(model_mismatch(p["preset"], p["model"].get("joint_count")) for p in rows):
-            raise RequestError(400, rows[0]["reason"])
-        if "one_run_task" in selection:
-            raise RequestError(400, rows[-1]["reason"] + " Choose a compatible task.")
-        raise RequestError(400, "Choose at least one compatible task and environment.")
+        raise RequestError(400, "\n".join(blocked_combination(row) for row in rows))
     first = next(row for row in rows if "reason" not in row)
     gate, proposal, model = jobs[0]
     partial = strict and any(row.get("reason") or row.get("excluded") for row in rows)

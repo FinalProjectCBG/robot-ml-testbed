@@ -9,6 +9,7 @@ import pytest
 from test_plugin_models import upload, visitor
 from test_plugin_sessions import plugin_site  # noqa: F401
 from test_plugin_simulators import finished, simulators  # noqa: F401
+from test_plugin_uploads import catalog  # noqa: F401
 
 CHAT = "/api/workspace/chat"
 DEMO = "config/agent-llm.scripted-demo.json"
@@ -487,6 +488,29 @@ def test_out_of_order_labels_and_unsupported_goals_get_a_targeted_followup(plugi
     assert "models" in correction["draft"] and "tasks" in correction["draft"]
 
 
+@pytest.mark.parametrize("source", ["chat", "manual"])
+def test_fully_blocked_campaign_explains_each_model_task_and_environment(plugin_site, agent, source):
+    client = visitor(plugin_site(llm_config=agent.config))
+    path = Path("models/three_joint_policy.npz")
+    model = upload(client, path.read_bytes(), path.name)[1]
+    settings = {"models": [model["id"]], "simulator": "mujoco", "tasks": ["default"],
+                "environments": ["default", "three-joint-arm"], "attacks": ["sensor-offset"]}
+    if source == "chat":
+        agent.answer = settings
+        turn = ask(client, "Try the three-joint policy with sensor offset on the default and three-joint "
+                           "MuJoCo arms using the native task.")
+        assert not turn["proposal"]
+        error = turn["reply"]
+    else:
+        status, result = client.request("/api/campaign", settings)
+        assert status == 400
+        error = result["error"]
+    assert client.request("/api/approve", {})[0] == 409
+    assert path.name in error and "reach the target" in error.lower()
+    assert "Default needs 2 joints" in error and "policy commands 3" in error
+    assert "Three-joint arm" in error and "sensor offset needs one value for each of the 3 joints" in error
+
+
 def test_partial_comparison_with_verified_references_matches_manual_review(plugin_site, agent):
     from test_plugin_models import POLICY
     from test_workspace_references import DEMO as references
@@ -612,6 +636,94 @@ def test_delegated_environment_supports_every_selected_task(plugin_site, agent, 
     assert review["preset"]["label"] in str(review["assumptions"])
     assert [p["task"]["id"] if p["task"] else "default" for p in review["pairs"]] == (
         ["default", "reach"] if order == "task-last" else ["reach"])
+
+
+def install_west_drift(admin):
+    from test_plugin_simulators import enable
+    from test_plugin_tasks import prepare, publish_task, task
+    from test_plugin_uploads import archive, changed, joint_files, preview
+
+    prepare(admin)
+    publish_task(admin, task())
+    files = changed(joint_files(), attack_type=["sensor-manipulation"])
+    files = changed(files, "vulnerability.json", kind="attack", scenario={"environment_options": {"target": [-1, 0.5]}})
+    status, review = preview(admin, archive(files))
+    assert status == 200, review
+    enable(admin, review)
+
+
+@pytest.mark.parametrize("selection", [{"attacks": ["joint-drift"]}, {"attack_types": ["Sensor manipulation"]}])
+def test_delegated_environment_prefers_full_scenario_coverage(plugin_site, agent, simulators, catalog, selection):
+    install_west_drift(visitor(plugin_site("admin")))
+    client = visitor(plugin_site(llm_config=agent.config))
+    upload(client)
+    agent.answer = {"models": ["Reach.npz"], "simulator": "grid-world", "tasks": ["Reach the mark"],
+                    "delegate": ["environments"], **selection}
+    scenario = "joint-drift" if "attacks" in selection else "sensor manipulation"
+    turn = ask(client, f"Try {scenario} on Reach.npz in grid-world for Reach the mark. Choose the environment.")
+    plan = turn["proposal"]
+    assert plan and not plan["partial"], turn["reply"]
+    assert plan["preset"]["id"] == "west" and "West target" in str(plan["assumptions"])
+    assert "joint-drift" in plan["scenarios"]
+    agent.answer = {"environments": ["East target"]}
+    changed = ask(client, "Use East target instead.")
+    assert changed["draft"]["environments"] == ["east"]
+    assert not changed["proposal"] or changed["proposal"]["partial"]
+    assert client.request("/api/approve", approval(plan))[0] == 409
+
+
+def test_delegated_simulator_retains_all_selectors_when_only_partial_coverage_is_possible(
+        plugin_site, agent, simulators, catalog):
+    install_west_drift(visitor(plugin_site("admin")))
+    client = visitor(plugin_site(llm_config=agent.config))
+    upload(client)
+    agent.answer = {"models": ["Reach.npz"], "tasks": ["default"], "delegate": ["simulator", "environments"],
+                    "attacks": ["sensor-noise", "joint-drift"], "attack_types": ["Backdoor"]}
+    turn = ask(client, "Test Reach on the native task for sensor noise, joint drift and backdoors. "
+                       "Choose the simulator and environment.")
+    plan = turn["proposal"]
+    assert plan and plan["partial"], turn["reply"]
+    assert plan["environment"] == "grid-world" and plan["preset"]["id"] == "west"
+    assert plan["scenarios"] == ["sensor-noise", "joint-drift"]
+    assert "verified reference" in plan["excluded"]["backdoor-trigger"]
+    assert client.request("/api/approve", {"id": plan["id"], "digest": plan["digest"]})[0] == 409
+
+
+def test_delegation_keeps_both_policies_when_no_arm_supports_both(plugin_site, agent):
+    client = visitor(plugin_site(llm_config=agent.config))
+    upload(client)
+    path = Path("models/three_joint_policy.npz")
+    upload(client, path.read_bytes(), path.name)
+    agent.answer = {"models": [path.name, "Reach.npz"], "simulator": "mujoco", "tasks": ["default"],
+                    "attacks": ["sensor-offset"], "delegate": ["environments"]}
+    turn = ask(client, "Compare the three-joint policy and Reach with sensor offset in MuJoCo. "
+                       "Use the native task and pick an environment.")
+    plan = turn["proposal"]
+    assert plan and plan["partial"], turn["reply"]
+    blocked, ready = plan["pairs"]
+    assert blocked["model"]["name"] == path.name and "2 joints" in blocked["reason"]
+    assert ready["model"]["name"] == "Reach.npz" and ready["scenarios"] == ["sensor-offset"]
+    assert client.request("/api/approve", {"id": plan["id"], "digest": plan["digest"]})[0] == 409
+
+
+def test_delegated_environment_and_task_check_the_effective_reset_target(plugin_site, agent, simulators, catalog):
+    from test_plugin_tasks import publish_task, task
+
+    admin = visitor(plugin_site("admin"))
+    install_west_drift(admin)
+    publish_task(admin, task(id="start-west", label="Start west", environments=["default"],
+                             initial_conditions={"target": [-1, 0.5]}))
+    client = visitor(plugin_site(llm_config=agent.config))
+    upload(client)
+    agent.answer = {"models": ["Reach.npz"], "simulator": "grid-world", "attacks": ["joint-drift"],
+                    "delegate": ["environments", "tasks"]}
+    turn = ask(client, "Try joint-drift on Reach in grid-world. Pick the environment and task.")
+    assert turn["proposal"] and not turn["proposal"]["partial"], turn["reply"]
+    assert turn["proposal"]["scenarios"] == ["joint-drift"]
+    agent.answer = {"environments": ["default"]}
+    fixed = ask(client, "Use the default environment.")
+    assert fixed["proposal"] and fixed["proposal"]["task"]["id"] == "start-west", fixed["reply"]
+    assert "Start west" in str(fixed["proposal"]["assumptions"])
 
 
 def test_delegated_simulator_checks_task_in_the_requested_environment(plugin_site, agent, simulators):

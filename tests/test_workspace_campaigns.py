@@ -89,6 +89,18 @@ def test_missing_model_inputs_skip_only_that_model_and_require_partial_approval(
     assert user.request("/api/approve", dict(approval(plan), partial=True))[0] == 409
 
 
+def test_missing_model_input_is_reported_for_every_requested_environment(plugin_site):
+    user = visitor(plugin_site())
+    camera = upload(user, POLICY.with_name("perception_policy.npz").read_bytes(), "Camera.npz")[1]
+    settings = {"models": [camera["id"]], "simulator": "mujoco", "environments": ["default", "long-arm"],
+                "tasks": ["default"], "attacks": ["sensor-noise"]}
+    status, result = user.request("/api/campaign", settings)
+    assert status == 400
+    assert "Default" in result["error"] and "Long arm" in result["error"]
+    assert result["error"].count("camera") == 2
+    assert user.request("/api/approve", {})[0] == 409
+
+
 def test_partial_review_summarizes_the_first_runnable_task_and_environment(plugin_site, simulators):
     arm_tasks(visitor(plugin_site("admin")))
     user = visitor(plugin_site())
