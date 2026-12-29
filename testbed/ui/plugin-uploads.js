@@ -31,6 +31,37 @@ window.addEventListener("session-ready", () => {
     }
     container.parentElement.hidden = !container.childElementCount;
   }
+  const groups = byId("attack-types");
+  function scenarioChoices(catalog) {
+    const checked = new Map([...groups.querySelectorAll("input:checked")].map(box => [box.value, box.dataset.name]));
+    const counts = new Map();
+    for (const match of catalog.matches || []) {
+      for (const key of Object.keys(match.attack_types)) counts.set(key, (counts.get(key) || 0) + 1);
+    }
+    groups.replaceChildren();
+    for (const [key, name] of new Map([...checked, ...Object.entries(catalog.attack_types || {})])) {
+      if (!counts.has(key) && !checked.has(key)) continue;
+      const label = document.createElement("label");
+      const box = document.createElement("input");
+      box.type = "checkbox";
+      box.value = key;
+      box.dataset.name = name;
+      box.checked = checked.has(key);
+      label.append(box, name + (counts.has(key) ? " (" + counts.get(key) + ")" : " (unavailable)"));
+      groups.append(label);
+    }
+    attack.replaceChildren();
+    for (const kind of ["attack", "fault"]) {
+      const options = document.createElement("optgroup");
+      options.label = kind === "attack" ? "Attacks" : "Faults";
+      for (const match of catalog.matches || []) {
+        if (match.kind === kind) options.append(new Option(match.name, match.name));
+      }
+      if (options.childElementCount) attack.append(options);
+    }
+    if (groups.childElementCount) attack.append(new Option("Groups only", ""));
+  }
+
   const conflict = byId("attack-conflict");
   let chosenAttacks;
   attack.onchange = () => {
@@ -39,18 +70,34 @@ window.addEventListener("session-ready", () => {
     conflict.hidden = true;
     updateAvailability();
   };
-  byId("extra-attacks").onchange = () => { chosenAttacks = selectedNames("attack"); };
+  byId("extra-attacks").onchange = () => {
+    chosenAttacks = selectedNames("attack");
+    updateAvailability();
+  };
+  groups.onchange = () => {
+    // A group replaces the suggested first scenario. Explicit names stay selected.
+    if (!chosenAttacks) {
+      attack.value = "";
+      chosenAttacks = [""];
+      extraChoices(attack);
+    }
+    updateAvailability();
+  };
 
   const all = byId("all-attacks");
   all.onchange = updateAvailability;
   function updateAvailability() {
     attack.parentElement.hidden = all.checked;
+    byId("scenario-scope").parentElement.hidden = !all.checked;
+    byId("scenario-groups").hidden = all.checked || !groups.childElementCount;
+    byId("scenario-groups").disabled = attack.disabled;
     all.disabled = attack.disabled;
     for (const box of byId("extra-attacks").querySelectorAll("input")) box.disabled = attack.disabled;
     for (const box of byId("extra-tasks").querySelectorAll("input")) box.disabled = task.disabled;
     const review = byId("review-test");
     review.disabled = review.dataset.busy === "yes" || !model.value || !task.value || task.disabled
-      || attack.disabled || (!attack.value && !all.checked && !blockedPairs.length);
+      || attack.disabled || (!all.checked && !blockedPairs.length && (!conflict.hidden
+        || (!selectedNames("attack").some(Boolean) && !groups.querySelector("input:checked"))));
   }
 
   let currentAttacks;
@@ -71,8 +118,8 @@ window.addEventListener("session-ready", () => {
       reference.parentElement.hidden = !catalog.references.length;
     }
     const previous = attack.value;
-    const missing = (chosenAttacks || []).filter(name => !catalog.available.includes(name));
-    attack.replaceChildren(...catalog.available.map(id => new Option(id, id)));
+    const missing = (chosenAttacks || []).filter(name => name && !catalog.available.includes(name));
+    scenarioChoices(catalog);
     conflict.hidden = !missing.length;
     if (missing.length) {
       conflict.textContent = missing.map(name => name + " is unavailable. " + (catalog.excluded[name] || "")).join(" ")
@@ -80,7 +127,7 @@ window.addEventListener("session-ready", () => {
       const prompt = new Option("Choose an attack", "");
       prompt.disabled = true;
       attack.prepend(prompt);
-      attack.value = "";
+      attack.selectedIndex = 0;
     } else if (chosenAttacks) attack.value = chosenAttacks[0];
     else if (catalog.available.includes(selected)) attack.value = selected;
     else if (catalog.available.includes(previous)) attack.value = previous;

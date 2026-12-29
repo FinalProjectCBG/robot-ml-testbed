@@ -22,6 +22,13 @@ def results(report, model, proposal, url):
         if summary["verified"] is False:
             summary["model_warning"] = "The job could not verify this version against the previous model."
     summary["model"] = model
+    selection = proposal.request["metadata"].get("scenario_selection")
+    if selection:
+        for key in ("selectors", "attack_types", "counts", "assumptions", "excluded"):
+            summary[key] = selection[key]
+        for short, full in zip(summary["scenarios"], report["scenarios"]):
+            if "match" in full:
+                short["match"] = full["match"]
     if "reference" in proposal.request:
         summary["reference"] = proposal.request["metadata"]["reference"]
         for short, full in zip(summary["scenarios"], report["scenarios"]):
@@ -79,9 +86,19 @@ def readable(summary):
         lines.append(f'Scene SHA-256 declared by the simulator · {summary["scene_sha256"]}')
     if summary.get("model_warning"):
         lines.append(summary["model_warning"])
+    if "selectors" in summary:
+        names = summary["selectors"]["attacks"]
+        requested = [names] if isinstance(names, str) else list(names)
+        requested.extend(f"{name} ({key})" for key, name in summary["attack_types"].items())
+        lines.append("Requested · " + ", ".join(requested))
+        lines.extend(summary["assumptions"])
+        lines.extend(f"Excluded · {name} · {why}" for name, why in summary["excluded"].items())
     for entry in entries(summary):
         success = {True: "met", False: "missed", None: "unavailable"}[entry["task_success"]]
         lines.append(f'{entry["vulnerability"]} · {entry["outcome"]} · Task {success}')
+        if match := entry.get("match"):
+            groups = [f"{name} ({key})" for key, name in match["attack_types"].items()]
+            lines.append(" · ".join([match["kind"].title(), *groups, "SHA-256 " + match["digest"]]))
         if "reference_max_deviation" in entry:
             lines.append(f'Maximum reference deviation · {entry["reference_max_deviation"]}')
         if entry["error"]:

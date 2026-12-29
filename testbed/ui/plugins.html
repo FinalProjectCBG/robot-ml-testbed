@@ -99,8 +99,20 @@
           </details>
         </div>
       </div>
+      <fieldset id="scenario-groups" hidden>
+        <legend>Attack types</legend>
+        <div id="attack-types"></div>
+        <p>Combine groups and named scenarios. Each match runs once.</p>
+      </fieldset>
       <div class="actions">
-        <label><input id="all-attacks" type="checkbox"> All compatible attacks</label>
+        <label><input id="all-attacks" type="checkbox"> All compatible attacks or faults</label>
+        <label hidden>Scenario scope
+          <select id="scenario-scope">
+            <option value="all">All scenarios</option>
+            <option value="all attacks">All attacks</option>
+            <option value="all faults">All faults</option>
+          </select>
+        </label>
         <button id="refresh-attacks" class="secondary">Refresh choices</button>
         <button id="review-test" disabled>Review test</button>
       </div>
@@ -113,6 +125,7 @@
         <code id="review-hash"></code>
         <p id="model-settings"></p>
         <p id="review-reference" hidden></p>
+        <p id="review-selectors"></p>
         <p id="review-scenarios"></p>
         <div id="review-excluded"></div>
         <strong id="review-count"></strong>
