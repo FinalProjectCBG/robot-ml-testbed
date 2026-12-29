@@ -46,6 +46,7 @@ CLEAR = {"simulator": ["simulator"], "models": ["models"], "environments": ["env
          "tasks": ["tasks", "one_run_task"], "pairings": ["pairings"], "references": ["references"],
          "scenarios": ["attacks", "attack_types"]}
 DELEGATED = ("simulator", "environments", "tasks", "scenarios")
+ONE_RUN_FIELDS = {"instruction", "goal", "tolerance"}
 FIELDS = {"delegate": {"type": "array", "items": {"enum": list(DELEGATED)}}, "intent": {"enum": ["update", "answer", "redirect", "cancel", "repeat"]}, "answer": TEXT,
           "references": {"type": "object", "additionalProperties": TEXT},
           "pairings": {"type": "array", "items": {"type": "object", "properties": {"model": TEXT, "task": TEXT},
@@ -112,8 +113,9 @@ def normalize(edit, draft, choices):
         options = [(s, s) for s in choices["simulators"]]
         edit["simulator"] = resolve(edit["simulator"], options, "simulator")
     simulator = edit.get("simulator", draft.get("simulator"))
-    # An explicit task list replaces prior tasks. Resolving earlier labels does not.
-    if "tasks" in edit:
+    # A named list alone replaces prior tasks. A simultaneous one-run edit
+    # keeps its omitted details unless the user explicitly cleared tasks.
+    if "tasks" in edit and not ONE_RUN_FIELDS & edit.keys():
         edit.setdefault("clear", []).append("tasks")
     if simulator:
         if "simulator" not in draft:
@@ -429,7 +431,7 @@ def finish(server, session, body, edit):
         clear.append("models")
     if "simulator" in session.draft and "simulator" in edit and edit["simulator"] != session.draft["simulator"]:
         clear.append("environments")
-    if {"instruction", "goal", "tolerance"} & edit.keys():
+    if ONE_RUN_FIELDS & edit.keys():
         task = session.draft.get("one_run_task", {}) if "tasks" not in clear else {}
         instruction = edit.pop("instruction", task.get("instruction"))
         success = dict(task.get("success", {}), kind="joint-goal")

@@ -693,3 +693,24 @@ def test_model_edits_keep_only_the_retained_models_verified_reference(plugin_sit
     agent.answer = {"models": ["Reach.npz"]}
     fewer = ask(client, "Now test only Reach.")
     assert fewer["proposal"] and not fewer["draft"].get("references")
+
+
+def test_repeating_the_native_task_during_a_custom_correction_keeps_the_other_details(plugin_site, agent):
+    client = visitor(plugin_site(llm_config=agent.config))
+    upload(client)
+    agent.answer = {"models": ["Reach.npz"], "simulator": "mock-sim", "tasks": ["default"],
+                    "instruction": "touch the marked spot", "goal": [1, -0.5], "tolerance": 0.2,
+                    "attacks": ["sensor-noise"]}
+    first = ask(client, "Test Reach with sensor noise on the mock-sim task and touching the marked spot "
+                        "at 1 and -0.5 radians within 0.2.")["proposal"]
+    assert len(first["pairs"]) == 2
+    agent.answer = {"tasks": ["default"], "tolerance": 0.1}
+    change = ask(client, "Keep the native task and change the tolerance for the other task to 0.1.")
+    assert change["proposal"], change["reply"]
+    native, custom = change["proposal"]["pairs"]
+    assert native["task"] is None and custom["task"]["instruction"] == "touch the marked spot"
+    assert custom["task"]["success"] == {"kind": "joint-goal", "goal": [1, -0.5], "tolerance": 0.1}
+    assert client.request("/api/approve", approval(first))[0] == 409
+    agent.answer = {"clear": ["tasks"], "tasks": ["default"], "tolerance": 0.3}
+    fresh = ask(client, "Replace both tasks with the default and a new one with tolerance 0.3.")
+    assert not fresh["proposal"] and "What should the robot do" in fresh["reply"]
