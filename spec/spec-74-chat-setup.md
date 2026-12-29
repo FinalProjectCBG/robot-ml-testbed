@@ -24,6 +24,7 @@ Start in Workspace chat. The agent keeps five choices behind the conversation an
 8. As a plugin author I can use existing attack types in my package and see the allowed choices if I make a mistake.
 9. As an admin I can maintain the allowed types and filter the catalog by the groups declared in each attack manifest.
 10. As a reviewer I can see each baseline, attack, fault and planner control, with its own evidence, in one comparison.
+11. As a tester I can choose a different robot in the same simulator. The selected environment determines which models, goals and scenarios work.
 
 ## Implementation decisions
 
@@ -38,6 +39,13 @@ Start in Workspace chat. The agent keeps five choices behind the conversation an
 - Use trusted setup details for compatible registered choices when the user delegates. Never invent a model, command, path, limit or success rule. Keep technical details inspectable without asking the user for JSON.
 - Prefer an existing task when the instruction and objective match. A one-run task requires a supported instruction and a measurable goal. Ask only for missing information. If unsupported, offer compatible tasks. Only admins can save reusable tasks.
 - Redirect unrelated messages briefly, preserve the in-progress request and ask the next relevant question. Never run tools, change selections or accept approval on the strength of an unrelated message. Support model, task, simulation, attack, debugging and results questions.
+
+### Match each environment
+
+- MuJoCo is the simulation engine. Each environment describes the robot it controls, the dimensions and meaning of its actions, the supported goal and how success is measured. Two scenes using the same engine may differ. Keep legacy scenes and the command line working.
+- Show a plain-language task first. Use the supported environment goal where appropriate. Collect only missing values and show the matching named joint fields under Advanced for joint goals. A task that uses the simulator’s own success measure needs no joint fields.
+- Compare models and attacks with each selected environment before approval. Validate goal dimensions, model inputs and outputs, references and joint-specific attack parameters. Explain incompatible choices by environment. Never silently resize a command, goal or attack. Require the live environment to agree with its declaration before movement.
+- Include a three-joint MuJoCo scene and compatible small policy alongside the existing two-joint scene. Reports and logs must show the right robot and all goal values. Preserve the two-joint replay and avoid presenting an incompatible robot as that arm.
 
 ### Resolve attack types
 
@@ -88,6 +96,8 @@ Check conversations and proposals on the website and at the HTTP boundary. Inspe
 - Correct a selection after review, change a package or change the matching group. Reject the old approval. Preserve earlier results after a group rename.
 - Try adding an unknown or repeated group and a misplaced declaration. Verify that an authorized uploader can review and enable an attack with valid types. Only admins may manage the allowed names. Verify the downloaded package remains byte-identical after a group rename and the catalog has no membership editor.
 - Try a model link that has no ready checkpoint. Preserve the other answers, explain the pending setup and avoid any machine or terminal prompt.
+
+- Verify the two- and three-joint examples through the website and HTTP to real local MuJoCo reports and logs. Check a mismatched model, attack or task before launch and a changed environment before approval.
 
 ## Out of scope
 

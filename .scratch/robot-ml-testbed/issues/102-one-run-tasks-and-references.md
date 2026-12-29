@@ -13,3 +13,6 @@ Match known tasks or supply supported one-run instructions and goals without ins
 - [ ] Provide a browser and HTTP path for one-run tasks with a supported instruction and measurable goal, retaining compatibility, limits and reset checks. Preserve admin-only reusable tasks and do not persist ephemeral tasks into the shared catalog.
 - [ ] Use trusted, compatible, verified model-reference pairings. Offer verified choices when ambiguous. Never let the client mark arbitrary weights clean. Explain missing references and exclusions. Preserve named model and upload identity.
 - [ ] Show the task and clean reference in reviewed requests and reports and recheck identity at approval. Test measured outcomes, invalid inputs and missing pairings with offline fixtures.
+
+- [ ] Let the selected environment declare the robot and measurable goal. Adapt the UI to its joint names and dimensions, and keep simulator-scored tasks independent of joint goals.
+- [ ] Ship a three-joint MuJoCo example with a matching policy. Check compatible and incompatible models, goals and attacks per environment before approval. Verify both arm examples through local physics, reports and step logs.
