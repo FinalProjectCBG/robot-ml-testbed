@@ -201,7 +201,8 @@ window.addEventListener("session-ready", () => {
     byId("review-reference").hidden = true;
     pending = {id: result.id, digest: result.digest};
     if (result.partial) pending.partial = true;
-    byId("review-model").textContent = result.models.map(modelLabel).join(" · ");
+    byId("review-model").textContent = result.models.length === 1 && !result.model.model_type
+      ? result.model.name : result.models.map(modelLabel).join(" · ");
     modelSettings(result);
     byId("review-selectors").textContent = scenarioDescription(result);
     const varied = result.pairs.some(pair => !pair.reason && pair.scenarios.join() !== result.scenarios.join());
