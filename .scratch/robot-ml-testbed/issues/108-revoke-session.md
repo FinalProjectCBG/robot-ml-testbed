@@ -8,8 +8,8 @@ End access immediately when status or role changes. Cancel work and clean up tem
 
 **Blocked by** 107
 
-**Status** ready-for-agent
+**Status** Built locally, awaiting review. Tested with offline identities only. Live Cognito is unverified.
 
-- [ ] Warn before a 30-minute inactivity or eight-hour maximum timeout. Running work counts as activity within the maximum. Sign-out and expiry revoke the session, request cancellation and clear access to temporary data.
-- [ ] Suspend, reinstate or change roles through the admin page. Revoke all affected sessions and invalidate prior approvals, reviews and links. Require review on changed verified email and for a recreated identity.
-- [ ] Check multiple sessions and concurrent operations using local browser, HTTP, clock and worker fixtures. A password or authenticator reset alone never grants access.
+- [x] Warn before a 30-minute inactivity or eight-hour maximum timeout. Running work counts as activity within the maximum. Sign-out and expiry revoke the session, request cancellation and clear access to temporary data.
+- [x] Suspend, reinstate or change roles through the admin page. Revoke all affected sessions and invalidate prior approvals, reviews and links. Require review on changed verified email and for a recreated identity.
+- [x] Check multiple sessions and concurrent operations using local browser, HTTP, clock and worker fixtures. A password or authenticator reset alone never grants access.
