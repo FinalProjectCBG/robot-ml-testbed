@@ -295,7 +295,7 @@ A task for the current **campaign** with a supported instruction and a measurabl
 A reusable robot instruction with initial conditions, compatible environments and a measurable success rule.
 
 **Attack catalog**:
-An optional, read-only admin view of scenarios from the vulnerability database, including simulated faults and enabled uploads. A model type and scenario name identify one entry.
+An optional admin view of scenarios from the vulnerability database, including simulated faults and enabled uploads. A model type and scenario name identify one entry. Admins manage attack types and assign them to a package revision without editing its contents.
 
 **Scenario package**:
 A ZIP with a manifest, the vulnerability record and the implementation for a hook when present. A reference-only comparison needs a reference model and carries no executable hook.

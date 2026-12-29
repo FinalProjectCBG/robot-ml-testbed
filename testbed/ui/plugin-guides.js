@@ -10,6 +10,13 @@ for (const button of document.querySelectorAll("#plugin-choices .guide-link[aria
     }
     guide.showModal();
     guide.scrollTop = 0;
+    const ids = guide.querySelector("#guide-attack-types");
+    if (ids) {
+      ids.textContent = "loading…";
+      api("attack-types").then(types => {
+        ids.textContent = Object.keys(types).join(", ") || "unavailable";
+      }).catch(() => { ids.textContent = "unavailable. Reopen this guide to retry"; });
+    }
   };
   guide.querySelector("button").onclick = () => guide.close();
   for (const link of guide.querySelectorAll("a[download][href]")) {

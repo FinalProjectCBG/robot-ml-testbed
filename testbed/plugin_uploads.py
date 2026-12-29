@@ -178,10 +178,12 @@ def validate_attack_contents(files, manifest, *, contracts=None):
 
 
 def _check_attack(files, manifest):
-    from . import plugins
+    from . import attack_types, plugins
     from .request import MODEL_TYPES_DIR
 
     binding = validate_attack_contents(files, manifest)
+    if "attack_type" in binding:
+        attack_types.check_ids(binding, binding["attack_type"], attack_types.read()["types"])
     name, family = binding["name"], binding["model_type"]
     model, _ = read_manifest(MODEL_TYPES_DIR / family, ("name",))
     scenarios = [v.get("name") for v in model.get("vulnerabilities", []) if isinstance(v, dict)]

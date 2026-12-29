@@ -174,13 +174,32 @@
           <input type="search" id="catalog-search" aria-label="Search scenarios" placeholder="Search by name or description" autofocus>
           <div class="catalog-filters">
             <label>Model type<select id="catalog-model"><option value="">All model types</option></select></label>
+            <label>Attack type<select id="catalog-type" aria-label="Attack type"><option value="">All attack types</option></select></label>
             <label>Kind<select id="catalog-kind"><option value="">All kinds</option></select></label>
             <label>Hook<select id="catalog-hook"><option value="">All hooks</option></select></label>
             <label>Origin<select id="catalog-origin"><option value="">All origins</option></select></label>
             <label>Test level<select id="catalog-level"><option value="">All levels</option></select></label>
           </div>
+          <details id="type-manager" hidden>
+            <summary>Manage attack types</summary>
+            <div class="type-editor">
+              <p>Use the ID in plugin ZIPs. Renaming a type keeps its ID and members.</p>
+              <div>
+                <label>New type ID<input id="type-id" maxlength="64" placeholder="screen-glare"></label>
+                <label>Display name<input id="type-name" maxlength="80" placeholder="Screen glare"></label>
+                <button id="type-create">Create type</button>
+              </div>
+              <div>
+                <label>Existing type<select id="type-edit"></select></label>
+                <label>New display name<input id="type-rename" maxlength="80"></label>
+                <button id="type-save" class="secondary">Rename type</button>
+                <button id="type-delete" class="secondary">Delete type</button>
+              </div>
+            </div>
+          </details>
           <div class="actions">
             <p id="catalog-count" role="status"></p>
+            <p id="type-note" role="status"></p>
             <button id="clear-catalog" class="guide-link">Clear filters</button>
           </div>
         </div>
@@ -336,6 +355,9 @@
           <div>
             <h4>Optional vulnerability settings</h4>
             <dl class="methods">
+              <dt>attack_type</dt>
+              <dd>For an attack, use an array of distinct technique IDs. Omit for faults and planner controls.
+                Current IDs are <code id="guide-attack-types"></code>.</dd>
               <dt>scenario</dt>
               <dd>For <code>control-policy</code>, this object can set <code>trigger.at_step</code> to a nonnegative integer.
                 Reset settings in <code>environment_options</code> can include a two-number <code>target</code>,
