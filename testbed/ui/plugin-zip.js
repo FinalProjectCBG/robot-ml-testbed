@@ -233,6 +233,12 @@
     }
   }
 
+  // Match Python casefold equality. Fold each letter separately for Greek sigma,
+  // expand both ẞ and ß to ss, and keep dotless ı distinct from I.
+  function casefold(name) {
+    return Array.from(name, c => c === "ı" ? c : c.toLowerCase().toUpperCase().toLowerCase()).join("");
+  }
+
   const jointFields = ["joint_count", "joint_names", "joint_target"];
   function checkJoints(manifest, item) {
     if (!jointFields.some(key => key in item)) return;
@@ -244,7 +250,7 @@
     if ("joint_names" in item) {
       require(Array.isArray(names) && names.length === count && names.every(name => text(name)
         && name.trim() === name && [...name].length <= 64 && !/[\p{C}\p{Z}]/u.test(name.replaceAll(" ", "")))
-        && new Set(names.map(name => name.toLowerCase().toUpperCase())).size === count,
+        && new Set(names.map(casefold)).size === count,
         "Give each joint a distinct printable name.");
     }
     if ("joint_target" in item) {
@@ -268,9 +274,7 @@
       checkJoints(manifest, scene);
       // The ZIP check already rejected unsafe paths and links. Match the exact name.
       require(files.has(scene.file), "Include each scene file at its declared path inside the simulator ZIP.");
-      // Match Python casefold equality. Fold each letter separately for Greek sigma,
-      // expand both ẞ and ß to ss, and keep dotless ı distinct from I.
-      const label = Array.from(scene.label, c => c === "ı" ? c : c.toLowerCase().toUpperCase().toLowerCase()).join("");
+      const label = casefold(scene.label);
       require(!ids.has(scene.id) && !labels.has(label) && !paths.has(scene.file),
         "Use unique scene IDs, labels and files. Default is reserved.");
       ids.add(scene.id);

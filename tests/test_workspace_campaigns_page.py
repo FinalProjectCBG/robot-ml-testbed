@@ -7,6 +7,7 @@ from test_page_in_chrome import chrome, page  # noqa: F401
 from test_plugin_models import visitor
 from test_plugin_sessions import plugin_site  # noqa: F401
 from test_plugin_simulators import simulators  # noqa: F401
+from test_plugin_uploads import catalog as attacks  # noqa: F401
 from test_workspace_chat import agent, isolated_home  # noqa: F401
 from test_workspace_chat_page import say
 
@@ -248,3 +249,40 @@ def test_edit_or_cancel_discards_only_that_review_at_the_server(page, plugin_sit
     assert status("campaign/discard", {"id": old["id"]}) == 200
     page.get_by_role("button", name="Approve and run").click()
     page.locator("#test-results").get_by_role("cell", name="sensor-noise").wait_for()
+
+
+def test_reselect_a_partial_attack_and_review_its_coverage_after_refresh(page, plugin_site, simulators, attacks):
+    from test_plugin_campaigns import arm_tasks
+    from test_plugin_simulators import enable
+    from test_plugin_uploads import archive, changed, joint_files, preview
+
+    admin = visitor(plugin_site("admin"))
+    arm_tasks(admin)
+    files = changed(joint_files(), "vulnerability.json", scenario={"environment_options": {"target": [1, -.5]}})
+    enable(admin, preview(admin, archive(files))[1])
+    page.set_default_timeout(8000)
+    page.goto(plugin_site(), wait_until="networkidle")
+    select_model_file(page, POLICY)
+    page.get_by_label("Task", exact=True).select_option("reach")
+    attack = page.get_by_label("Attack", exact=True)
+    attack.select_option("joint-drift")
+    page.get_by_text("Add tasks", exact=True).click()
+    page.get_by_role("checkbox", name="Return home").check()
+    page.locator("#attack-conflict").wait_for()
+    review = page.get_by_role("button", name="Review test")
+    assert review.is_disabled()
+    attack.select_option("joint-drift")
+    page.get_by_text("Add attacks", exact=True).click()
+    page.get_by_role("checkbox", name="sensor-noise").check()
+    with page.expect_response("**/api/attacks"):
+        page.get_by_role("button", name="Refresh choices").click()
+    page.locator("#attack:enabled").wait_for()
+    assert review.is_enabled() and attack.input_value() == "joint-drift"
+    review.click()
+    panel = page.locator("#test-review")
+    panel.wait_for()
+    reach, home = panel.get_by_role("article").all()
+    assert "joint-drift" not in page.locator("#review-scenarios").inner_text()
+    assert "Clean baseline + joint-drift, sensor-noise" in reach.inner_text()
+    assert "Clean baseline + sensor-noise" in home.inner_text() and "joint-drift · Attack settings conflict" in home.inner_text()
+    assert panel.get_by_role("button", name="Approve and run partial selection").is_visible()
