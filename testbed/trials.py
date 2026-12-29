@@ -28,7 +28,9 @@ def _normal_settings(control):
 
 def apply_trial_seed(run, seed, environments):
     """Use the same seed precedence for the first-trial preview and every scheduled trial."""
-    if seed is not None and "seed" in environments.get(run["environment"], {}).get("capabilities", ()):
+    environment = environments.get(run["environment"], {})
+    # Registered adapters list their options. Process adapters announce seed support in hello.
+    if seed is not None and "seed" in environment.get("options", environment.get("capabilities", ())):
         run["environment_options"] = dict(run.get("environment_options", {}), seed=seed)
     return run
 

@@ -428,3 +428,13 @@ def test_matched_checkpoints_need_a_distinct_clean_reference(fake_lerobot, smolv
     assert "reference" in skip["reason"]
     with pytest.raises(ValueError, match="backdoor-trigger.*reference"):
         run_request(dict(entry, scenarios={"vulnerabilities": ["backdoor-trigger"]}))
+
+
+def test_libero_seeding_uses_the_environment_option_without_advertising_a_scenario_capability(fake_libero):
+    from test_matched_trials import request as matched_request
+    from testbed.agent import list_model_types
+
+    environments = list_model_types(load_model_types())["environments"]
+    assert "seed" not in environments["libero"]["capabilities"]
+    report = run_request(matched_request(metadata={"trials": 2, "seed": 12}))
+    assert [trial["seed"] for trial in report["trials"]] == [12, 13]
