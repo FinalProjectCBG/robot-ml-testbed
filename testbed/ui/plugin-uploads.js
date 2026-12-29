@@ -143,7 +143,7 @@ window.addEventListener("session-ready", () => {
     for (const box of byId("extra-tasks").querySelectorAll("input")) box.disabled = task.disabled;
     const review = byId("review-test");
     const needsReference = document.querySelector("#reference option:disabled:checked, #extra-references option:disabled:checked");
-    review.disabled = missingPair() || !!needsReference || review.dataset.busy === "yes" || !model.value || !task.value || task.disabled
+    review.disabled = !!review.dataset.choosing || missingPair() || !!needsReference || review.dataset.busy === "yes" || !model.value || !task.value || task.disabled
       || attack.disabled || (!all.checked && !blockedPairs.length && (!conflict.hidden
         || (!selectedNames("attack").some(Boolean) && !groups.querySelector("input:checked"))));
   }
