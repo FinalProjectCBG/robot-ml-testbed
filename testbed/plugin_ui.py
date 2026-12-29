@@ -81,6 +81,8 @@ class Session:
     cancellations: dict = field(default_factory=dict)
     models: dict = field(default_factory=dict)
     registered: dict = field(default_factory=dict, repr=False)
+    model_links: dict = field(default_factory=dict, repr=False)
+    checkpoints: dict = field(default_factory=dict, repr=False)
 
     def profile(self):
         from .plugin_uploads import attack_models
@@ -284,6 +286,7 @@ class PluginHandler(BaseHTTPRequestHandler):
             session.chat_turn = None
             session.last_run = None
             session.history.clear()
+            session.checkpoints.clear()
             session.assumptions.clear()
             session.delegate.clear()
             session.draft.clear()

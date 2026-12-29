@@ -22,6 +22,7 @@ window.addEventListener("session-ready", () => {
   }
 
   function modelLabel(item) {
+    if (item.manifest) return [item.name, item.manifest.checkpoint, item.manifest.revision.slice(0, 8)].join(" · ");
     if (!item.model_type) return item.name + " · " + item.sha256.slice(0, 8);
     const family = item.model_type === "vla" ? "VLA" : "LLM planner";
     return [item.name, family, item.machine].join(" · ");
@@ -32,6 +33,7 @@ window.addEventListener("session-ready", () => {
     if (model.disabled) model.replaceChildren();
     const choice = new Option(label, item.id);
     choice.dataset.name = item.name;
+    if (item.manifest) choice.dataset.linked = "yes";
     choice.dataset.family = item.model_type || "control-policy";
     model.add(choice);
     model.value = item.id;
@@ -56,6 +58,7 @@ window.addEventListener("session-ready", () => {
       if (machines.last) showCheck(machines.last);
       byId("connection").hidden = !machines.allowed.length;
     }
+    if (accountSite) linkedModels(model, addModel, resetReview);
     upload.disabled = false;
   }
 
@@ -171,6 +174,28 @@ window.addEventListener("session-ready", () => {
       byId("review-reference").textContent = referenceDescription(result.reference);
       byId("review-reference").hidden = false;
     }
+    for (const item of result.models) {
+      const pin = item.manifest;
+      if (!pin) continue;
+      const source = document.createElement("p");
+      const provider = pin.provider === "github" ? "GitHub" : "Hugging Face";
+      source.textContent = [provider, pin.repository, pin.checkpoint, pin.adapter, "Revision " + pin.revision,
+        pin.size.toLocaleString() + " bytes"].join(" · ");
+      const list = document.createElement("details");
+      const heading = document.createElement("summary");
+      heading.textContent = "Required files (" + pin.files.length + ")";
+      list.append(heading);
+      for (const file of pin.files) {
+        const line = document.createElement("p");
+        line.textContent = [file.path, file.size.toLocaleString() + " bytes", file.digest].join(" · ");
+        list.append(line);
+      }
+      panel.append(source, list);
+      if (result.models.length === 1) {
+        byId("review-limits").textContent = limitDescription(result.limits);
+        return;
+      }
+    }
     const details = document.createElement("details");
     const heading = document.createElement("summary");
     heading.textContent = "Model settings";
@@ -181,7 +206,7 @@ window.addEventListener("session-ready", () => {
       const location = item.scheduler === "slurm" ? "SSH · Slurm" : item.scheduler ? "SSH" : "";
       const resources = Object.entries(item.resources || {}).map(([key, value]) => key + " " + value);
       const settings = [item.adapter || "NumPy control policy", location, ...timing, ...resources].filter(Boolean).join(" · ");
-      const hash = item.weights_sha256 ? "Weights " + item.weights_sha256 + " · Config " + item.sha256
+      const hash = item.manifest ? item.manifest.revision : item.weights_sha256 ? "Weights " + item.weights_sha256 + " · Config " + item.sha256
         : item.sha256 || "Remote fingerprint " + item.fingerprint + " · The job checks the file hash.";
       if (result.models.length === 1) {
         panel.textContent = settings;
@@ -485,3 +510,108 @@ window.addEventListener("session-ready", () => {
   if (profile.active_run) followRun(profile.active_run);
   initialize().catch(failure);
 });
+
+// The shared site accepts model choices only. Operator chat and tools stay private.
+function linkedModels(model, addModel, resetReview) {
+  const chat = byId("chat-input");
+  const link = byId("public-link");
+  const names = byId("named-model");
+  const update = byId("update-model");
+  const review = byId("review-test");
+  const choices = byId("checkpoint-list");
+  const answer = byId("model-feedback");
+  const controls = [names, update, link, chat, byId("check-model"), byId("send-chat"), byId("upload-model")];
+  const catalog = profile.named_models;
+  names.parentElement.hidden = !catalog.length;
+  for (const name of catalog) names.add(new Option(name, name));
+  if (!catalog.length) byId("model-options").querySelector("summary").textContent = "Enter a public link";
+  if (!model.value) model.options[0].textContent = "Select a model above";
+  byId("workspace-chat").hidden = false;
+  byId("chat-log").textContent = "Send a public Hugging Face or GitHub link" +
+    (catalog.length ? " or a model name" : "") + ". Weights download only after approval.";
+  chat.placeholder = catalog.length ? "Try " + catalog[0] : "Paste a public model link";
+  chat.setAttribute("aria-label", "Choose a model by chat");
+  model.after(update);
+
+  function showUpdate() {
+    update.hidden = !model.selectedOptions[0]?.dataset.linked;
+  }
+
+  function ready() {
+    choices.replaceChildren();
+    delete review.dataset.choosing;
+    review.dispatchEvent(new Event("ready"));
+  }
+
+  function showCheckpoints(items) {
+    byId("model-answer").hidden = false;
+    review.dataset.choosing = "yes";
+    review.disabled = true;
+    answer.textContent = "Which checkpoint should we test?";
+    for (const item of items) {
+      const pick = document.createElement("button");
+      pick.textContent = item.checkpoint + " · " + item.size.toLocaleString() + " bytes";
+      pick.onclick = () => choose({choice: item.id});
+      choices.append(pick);
+    }
+    const cancel = document.createElement("button");
+    cancel.className = "secondary";
+    cancel.textContent = "Cancel selection";
+    cancel.onclick = () => choose({discard: items[0].id});
+    choices.append(cancel);
+  }
+
+  async function choose(body) {
+    resetReview();
+    review.dataset.choosing = "yes";
+    review.disabled = true;
+    for (const control of controls) control.disabled = true;
+    choices.replaceChildren();
+    byId("model-answer").hidden = false;
+    answer.classList.remove("error");
+    answer.textContent = "Checking model metadata…";
+    try {
+      const result = await api("model-links", body);
+      if (body.discard) {
+        ready();
+        byId("model-answer").hidden = true;
+        return;
+      }
+      if (result.choices) return showCheckpoints(result.choices);
+      if (body.update) {
+        for (const option of [...model.options]) if (option.value === body.update) option.remove();
+      }
+      addModel(result.model);
+      model.dispatchEvent(new Event("change"));
+      const pin = result.model.manifest;
+      answer.textContent = [result.model.name, pin.checkpoint, "Revision " + pin.revision.slice(0, 12),
+        pin.size.toLocaleString() + " bytes"].join(" · ");
+      ready();
+    } catch (error) {
+      ready();
+      answer.classList.add("error");
+      answer.textContent = error.message;
+    } finally {
+      for (const control of controls) control.disabled = false;
+    }
+  }
+
+  if (profile.checkpoints.length) showCheckpoints(profile.checkpoints);
+  model.addEventListener("change", showUpdate);
+  showUpdate();
+  byId("chat-form").onsubmit = event => {
+    event.preventDefault();
+    choose({message: chat.value.trim()});
+    chat.value = "";
+  };
+  byId("model-link-form").onsubmit = event => {
+    event.preventDefault();
+    choose({link: link.value.trim()});
+    link.value = "";
+  };
+  names.onchange = () => {
+    if (names.value) choose({name: names.value});
+    names.value = "";
+  };
+  update.onclick = () => choose({update: model.value});
+}
