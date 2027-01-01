@@ -160,11 +160,15 @@ class LinuxSandbox:
             if not self._docker:
                 return False
             with tempfile.TemporaryDirectory() as home:
+                if self.instance:
+                    self._recover(home)
                 info = self._command(home, "image", "inspect", "--format",
                                      "{{.Os}} {{json .Config.Volumes}} {{.Id}}", self._image)
                 if info != f"linux null {self._image}":
                     return False
                 answer = self._execute(home, {"operation": "check", "cpus": 1, "memory_mib": 1024}, timeout=30)
+                if self.instance and self._containers(home):
+                    return False
             if (answer.get("isolation") is not True or answer.get("offline") is not True
                     or not isinstance(answer["adapters"], list) or not isinstance(answer["simulators"], list)
                     or not set(answer["adapters"]) <= set(ADAPTERS.values())
@@ -183,6 +187,26 @@ class LinuxSandbox:
             cwd=home, input=payload, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=timeout,
             check=True).stdout.decode().strip()
 
+    def _containers(self, home):
+        return self._command(home, "ps", "--all", "--quiet", "--no-trunc", "--filter",
+                             f"label={WORKER_LABEL}={self.instance}").splitlines()
+
+    def _recover(self, home):
+        """Check every candidate before removing any. Never start a leftover."""
+        leftovers = self._containers(home)
+        details = '{{.Id}} {{.Image}} {{index .Config.Labels "' + WORKER_LABEL + '"}} {{.Name}}'
+        for cid in leftovers:
+            if not re.fullmatch("[a-f0-9]{64}", cid):
+                raise IsolationError("Invalid container identity.", cleaned=False)
+            found = self._command(home, "container", "inspect", "--format", details, cid)
+            expected = f"{cid} {self._image} {self.instance} /robot-worker-{self.instance}-"
+            if not re.fullmatch(re.escape(expected) + "[a-f0-9]{32}", found):
+                raise IsolationError("Unconfirmed container ownership.", cleaned=False)
+        for cid in leftovers:
+            self._command(home, "rm", "--force", "--volumes", cid)
+        if leftovers and self._containers(home):
+            raise IsolationError("Worker cleanup unconfirmed.", cleaned=False)
+
     def _execute(self, home, header, *, timeout, inputs=(), progress=None, cancel=None):
         cpu, memory, gpu = header["cpus"], header["memory_mib"], header.get("gpu")
         if (type(timeout) not in (int, float) or not 0 < timeout <= 3600
@@ -192,7 +216,8 @@ class LinuxSandbox:
             raise IsolationError("Invalid execution limit.")
         devices = (["--runtime=runc"] if gpu is None else
                    [f"--gpus=device={gpu}", "--env=NVIDIA_DRIVER_CAPABILITIES=compute,graphics"])
-        labels = [f"--label={WORKER_LABEL}={self.instance}"] if self.instance else []
+        labels = ([f"--label={WORKER_LABEL}={self.instance}",
+                   f"--name=robot-worker-{self.instance}-{secrets.token_hex(16)}"] if self.instance else [])
         deadline = time.monotonic() + timeout
         _running(deadline, cancel)
         cid = self._command(

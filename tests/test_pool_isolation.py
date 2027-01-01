@@ -39,6 +39,17 @@ assert args.pop(0) == "--host=unix:///var/run/docker.sock"
 assert "SENTINEL_CREDENTIAL" not in os.environ
 if args[:2] == ["image", "inspect"]:
     print("linux null", args[-1])
+elif args[0] == "ps":
+    owner = (root / "owner").read_text()
+    assert args[1:] == ["--all", "--quiet", "--no-trunc", "--filter", "label=org.robot-ml-testbed.worker=" + owner]
+    for cid, details in json.loads((root / "containers").read_text()).items():
+        if details["label"] == owner:
+            print(cid)
+elif args[:2] == ["container", "inspect"]:
+    cid = args[-1]
+    item = json.loads((root / "containers").read_text())[cid]
+    assert item["label"] == (root / "owner").read_text()
+    print(cid, item["image"], item["label"], "/" + item["name"])
 elif args[0] == "create":
     assert all(flag in args for flag in (
         "--network=none", "--read-only", "--user=65534:65534", "--cap-drop=ALL",
@@ -49,7 +60,13 @@ elif args[0] == "create":
 elif args[0] == "start":
     print((root / "result").read_text())
 elif args[0] == "rm":
-    assert args[-1] == "b" * 64
+    if (root / "containers").exists() and args[-1] != "b" * 64:
+        assert args[1:3] == ["--force", "--volumes"]
+        items = json.loads((root / "containers").read_text())
+        assert items.pop(args[-1])["label"] == (root / "owner").read_text()
+        (root / "containers").write_text(json.dumps(items))
+    else:
+        assert args[-1] == "b" * 64
 else:
     raise SystemExit(1)
 ''')
@@ -610,6 +627,7 @@ def installation(runtime):
     state.mkdir(mode=0o700)
     with worker_instance(state, initialize=True) as instance:
         (runtime / "owner").write_text(instance)
+    (runtime / "containers").write_text("{}")
     return state
 
 
@@ -632,3 +650,64 @@ def test_service_marks_every_container_for_recovery_without_exposing_host_state(
     assert len(launches) == 3
     assert all(f"--label=org.robot-ml-testbed.worker={instance} " in line for line in launches)
     assert all(instance not in line.split(IMAGE)[1] for line in launches)
+
+
+def test_restart_cleans_only_its_own_leftovers_before_fresh_isolation_probe(runtime, installation):
+    import json
+    from testbed.pool_isolation import LinuxSandbox, worker_instance
+
+    inventory = runtime / "containers"
+    foreign = {"label": "f" * 32, "image": IMAGE, "name": "other-worker"}
+    with worker_instance(installation) as instance:
+        assert LinuxSandbox(IMAGE, instance=instance).check()
+        created = next(line for line in (runtime / "commands").read_text().splitlines() if " create " in line)
+        name = next(item[7:] for item in created.split() if item.startswith("--name="))
+        inventory.write_text(json.dumps({"a" * 64: {"label": instance, "image": IMAGE, "name": name},
+                                         "c" * 64: foreign}))
+    with worker_instance(installation) as instance:
+        assert LinuxSandbox(IMAGE, instance=instance).check()
+    assert json.loads(inventory.read_text()) == {"c" * 64: foreign}
+    commands = (runtime / "commands").read_text()
+    assert "c" * 64 not in commands
+    assert commands.index(" rm --force --volumes " + "a" * 64) < commands.rindex(" create ")
+    assert " start --attach --interactive " + "a" * 64 not in commands
+
+
+@pytest.mark.parametrize("case", ["unexpected-name", "wrong-image", "short-id", "not-gone"])
+def test_uncertain_cleanup_prevents_worker_readiness(runtime, installation, case):
+    import json
+    from testbed.pool_isolation import LinuxSandbox, worker_instance
+
+    with worker_instance(installation) as instance:
+        cid = "a" * (12 if case == "short-id" else 64)
+        owned = {"label": instance, "image": IMAGE, "name": f"robot-worker-{instance}-" + "0" * 32}
+        if case == "unexpected-name":
+            owned["name"] = "someone-else"
+        if case == "wrong-image":
+            owned["image"] = "sha256:" + "d" * 64
+        if case == "not-gone":
+            cli = runtime / "docker"
+            cli.write_text(cli.read_text().replace('(root / "containers").write_text(json.dumps(items))', 'pass'))
+        (runtime / "containers").write_text(json.dumps({cid: owned}))
+        box = LinuxSandbox(IMAGE, instance=instance)
+        assert not box.check()
+        assert not box.adapters and not box.simulators
+    commands = (runtime / "commands").read_text()
+    assert " create " not in commands
+    if case == "not-gone":
+        assert " rm --force --volumes " + cid in commands
+    else:
+        assert " rm " not in commands
+
+
+def test_service_requires_empty_inventory_after_self_test(runtime, installation):
+    from testbed.pool_isolation import LinuxSandbox, worker_instance
+
+    cli = runtime / "docker"
+    cli.write_text(cli.read_text().replace('assert args[-1] == "b" * 64', '''
+        (root / "containers").write_text(json.dumps({"b" * 64: {"label": (root / "owner").read_text()}}))'''))
+    with worker_instance(installation) as instance:
+        box = LinuxSandbox(IMAGE, instance=instance)
+        assert not box.check()
+        assert not box.adapters and not box.simulators
+    assert " rm --force --volumes " + "b" * 64 in (runtime / "commands").read_text()
