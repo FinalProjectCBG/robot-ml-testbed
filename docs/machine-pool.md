@@ -18,19 +18,25 @@ Require **two passes**. A skip leaves verification pending. These checks exercis
 
 ## Enroll from the account website
 
+For automatic startup use a dedicated host with systemd, `/usr/bin/systemctl`, `/usr/bin/systemd-creds`, host-key encryption and `LoadCredentialEncrypted=` support. Enable the local Docker daemon at boot. Keep the trusted Python environment and checkout in a permanent root-owned location such as `/opt/robot-ml-testbed`. Keep all dependencies and parent directories under root control, without group or other write permissions. Use ordinary paths without spaces, symlink directories or shell or systemd substitutions. The service runs the trusted host process as root with Docker access. Keep the host key, service files and backups private. A privileged host administrator can access the worker identity.
+
 1. Use an authorized [hosted account site](account-access.md#hosted-configuration-reference) behind the lab HTTPS proxy. Use one backend listener and keep the operator-only tools private. Configure any optional [resource profiles](#capacity-and-profiles) before starting the listener.
 2. Sign in as an Admin. Open **Machine pool**, enter a unique **Machine name** and click **Issue code**. A code works once for ten minutes. A replacement for that name or a backend restart invalidates the outstanding code.
-3. From the checkout on the dedicated Linux host, run the command below in a private terminal using the tested image ID, exact HTTPS origin and private cache path. Enter the code only at the hidden prompt. Keep it out of shell arguments, logs and recordings.
+3. From that checkout, in a private root terminal, run this one command with the exact lab HTTPS origin and verified image ID. Use the prepared Python environment. Enter the code at the hidden prompt. Keep it out of shell arguments, logs and recordings.
 
 ```sh
-umask 077
-python scripts/pool_worker.py --origin https://lab.example.test \
-  --image "${ROBOT_POOL_TEST_IMAGE:?Set the verified local image ID}" \
-  --cache /private/worker-cache
+python -I -B scripts/pool_worker.py --install --origin https://lab.example.test \
+  --image "${ROBOT_POOL_TEST_IMAGE:?Set the verified local image ID}"
 ```
 
 4. Click **Refresh** or wait ten seconds. Check the reported devices, adapters, simulators and capacity. The host tests the effective runtime restrictions and runs the bundled NumPy policy against the mock arm. It checks baseline success, the sensor-offset failure and the recorded observation. Both **Isolation** and **Offline self-test** must pass. A ready worker can claim jobs immediately. Treat the host as trusted since it reports these results itself.
-5. Leave the process running. The client keeps its credential in memory. The backend stores a digest. After an unexpected exit, inspect the host and follow the cleanup procedure before replacing the identity.
+5. Check `systemctl status robot-testbed-worker.service`. The installer enables the service now and at boot. It encrypts the revocable worker identity and configuration in `/etc/robot-testbed-worker/identity.cred` using this host's key. The backend stores only a digest. The code is never saved. systemd supplies the identity in a private runtime file on each start. The service keeps its cleanup marker and dedicated model cache under `/var/lib/robot-testbed-worker`.
+
+Normal reboots and reconnects require no new code. After contact loss the service stops active work and retries after 15 seconds. Every start requires [cleanup and fresh self-tests](worker-isolation.md#installed-worker-recovery) before accepting jobs. Interrupted jobs never resume. An HTTP 401 stops automatic retries. Check the worker's status in **Machine pool** before taking further action.
+
+### Foreground mode
+
+For a separate temporary enrollment, run `python scripts/pool_worker.py --origin https://lab.example.test --image "$ROBOT_POOL_TEST_IMAGE" --cache /private/worker-cache` from the checkout in a private terminal with `umask 077`. This process holds its identity only in memory. Keep it running. After exit verify cleanup and retire the identity before enrolling again. Never run both modes on the same machine.
 
 ## Capacity and profiles
 
@@ -73,12 +79,17 @@ Only Admins can see inventory. Enrollment and management grant no access to othe
 | What you see | What to do |
 | --- | --- |
 | Enrollment fails | Check Linux, a private interactive terminal, HTTPS origin and certificate, local image ID, exclusive cache path and code expiry. Issue a new code only for an unenrolled name. |
-| Failed checks | Leave jobs and executable trials blocked. Check daemon access, image contents, cgroup limits, seccomp and namespace restrictions. Re-run both Linux checks before re-enrolling. Never override a failed check. |
+| Installer interrupted | Rerun the identical command. If the encrypted identity is intact the installer reuses it. If `/etc/robot-testbed-worker/enrolling` remains without an identity, check for a consumed code and retire any orphaned worker before clearing that marker. Never replace a missing cleanup marker to bypass recovery. |
+| Failed checks | Leave jobs and executable trials blocked. Check daemon access, image contents, cgroup limits, seccomp and namespace restrictions. Repeat both Linux checks before returning to service. Never override a failed check. |
 | No compatible machine | Check the selected adapter and simulator, exact plugin digest, profile, combined resource limits and cache budget. A missing capability can exclude a pair. Review any partial proposal before approving it. |
 | Queued or preparing | Check worker availability, pause state, free disk space, download limit and other reservations. A transfer with no progress for five minutes stops. Review a fresh proposal if public access, the approved files or requirements changed. |
 | Stopping | Allow cleanup to finish. The job keeps its resources until cleanup is confirmed. An interrupted run is unscored. Use a new proposal to retry. |
 | Worker offline or cleanup unknown | Check the host directly. After 60 seconds without contact the worker must stop its jobs. The backend withholds capacity until a clean check-in or manual cleanup after revocation. Reject late evidence. |
 
-Use **Pause** to refuse new work temporarily and **Resume** to accept it again. For planned removal choose **Drain**, wait for a clean check-in, then **Remove**. Stop the host process with Ctrl+C or SIGTERM if still running.
+Use **Pause** to refuse new work temporarily and **Resume** to accept it again. For planned removal choose **Drain**, wait for a clean check-in, then **Remove**. Stop the installed service with `systemctl disable --now robot-testbed-worker.service` or stop a foreground worker with Ctrl+C.
 
 For immediate retirement use **Revoke**. Verify on the host that every job process and container stopped and all temporary job files are gone. Only then click **Confirm cleanup** and **Remove**. Zero busy executors alone cannot establish cleanup. If inspection is impossible, keep the worker out of service.
+
+After retirement and verified cleanup, disable and stop the service before removing its unit at `/etc/systemd/system/robot-testbed-worker.service`. Run `systemctl daemon-reload`. Securely retire only this installation's credential and state directories. A lost identity, revoked worker or change of lab, image or GPU inventory requires a fresh installation and code. Never copy a credential, host key or cleanup marker to another machine.
+
+The automated CLI checks use temporary storage and simulated systemd, encryption, HTTPS and Docker operations. Actual service installation, reboot and isolation must be verified separately on an authorized Linux host.
