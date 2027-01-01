@@ -615,6 +615,49 @@ def test_start_rechecks_only_the_changed_preset_and_keeps_the_other_job_pinned(l
     assert "Review" in state["results"][0]["reason"]
 
 
+def test_start_rechecks_builtin_scenario_bytes_even_when_size_and_timestamp_match(lab, tmp_path, monkeypatch):
+    import os
+    from pathlib import Path
+    from test_pool_jobs import claim, start
+    from testbed import plugins
+
+    base, _, user, identity = lab
+    source = Path(plugins.__file__).read_bytes()
+    path = tmp_path / "plugins.py"
+    path.write_bytes(source)
+    monkeypatch.setattr(plugins, "__file__", str(path))
+    check_in(base, identity, simulators=["mujoco"])
+    client = WorkerClient(base, identity["token"])
+    launch(user, selection(user))
+    job = claim(client)
+
+    stamp = path.stat()
+    changed = source.replace(b"adversarial-input", b"adversarial-Input")
+    assert changed != source
+    path.write_bytes(changed)
+    os.utime(path, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+    assert start(client, job, "fetched") == {"stop": True}
+
+
+@pytest.mark.parametrize("missing", [True, False])
+def test_unreadable_builtin_source_blocks_new_reviews_and_approved_starts(lab, tmp_path, monkeypatch, missing):
+    from test_pool_jobs import claim, start
+    from testbed import plugins
+
+    base, _, user, identity = lab
+    check_in(base, identity, simulators=["mujoco"])
+    client = WorkerClient(base, identity["token"])
+    settings = selection(user)
+    launch(user, settings)
+    job = claim(client)
+    path = tmp_path / "plugins.py"
+    if not missing:
+        path.write_text("class Broken(")
+    monkeypatch.setattr(plugins, "__file__", str(path))
+    assert start(client, job, "fetched") == {"stop": True}
+    assert user.request("/api/campaign", settings)[0] == 400
+
+
 def test_linked_policy_with_wrong_joint_count_never_starts_execution(lab, tmp_path):
     base, _, user, identity = lab
     box = ScriptedBox()
