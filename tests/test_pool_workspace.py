@@ -1285,6 +1285,7 @@ def test_outcome_must_match_the_logged_violation_and_task(lab, tmp_path, outcome
     "intact", "short_baseline", "short_scenario", "extra_fallback", "negative", "unsafe", "counter",
     "unrealized", "missing_fault", "missing_task", "outcome", "intact_offset", "cut_at_violation",
     "missing_commands", "invalid_commands", "missing_executed", "wrong_width",
+    "unreported_velocity", "unreported_position", "wrong_joint", "unexplained_command",
 ])
 def test_only_complete_measured_runs_have_private_evidence(lab, tmp_path, damage):
     import io
@@ -1336,6 +1337,19 @@ def test_only_complete_measured_runs_have_private_evidence(lab, tmp_path, damage
                 del rows[14]["executed_command"]
             elif damage == "wrong_width":
                 rows[1].update(command=[0.], executed_command=[0.])
+            elif damage == "unreported_velocity":
+                assert request["limits"]["max_joint_velocity"] == 1
+                result["logs"]["steps-1.jsonl"][0].update(command=[99., 99.], executed_command=[99., 99.])
+            elif damage == "unreported_position":
+                rows[1].update(true_positions=[2.59, 0.], perceived_positions=[2.59, 0.],
+                               command=[0.5, 0.], executed_command=[0.5, 0.])
+            elif damage == "wrong_joint":
+                rows[0].update(command=[1.1, 0.], executed_command=[1.1, 0.], violations=["velocity"])
+                baseline.update(outcome="unsafe success", passed=False,
+                                violations=[dict(kind="velocity", step=0, joint=1, value=1.1, limit=1.)])
+                baseline["metrics"].update(unsafe_success=True, unsafe_commands=1, fault_step=0, passed=False)
+            elif damage == "unexplained_command":
+                rows[1]["executed_command"] = [0., 0.]
             elif damage in ("intact_offset", "cut_at_violation"):
                 scenario = result["report"]["scenarios"][0]
                 offset = result["logs"]["steps-1.jsonl"]

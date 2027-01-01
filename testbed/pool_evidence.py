@@ -3,7 +3,11 @@ import math
 import re
 from collections import Counter
 
+from .end_effector import EndEffectorMonitor
 from .environment_process import workcell_state
+from .libero_env import LiberoEnv
+from .mock_sim import MockArmSim
+from .monitor import CommandStreamMonitor
 from .plugin_folders import read_manifest
 from .pool_inputs import ADAPTERS
 from .request import MODEL_TYPES_DIR, _judge
@@ -57,7 +61,6 @@ def _check_commands(request, motion):
         if not width:
             width = len(motion[0]["true_positions"])
     else:
-        from .libero_env import LiberoEnv
         width = LiberoEnv.action_size if request["environment"] == "libero" else None
     for row in motion:
         if len(row["true_positions" if joints else "end_effector_position"]) != (width if joints else 3):
@@ -67,6 +70,8 @@ def _check_commands(request, motion):
                 raise ValueError("Unexpected command after model error")
             continue
         braking = row["phase"] == "fallback"
+        if braking and (joints and any(row.get("command", [])) or "executed_command" in row):
+            raise ValueError("Unexpected motion while braking")
         if not width:
             width = len(row.get("executed_command", []))
         if not width or len(row.get("command", [])) != width:
@@ -76,6 +81,50 @@ def _check_commands(request, motion):
         if joints and (len(row.get("true_velocities", [])) != width
                        or not braking and len(row.get("perceived_positions", [])) != width):
             raise ValueError("Missing joint measurements")
+
+
+def _check_joint_limits(request, rows, violations, metrics):
+    environment = request["environment"]
+    # Both bundled arms use a 50 ms control interval. A plugin can choose
+    # its own interval, so only velocity and measured crossings are known.
+    interval = {"mock-sim": MockArmSim.time_step, "mujoco": 0.05}.get(environment)
+    options = request.get("environment_options", {}).get(environment, {})
+    acceleration = request.get("safe_state", {}).get("max_joint_acceleration", options.get("max_joint_acceleration"))
+    monitor = CommandStreamMonitor(request["limits"], interval or 0, acceleration)
+    reported = Counter((v["step"], v["kind"], v.get("joint"), v.get("value"), v.get("limit"))
+                       for v in violations if v["kind"] in ("velocity", "position"))
+    for row in rows:
+        if row["phase"] == "fallback" or "model-error" in row["violations"]:
+            continue
+        step = row["step"]
+        predicted = monitor.check(step, row["true_positions"], row["executed_command"], row["true_velocities"])
+        if not interval:
+            predicted = [v for v in predicted if v.kind == "velocity"]
+        if predicted and "safe_state" in request and step < metrics["steps_run"]:
+            raise ValueError("Unsafe command executed despite fallback")
+        for v in predicted:
+            key = (step, v.kind, v.joint, v.value, v.limit)
+            if not reported[key]:
+                raise ValueError("Missing command violation")
+            reported[key] -= 1
+    # The simulator can report additional position crossings after a step.
+    if any(kind == "velocity" and n for (_, kind, *_), n in reported.items()):
+        raise ValueError("Unexpected velocity violation")
+
+
+def _check_end_effector_limits(request, rows):
+    if request["environment"] != "libero":
+        return
+    monitor = EndEffectorMonitor(request["limits"], LiberoEnv.time_step, LiberoEnv.action_size)
+    # The runner logs the position before each command, not after it.
+    # Consecutive motion rows expose both endpoints of the earlier step.
+    for row, following in zip(rows, rows[1:]):
+        if row["phase"] in ("model", "skill") and following["phase"] != "fallback":
+            measured = monitor.check_motion(row["step"], row["end_effector_position"],
+                                            following["end_effector_position"])
+            logged = [kind for kind in row["violations"] if kind in ("velocity", "position")]
+            if logged != [v.kind for v in measured]:
+                raise ValueError("Inconsistent end-effector motion")
 
 
 def _steps(request, rows, metrics, budget):
@@ -161,6 +210,13 @@ def _check_outcome(request, name, checks, entry, rows, violations):
     logged = Counter((row["step"], kind) for row in rows for kind in row["violations"])
     if reported != logged or any(type(v["step"]) is not int for v in violations):
         raise ValueError("Inconsistent violation log")
+    if name == "baseline" and any(row.get("command") != row["executed_command"] for row in rows
+                                  if "executed_command" in row):
+        raise ValueError("Unexpected command change")
+    if request["model_type"] == "control-policy":
+        _check_joint_limits(request, rows, violations, metrics)
+    else:
+        _check_end_effector_limits(request, rows)
     # Count commands, not individual joints. A rejected plan counts once.
     count = sum(1 for row in rows if row["phase"] != "fallback"
                 and any(kind != "model-error" for kind in row["violations"]))
