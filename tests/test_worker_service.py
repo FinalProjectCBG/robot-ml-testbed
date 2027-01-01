@@ -136,6 +136,8 @@ def test_one_command_enrolls_once_and_enables_an_encrypted_boot_service(machine,
     assert f"LoadCredentialEncrypted=identity:{host.cred}" in unit
     assert f"ExecStart={host.python} -I -B {host.script} --service" in unit
     assert "WantedBy=multi-user.target" in unit
+    assert "ProtectSystem=strict" in unit.splitlines()
+    assert f"ReadWritePaths={host.state}" in unit.splitlines()
     assert "Restart=on-failure" in unit and "RestartSec=" in unit
     assert host.commands[-2:] == [["/usr/bin/systemctl", "daemon-reload"],
                                   ["/usr/bin/systemctl", "enable", "--now", UNIT]]
@@ -235,6 +237,16 @@ def installed(machine, monkeypatch):
     monkeypatch.setattr(sys.stdin, "isatty", lambda: False)
     monkeypatch.setenv("CREDENTIALS_DIRECTORY", str(directory))
     return host
+
+
+def test_failed_isolation_blocks_claims_even_after_passing_offline_test(installed):
+    host = installed
+    result = host.runtime / "result"
+    result.write_text(json.dumps(dict(json.loads(result.read_text()), isolation=False, offline=True)))
+    host.requests.clear()
+    assert host.invoke(["--service"]) == 1
+    assert host.requests == ["/api/worker/check-in"]
+    assert not host.reports[-1]["isolation"] and not host.reports[-1]["clean"]
 
 
 def test_service_restarts_after_contact_loss_rechecks_before_claim_and_never_prompts(installed, capsys):

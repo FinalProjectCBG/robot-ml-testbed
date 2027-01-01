@@ -315,6 +315,20 @@ def test_truncated_or_unexpected_evidence_is_unscored_even_on_a_direct_file_requ
     assert user.request(url + "/1/log-0")[0] == 404
 
 
+def test_idle_worker_checks_in_at_ten_seconds(lab, tmp_path):
+    base, admin, _, identity = lab
+    with worker(base, identity, tmp_path.resolve() / "cache", ScriptedBox()):
+        start = time.monotonic()
+        assert admin.request("/api/admin/pool")[1][0]["age"] < 2
+        while time.monotonic() - start < 14:
+            age = admin.request("/api/admin/pool")[1][0]["age"]
+            last_heartbeat = time.monotonic() - start - age
+            if last_heartbeat > 4:
+                break
+            time.sleep(0.25)
+        assert 8 < last_heartbeat < 13
+
+
 @pytest.mark.parametrize("passes", [True, False])
 def test_idle_gap_requires_new_worker_checks_before_readmission(account_site, tmp_path, passes):
     now = [0]
