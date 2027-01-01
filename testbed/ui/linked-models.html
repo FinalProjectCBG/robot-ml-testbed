@@ -1,0 +1,16 @@
+<details id="model-options">
+  <summary>Choose by name or link</summary>
+  <label hidden>Named model
+    <select id="named-model"><option value="">Choose a model</option></select>
+  </label>
+  <form id="model-link-form">
+    <label for="public-link">Public link</label>
+    <input id="public-link" type="url" autocomplete="off" maxlength="1024" placeholder="https://" required>
+    <button id="check-model" class="secondary" type="submit">Check link</button>
+  </form>
+</details>
+<div id="model-answer" hidden>
+  <p role="status" id="model-feedback"></p>
+  <div class="actions" id="checkpoint-list"></div>
+</div>
+<button id="update-model" type="button" class="secondary" hidden>Update revision</button>

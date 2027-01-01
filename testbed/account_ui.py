@@ -2,6 +2,7 @@
 import fcntl
 import hmac
 import html
+import json
 import math
 import os
 import re
@@ -15,8 +16,11 @@ from http.cookies import SimpleCookie
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 
+from . import linked_models, model_sources
 from .accounts import Accounts
 from .cognito import Cognito
+from .machine_pool import MachinePool
+from .pool_jobs import PoolJobs
 from .plugin_ui import ASSETS, EXAMPLES, PLUGIN_ROLES, PluginHandler, RequestError, Session, UI, shared_catalog_root
 from .plugin_uploads import publication
 
@@ -91,6 +95,7 @@ class AccountServer(ThreadingHTTPServer):
         with self.session_lock:
             session = self.sessions.pop(token, None)
             if session:
+                self.jobs.revoke(session)
                 for cancel in session.cancellations.values():
                     cancel.set()
         if session is not None:
@@ -106,9 +111,12 @@ class AccountServer(ThreadingHTTPServer):
 
     @staticmethod
     def clear_private_data(session):
-        session.pending = session.review = None
+        session.pending = session.review = session.trial = None
         session.models.clear()
+        session.model_links.clear()
+        session.checkpoints.clear()
         session.runs.clear()
+        session.pool_requests.clear()
         shutil.rmtree(session.root, ignore_errors=True)
 
     def revoke_account(self, account_id):
@@ -138,6 +146,15 @@ class AccountServer(ThreadingHTTPServer):
                 continue
             if not self.accounts.valid_access(session, accounts.get(session.account_id)):
                 self.revoke(token)
+        try:
+            self.jobs.sweep()
+        except sqlite3.Error:
+            # Retry at the next sweep. Every worker request also checks access.
+            pass
+
+    def session_for(self, token):
+        with self.session_lock:
+            return self.sessions.get(token)
 
     def check_session(self, token, session, *, active=False):
         with self.session_lock:
@@ -191,6 +208,7 @@ def account_page(offline_demo, admin=False):
 
 def workspace_page(role):
     page = (UI / "plugins.html").read_text().replace("<body>", "<body data-account>")
+    page = page.replace("<!-- model links -->", (UI / "linked-models.html").read_text())
     page = page.replace("<!-- account trial -->", "<p>You can review the source here. "
                         "Trials and installation require an isolated worker.</p>")
     hidden = ["operator"]
@@ -305,6 +323,28 @@ class AccountHandler(PluginHandler):
 
     def account_route(self):
         server = self.server
+        if self.command == "POST" and self.path in ("/api/worker/enroll", "/api/worker/check-in",
+                                                    "/api/worker/claim", "/api/worker/job"):
+            if any(self.headers.get_all("Cookie", [])):
+                return self.error(403, "Use a separate worker client.")
+            auth = self.headers.get_all("Authorization", [])
+            if self.path == "/api/worker/enroll":
+                if auth:
+                    return self.error(403, "Enrollment requires a one-time code.")
+                return self.send(201, server.pool.enroll(self.read_json()))
+            if len(auth) != 1:
+                return self.error(401, "Worker authentication required.")
+            if self.path == "/api/worker/job":
+                # Authenticate before accepting a large report. Check again at commit.
+                with server.accounts.connect() as db:
+                    server.pool.authenticate(db, auth[0])
+                data = json.loads(self.read_body(limit=17 * 1024**2).decode())
+                if not isinstance(data, dict):
+                    raise RequestError(400, "Expected an assignment event.")
+                return self.send(200, server.jobs.event(auth[0], data))
+            if self.path == "/api/worker/claim":
+                return self.send(200, server.jobs.claim(auth[0], self.read_json()))
+            return self.send(200, server.pool.check_in(auth[0], self.read_json(), observe=server.jobs.observe))
         cookie = SimpleCookie(self.headers.get("Cookie", "")).get(self.cookie_name)
         if self.command == "GET" and server.cognito:
             if self.path == "/auth/login":
@@ -334,8 +374,7 @@ class AccountHandler(PluginHandler):
             name = data["username"]
             return self.sign_in("urn:testbed:offline", name, name, name + "@example.test", started)
 
-        with server.session_lock:
-            session = server.sessions.get(cookie.value) if cookie else None
+        session = server.session_for(cookie.value) if cookie else None
         if not session:
             return self.error(401, "Sign in first.")
         # Check the open page's session on polls too. Another tab may have
@@ -344,8 +383,9 @@ class AccountHandler(PluginHandler):
                 session.csrf.encode(), self.headers.get("X-CSRF-Token", "").encode()):
             return self.error(403, "Refresh this page to use the current session.")
         # Initial catalog requests and progress polling run without user input.
-        passive = (self.path in ("/api/session-time", "/api/attacks", "/api/simulators", "/api/tasks", "/api/attack-types")
-                   or self.command == "GET" and (self.path in ("/api/models", "/api/session")
+        passive = (self.path in ("/api/session-time", "/api/attacks", "/api/simulators", "/api/tasks", "/api/attack-types",
+                                 "/api/plugins/trial")
+                   or self.command == "GET" and (self.path in ("/api/models", "/api/session", "/api/admin/pool")
                                                 or self.path.startswith("/api/runs/")))
         timing = server.check_session(cookie.value, session, active=not passive)
         # Local sign-out must still clear private work if the store is offline.
@@ -373,6 +413,24 @@ class AccountHandler(PluginHandler):
             if account["status"] == "rejected":
                 profile["explanation"] = account["explanation"]
             return self.send(200, profile)
+        if self.path in ("/admin/pool", "/admin/pool.js", "/admin/pool.css", "/api/admin/pool"):
+            if session.role != "admin":
+                return self.error(403, "Only an admin can do that.")
+            if self.path == "/admin/pool" and self.command == "GET":
+                page = (UI / "pool.html").read_text()
+                badge = '<span class="agent-badge scripted">Offline demo</span>' if server.offline_demo else ""
+                return self.send(200, session_page(page.replace("{{badge}}", badge)), kind="text/html; charset=utf-8")
+            if self.command == "GET" and self.path in ("/admin/pool.js", "/admin/pool.css"):
+                kind = "text/css" if self.path.endswith(".css") else "text/javascript"
+                return self.send(200, (UI / Path(self.path).name).read_bytes(), kind=kind)
+            if self.path == "/api/admin/pool":
+                if self.command == "GET":
+                    with server.accounts.as_admin(session) as db:
+                        workers = server.pool.inventory(db)
+                    return self.send(200, workers)
+                result = server.pool.manage(session, server.current_session(cookie.value, session), self.read_json())
+                self.private_read = cookie.value, session
+                return self.send(*result)
         if self.command == "GET" and self.path in ("/admin/accounts", "/admin/accounts.js", "/admin/accounts.css"):
             if session.role != "admin":
                 return self.error(403, "Only an admin can do that.")
@@ -422,8 +480,18 @@ class AccountHandler(PluginHandler):
         if self.path == "/api/session":
             if self.command == "POST" and self.read_json():
                 return self.error(400, "Session settings are controlled by the server.")
-            return self.send(200, dict(session.profile(), worker_block=self.worker_block,
-                                       offline_demo=self.server.offline_demo))
+            profile = session.profile()
+            if session.last_run in session.pool_requests:
+                profile["last_run"] = session.last_run
+            if session.trial:
+                ticket, package = session.trial
+                profile["plugin_trial"] = {key: package[key] for key in ("kind", "name", "digest")}
+                profile["plugin_trial"]["id"] = ticket
+            return self.send(200, dict(profile, worker_block=self.worker_block,
+                                       offline_demo=self.server.offline_demo, checkpoints=linked_models.checkpoints(session),
+                                       named_models=list(self.server.named_models)))
+        if self.path == "/api/model-links" and self.command == "POST":
+            return self.send(200, linked_models.select(self.server, session, self.read_json()))
         # Never dispatch an unlisted operation to the private operator website.
         if self.path == "/api/new-run" and self.command == "POST":
             if self.read_json():
@@ -438,6 +506,11 @@ class AccountHandler(PluginHandler):
             return self.authorized(session)
         if self.path in ("/api/propose", "/api/campaign", "/api/campaign/discard", "/api/approve"):
             return self.authorized(session)
+        if self.path == "/api/plugins/trial" and self.command == "POST":
+            from .plugin_trials import poll
+            if session.role not in ("admin", "moderator"):
+                return self.error(403, "Only an admin or moderator can install a plugin.")
+            return self.send(*poll(self, session, self.read_json()))
         if self.path in EXAMPLES or self.path in ("/api/plugins/attack", "/api/plugins/simulator",
                                                   "/api/plugins/discard", "/api/plugins/enable"):
             return self.authorized(session)
@@ -451,6 +524,13 @@ class AccountHandler(PluginHandler):
         server = self.server
         if not server.offline_demo or server.demo_worker is None:
             return self.error(503, self.worker_block)
+        try:
+            for model in summary["models"]:
+                if "manifest" in model:
+                    model_sources.recheck(model["manifest"], metadata=server.model_metadata)
+        except ValueError:
+            session.pending = None
+            return self.error(409, "A reviewed model changed or is no longer public. Review the selection again.")
         with server.session_lock:
             self.check_access(*self.workspace_session)
             session.pending = None
@@ -473,11 +553,20 @@ class AccountHandler(PluginHandler):
 
 
 def make_account_server(state_dir, port=8765, *, offline_demo=False, cognito=None, clock=time.monotonic,
-                        demo_worker=None):
+                        demo_worker=None, model_metadata=None, named_models=None, pool_profiles=None):
     if demo_worker is not None and not offline_demo:
         raise ValueError("Worker fixtures require the offline demo.")
     if offline_demo == (cognito is not None):
         raise ValueError("Configure Cognito or explicitly choose the offline demo.")
+    if model_metadata is not None and not offline_demo:
+        raise ValueError("Model fixtures require the offline demo.")
+    if offline_demo and model_metadata is None:
+        model_metadata = {}.__getitem__
+    from .pool_campaign import profiles
+    from .plugin_references import shared_references
+    approved = profiles(pool_profiles)
+    references = shared_references((pool_profiles or {}).get("references", []), model_metadata)
+    catalog_links = linked_models.catalog(named_models)
     provider = None if offline_demo else Cognito(cognito)
     catalog = Path(state_dir) / ("demo-catalog" if offline_demo else "lab-catalog")
     if catalog.is_symlink():
@@ -486,10 +575,15 @@ def make_account_server(state_dir, port=8765, *, offline_demo=False, cognito=Non
     server = AccountServer(("127.0.0.1", port), AccountHandler)
     server.clock = clock
     server.demo_worker = demo_worker
+    server.model_metadata = model_metadata
+    server.pool_profiles = approved
+    server.named_models = catalog_links
     server.cognito = provider
     server.accounts = accounts
-    server.references = ()
+    server.references = references
     try:
+        server.pool = MachinePool(accounts, clock)
+        server.jobs = PoolJobs(server, IDLE_TIMEOUT)
         server.root = server.resources.enter_context(private_visits(Path(state_dir) / "sessions", offline_demo))
     except Exception:
         server.server_close()

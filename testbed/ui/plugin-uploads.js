@@ -11,7 +11,7 @@ window.addEventListener("session-ready", () => {
   const enable = byId("enable-plugin");
   const dismiss = byId("dismiss-plugin");
   const uploads = [...document.querySelectorAll("#manage-plugins input[type=file]")];
-  let digest, choices, reviewing;
+  let digest, choices, reviewing, canTrial, activeTrial;
 
   function extraChoices(field, selected) {
     const container = byId("extra-" + field.id + "s");
@@ -143,7 +143,7 @@ window.addEventListener("session-ready", () => {
     for (const box of byId("extra-tasks").querySelectorAll("input")) box.disabled = task.disabled;
     const review = byId("review-test");
     const needsReference = document.querySelector("#reference option:disabled:checked, #extra-references option:disabled:checked");
-    review.disabled = missingPair() || !!needsReference || review.dataset.busy === "yes" || !model.value || !task.value || task.disabled
+    review.disabled = !!review.dataset.choosing || missingPair() || !!needsReference || review.dataset.busy === "yes" || !model.value || !task.value || task.disabled
       || attack.disabled || (!all.checked && !blockedPairs.length && (!conflict.hidden
         || (!selectedNames("attack").some(Boolean) && !groups.querySelector("input:checked"))));
   }
@@ -522,14 +522,16 @@ window.addEventListener("session-ready", () => {
     panel.hidden = true;
     byId("plugin-choices").hidden = false;
     digest = null;
+    activeTrial = null;
     for (const input of uploads) input.value = "";
     byId("source-files").replaceChildren();
+    byId("review-files").hidden = false;
   }
 
   function pending(busy) {
     for (const input of uploads) input.disabled = busy;
     dismiss.disabled = busy;
-    enable.disabled = busy || (accountSite && !["task", "environment"].includes(reviewing));
+    enable.disabled = busy || (accountSite && !["task", "environment"].includes(reviewing) && !canTrial);
   }
 
   dismiss.onclick = async () => {
@@ -578,7 +580,8 @@ window.addEventListener("session-ready", () => {
         fileView.append(label, source);
         byId("source-files").append(fileView);
       }
-      enable.textContent = "Enable " + kind;
+      canTrial = accountSite && review.can_trial === true;
+      enable.textContent = (canTrial ? "Trust and enable " : "Enable ") + kind;
       reviewing = review.kind;
       digest = review.digest;
       byId("plugin-choices").hidden = true;
@@ -588,12 +591,36 @@ window.addEventListener("session-ready", () => {
     finally { pending(false); }
   };
 
-  enable.onclick = async () => {
+  async function awaitTrial(receipt) {
+    const labels = {
+      queued: "Queued for the isolated check.",
+      preparing: "Preparing the isolated check…",
+      running: "Running the isolated check…",
+      stopping: "Stopping the isolated check…",
+    };
+    const warning = byId("plugin-warning");
+    while (activeTrial === receipt) {
+      dismiss.disabled = true;
+      const result = await api("plugins/trial", receipt);
+      if (!result.status) return result;
+      const note = [labels[result.status], result.reason].filter(Boolean).join(" ");
+      if (warning.textContent !== note) warning.textContent = note;
+      dismiss.disabled = false;
+      await new Promise(resolve => setTimeout(resolve, 750));
+    }
+  }
+
+  async function install(receipt) {
     if (!digest) return;
     pending(true);
-    pluginNote(reviewing === "attack" ? "Running the offline trial before installation…" : "Checking the reviewed files…");
+    let approvedTrial;
+    if (canTrial) byId("plugin-warning").textContent = "Requesting an isolated check…";
+    else pluginNote(reviewing === "attack" ? "Running the offline trial before installation…" : "Checking the reviewed files…");
     try {
-      const result = await api("plugins/enable", {digest});
+      const approval = receipt || await api("plugins/enable", {digest});
+      if (canTrial) activeTrial = approvedTrial = approval;
+      const result = canTrial ? await awaitTrial(approval) : approval;
+      if (!result) return;
       const refreshed = await refresh(result.name).then(() => true, () => false);
       pluginNote("");
       byId("installed-kind").textContent = reviewing[0].toUpperCase() + reviewing.slice(1) + " installed";
@@ -605,8 +632,26 @@ window.addEventListener("session-ready", () => {
       if (!byId("manage-plugins").hidden) window.scrollTo(0, 0);
     } catch (error) { pluginNote(error.message, true); }
     finally {
-      clearReview();
-      pending(false);
+      if (!approvedTrial || activeTrial === approvedTrial) {
+        clearReview();
+        pending(false);
+      }
     }
-  };
+  }
+  enable.onclick = () => install();
+
+  if (profile.plugin_trial && !byId("manage-plugins").hidden) {
+    // The visit owns the trial across navigation. Never approve it a second time.
+    const trial = profile.plugin_trial;
+    reviewing = trial.kind;
+    digest = trial.digest;
+    canTrial = true;
+    byId("review-heading").textContent = "Isolated " + reviewing + " check";
+    byId("plugin-title").textContent = trial.name;
+    byId("plugin-digest").textContent = "SHA-256 " + digest;
+    byId("review-files").hidden = byId("plugin-choices").hidden = true;
+    enable.textContent = "Trust and enable " + reviewing;
+    panel.hidden = false;
+    install({id: trial.id});
+  }
 });

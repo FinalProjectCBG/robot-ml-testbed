@@ -186,7 +186,7 @@ export function createViewer(canvas, workcell, lengths) {
     if (workcell) {
       controls.target.set(0, 0, 0.978);
       camera.position.set(0.92, -0.42, 1.38);
-    } else if (lengths.length === 2) {
+    } else if (lengths.length === 2 && lengths.every(length => length === 0.3)) {
       controls.target.set(0.09, 0.09, 0.065);
       camera.position.set(0.09, -1.15, 2.04);
     } else {

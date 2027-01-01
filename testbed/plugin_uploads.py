@@ -179,6 +179,7 @@ def validate_attack_contents(files, manifest, *, contracts=None):
 
 def _check_attack(files, manifest):
     from . import attack_types, plugins
+    from .plugin_ui import shared_catalog_root
     from .request import MODEL_TYPES_DIR
 
     binding = validate_attack_contents(files, manifest)
@@ -187,11 +188,14 @@ def _check_attack(files, manifest):
     model, _ = read_manifest(MODEL_TYPES_DIR / family, ("name",))
     scenarios = [v.get("name") for v in model.get("vulnerabilities", []) if isinstance(v, dict)]
     ensure_available(name, plugins.TEST_PLUGINS_DIR, [*plugins.TEST_PLUGINS, "baseline", *scenarios])
+    if shared_catalog_root.get() is not None:
+        ensure_available(name, shared_catalog_root.get() / "test_plugins", ())
     return groups
 
 
 def _check_simulator(files, manifest):
     from .environments import ENVIRONMENTS, SIMULATORS_DIR, _check_manifest, check_scenes
+    from .plugin_ui import shared_catalog_root
 
     name = manifest["name"]
     if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_-]{0,79}", name):
@@ -226,13 +230,21 @@ def _check_simulator(files, manifest):
             if relative not in files and not any(name.startswith(relative + "/") for name in files):
                 raise ValueError("Missing simulator start script")
     ensure_available(name, SIMULATORS_DIR, ENVIRONMENTS)
+    if shared_catalog_root.get() is not None:
+        ensure_available(name, shared_catalog_root.get() / "simulators", ())
+
+
+def check_package(files, kind):
+    """Validate declarations against the current catalog without importing the package."""
+    manifest = record(files["manifest.json"])
+    groups = (_check_simulator if kind == "simulator" else _check_attack)(files, manifest)
+    return manifest, groups
 
 
 def review(data, kind="attack"):
     try:
         files = archive_files(data)
-        manifest = record(files["manifest.json"])
-        groups = (_check_simulator if kind == "simulator" else _check_attack)(files, manifest)
+        manifest, groups = check_package(files, kind)
         revision = digest(files)
         result = {"kind": kind, "name": manifest["name"], "source": manifest.get("source", "Uploaded ZIP"),
                   "files": files, "warning": WARNING, "digest": revision, "version": manifest.get("version", revision[:12])}
@@ -299,8 +311,7 @@ def enable(reviewed):
         if files_sha256(folder_files(folder)) != revision:
             raise ValueError("Upload changed after review")
         with publication(root):
-            check = _check_simulator if simulator else _check_attack
-            check(reviewed["files"], record(reviewed["files"]["manifest.json"]))
+            check_package(reviewed["files"], reviewed["kind"])
             if (root / folder.name).exists():
                 raise ValueError("Plugin folder already exists")
             folder.rename(root / folder.name)

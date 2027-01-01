@@ -8,19 +8,27 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from testbed.account_ui import make_account_server  # noqa: E402
+from testbed.plugin_uploads import record  # noqa: E402
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--port", type=int, default=8765)
     parser.add_argument("--state-dir", type=Path, required=True, help="Private directory for account data")
+    parser.add_argument("--named-models", type=Path, help="JSON object mapping display names to public model links")
+    parser.add_argument("--offline-model-metadata", type=Path, help="Recorded provider responses for --offline-demo")
+    parser.add_argument("--pool-profiles", type=Path, help="Trusted simulator requirements and public reference pairings")
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--offline-demo", action="store_true", help="Use fictitious accounts in a local database")
     mode.add_argument("--cognito", type=Path, help="User pool settings for the lab HTTPS site")
     args = parser.parse_args()
     try:
         pool = json.loads(args.cognito.read_text()) if args.cognito else None
-        server = make_account_server(args.state_dir, args.port, offline_demo=args.offline_demo, cognito=pool)
+        names = record(args.named_models.read_text()) if args.named_models else None
+        metadata = record(args.offline_model_metadata.read_text()).__getitem__ if args.offline_model_metadata else None
+        profiles = record(args.pool_profiles.read_text()) if args.pool_profiles else None
+        server = make_account_server(args.state_dir, args.port, offline_demo=args.offline_demo, cognito=pool,
+                                     named_models=names, model_metadata=metadata, pool_profiles=profiles)
     except (OSError, ValueError, sqlite3.Error):
         parser.error("Cannot start the account website. Check the lab configuration and private state directory.")
     with server:

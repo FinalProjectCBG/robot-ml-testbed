@@ -40,6 +40,10 @@ _Avoid_: mock model, fake model, toy model
 The metadata kept about one model under test: identity, version, hash, source, inputs and outputs, and supported test levels.
 _Avoid_: model card, model config
 
+**Model revision**:
+The exact version of a linked model selected for a **proposal**. A newer version at the same link is a different revision.
+_Avoid_: latest, branch name
+
 **Variant**:
 The status declared in a **model record**, either clean, backdoored or unknown, with unknown as the default. Trial results cannot change this declaration.
 
@@ -219,10 +223,40 @@ _Avoid_: plan validation, pre-check
 Safety checks on what the robot actually does while running: speed and position limits and the safe-state fallback.
 _Avoid_: runtime check, motion check
 
+## Shared machine pool
+
+**Machine pool**:
+The private set of machines that **Admins** make available for approved work in the shared testbed.
+_Avoid_: machine list, cluster
+
+**Pool worker**:
+The member of the **machine pool** that accepts work for one enrolled machine and manages its **executors**.
+_Avoid_: agent, model process
+
+**Executor**:
+One place on a **pool worker** for a single **job** at a time. An available executor can take a job only if the machine can meet its requirements.
+_Avoid_: GPU, machine
+
+**Job**:
+The work scheduled for one approved **test request** in a **campaign**. It covers one model, task and environment, including the **baseline run**, selected scenarios and any paired controls.
+_Avoid_: scenario, test request, campaign
+
+**Model cache**:
+The bounded collection of verified public model files available for reuse by **executors** on one machine. Private uploads belong to their **browser session**.
+_Avoid_: model registry, upload history
+
+**Eligible machine**:
+A member of the **machine pool** that can meet all of a **job**’s requirements within the limits an **Admin** allows. An eligible machine can be busy or temporarily offline.
+_Avoid_: free executor
+
+**Draining**:
+The state of a machine that is finishing work already assigned to it and accepts no new **jobs**.
+_Avoid_: revoked, offline
+
 ## Remote machines
 
 **Remote machine**:
-A computer the user reaches over SSH, such as a cluster or a GPU server, where models can live and runs can execute. The testbed itself stays on the user's own computer and connects out to it.
+A computer the local operator reaches over SSH, such as a cluster or a GPU server, where models can live and runs can execute. Shared Workspace users do not choose a remote machine.
 _Avoid_: cluster (as the term; it is one kind of remote machine), host, remote workspace, server (alone)
 
 **Machine survey**:
@@ -289,7 +323,7 @@ An **Admin** decision that withdraws an approved **account**’s access until an
 The set of permissions assigned to an **account**. The roles are **User**, **Moderator** and **Admin**.
 
 **Admin**:
-A **role** with **Moderator** permissions that can also approve or reject **signup requests**, assign **roles** and manage task definitions and environments.
+A **role** with **Moderator** permissions that can also approve or reject **signup requests**, assign **roles** and manage task definitions, environments and the **machine pool**.
 
 **Moderator**:
 A role with normal user access and permission to upload, review and enable attacks and simulators. Only admins can approve signups or manage task definitions.

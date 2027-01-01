@@ -1,0 +1,43 @@
+# Review a public model in Workspace
+
+Sign in to the shared site and open **Workspace**. Send one public Hugging Face or GitHub link in the model chat, or open **Choose by name or link**. You can also send the name of a model that the lab offers, such as `Try Reach arm`. This chat selects a model. Configure the simulator, tasks and attacks in **Advanced setup**.
+
+Use an HTTPS repository link or the provider’s `tree/<revision>/<folder>` or `blob/<revision>/<file>` page. Hugging Face `resolve` links also work. Use simple names without URL parameters, fragments or credentials. The lab site checks public metadata and small JSON configuration files. The offline demo uses only the responses supplied at startup.
+
+- For one eligible checkpoint, Workspace selects it automatically. For several, choose one or cancel the selection. A broad repository can require a more specific folder or file link.
+- **Review test** shows the repository, checkpoint, adapter, full revision and total download size. Expand **Required files** for individual sizes and digests. Check the other test choices and any exclusions before approval.
+- **Update revision** looks up the same checkpoint again at the original link. This clears the previous review. A branch moving on its own cannot change a reviewed revision.
+- **Upload model** still accepts private NumPy policies up to 4 MiB both uploaded and expanded. The session owns its selections and private uploads. A linked NumPy file can only be checked for policy structure and joint compatibility after its bytes have been verified.
+
+Supported public checkpoints include NumPy `.npz` control policies, SmolVLA with `config.json` and `model.safetensors`, and Qwen2, Llama or Mistral causal Transformers planners with a tokenizer and chat template. Use safetensors, including indexed planner shards. GitHub supports ordinary Git blobs. Hugging Face also supports LFS files with a public SHA-256 and size. Private or gated repositories, custom model code, pickle weights and unknown file sizes cannot be used. Preview does not run model code or download weights. Execution requires an eligible isolated worker.
+
+## Offer model names
+
+The operator can pass `--named-models names.json` to `scripts/account_ui.py`. Use a JSON object mapping unique display names to public links. For example, the following is a fictional lab model.
+
+```json
+{"Reach arm": "https://huggingface.co/lab/reach"}
+```
+
+For an offline preview of that model, save the following synthetic provider response as `responses.json`. Include both options when starting the [offline account walkthrough](account-access.md).
+
+```json
+{
+  "https://huggingface.co/api/models/lab/reach?blobs=true": {
+    "id": "lab/reach",
+    "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "private": false,
+    "gated": false,
+    "siblings": [
+      {"rfilename": "arm.npz", "size": 4321, "blobId": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}
+    ]
+  }
+}
+```
+
+```sh
+python scripts/account_ui.py --offline-demo --state-dir "$demo" --port 0 \
+  --named-models names.json --offline-model-metadata responses.json
+```
+
+This example provides metadata for preview only. It has no corresponding model files. The offline demo makes no external provider requests. The hosted site rejects the offline fixture option.

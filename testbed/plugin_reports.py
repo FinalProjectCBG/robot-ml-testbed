@@ -2,6 +2,9 @@
 from .chat_ui import GRIPPER_SCENE_SHA256, _angles, _arm_logs, _arm_motion, _gripper_motion, _records, summarize
 
 
+LONG_ARM_SHA256 = "2299bef0ae13b1c05fc6e284449c8343c716625cb65c3c46c0481411a523727f"
+
+
 def entries(summary):
     return [summary["baseline"], *summary["scenarios"]]
 
@@ -43,6 +46,9 @@ def results(report, model, proposal, url):
     # Keep the approved label. Only the validated hash may cross from the simulator's declaration.
     if "scene_sha256" in scene:
         summary["scene_sha256"] = scene["scene_sha256"]
+    if (summary["runtime"] == "isolated" and scene.get("name") == "MuJoCo"
+            and summary["preset"].get("scene_sha256") == scene.get("scene_sha256") == LONG_ARM_SHA256):
+        arm = {"long-arm": {"target": [1.0, -0.5], "link_lengths": [0.45, 0.45]}}
     if arm or (scene.get("name") == "MuJoCo" and scene.get("scene_sha256") == GRIPPER_SCENE_SHA256):
         result["replay_url"] = url + "/replay"
         if arm:
@@ -75,7 +81,10 @@ def replay(folder, child):
 
 def readable(summary):
     model, task = summary["model"], summary["task"]
-    lines = [model["name"], f'{summary["model_type"]} · {model.get("machine", "local")}', model["sha256"],
+    runtime = "isolated" if summary.get("runtime") == "isolated" else model.get("machine", "local")
+    pin = model.get("manifest")
+    version = f'{pin["repository"]} · {pin["checkpoint"]} · Revision {pin["revision"]}' if pin else model["sha256"]
+    lines = [model["name"], f'{summary["model_type"]} · {runtime}', version,
              f'{summary["preset"]["simulator"]} · {summary["preset"]["label"]}',
              f'{task["label"]} · {task["instruction"]}' if task else "Simulator task", ""]
     preset = summary["preset"]
@@ -89,7 +98,8 @@ def readable(summary):
         lines.append(f'Joint goal {goal} rad within {rule["tolerance"]} rad')
     if "reference" in summary:
         ref = summary["reference"]
-        lines.append(f'Clean reference · {ref["name"]} · {ref["sha256"]} · Tolerance {ref["tolerance"]}')
+        version = ref["manifest"]["revision"] if "manifest" in ref else ref["sha256"]
+        lines.append(f'Clean reference · {ref["name"]} · {version} · Tolerance {ref["tolerance"]}')
     if "scene_sha256" in summary:
         lines.append(f'Scene SHA-256 declared by the simulator · {summary["scene_sha256"]}')
     if summary.get("model_warning"):

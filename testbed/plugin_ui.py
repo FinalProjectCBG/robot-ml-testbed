@@ -74,13 +74,17 @@ class Session:
     assumptions: dict = field(default_factory=dict)
     delegate: set = field(default_factory=set)
     review: dict = None
+    trial: tuple = None
 
     last_check: dict = None
     pending: tuple = None
     runs: dict = field(default_factory=dict)
+    pool_requests: dict = field(default_factory=dict, repr=False)
     cancellations: dict = field(default_factory=dict)
     models: dict = field(default_factory=dict)
     registered: dict = field(default_factory=dict, repr=False)
+    model_links: dict = field(default_factory=dict, repr=False)
+    checkpoints: dict = field(default_factory=dict, repr=False)
 
     def profile(self):
         from .plugin_uploads import attack_models
@@ -88,7 +92,8 @@ class Session:
         with self.lock:
             return {"chat": self.chat, "role": self.role, "csrf": self.csrf, "conversation": self.conversation,
                     "attack_models": attack_models() if self.role in ("admin", "moderator") else {},
-                    "active_run": next(iter(self.cancellations), None), "max_timeout_seconds": threading.TIMEOUT_MAX}
+                    "active_run": next((key for key in self.runs if key in self.cancellations), None),
+                    "max_timeout_seconds": threading.TIMEOUT_MAX}
 
 
 class RequestError(Exception):
@@ -226,6 +231,12 @@ class PluginHandler(BaseHTTPRequestHandler):
             session.chat_turn = None
             self.send(200, finish(server, session, body, result))
 
+    def discard_review(self, session):
+        if session.trial:
+            self.server.jobs.cancel(session, session.trial[0])
+            session.trial = None
+        session.review = None
+
     def authorized(self, session):
         if self.command == "GET" and self.path == "/api/attack-types":
             from . import attack_types
@@ -284,6 +295,7 @@ class PluginHandler(BaseHTTPRequestHandler):
             session.chat_turn = None
             session.last_run = None
             session.history.clear()
+            session.checkpoints.clear()
             session.assumptions.clear()
             session.delegate.clear()
             session.draft.clear()
@@ -317,12 +329,13 @@ class PluginHandler(BaseHTTPRequestHandler):
                 return self.error(403, "Only an admin or moderator can install a plugin.")
             if self.path in ("/api/plugins/attack", "/api/plugins/simulator"):
                 from .plugin_uploads import ZIP_LIMIT, review
-                session.review = None
+                self.discard_review(session)
                 try:
                     kind = self.path.rsplit("/", 1)[-1]
                     session.review = review(self.read_body(ZIP_LIMIT, "application/zip"), kind)
                     if self.worker_block:
-                        session.review["warning"] = self.worker_block
+                        from .plugin_trials import describe
+                        describe(self.server, session.review)
                 except ValueError:
                     return self.error(400, "Choose a valid plugin ZIP with a manifest and source.")
                 return self.send(200, session.review)
@@ -330,7 +343,7 @@ class PluginHandler(BaseHTTPRequestHandler):
                 if session.role != "admin":
                     return self.error(403, "Only admins may add named environments or tasks.")
                 from .plugin_presets import review_data
-                session.review = None
+                self.discard_review(session)
                 try:
                     kind = self.path.rsplit("/", 1)[-1]
                     session.review = review_data(self.read_body(), kind)
@@ -341,12 +354,13 @@ class PluginHandler(BaseHTTPRequestHandler):
                 if not session.review or self.read_json() != {"digest": session.review["digest"]}:
                     return self.error(409, "Review the current upload in this session first.")
                 if self.path == "/api/plugins/discard":
-                    session.review = None
+                    self.discard_review(session)
                     return self.send(200, {})
                 if session.review["kind"] in ("environment", "task") and session.role != "admin":
                     return self.error(403, "Only admins may add named environments or tasks.")
                 if self.worker_block and session.review["kind"] not in ("environment", "task"):
-                    return self.error(503, self.worker_block)
+                    from .plugin_trials import submit
+                    return self.send(202, submit(self.server, session))
                 from .plugin_uploads import enable
                 approved, session.review = session.review, None
                 try:

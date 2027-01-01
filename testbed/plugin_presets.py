@@ -36,7 +36,15 @@ def workspace_environments():
     def declared(folder):
         return environments.load_simulator(folder, metadata_only=True)
 
-    return load_plugin_root(environments.SIMULATORS_DIR, declared, environments.ENVIRONMENTS)
+    def reviewed(folder):
+        if folder.is_symlink() or not re.fullmatch("upload-[0-9a-f]{64}", folder.name):
+            raise ValueError("Expected a reviewed simulator")
+        return declared(folder)
+
+    catalog = load_plugin_root(environments.SIMULATORS_DIR, declared, environments.ENVIRONMENTS)
+    combined = load_plugin_root(shared_catalog_root.get() / "simulators", reviewed, catalog)
+    combined.added.update(catalog.added)
+    return combined
 
 
 def presets(catalog, model_type="control-policy"):

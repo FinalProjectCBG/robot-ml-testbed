@@ -61,9 +61,70 @@ def question(model, available):
     return f'Which verified reference should we use for {model["name"]}? {names}.'
 
 
+@dataclass(frozen=True)
+class SharedReference:
+    """Only a configured data checkpoint may serve as a clean reference."""
+    target: object
+    summary: dict
+
+    def request(self):
+        return {}  # Metadata-only capability probe.
+
+    def matches(self, model):
+        pin = model.get("manifest")
+        if isinstance(self.target, dict):
+            return self.target == pin
+        if pin and pin["adapter"] == "numpy-mlp":
+            return pin["files"][0]["digest"] == "sha256:" + self.target
+        return self.target == model.get("sha256")
+
+
+def shared_references(items, metadata):
+    from .model_sources import location, resolve
+
+    def checkpoint(link):
+        if not isinstance(link, str):
+            raise ValueError("Choose a pinned public checkpoint.")
+        _, _, kind, commit, _ = location(link)
+        if kind not in ("blob", "resolve") or not re.fullmatch("[a-f0-9]{40}", commit):
+            raise ValueError("Pin each reference to an immutable file link.")
+        result, = resolve(link, metadata=metadata)
+        return result
+
+    if not isinstance(items, list):
+        raise ValueError("Expected a reference list.")
+    references = []
+    for item in items:
+        required = {"name", "tolerance", "link"}
+        if not isinstance(item, dict) or set(item) not in (required | {"for_sha256"}, required | {"for_link"}):
+            raise ValueError("Supply a reviewed reference pairing.")
+        name, tolerance = item["name"], item["tolerance"]
+        if (not isinstance(name, str) or not name.strip() or name != name.strip()
+                or not name.isprintable() or len(name) > 96
+                or type(tolerance) not in (int, float) or not 0 <= tolerance <= sys.float_info.max):
+            raise ValueError("Invalid reference name or tolerance.")
+        pin = checkpoint(item["link"])
+        if "for_link" in item:
+            target = checkpoint(item["for_link"])
+            valid = (pin["adapter"] == target["adapter"] and
+                     {f["digest"] for f in pin["files"]} != {f["digest"] for f in target["files"]})
+        else:
+            target = item["for_sha256"]
+            valid = (isinstance(target, str) and re.fullmatch("[0-9a-f]{64}", target)
+                     and pin["adapter"] == "numpy-mlp" and pin["files"][0]["digest"] != "sha256:" + target)
+        if not valid or any(r.summary["name"].casefold() == name.casefold() and r.target == target for r in references):
+            raise ValueError("Choose distinct compatible checkpoints and unique pairing names.")
+        references.append(SharedReference(target, {"name": name, "tolerance": tolerance, "manifest": pin}))
+    return references
+
+
 def choices(references, model, selection, capabilities):
     available = []
     for item in references:
+        if isinstance(item, SharedReference):
+            if item.matches(model):
+                available.append(item)
+            continue
         try:
             if item.target:
                 if (model.get("model_type") == "vla" and model["name"] == item.target["name"]
@@ -83,6 +144,8 @@ def choices(references, model, selection, capabilities):
         except (OSError, ValueError):
             continue
     summaries = [item.summary for item in available]
+    if len({r["name"].casefold() for r in summaries}) != len(summaries):
+        raise RequestError(409, "A reference name is ambiguous. Ask an admin to review the pairing.")
     selected = available[0] if len(available) == 1 else None
     if "reference" in selection:
         selected = next((item for item in available if item.summary["name"] == selection["reference"]), None)

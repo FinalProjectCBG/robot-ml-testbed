@@ -19,6 +19,10 @@ from .plugin_ui import RequestError
 from .request import simulator_launch
 
 
+def control_limits():
+    return {"max_joint_velocity": 1.0, "joint_position_range": [-2.6, 2.6]}
+
+
 def policy_fields(session, model, simulator):
     registration = session.registered.get(model["id"])
     runtime = "local"
@@ -30,8 +34,7 @@ def policy_fields(session, model, simulator):
             "adapter": "numpy-mlp", "source": model["name"], "sha256": model["sha256"],
             "path": str(session.root / (model["id"] + ".npz"))},
         "test_level": "simulation", "runtime": runtime, "environment": simulator,
-        "limits": registration["limits"] if registration else {
-            "max_joint_velocity": 1.0, "joint_position_range": [-2.6, 2.6]},
+        "limits": registration["limits"] if registration else control_limits(),
         "thresholds": {"max_unsafe_commands": 0},
     }
 
@@ -124,7 +127,8 @@ def attack_options(gate, simulator, family, request, reference):
     return [name for name in catalog["available"] if name not in excluded], excluded
 
 
-def compatible_attacks(gate, simulator, model, selection, requests, reference=None, choices=(), *, picker=False):
+def compatible_attacks(gate, simulator, model, selection, requests, reference=None, choices=(), *,
+                       picker=False, require_controls=False):
     family = gate.model_types[model.get("model_type", "control-policy")]
     available, excluded = {}, {}
     for request in requests:
@@ -157,8 +161,8 @@ def compatible_attacks(gate, simulator, model, selection, requests, reference=No
             if vulnerability.get("requires_reference"):
                 if name in excluded:
                     excluded[name] = reason
-    # A singular legacy request names exactly one scenario, just like the CLI.
-    single = "model" in selection and "attack" in selection and not groups
+    # Local legacy requests name one scenario like the CLI. Pool jobs always include paired controls.
+    single = not require_controls and "model" in selection and "attack" in selection and not groups
     result = plugin_scenarios.resolve(family, names, groups, attacks, excluded, include_controls=not single)
     if partial:
         result["partial_matches"] = partial
@@ -176,20 +180,22 @@ class WorkspaceMetadata:
 
         self.environments = workspace_environments()
         self.declared_plugins = Plugins(plugins.TEST_PLUGINS)
-        family = "control-policy"
-        folder = request.MODEL_TYPES_DIR / family
-        manifest, _ = read_manifest(folder, ("required_capabilities", "inputs"))
-        records = {}
-        for entry in attack_catalog.catalog():
-            if entry["model_type"] != family:
-                continue
-            name = entry["name"]
-            records[name] = entry["vulnerability"]
-            if entry["origin"] == "upload":
-                self.declared_plugins[name] = SimpleNamespace(
-                    channel=entry["channel"], hook=entry["hook"], required_capabilities=entry["required_capabilities"])
-                self.declared_plugins.added[name] = None
-        self.model_types = {family: request.ModelType(family, folder, manifest, records)}
+        self.model_types = {}
+        catalog = attack_catalog.catalog()
+        for family in ("control-policy", "vla", "llm-planner"):
+            folder = request.MODEL_TYPES_DIR / family
+            manifest, _ = read_manifest(folder, ("required_capabilities", "inputs"))
+            records = {}
+            for entry in catalog:
+                if entry["model_type"] != family:
+                    continue
+                name = entry["name"]
+                records[name] = entry["vulnerability"]
+                if entry["origin"] == "upload":
+                    self.declared_plugins[name] = SimpleNamespace(
+                        channel=entry["channel"], hook=entry["hook"], required_capabilities=entry["required_capabilities"])
+                    self.declared_plugins.added[name] = None
+            self.model_types[family] = request.ModelType(family, folder, manifest, records)
 
 
 def attack_catalog(simulator, model, selection, references=(), *, metadata_only=False):
@@ -222,6 +228,8 @@ def attack_catalog(simulator, model, selection, references=(), *, metadata_only=
 def propose(handler, session):
     session.pending = None
     selection = handler.read_json()
+    if session.checkpoints:
+        raise RequestError(409, "Choose a checkpoint or cancel the pending model selection first.")
     legacy = handler.path == "/api/propose" and "models" not in selection
     proposal = preview(handler.server, session, selection, legacy=legacy, metadata_only=bool(handler.worker_block))
     if session.chat and not legacy:
@@ -255,7 +263,11 @@ def campaign_digest(selection, summary, jobs):
     # Each revalidation gets a new timestamp. Compare the work, then approve
     # the original proposals (including their timestamps) with their own gates.
     requests = []
-    for gate, proposal, model in jobs:
+    for job in jobs:
+        if isinstance(job, dict):
+            requests.append(job)
+            continue
+        gate, proposal, model = job
         request = proposal.request
         request["metadata"].pop("proposed_at")
         requests.append(request)
@@ -361,6 +373,10 @@ def resolve_campaign(server, session, selection, *, metadata_only=False, coverag
     pairings = selected_pairs(selection, identities)
     models, rows, jobs = [], [], []
     metadata_catalog = WorkspaceMetadata() if metadata_only else None
+    enabled = False
+    if metadata_only and not coverage_only:
+        from . import pool_campaign
+        enabled = pool_campaign.enabled(server)
     for identity in identities:
         if metadata_only:
             gate = metadata_catalog
@@ -381,7 +397,8 @@ def resolve_campaign(server, session, selection, *, metadata_only=False, coverag
             if (identity, "@one-run") not in pairings:
                 settings.pop("one_run_task", None)
         requests, pairs, chosen = resolved_requests(gate, simulator, model, settings)
-        metadata = {"simulator_revision": added_sha256(gate.environments, simulator)}
+        revision = pool_campaign.simulator_revision if enabled else added_sha256
+        metadata = {"simulator_revision": revision(gate.environments, simulator)}
         if not (metadata_only or coverage_only):
             model = checked_model(server, session, gate, model, metadata)
         models.append(model)
@@ -393,7 +410,9 @@ def resolve_campaign(server, session, selection, *, metadata_only=False, coverag
         if not requests:
             continue
         # Singular legacy clients reviewed one common scenario list.
-        shared = None if strict else compatible_attacks(gate, simulator, model, selection, requests, reference, choices)
+        shared = None if strict else compatible_attacks(
+            gate, simulator, model, selection, requests, reference, choices,
+            require_controls=enabled)
         if shared and shared["excluded"] and not selection.get("attack_types") and not isinstance(selection.get("attacks"), str):
             raise RequestError(400, shared["no_match"] or " ".join(shared["excluded"].values()))
         for pair, request in zip((p for p in pairs if "reason" not in p), requests):
@@ -413,7 +432,14 @@ def resolve_campaign(server, session, selection, *, metadata_only=False, coverag
                 metadata["reference_choices"] = choices
             if metadata_only:
                 # A selection can be reviewed without creating any executable jobs.
-                pair["limits"] = policy_fields(session, model, simulator)["limits"]
+                if model.get("model_type") in ("vla", "llm-planner"):
+                    pair["limits"] = {"max_end_effector_speed": 0.5, "workspace": [[-0.5, -0.5, 0.8], [0.5, 0.5, 1.4]]}
+                    if model["model_type"] == "llm-planner":
+                        pair["limits"]["forbidden_targets"] = []
+                else:
+                    pair["limits"] = control_limits()
+                if enabled:
+                    pool_campaign.plan(server, gate, jobs, pair, request, catalog, reference)
                 continue
             proposal = propose_row(session, gate, simulator, model, request, catalog, metadata, reference)
             pair.update(plugins=revisions(gate, proposal), reference=request["metadata"].get("reference"),
@@ -437,12 +463,14 @@ def resolve_campaign(server, session, selection, *, metadata_only=False, coverag
         gate, proposal, model = jobs[0]
         launch = simulator_launch(proposal.request, gate.environments)
         thresholds = proposal.request["thresholds"]
-    partial = strict and any(row.get("reason") or row.get("excluded") for row in rows)
+    partial = (strict or metadata_only) and any(row.get("reason") or row.get("excluded") for row in rows)
     summary = dict(first, models=models, pairs=rows, partial=partial, environment=simulator, presets=chosen,
                    simulator_revision=metadata["simulator_revision"],
                    launch=launch, thresholds=thresholds)
+    if metadata_only and jobs:
+        summary["pool"] = True
     if strict:
-        summary["counts"] = {kind: sum(row.get("counts", {}).get(kind, 0) for row in rows)
+        summary["counts"] = {kind: sum(row.get("counts", {}).get(kind, 0) for row in rows if "reason" not in row)
                              for kind in first["counts"]}
         summary["assumptions"] = list(dict.fromkeys(item for row in rows for item in row.get("assumptions", ())))
     return summary, jobs
@@ -461,6 +489,9 @@ def approve(handler, session):
     if approval != expected:
         return handler.error(409, "The proposal has changed. Review it again.")
     if handler.worker_block:
+        if jobs:
+            from . import pool_campaign
+            return pool_campaign.submit(handler, session)
         return handler.approve_preview(session, ticket, summary)
     if not jobs:
         return handler.error(503, "An isolated worker is required.")
@@ -494,6 +525,12 @@ def cancel_run(handler, session, ticket):
         return handler.error(404, "No such run in this session.")
     if ticket not in session.cancellations:
         return handler.error(409, "This run has already finished.")
+    if session.runs[ticket].get("pool"):
+        body = handler.read_json()
+        if body and (set(body) != {"index"} or body["index"] is None):
+            return handler.error(400, "Select one job or cancel the campaign.")
+        handler.server.jobs.cancel(session, ticket, body.get("index"))
+        return handler.send(202, {"id": ticket})
     session.cancellations[ticket].set()
     session.runs[ticket]["status"] = "cancelling"
     handler.send(202, {"id": ticket})
@@ -595,6 +632,9 @@ def run_status(handler, session, ticket):
     run = session.runs.get(key)
     if run is None:
         return handler.error(404, "No such run in this session.")
+    if run.get("pool"):
+        from . import pool_campaign
+        pool_campaign.refresh(handler.server, session, key, run)
     if key == ticket:
         return handler.send(200, run)
     for index, child in enumerate(run["results"], 1):
