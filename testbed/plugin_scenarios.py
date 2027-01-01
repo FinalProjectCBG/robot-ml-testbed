@@ -9,6 +9,11 @@ from .plugin_ui import RequestError
 SCOPES = {"all": None, "all scenarios": None, "all attacks": "attack", "all faults": "fault"}
 
 
+def normalize_scope(selection):
+    if selection.get("attacks") == "all scenarios":
+        selection["attacks"] = "all"
+
+
 def _match(family, name, types, entries):
     binding = family.vulnerabilities[name]
     entry = entries.get((family.name, name))

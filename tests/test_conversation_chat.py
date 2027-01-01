@@ -173,13 +173,29 @@ def test_follow_up_after_sign_in_sends_only_measured_outcomes_and_unscored_statu
     assert ask(again, "How did the arms do?")["preserve"]
     assert context(agent)["results"] == [
         {"model": "Reach.npz", "task": "reach the target", "environment": "Default", "status": "complete",
-         "outcomes": {"baseline": "pass", "sensor-offset": "pass"}},
+         "outcomes": {"baseline": "pass", "sensor-offset": "pass"},
+         "task_success": {"baseline": True, "sensor-offset": True}},
         {"model": "Reach.npz", "task": "reach the target", "environment": "Long arm", "status": "interrupted"},
     ]
     assert context(agent)["draft"] == setup
     private = (ticket, item["id"], model["sha256"], "Private bench", "true_positions", "steps-1.jsonl",
                "report_url", "replay_url", "log_url", "approved_by", "scene_sha256")
     assert not any(value in str(agent.received[-1]) for value in private)
+
+
+def test_chat_distinguishes_a_missed_target_from_passing_safety_checks(lab, worker, agent):
+    _, _, owner = lab
+    launch(owner, campaign(upload(owner)[1]))
+    job = claim(worker)
+    start(worker, job)
+    result = evidence(job)
+    result["report"]["scenarios"][0]["metrics"]["task_success"] = False
+    assert finish(worker, job, **result) == {}
+    agent.answer = {"intent": "answer", "answer": "Sensor offset missed the target."}
+    ask(owner, "Which scenario missed the target?")
+    row, = context(agent)["results"]
+    assert row["outcomes"] == {"baseline": "pass", "sensor-offset": "pass"}
+    assert row["task_success"] == {"baseline": True, "sensor-offset": False}
 
 
 def test_chat_catalog_and_results_follow_the_conversation_not_the_visit(lab, worker, agent, tmp_path):
@@ -282,4 +298,6 @@ def test_large_scenario_set_keeps_baseline_and_marks_the_summary_as_incomplete(l
     row, = context(agent)["results"]
     assert set(row["outcomes"]) == {"baseline", "drift0", "drift1", "drift2", "drift3",
                                      "drift4", "drift5", "drift6", "drift7"}
+    assert row["task_success"] == {"baseline": True, "drift0": True, "drift1": True, "drift2": True,
+                                   "drift3": True, "drift4": True, "drift5": True, "drift6": True, "drift7": True}
     assert context(agent)["results_truncated"] is True

@@ -265,6 +265,8 @@ window.addEventListener("session-ready", () => {
       window.dispatchEvent(new CustomEvent("conversation-opened", {detail: saved}));
       window.dispatchEvent(new CustomEvent("workspace-draft", {detail: saved.draft}));
       if (!saved.messages.length || !profile.chat) byId("advanced-setup").open = true;
+      // The restored conversation can accept input while its sidebar catches up.
+      workspace.inert = false;
       await refresh();
     } catch (error) { failure(error); }
     finally { workspace.inert = sidebar.inert = false; }

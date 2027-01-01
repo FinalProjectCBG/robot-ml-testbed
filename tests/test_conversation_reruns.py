@@ -368,6 +368,41 @@ def test_an_already_open_second_session_notices_new_progress_without_picking_up_
     expect(page.get_by_role("button", name="Cancel run")).not_to_be_visible()
 
 
+def test_manual_review_of_all_scenarios_checks_the_plugins_approved_through_chat(
+        account_site, tmp_path, monkeypatch, agent):
+    from pathlib import Path
+    from test_account_decisions import first_admin
+    from test_machine_pool import enroll
+    from testbed import plugins
+
+    original = Path(plugins.__file__).read_bytes()
+    plugin = tmp_path / "plugins.py"
+    plugin.write_bytes(original)
+    monkeypatch.setattr(plugins, "__file__", str(plugin))
+    base = account_site(offline_demo=True, llm_config=agent.config)
+    owner = first_admin(base, tmp_path)
+    identity = enroll(base, owner)
+    check_in(base, identity, simulators=["mujoco"])
+    model = upload(owner)[1]
+    agent.answer = dict(campaign(model), attacks="all scenarios")
+    proposal = ask(owner, "Test Reach.npz in MuJoCo with all scenarios on the default task and environment")["proposal"]
+    assert owner.request("/api/approve", dict(approval(proposal), partial=True))[0] == 202
+    assert owner.request("/api/runs/" + proposal["id"] + "/cancel", {})[0] == 202
+
+    item, = owner.request(LIST)[1]
+    again = demo_user(base, "alex")
+    assert again.request(LIST + "/" + item["id"] + "/open", {})[0] == 200
+    manual = dict(campaign(model), attacks="all")
+    code, review = again.request("/api/propose", manual)
+    assert code == 200 and review["id"] != proposal["id"] and review["scenarios"] == proposal["scenarios"]
+    plugin.write_bytes(original.replace(b"adversarial-input", b"adversarial-Input"))
+    code, error = again.request("/api/propose", manual)
+    assert code == 409
+    assert "plugin" in error["error"] and "replacement" in error["error"]
+    assert again.request("/api/approve", dict(approval(review), partial=True))[0] == 409
+    assert claim(WorkerClient(base, identity["token"])) == {}
+
+
 def test_manual_review_checks_changed_plugins_even_with_an_unused_default_reference(
         account_site, tmp_path, monkeypatch):
     from pathlib import Path

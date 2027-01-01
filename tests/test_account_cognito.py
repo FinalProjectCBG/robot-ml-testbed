@@ -85,16 +85,16 @@ def provider(monkeypatch):
             self.respond({"id_token": token})
 
         def do_GET(self):
-            assert self.path in ("/us-east-1_Example/.well-known/jwks.json",
-                                 "/us-east-1_Other/.well-known/jwks.json")
+            assert self.path == start.expected_jwks
             self.respond({"keys": [{"kid": "current", "alg": "RS256", "use": "sig", **key, **start.jwk}]})
 
     def local(host, **options):
         assert host in ("testbed.auth.us-east-1.amazoncognito.com", "cognito-idp.us-east-1.amazonaws.com")
         return http.client.HTTPConnection(*site.server_address, timeout=5)
 
-    def start(client, **changes):
+    def start(client, *, expected_pool=CONFIG["pool_id"], **changes):
         assert client.request("/auth/login")[0] == 303
+        start.expected_jwks = f"/{expected_pool}/.well-known/jwks.json"
         params.update(url.parse_qs(url.urlsplit(client.headers["Location"]).query))
         claims.clear()
         claims.update(changes)

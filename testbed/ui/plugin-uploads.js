@@ -214,6 +214,7 @@ window.addEventListener("session-ready", () => {
 
   let currentAttacks;
   async function refreshAttacks(selected, draft) {
+    if (draft) pairTasks.checked = !!draft.pairings;
     refreshPairings();
     if (draft?.pairings) {
       for (const box of pairings.querySelectorAll("input")) {
@@ -482,6 +483,25 @@ window.addEventListener("session-ready", () => {
     reference.replaceChildren();
     reference.parentElement.hidden = true;
   }
+
+  // A partially saved setup starts with the same choices as a fresh visit.
+  const defaults = [simulator, environment, task, attack].map(field => [field, field.options[0]]);
+  window.addEventListener("conversation-opened", () => {
+    for (const [field, option] of defaults) field.replaceChildren(option);
+    for (const field of [model, environment, task, attack]) {
+      byId("extra-" + field.id + "s").replaceChildren();
+    }
+    delete byId("joint-goals").dataset.layout;
+    byId("joint-goals").replaceChildren();
+    byId("one-run-instruction").value = byId("joint-tolerance").value = "";
+    groups.replaceChildren();
+    byId("scenario-scope").selectedIndex = 0;
+    conflict.hidden = true;
+    byId("exclusions").hidden = true;
+    byId("environment-conflict").hidden = true;
+    blockedPairs = [];
+  });
+
   // Populate Advanced through its normal catalog checks. Loading a draft is not an edit.
   window.addEventListener("workspace-draft", ({detail: draft}) => {
     if (draft.models) model.value = draft.models[0];
@@ -490,7 +510,10 @@ window.addEventListener("session-ready", () => {
     custom.checked = !!draft.one_run_task;
     byId("one-run-fields").hidden = !custom.checked;
     task.hidden = custom.checked;
-    pairTasks.checked = !!draft.pairings;
+    // Wait for this draft's model and task choices before checking its pairings.
+    pairTasks.checked = false;
+    byId("pair-options").hidden = true;
+    pairings.replaceChildren();
     all.checked = typeof draft.attacks === "string";
     if (all.checked) byId("scenario-scope").value = draft.attacks === "all scenarios" ? "all" : draft.attacks;
     chosenAttacks = Array.isArray(draft.attacks) ? draft.attacks : draft.attack_types ? [""] : undefined;

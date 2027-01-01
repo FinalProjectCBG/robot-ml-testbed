@@ -8,7 +8,7 @@ import time
 from contextlib import closing, contextmanager
 from pathlib import Path
 
-from . import run_history
+from . import plugin_scenarios, run_history
 from .plugin_ui import RequestError, Session
 
 
@@ -187,7 +187,9 @@ class Conversations:
                                  FROM history_runs WHERE conversation=? AND approved_at IS NOT NULL
                                  ORDER BY approved_at DESC""", (session.conversation,))
             for row in rows:
-                if json.loads(row["selection"]) == selection:
+                approved = json.loads(row["selection"])
+                plugin_scenarios.normalize_scope(approved)
+                if approved == selection:
                     return self.rerun(session, row["ticket"])
 
     def rerun(self, session, ticket):

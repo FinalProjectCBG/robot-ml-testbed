@@ -267,8 +267,11 @@ def outcomes(rows, *, bounded):
             if bounded and len(scenarios) > MAX_CHAT_SCENARIOS:
                 summary["results_truncated"] = True
                 scenarios = scenarios[:MAX_CHAT_SCENARIOS]
-            item["outcomes"] = {scenario.get("vulnerability") or "baseline": scenario["outcome"]
-                                for scenario in [report["baseline"], *scenarios]}
+            measured = {scenario.get("vulnerability") or "baseline": scenario
+                        for scenario in [report["baseline"], *scenarios]}
+            item["outcomes"] = {name: scenario["outcome"] for name, scenario in measured.items()}
+            if bounded:
+                item["task_success"] = {name: scenario.get("task_success") for name, scenario in measured.items()}
         summary["results"].append(item)
     return summary
 

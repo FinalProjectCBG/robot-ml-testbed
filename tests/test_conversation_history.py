@@ -219,13 +219,15 @@ def test_reused_email_cannot_open_history_after_identity_change(account_site, tm
     assert first.request(provider(first))[0] == 303
     assert operator(tmp_path, "bootstrap", "stable-id", hosted=True).returncode == 0
     claims = {"cognito:username": "second-user"}
+    second_pool = CONFIG["pool_id"]
     if changed == "issuer":
-        second = LabClient(account_site(cognito=dict(CONFIG, pool_id="us-east-1_Other")))
+        second_pool = "us-east-1_Other"
+        second = LabClient(account_site(cognito=dict(CONFIG, pool_id=second_pool)))
         claims["iss"] = "https://cognito-idp.us-east-1.amazonaws.com/us-east-1_Other"
     else:
         second = LabClient(first.url)
         claims["sub"] = "replacement"
-    assert second.request(provider(second, **claims))[0] == 303
+    assert second.request(provider(second, expected_pool=second_pool, **claims))[0] == 303
     assert second.request("/api/account")[0] == 200
     assert second.request("/api/request-access", {"reason": "Separate account"})[0] == 201
     time.sleep(1)
@@ -237,7 +239,7 @@ def test_reused_email_cannot_open_history_after_identity_change(account_site, tm
     path = LIST + "/" + item["id"]
     assert first.request("/api/admin/accounts", decision(account(first, "second-user")))[0] == 200
     time.sleep(1)
-    assert second.request(provider(second, **claims))[0] == 303
+    assert second.request(provider(second, expected_pool=second_pool, **claims))[0] == 303
     assert second.request("/api/account")[1]["role"] == "user"
     assert second.request(LIST) == (200, [])
     assert second.request(path)[0] == 404
@@ -342,6 +344,11 @@ def test_complete_transcript_survives_sign_out_even_when_the_provider_fails(acco
         ask(owner, "Review option " + str(number))
     agent.status = 503
     assert ask(owner, "What next?")["fallback"]
+    sent = agent.received[-1]["messages"]
+    assert len(sent[1:-1]) == 12
+    assert "Plan a MuJoCo test" not in str(sent)
+    assert sent[1] == {"role": "user", "content": "Review option 0"}
+    assert sent[-1] == {"role": "user", "content": "What next?"}
     assert owner.request("/api/end-session", {})[0] == 200
     again = demo_user(account_site(offline_demo=True, llm_config=agent.config), "alex")
     item, = again.request(LIST)[1]
@@ -425,6 +432,34 @@ def test_reopening_the_conversation_in_chrome_restores_both_sides_of_the_chat(
     expect(offline.locator("#chat-log")).to_contain_text("Try long-arm")
     expect(offline.locator("#chat-log")).to_contain_text("Which model")
     expect(offline.locator("#advanced-setup")).to_be_visible()
+
+
+def test_reopened_conversation_accepts_a_follow_up_while_the_sidebar_refreshes(
+        account_site, tmp_path, agent, browser_workspace):
+    from playwright.sync_api import expect
+
+    base = account_site(offline_demo=True, llm_config=agent.config)
+    owner = first_admin(base, tmp_path)
+    agent.answer = {"simulator": "mujoco"}
+    ask(owner, "Compare the arms")
+    page = browser_workspace(base, "alex")
+    entry = page.locator("#chat-list").get_by_role("button", name="Compare the arms")
+    expect(entry).to_be_visible()
+    delayed = []
+    page.route("**/api/conversations?q=*", lambda route: delayed.append(route), times=1)
+    with page.expect_request("**/api/conversations?q=*"):
+        entry.click()
+    try:
+        expect(page.locator("#chat-log .agent")).to_contain_text("Which model")
+        agent.answer = {"environments": ["long-arm"]}
+        page.locator("#chat-input").fill("Try long-arm")
+        assert page.locator("#chat-input").input_value() == "Try long-arm"
+        with page.expect_response("**/api/workspace/chat") as reply:
+            page.locator("#send-chat").click()
+        assert reply.value.json()["draft"] == {"simulator": "mujoco", "environments": ["long-arm"]}
+    finally:
+        delayed[0].continue_()
+    expect(page.locator("#chat-log .user")).to_have_text(["Compare the arms", "Try long-arm"])
 
 
 def test_upload_reply_survives_reopening_without_replacing_the_first_request_title(
