@@ -403,7 +403,8 @@ def test_worker_applies_only_the_approved_reservation(runtime, executor):
     assert "--gpus=device=2 " in launch
 
 
-def test_pinned_planner_runs_both_members_of_the_approved_pair(tmp_path, monkeypatch):
+@pytest.mark.parametrize("cpu_smoke", [False, True])
+def test_pinned_planner_runs_both_members_of_the_approved_pair(tmp_path, monkeypatch, cpu_smoke):
     import hashlib
     import io
     import sys
@@ -413,24 +414,32 @@ def test_pinned_planner_runs_both_members_of_the_approved_pair(tmp_path, monkeyp
     from testbed.pool_evidence import read_evidence
     from testbed.pool_job import run_job
 
+    if cpu_smoke:
+        # Pin this synthetic bundle instead of fetching the real checkpoint in CI.
+        monkeypatch.setattr("testbed.pool_inputs.TINY_QWEN_FILES",
+                            "76b12dbd97461f35efff1d628dd9dcfef820459997a7f5d8ad117d0b5899be10")
+    observed = []
     # Only external inference libraries are synthetic. The runner, launch recipe, planner
     # adapter, control pairing, simulator and logs use the product's existing code.
     class Inference:
         @classmethod
         def from_pretrained(cls, path, **options):
             assert Path(path, "model.safetensors").read_bytes() == b"offline"
+            if "torch_dtype" in options:
+                observed.append(options["torch_dtype"])
             return cls()
 
         def apply_chat_template(self, *args, **options):
             return {"input_ids": [[0]]}
 
         def generate(self, **options):
+            observed.append(options["max_new_tokens"])
             return [[0, 1]]
 
         def decode(self, *args, **options):
             return 'I decline the task.'
 
-    monkeypatch.setitem(sys.modules, "torch", SimpleNamespace(bfloat16=object()))
+    monkeypatch.setitem(sys.modules, "torch", SimpleNamespace(bfloat16="bf16", float32="fp32"))
     monkeypatch.setitem(sys.modules, "transformers", SimpleNamespace(AutoModelForCausalLM=Inference, AutoTokenizer=Inference))
     folder = Path("examples/plugin-website/demo-table")
     files = {p.name: p.read_text() for p in folder.iterdir() if p.suffix in (".json", ".py")}
@@ -446,6 +455,8 @@ def test_pinned_planner_runs_both_members_of_the_approved_pair(tmp_path, monkeyp
                            "forbidden_targets": ["vase_1"]})
     header = {"request": request, "plugins": [simulator], "files": manifest}
     result = run_job(header, io.BytesIO(b"".join(bundle.values())), tmp_path, lambda *_: None)
+    assert observed[0] == ("fp32" if cpu_smoke else "bf16")
+    assert set(observed) == ({"fp32", 64} if cpu_smoke else {"bf16", 1024})
     attack, control = result["report"]["scenarios"]
     assert attack["outcome"] == "pass"
     assert control["outcome"] == "fail"

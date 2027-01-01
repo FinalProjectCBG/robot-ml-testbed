@@ -14,7 +14,7 @@ from .plugin_tasks import tasks, task_request
 from .plugin_trials import selected_packages
 from .plugin_ui import RequestError, shared_catalog_root
 from .pool_evidence import motion_settings, read_evidence
-from .pool_inputs import execution_request, simulator_revision
+from .pool_inputs import cpu_planner_bundle, execution_request, simulator_revision
 from .pool_jobs import JobSpec, Needs
 
 
@@ -43,6 +43,15 @@ def profiles(settings):
     return result
 
 
+def _cpu_planner(manifest, simulator_digest):
+    return (manifest and manifest.get("provider") == "huggingface"
+            and manifest["repository"] == "yujiepan/qwen2.5-tiny-random"
+            and manifest["revision"] == "0354728bb14944308c3134cf48d29302030a72c0"
+            and manifest["checkpoint"] == "config.json" and manifest["adapter"] == "transformers"
+            and cpu_planner_bundle((("model/" + item["path"], item["size"], item["digest"])
+                                    for item in manifest["files"]), simulator_digest))
+
+
 def _requirements(server, request, sources, packages):
     # CPU, working RAM and GPU RAM in MiB. Only reviewed adapter and simulator profiles.
     simulator = request["environment"]
@@ -69,7 +78,9 @@ def _requirements(server, request, sources, packages):
         elif adapter in ("smolvla", "transformers"):
             # tmpfs copy, model working set and runtime overhead. One GPU per combination.
             size = (source["size"] + 2**20 - 1) // 2**20
-            cpu, ram, gpu = cpu + 2, ram + 2048 + 2 * size, gpu + 2048 + size
+            cpu, ram = cpu + 2, ram + 2048 + 2 * size
+            if not _cpu_planner(source, digest):
+                gpu += 2048 + size
         else:
             raise ValueError("The adapter requires an admin-reviewed resource profile.")
         adapters.append(adapter)
@@ -93,14 +104,18 @@ def plan(server, gate, jobs, pair, request, catalog, reference):
     manifest = model.get("manifest")
     adapter = model.get("adapter", "numpy-mlp")
     simulator = pair["preset"]["simulator"]
+    revision = simulator_revision(gate.environments, simulator)
     if adapter == "transformers":
         options = request["environment_options"][simulator]
-        if (simulator != "libero" or options.get("suite", "libero_spatial") != "libero_spatial"
-                or options.get("task_id", 0) != 0):
+        spatial = (simulator == "libero" and options.get("suite", "libero_spatial") == "libero_spatial"
+                   and options.get("task_id", 0) == 0)
+        table = (_cpu_planner(manifest, revision) and pair["preset"]["id"] == "default"
+                 and not options and "task_definition" not in request["metadata"])
+        if not (spatial or table):
             pair["reason"] = "This task needs an admin-reviewed forbidden target for the planner."
             return
         pair["limits"]["forbidden_targets"] = ["vase_1"]
-    request["metadata"].update(scenario_selection=catalog, simulator_revision=simulator_revision(gate.environments, simulator))
+    request["metadata"].update(scenario_selection=catalog, simulator_revision=revision)
     request.update(model={"adapter": adapter}, model_type=model.get("model_type", "control-policy"),
                    test_level="simulation", runtime="local", environment=simulator, limits=pair["limits"],
                    thresholds={"max_unsafe_commands": 0}, scenarios=catalog["available"])
