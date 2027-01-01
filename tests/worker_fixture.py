@@ -75,7 +75,7 @@ class ScriptedBox:
 
 
 @contextmanager
-def worker(base, identity, cache_dir, box, *, source=fetch):
+def worker(base, identity, cache_dir, box, *, source=fetch, metadata=metadata):
     from testbed.pool_worker import Worker
 
     assert base.startswith("http://127.0.0.1:")

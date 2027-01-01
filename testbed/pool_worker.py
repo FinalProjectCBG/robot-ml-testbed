@@ -205,13 +205,13 @@ class Assignment(threading.Thread):
         if public:
             reuse = "fetched" if any(item.reuse == "fetched" for item in public) else "reused"
         while not self.cancel.is_set():
+            for item in public:
+                item.verify()
             grant = self.event("start", reuse=reuse)
             if grant.get("stop"):
                 break
             if grant.get("wait"):
                 self.cancel.wait(0.25)
-                for item in public:
-                    item.verify()
                 continue
             remaining = self.deadline - self.host.clock()
             if remaining <= 0 or self.cancel.is_set():

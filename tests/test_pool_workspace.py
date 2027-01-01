@@ -580,6 +580,46 @@ def test_trusted_pair_pins_both_models_and_the_tolerance_only_when_needed(accoun
         assert box.calls[1][3:5] == (2, 1024)
 
 
+def test_primary_losing_access_during_reference_download_never_starts(account_site, tmp_path):
+    from hashlib import sha256
+    from test_workspace_references import POISONED
+    from worker_fixture import fetch
+
+    subject = POISONED.read_bytes()
+    private = False
+    link = LINK.replace("lab/arm", "lab/subject")
+    pinned = "/blob/" + REVISION + "/arm.npz"
+
+    def records(url):
+        if "/lab/subject" not in url:
+            return metadata(url)
+        file = dict(rfilename="arm.npz", size=len(subject), blobId="d" * 40,
+                    lfs=dict(size=len(subject), sha256=sha256(subject).hexdigest()))
+        return dict(metadata(url.replace("/lab/subject", "/lab/arm")), id="lab/subject",
+                    private=private, siblings=[file])
+
+    def source(url):
+        nonlocal private
+        if "/lab/subject" in url:
+            return [subject]
+        private = True
+        return fetch(url)
+
+    reference = dict(name="Clean", for_link=link + pinned, link=LINK + pinned, tolerance=0.2)
+    base = account_site(offline_demo=True, model_metadata=records, pool_profiles={"references": [reference]})
+    user = first_admin(base, tmp_path)
+    identity = enroll(base, user)
+    model = user.request("/api/model-links", {"link": link})[1]["model"]
+    box = ScriptedBox()
+    with worker(base, identity, tmp_path.resolve() / "cache", box, source=source, metadata=records):
+        settings = dict(models=[model["id"]], simulator="mock-sim", environments=["default"], tasks=["default"],
+                        attacks=["poisoned-weights"], references={model["id"]: "Clean"})
+        ticket = launch(user, settings)
+        state = wait_for(user, ticket, lambda s: s["status"] in ("complete", "invalid", "interrupted"))
+        assert private
+        assert not box.calls and state["status"] == "invalid"
+
+
 def test_account_cli_rejects_invalid_pool_profiles_without_disclosing_settings(tmp_path):
     import json
     import subprocess
