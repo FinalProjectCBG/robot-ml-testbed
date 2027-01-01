@@ -26,20 +26,23 @@ class Worker:
         self.changed = threading.Event()
         self.fault = threading.Event()
 
-    def heartbeat(self, passed, *, restart=False):
+    def heartbeat(self, passed, *, restart=False, fresh=False):
         with self.lock:
             busy = sum(job.running for job in self.active)
             passed = passed and not self.fault.is_set() and bool(self.box.adapters and self.box.simulators)
             clean = passed and not self.active
         report = dict(self.hardware, adapters=self.box.adapters, simulators=self.box.simulators,
-                      isolation=passed, offline=passed, busy=busy, clean=clean)
+                      isolation=passed, offline=passed, busy=busy, clean=clean, fresh=fresh)
         if restart:
             report["restart"] = True
         sent = self.clock()
         reply = self.client.check_in(report)
+        self.rechecking = reply["cleanup_required"]
         self.checked = sent
-        if reply["cleanup_required"]:
+        if self.rechecking:
             self.cancel_all()
+            if passed:
+                self.changed.set()
         limits = reply["limits"]
         self.cache.configure(budget=limits["cache_gib"] * 2**30, downloads=limits["downloads"])
         self.executors = limits["executors"]
@@ -57,7 +60,8 @@ class Worker:
             if not stop.is_set():
                 try:
                     passed = True
-                    if self.clock() - self.checked >= 60:
+                    recheck = self.rechecking or self.clock() - self.checked >= 60
+                    if recheck:
                         # Recovery may remove this instance's old containers. Wait
                         # for current assignments to acknowledge cancellation first.
                         with self.lock:
@@ -68,7 +72,7 @@ class Worker:
                         passed = self.box.check()
                         if not passed:
                             self.fault.set()
-                    self.heartbeat(passed)
+                    self.heartbeat(passed, fresh=recheck)
                 except (WorkerError, OSError, ValueError, TypeError, KeyError):
                     # A failed check-in or cache update must retire this process
                     # so the service can restart and repeat the startup checks.
@@ -79,7 +83,7 @@ class Worker:
     def serve(self, stop):
         self.stop = stop
         passed = self.box.check()
-        self.heartbeat(passed, restart=getattr(self.box, "instance", None) is not None)
+        self.heartbeat(passed, restart=getattr(self.box, "instance", None) is not None, fresh=True)
         if not passed:
             return
         heartbeat = threading.Thread(target=self.check_in, args=(stop,))
@@ -96,7 +100,7 @@ class Worker:
                     pending = min(preparing, self.downloads + self.executors)
                     capacity = len(self.active) - pending < self.executors
                 requested = self.clock()
-                if capacity and requested - self.checked < 60:
+                if capacity and not self.rechecking and requested - self.checked < 60:
                     claim = self.client.post("/api/worker/claim", {"cached": self.cache.cached_files()})
                     if claim and not stop.is_set():
                         job = Assignment(self, claim, requested)

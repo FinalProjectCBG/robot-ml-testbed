@@ -411,6 +411,56 @@ def test_idle_worker_checks_in_at_ten_seconds(lab, tmp_path):
 
 
 @pytest.mark.parametrize("passes", [True, False])
+def test_backend_restart_between_polls_requires_fresh_installed_worker_checks(account_site, tmp_path, passes):
+    import threading
+    from testbed.model_cache import ModelCache
+    from testbed.pool_worker import Worker
+
+    now = [0]
+    base = account_site(offline_demo=True, clock=lambda: now[0])
+    identity = enroll(base, first_admin(base, tmp_path))
+    first = WorkerClient(base, identity["token"])
+    restarted = account_site(offline_demo=True, clock=lambda: now[0])
+    second = WorkerClient(restarted, identity["token"])
+    checks, replies = [], []
+    stop = threading.Event()
+
+    class Installed(ScriptedBox):
+        instance = "a" * 32
+
+        def check(self):
+            checks.append(now[0])
+            return now[0] == 0 or passes
+
+    class Lab:
+        def check_in(self, report):
+            backend = second if replies else first
+            reply = backend.check_in(report)
+            replies.append((list(checks), reply["ready"]))
+            now[0] = 10
+            if len(replies) >= 3 or (len(replies) == 2 and reply["ready"]):
+                stop.set()
+            return reply
+
+        def post(self, path, data):
+            return second.post(path, data)
+
+    host = Worker(Lab(), ModelCache(tmp_path.resolve() / "cache"), Installed(),
+                  cpu=2, ram_mib=4096, gpu_mib=[], clock=lambda: now[0])
+    thread = threading.Thread(target=host.serve, args=(stop,), daemon=True)
+    thread.start()
+    try:
+        assert stop.wait(15)
+        assert replies[:3] == [([0], True), ([0], False), ([0, 10], passes)]
+    finally:
+        stop.set()
+        thread.join(4)
+    assert not thread.is_alive()
+    machine, = demo_user(restarted, "alex").request("/api/admin/pool")[1]
+    assert machine["ready"] is passes
+
+
+@pytest.mark.parametrize("passes", [True, False])
 def test_idle_gap_requires_new_worker_checks_before_readmission(account_site, tmp_path, passes):
     now = [0]
     base = account_site(offline_demo=True, clock=lambda: now[0])
