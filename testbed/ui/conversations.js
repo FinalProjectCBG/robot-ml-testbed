@@ -1,5 +1,17 @@
 "use strict";
 
+function frameReplay() {
+  const pane = byId("test-pane");
+  const bounds = pane.getBoundingClientRect();
+  for (const replay of pane.querySelectorAll("robot-replay")) {
+    const viewport = replay.querySelector(".viewport").getBoundingClientRect();
+    if (viewport.bottom > bounds.top && viewport.top < bounds.bottom) {
+      replay.scrollIntoView({block: "start"});
+      break;
+    }
+  }
+}
+
 function setupDivider(name, container, panel, direction) {
   const main = container.closest("main");
   const divider = byId(name + "-divider");
@@ -30,6 +42,7 @@ function setupDivider(name, container, panel, direction) {
     resize(widths[event.key]);
     remember();
     updateSize();
+    frameReplay();
   };
   let drag;
   divider.onpointerdown = event => {
@@ -58,6 +71,7 @@ function setupDivider(name, container, panel, direction) {
   divider.onlostpointercapture = () => {
     remember();
     drag = null;
+    frameReplay();
   };
 }
 
@@ -66,7 +80,7 @@ function setupFullscreen(pane) {
   function display(expanded) {
     pane.classList.toggle("expanded", expanded);
     button.ariaLabel = button.title = expanded ? "Exit full screen" : "Full screen";
-    pane.querySelector("robot-replay")?.scrollIntoView({block: "center"});
+    frameReplay();
   }
   function exit() {
     if (document.fullscreenElement === pane) document.exitFullscreen();
@@ -96,7 +110,10 @@ function setupPanels(pane) {
   setupDivider("results", byId("workspace"), pane, -1);
 
   const exitFullscreen = setupFullscreen(pane);
-  const restore = () => main.classList.remove("results-only");
+  const restore = () => {
+    main.classList.remove("results-only");
+    frameReplay();
+  };
   byId("restore-panels").onclick = restore;
   const stacked = matchMedia("(max-width: 1024px)");
   stacked.addEventListener("change", restore);
