@@ -40,6 +40,7 @@ class _Job:
     worker: str = None
     generation: int = None
     previous: str = None
+    compatible: set = field(default_factory=set)
     shortages: dict = field(default_factory=dict)
     executor: int = None
     gpu: int = None
@@ -55,10 +56,11 @@ def _capacity(worker, field):
     return min(worker["report"][field], worker["limits"][field] or worker["report"][field])
 
 
-def _eligible(worker, need, *, queued=False):
-    # A failed check can leave compatible jobs waiting for recovery, but it
-    # must never qualify a new proposal or allow a worker to claim work.
-    recovering = queued and worker["cleanup_required"] and worker["mode"] in ("active", "paused")
+def _eligible(worker, need, *, prior_matches=()):
+    # A failed recheck clears the software inventory. Only previously matched
+    # jobs can wait for it to return, subject to current hardware and limits.
+    recovering = (not worker["eligible"] and worker["id"] in prior_matches
+                  and worker["cleanup_required"] and worker["mode"] in ("active", "paused"))
     if (not (worker["eligible"] or recovering) or not isinstance(need, Needs)
             or any(type(n) is not int or n <= 0 for n in (need.cpu, need.ram_mib))
             or any(type(n) is not int or n < 0 for n in (need.gpu_mib, need.cache_bytes))):
@@ -66,8 +68,8 @@ def _eligible(worker, need, *, queued=False):
     report, limits = worker["report"], worker["limits"]
     return (need.cpu <= _capacity(worker, "cpu") and need.ram_mib <= _capacity(worker, "ram_mib")
             and need.cache_bytes <= limits["cache_gib"] * 2**30
-            and all(adapter in report["adapters"] for adapter in need.adapters)
-            and (not need.simulator or need.simulator in report["simulators"])
+            and (recovering or (all(adapter in report["adapters"] for adapter in need.adapters)
+                                and (not need.simulator or need.simulator in report["simulators"])))
             and (not need.gpu_mib or any(size >= need.gpu_mib for size in report["gpu_mib"][:limits["gpus"]])))
 
 
@@ -160,10 +162,11 @@ class PoolJobs:
                 self._release(job, "interrupted")
         for job in self.jobs:
             if job.status == "queued":
-                eligible = [w for w in workers if _eligible(w, job.spec.need, queued=True)]
-                if not eligible:
+                job.compatible = {w["id"] for w in workers
+                                  if _eligible(w, job.spec.need, prior_matches=job.compatible)}
+                if not job.compatible:
                     self._release(job, "invalid")
-                elif all(w["id"] == job.previous for w in eligible):
+                elif job.compatible == {job.previous}:
                     self._release(job, "interrupted")
         return workers
 
@@ -183,8 +186,8 @@ class PoolJobs:
         with self.pool.transaction() as db, self.server.session_lock:
             return self._availability(self._refresh(db), need)
 
-    def _availability(self, workers, need, *, queued=False):
-        matches = [worker for worker in workers if _eligible(worker, need, queued=queued)]
+    def _availability(self, workers, need, *, prior_matches=()):
+        matches = [worker for worker in workers if _eligible(worker, need, prior_matches=prior_matches)]
         if not matches:
             return "incompatible"
         if any(self._slot(worker, need) for worker in matches):
@@ -232,7 +235,9 @@ class PoolJobs:
                     raise RequestError(409, _WAIT["incompatible"])
             session.cancellations[campaign] = threading.Event()
             for spec in specs:
-                self.jobs.append(_Job(session, campaign, replace(spec, payload=deepcopy(spec.payload))))
+                compatible = {w["id"] for w in workers if _eligible(w, spec.need)}
+                self.jobs.append(_Job(session, campaign, replace(spec, payload=deepcopy(spec.payload)),
+                                      compatible=compatible))
 
     def status(self, session, campaign):
         with self.pool.transaction() as db, self.server.session_lock:
@@ -244,7 +249,7 @@ class PoolJobs:
                     reason = ""
                     if job.status == "queued":
                         candidates = [w for w in workers if w["id"] != job.previous]
-                        reason = _WAIT[self._availability(candidates, job.spec.need, queued=True)]
+                        reason = _WAIT[self._availability(candidates, job.spec.need, prior_matches=job.compatible)]
                         now = self.server.clock()
                         if (job.shortages and any(job.shortages.get(w["id"], now) > now for w in candidates)
                                 and not any(self._can_claim(w, job, now) for w in candidates)):
