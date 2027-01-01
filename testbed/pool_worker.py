@@ -69,9 +69,12 @@ class Worker:
                         if not passed:
                             self.fault.set()
                     self.heartbeat(passed)
-                except WorkerError:
-                    self.cancel_all()
+                except (WorkerError, OSError, ValueError, TypeError, KeyError):
+                    # A failed check-in or cache update must retire this process
+                    # so the service can restart and repeat the startup checks.
+                    self.fault.set()
                     stop.set()
+                    self.cancel_all()
 
     def serve(self, stop):
         self.stop = stop
@@ -95,7 +98,7 @@ class Worker:
                 requested = self.clock()
                 if capacity and requested - self.checked < 60:
                     claim = self.client.post("/api/worker/claim", {"cached": self.cache.cached_files()})
-                    if claim:
+                    if claim and not stop.is_set():
                         job = Assignment(self, claim, requested)
                         with self.lock:
                             self.active.add(job)
@@ -118,7 +121,7 @@ class Worker:
             for job in active:
                 job.join()
             if self.clock() - self.checked < 60:
-                with suppress(WorkerError):
+                with suppress(WorkerError, OSError, ValueError, TypeError, KeyError):
                     self.heartbeat(True)
 
 

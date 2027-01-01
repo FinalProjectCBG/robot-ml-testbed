@@ -968,6 +968,39 @@ def test_planner_profile_includes_default_libero_target_and_control(account_site
     assert "executor" in start(client, job, "fetched")
 
 
+@pytest.mark.filterwarnings("error::pytest.PytestUnhandledThreadExceptionWarning")
+def test_lost_cache_during_heartbeat_stops_work_and_releases_service_for_restart(lab, tmp_path):
+    import threading
+    from test_plugin_models import upload
+    from testbed.model_cache import ModelCache
+    from testbed.pool_worker import Worker
+    from worker_fixture import fetch
+
+    base, admin, user, identity = lab
+    path = tmp_path.resolve() / "cache"
+    box = ScriptedBox()
+    box.finish.clear()
+    cache = ModelCache(path, metadata=metadata, fetch=fetch)
+    host = Worker(WorkerClient(base, identity["token"]), cache, box, cpu=8, ram_mib=16384, gpu_mib=[])
+    stop = threading.Event()
+    thread = threading.Thread(target=host.serve, args=(stop,), daemon=True)
+    thread.start()
+    try:
+        assert host.ready.wait(4)
+        path.rename(path.with_suffix(".offline"))
+        ticket = launch(user, selection(user, models=[upload(user)[1]["id"]]))
+        assert stop.wait(4)
+        thread.join(4)
+        assert not thread.is_alive()
+        wait_for(user, ticket, lambda state: state["status"] == "interrupted")
+        machine, = admin.request("/api/admin/pool")[1]
+        assert not machine["ready"]
+    finally:
+        path.with_suffix(".offline").rename(path)
+        stop.set()
+        thread.join(4)
+
+
 def test_contact_deadline_stops_a_job_even_during_a_blocked_poll(lab, tmp_path):
     import threading
     from testbed.model_cache import ModelCache
