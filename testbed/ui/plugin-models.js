@@ -388,6 +388,9 @@ window.addEventListener("session-ready", () => {
     a.textContent = label;
     a.target = "_blank";
     a.rel = "noopener";
+    if (url.startsWith("/api/conversations/")) {
+      a.download = label === "Report" ? "report.txt" : "steps.jsonl";
+    }
     return a;
   }
 
@@ -430,7 +433,7 @@ window.addEventListener("session-ready", () => {
       const pin = part.model.manifest;
       details.textContent = pin ? "Revision " + pin.revision : "SHA-256 " + part.model.sha256;
       card.append(details);
-      if (["queued", "preparing", "running", "stopping"].includes(part.status)) {
+      if (id && ["queued", "preparing", "running", "stopping"].includes(part.status)) {
         const remaining = document.createElement("span");
         remaining.className = "session-remaining";
         header.append(remaining);
@@ -526,6 +529,7 @@ window.addEventListener("session-ready", () => {
   }
 
   function showReport(state, id) {
+    if (state.can_cancel === false) id = null;
     byId("result-model").textContent = [...state.models.map(model => {
       const hash = model.weights_sha256 || model.sha256 || model.fingerprint;
       return [model.model_type ? modelLabel(model) : model.name, hash?.slice(0, 12)].filter(Boolean).join(" · ");
@@ -554,17 +558,68 @@ window.addEventListener("session-ready", () => {
     byId("test-results").hidden = false;
   }
 
-  async function followRun(id) {
+  const picker = byId("run-history");
+  let runs = [], display = 0;
+
+  function showApproval(state) {
+    const {proposal} = state;
+    const partial = proposal.partial ? "Partial selection" : "Full selection";
+    byId("approval-credit").textContent = "Approved by " + state.approved_by + " · " + partial;
+    const work = byId("approved-work");
+    work.replaceChildren();
+    function paragraph(...lines) {
+      const item = document.createElement("p");
+      item.textContent = lines.filter(Boolean).join("\n");
+      work.append(item);
+    }
+    paragraph(proposal.environment + " · " + proposal.simulator_revision, ...proposal.assumptions);
+    for (const pair of proposal.pairs) {
+      const model = pair.model;
+      paragraph(model.name + " · " + pair.preset.label, taskDescription(pair.task),
+        model.manifest ? model.manifest.checkpoint + " · " + model.manifest.revision : model.sha256,
+        pair.preset.scene_sha256, pair.reference && referenceDescription(pair.reference),
+        pair.reason || limitDescription(pair.limits),
+        ...(pair.matches || []).map(match => match.name + " · " + match.digest),
+        ...Object.entries(pair.excluded || {}).map(([name, reason]) => "Excluded " + name + " · " + reason));
+    }
+    paragraph("Proposal · " + proposal.digest);
+  }
+
+  function showRuns(selected) {
+    picker.replaceChildren(...runs.map((run, i) => new Option(
+      "Run " + (runs.length - i) + " · " + new Date(run.approved_at * 1000).toLocaleString() + " · " + run.status,
+      run.id)));
+    picker.value = selected;
+    byId("saved-runs").hidden = !runs.length;
+  }
+
+  if (picker) {
+    picker.onchange = () => followRun(picker.value, runs.find(run => run.id === picker.value));
+    window.addEventListener("conversation-opened", ({detail}) => {
+      display++;
+      runs = detail.runs;
+      showRuns(runs[0]?.id);
+      cancel.hidden = true;
+      delete review.dataset.busy;
+      if (runs.length) picker.onchange();
+    });
+  }
+
+  async function followRun(id, saved) {
+    const view = ++display;
     review.dataset.busy = "yes";
     review.disabled = approve.disabled = true;
     try {
       if (!id) id = (await api("approve", pending)).id;
+      if (view !== display) return;
       window.workspaceHistory?.storage();
       pending = null;
       resetReview();
+      if (picker) byId("approval-info").open = false;
       byId("test-results").hidden = true;
       byId("comparison").replaceChildren();
-      cancel.disabled = cancel.hidden = false;
+      cancel.disabled = false;
+      cancel.hidden = !!saved;
       cancel.onclick = async () => {
         cancel.disabled = true;
         try { await api("runs/" + id + "/cancel", {}); }
@@ -573,12 +628,23 @@ window.addEventListener("session-ready", () => {
       let state;
       do {
         try {
-          state = await api("runs/" + id);
+          state = await api(saved ? saved.url.slice(5) : "runs/" + id);
         } catch (error) {
+          if (view !== display) return;
           if (error.status >= 400 && error.status < 500) throw error;
           feedback("Reconnecting to the current test…");
           await new Promise(resolve => setTimeout(resolve, 1000));
           continue;
+        }
+        if (view !== display) return;
+        if (picker && state.proposal) {
+          cancel.hidden = !state.can_cancel;
+          const item = runs.find(run => run.id === id);
+          if (!item) runs.unshift({id, approved_at: state.approved_at, status: state.status,
+            url: "/api/conversations/" + profile.conversation + "/runs/" + id});
+          else item.status = state.status;
+          showRuns(id);
+          showApproval(state);
         }
         if (["complete", "failed", "partial", "cancelled", "interrupted", "invalid"].includes(state.status)) break;
         if (state.pool || state.pairs.length > 1) showReport(state, id);
@@ -589,8 +655,11 @@ window.addEventListener("session-ready", () => {
       } while (true);
       feedback(state.error || (state.status === "cancelled" ? "Run cancelled" : ""), !!state.error);
       showReport(state, id);
-    } catch (error) { resetReview(); failure(error); }
+    } catch (error) {
+      if (view === display) { resetReview(); failure(error); }
+    }
     finally {
+      if (view !== display) return;
       window.workspaceHistory?.storage();
       cancel.hidden = true;
       approve.disabled = false;

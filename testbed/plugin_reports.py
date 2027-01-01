@@ -1,4 +1,6 @@
 """Serve the approved run's measured results without exposing operator paths."""
+import json
+
 from .chat_ui import GRIPPER_SCENE_SHA256, _angles, _arm_logs, _arm_motion, _gripper_motion, _records, summarize
 
 
@@ -63,8 +65,11 @@ def results(report, model, proposal, url):
 def replay(folder, child):
     traces = {}
     for entry in entries(child["report"]):
-        path = log_file(folder, entry)
-        records = _records(path, complete=True) if path else []
+        if isinstance(folder, dict):
+            records = folder.get(entry.get("step_log"), [])
+        else:
+            path = log_file(folder, entry)
+            records = _records(path, complete=True) if path else []
         if not records:
             continue
         if "target" in child:
@@ -144,6 +149,9 @@ def serve(handler, folder, child):
         return handler.send(200, readable(child["report"]), kind=kind)
     for entry in entries(child["report"]):
         if entry.get("log_url") == handler.path:
+            if isinstance(folder, dict):
+                rows = folder[entry["step_log"]]
+                return handler.send(200, "".join(json.dumps(row) + "\n" for row in rows).encode(), kind=kind)
             path = log_file(folder, entry)
             if path:
                 return handler.send(200, path.read_bytes(), kind=kind)

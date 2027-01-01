@@ -8,6 +8,7 @@ import time
 from contextlib import closing, contextmanager
 from pathlib import Path
 
+from . import run_history
 from .plugin_ui import RequestError, Session
 
 
@@ -76,6 +77,10 @@ class Conversations:
                 ticket TEXT PRIMARY KEY, conversation TEXT NOT NULL REFERENCES conversations(id),
                 bytes INTEGER NOT NULL
             )""")
+            run_history.create_tables(db)
+        with self.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            self._reap(db)
 
     @contextmanager
     def connect(self):
@@ -108,6 +113,13 @@ class Conversations:
                 UNION ALL
                 SELECT issuer, subject, bytes FROM history_reservations
                 JOIN conversations ON conversations.id=conversation
+                UNION ALL
+                SELECT issuer, subject, length(snapshot) FROM history_runs
+                JOIN conversations ON conversations.id=conversation
+                UNION ALL
+                SELECT issuer, subject, length(result)+length(logs) FROM history_jobs
+                JOIN history_runs USING(ticket) JOIN conversations ON conversations.id=conversation
+                WHERE result IS NOT NULL
             )
             SELECT coalesce(sum(CASE WHEN issuer=? AND subject=? THEN bytes ELSE 0 END), 0),
                    coalesce(sum(bytes), 0) FROM usage""", session.identity).fetchone()
@@ -141,10 +153,12 @@ class Conversations:
 
     def get(self, session, identity, *, opening=False):
         with self.connect() as db:
-            db.execute("BEGIN")
+            db.execute("BEGIN IMMEDIATE")
             row = self._find(db, session, identity)
+            self._reap(db)
             draft = json.loads(row["draft"])
             saved = dict(row, draft=draft, messages=json.loads(row["messages"]))
+            saved["runs"] = run_history.list_runs(db, identity)
             if opening:
                 saved["models"] = []
                 for key in model_ids(draft):
@@ -156,6 +170,21 @@ class Conversations:
                         if item["link"]:
                             session.model_links[key] = tuple(json.loads(item["link"]))
             return saved
+
+    def run(self, session, identity, ticket, url, suffix):
+        with self.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            self._find(db, session, identity)
+            self._reap(db)
+            state = run_history.load(db, identity, ticket, url)
+            if not suffix:
+                return state, None
+            for number, child in enumerate(state["results"], 1):
+                if suffix.startswith(f"/{number}/") and child.get("report"):
+                    row = db.execute("SELECT logs FROM history_jobs WHERE ticket=? AND position=?",
+                                     (ticket, number-1)).fetchone()
+                    return child, json.loads(row["logs"])
+            raise RequestError(404, "No such result.")
 
     def policy(self, session, key):
         with self.connect() as db:
@@ -229,6 +258,8 @@ class Conversations:
         return {"id": identity, "title": title.strip(), "revision": row["revision"] + 1}
 
     def _lease_path(self, ticket):
+        if not re.fullmatch("[0-9a-f]{32}", ticket):
+            raise sqlite3.OperationalError("Invalid run lease")
         return self.path.with_name(f".{self.path.stem}-{ticket}.lock")
 
     def _reap(self, db):
@@ -249,10 +280,24 @@ class Conversations:
                     continue
                 finally:
                     os.close(handle)
+            run_history.interrupt(db, row["ticket"])
             db.execute("DELETE FROM history_reservations WHERE ticket=?", (row["ticket"],))
 
+    def progress(self, ticket, index, status, completed, total, reuse, evidence):
+        result, logs = evidence[:2] if evidence else (None, None)
+        with self.connect() as db:
+            changed = db.execute("""UPDATE history_jobs SET status=?, completed=?, total=?, reuse=?, result=?, logs=?
+                                    WHERE ticket=? AND position=? AND status IN ('queued','preparing','running','stopping')""",
+                                 (status, completed, total, reuse, result, logs, ticket, index))
+            if not changed.rowcount:
+                raise RequestError(409, "Job no longer active.")
+            if status not in ("queued", "preparing", "running", "stopping"):
+                db.execute("UPDATE history_reservations SET bytes=bytes-? WHERE ticket=?", (EVIDENCE_BYTES, ticket))
+            db.execute("""UPDATE conversations SET updated=? WHERE id=(
+                              SELECT conversation FROM history_runs WHERE ticket=?)""", (time.time_ns(), ticket))
+
     @contextmanager
-    def approval(self, session, ticket, combinations):
+    def approval(self, session, ticket, combinations, *, pool=False):
         """Serialize the final revision check and dispatch with edits and deletion."""
         with self.connect() as db:
             db.execute("BEGIN IMMEDIATE")
@@ -264,6 +309,8 @@ class Conversations:
                 session.run_leases[ticket] = handle
                 db.execute("INSERT INTO history_reservations VALUES (?, ?, ?)",
                            (ticket, session.conversation, combinations * EVIDENCE_BYTES))
+                if pool:
+                    run_history.approve(db, session.conversation, ticket, combinations)
                 self._check_space(db, session)
                 yield
                 session.run_conversations[ticket] = session.conversation
@@ -293,7 +340,7 @@ class Conversations:
             db.execute("""DELETE FROM history_inputs WHERE issuer=? AND subject=? AND NOT EXISTS
                           (SELECT 1 FROM conversation_inputs WHERE input=history_inputs.id)""", session.identity)
 
-    def save(self, session, title, *, message=None, reply=None, upload=False, policy=None):
+    def save(self, session, title, *, message=None, reply=None, upload=False, policy=None, proposal=None):
         with self.connect() as db:
             db.execute("BEGIN IMMEDIATE")
             messages = []
@@ -330,6 +377,7 @@ class Conversations:
                                   (key, *session.identity)).fetchone():
                     raise RequestError(404, "Saved model unavailable.")
                 db.execute("INSERT OR IGNORE INTO conversation_inputs VALUES (?, ?)", (session.conversation, key))
+            run_history.review(db, session, proposal)
             self._check_space(db, session)
         session.revision += 1
         if reply:
