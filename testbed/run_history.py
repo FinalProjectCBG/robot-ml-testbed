@@ -57,11 +57,14 @@ def status(states):
 
 
 def active(db, identity):
-    """Only read counters for this owner's active jobs. Never load reports in the sidebar."""
+    """Count all jobs of an active run without loading reports in the sidebar."""
     rows = db.execute("""
         SELECT conversation, status, completed, total FROM history_reservations
         JOIN history_jobs USING(ticket) JOIN conversations ON conversation=conversations.id
-        WHERE issuer=? AND subject=? AND status IN ('queued','preparing','running','stopping')
+        WHERE issuer=? AND subject=? AND EXISTS (
+            SELECT 1 FROM history_jobs AS active
+            WHERE active.ticket=history_reservations.ticket AND active.status IN ('queued','preparing','running','stopping')
+        )
     """, identity)
     groups = {}
     for row in rows:
