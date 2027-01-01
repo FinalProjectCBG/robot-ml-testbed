@@ -68,8 +68,7 @@ window.addEventListener("session-ready", () => {
     if (workspaceTab) {
       const options = byId("model-options");
       const saved = byId("saved-upload");
-      options.querySelector("summary").textContent = profile.named_models.length
-        ? "Saved uploads, named models or links" : "Saved uploads or public links";
+      options.querySelector("summary").textContent = "Saved uploads & links";
       options.addEventListener("toggle", async () => {
         if (!options.open) return;
         try {
