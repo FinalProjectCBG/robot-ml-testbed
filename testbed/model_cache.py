@@ -204,9 +204,21 @@ class ModelCache:
         self._revisions = {key: paths for key, paths in self._revisions.items() if path not in paths}
 
     def revisions(self):
-        """Recent scheduling hints. These never authorize reuse."""
+        """Recent prepared revisions. Several checkpoints may share one revision."""
         with self._changed:
-            return list(self._revisions)
+            return list(dict.fromkeys(key[0] for key in self._revisions))
+
+    def cached_files(self):
+        """Advertise verified content, never paths. These hints cannot authorize reuse."""
+        with self._changed:
+            # Keep even the longest digests inside the 8 KiB claim envelope.
+            hints = {}
+            for paths in reversed(self._revisions.values()):
+                for path in paths:
+                    hints[path.name] = None
+                    if len(hints) == 100:
+                        return list(hints)
+            return list(hints)
 
     def _check(self, manifest):
         try:
@@ -268,10 +280,9 @@ class ModelCache:
                     self._sizes[path] = self._sizes.pop(path)
                     self._stamp = max(time.time_ns(), self._stamp + 1)
                     os.utime(path.name, ns=(self._stamp, self._stamp), dir_fd=self._fd, follow_symlinks=False)
-                # The worker claim envelope has an 8 KiB limit.
-                revision = manifest["revision"]
-                self._revisions.pop(revision, None)
-                self._revisions[revision] = set(inputs)
+                key = manifest["revision"], manifest["repository"], manifest["checkpoint"]
+                self._revisions.pop(key, None)
+                self._revisions[key] = set(inputs)
                 if len(self._revisions) > 170:
                     self._revisions.pop(next(iter(self._revisions)))
             yield Prepared(files, reuse, verify)

@@ -93,7 +93,7 @@ class Worker:
                     capacity = len(self.active) - min(preparing, self.downloads) < self.executors
                 requested = self.clock()
                 if capacity and requested - self.checked < 60:
-                    claim = self.client.post("/api/worker/claim", {"cached": self.cache.revisions()})
+                    claim = self.client.post("/api/worker/claim", {"cached": self.cache.cached_files()})
                     if claim:
                         job = Assignment(self, claim, requested)
                         with self.lock:

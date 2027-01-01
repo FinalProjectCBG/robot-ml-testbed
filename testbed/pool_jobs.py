@@ -18,6 +18,7 @@ class Needs:
     gpu_mib: int = 0
     cache_bytes: int = 0
     revisions: tuple = ()
+    cache_files: tuple = ()
 
 
 @dataclass(frozen=True)
@@ -250,7 +251,8 @@ class PoolJobs:
             workers = self._refresh(db)
             now = self.server.clock()
             if (set(data) != {"cached"} or not isinstance(data["cached"], list)
-                    or any(not isinstance(item, str) or not re.fullmatch("[a-f0-9]{40}", item)
+                    or any(not isinstance(item, str)
+                           or not re.fullmatch("(?:git-sha1:)?[a-f0-9]{40}|sha256:[a-f0-9]{64}", item)
                            for item in data["cached"])):
                 raise RequestError(400, "Invalid cached revisions.")
             self.cached[worker["id"]] = (now, set(data["cached"]))
@@ -260,7 +262,7 @@ class PoolJobs:
             # min is stable: first eligible job wins ties across campaigns.
             job = min(waiting, key=lambda j: self.turns.get(j.session.account_id, 0))
             need = job.spec.need
-            if need.revisions and not self._hit(worker, need, now):
+            if (need.cache_files or need.revisions) and not self._hit(worker, need, now):
                 for other in workers:
                     if self._hit(other, need, now) and self._can_claim(other, job, now):
                         return {}
@@ -276,7 +278,9 @@ class PoolJobs:
 
     def _hit(self, worker, need, now):
         updated, cached = self.cached.get(worker["id"], (0, ()))
-        return now - updated <= 10 and all(revision in cached for revision in need.revisions)
+        # Revision-only claims remain valid for older callers without pinned file identities.
+        required = need.cache_files or need.revisions
+        return now - updated <= 10 and all(item in cached for item in required)
 
     def _slot(self, worker, need):
         if not worker["ready"] or not _eligible(worker, need):

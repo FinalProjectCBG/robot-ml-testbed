@@ -74,7 +74,7 @@ def _requirements(server, request, sources, packages):
         adapters.append(adapter)
     if digest:
         simulator = None
-    return Needs(cpu, ram, tuple(adapters), simulator, gpu, sum(cached.values()), tuple(revisions))
+    return Needs(cpu, ram, tuple(adapters), simulator, gpu, sum(cached.values()), tuple(revisions), tuple(cached))
 
 
 def _describe(need):

@@ -100,6 +100,50 @@ def test_image_checks_approved_revisions_before_reading_model_bytes(lab, tmp_pat
         assert answer["report"]["scenarios"][0]["outcome"] == "fail"
 
 
+def test_cache_preference_distinguishes_checkpoints_at_one_revision(account_site, tmp_path):
+    import threading
+    from hashlib import sha256
+    from testbed.model_cache import ModelCache
+    from testbed.pool_worker import Worker
+    from worker_fixture import POLICY
+
+    files = {"a.npz": POLICY + b" ", "b.npz": POLICY}
+
+    def provider(url):
+        entries = [dict(rfilename=name, size=len(data), lfs=dict(size=len(data), sha256=sha256(data).hexdigest()))
+                   for name, data in files.items()]
+        return dict(id="lab/arm", sha=REVISION, private=False, gated=False, siblings=entries)
+
+    class AdvertiseOnce(WorkerClient):
+        def post(self, path, body):
+            if path == "/api/worker/claim":
+                self.advertisement = body
+                stop.set()
+            return super().post(path, body)
+
+    base = account_site(offline_demo=True, model_metadata=provider)
+    admin = first_admin(base, tmp_path)
+    machines = []
+    for name in files:
+        link = f"{LINK}/blob/{REVISION}/{name}"
+        model = admin.request("/api/model-links", {"link": link})[1]["model"]
+        identity = enroll(base, admin, "Worker " + name)
+        client = AdvertiseOnce(base, identity["token"])
+        cache = ModelCache(tmp_path.resolve() / name, metadata=provider, fetch=lambda url: [files[url.split("/")[-1]]])
+        with cache.prepare(model["manifest"]):
+            pass
+        stop = threading.Event()
+        Worker(client, cache, ScriptedBox(), cpu=8, ram_mib=16384, gpu_mib=[]).serve(stop)
+        machines.append(client)
+
+    launch(admin, dict(models=[model["id"]], simulator="mujoco", environments=["default"],
+                       tasks=["default"], attacks=["sensor-offset"]))
+    cold, warm = machines
+    assert cold.post("/api/worker/claim", cold.advertisement) == {}
+    job = warm.post("/api/worker/claim", warm.advertisement)
+    assert job["payload"]["model"]["checkpoint"] == "b.npz"
+
+
 def test_shared_single_model_proposal_requires_explicit_partial_approval(lab):
     from test_plugin_models import upload
 
