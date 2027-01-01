@@ -62,6 +62,8 @@ Earlier reports used 0.000000001 rad/s. In `sensor-offset` with the bundled cont
 
 Follow the [account walkthrough and operator guide](docs/account-access.md) to request access, approve a User, review a proposal, change roles and check decision history after a restart. The offline demo uses fictional profiles on loopback. Both account modes block running tests and enabling executable plugins until an isolated worker is available. Keep the private operator websites below off the shared network.
 
+Try the [offline machine pool walkthrough in Chrome](docs/pool-walkthrough.md) to follow four jobs through approval, cancellation, cleanup and model reuse with a scripted worker. For a lab installation, [verify Linux isolation before enrolling a worker](docs/machine-pool.md).
+
 ## Plan a test in Workspace
 
 Start the private user website with a [configured chat provider](#choose-a-chat-agent). The operator supplies a trusted configuration for a model that supports tool calls. Use the existing secret store for any required key. An operator can also supply a [model registry](docs/named-models.md) with `--model-catalog`.
