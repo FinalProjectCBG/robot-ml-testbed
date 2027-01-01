@@ -199,3 +199,19 @@ def test_stacked_view_shows_the_new_review_and_keeps_both_toggles_reachable(
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
     assert page.locator("#new-chat").is_visible()
     assert page.locator("#approve-test").is_visible()
+
+
+def test_laptop_replay_controls_remain_in_the_pane_after_expanding_and_restoring(replay):
+    page = replay
+    page.set_viewport_size({"width": 1280, "height": 720})
+    left = visible_box(page, "#results-divider")["x"]
+    drag(page, "#results-divider", 82 - left)
+    for action in ("#fullscreen-results", "#fullscreen-results", "#restore-panels", None):
+        header = visible_box(page, "#panel-actions")
+        pane = visible_box(page, "#test-pane")
+        toolbar = visible_box(page, "robot-replay .studio-bar")
+        controls = visible_box(page, "robot-replay .transport")
+        assert toolbar["y"] >= header["y"] + header["height"]
+        assert controls["y"] + controls["height"] <= pane["y"] + pane["height"]
+        if action:
+            page.locator(action).click()

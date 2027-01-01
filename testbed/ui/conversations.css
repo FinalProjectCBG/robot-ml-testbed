@@ -90,6 +90,11 @@ main:not(.results-only) #restore-panels, .expanded #restore-panels,
   position: fixed; inset: 0; width: 100%; height: 100dvh; max-height: none; z-index: 10;
   border: none; border-radius: 0; overscroll-behavior: contain;
 }
+/* Reserve space for the sticky heading, camera controls and timeline on short laptops. */
+#test-pane { scroll-padding-top: 68px; }
+@media (min-width: 1025px) {
+  #test-pane:not(.expanded) .studio canvas { max-height: max(260px, 100dvh - 392px); }
+}
 .expanded .studio canvas { height: clamp(260px, 57dvh, 960px); }
 .with-history #setup {
   width: min(100%, 820px); justify-self: center; padding: 8px 12px; margin: 0;
