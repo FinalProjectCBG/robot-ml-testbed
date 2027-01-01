@@ -150,8 +150,9 @@ def poll(handler, session, body):
         except (OSError, ValueError):
             raise RequestError(409, "Cannot enable this version. Review the ZIP again.") from None
     if row["status"] == "invalid":
-        raise RequestError(409, "The plugin or test requirements changed. The plugin remains disabled. "
-                                "Review the ZIP again.")
+        changed = "worker requirements" if session.role == "admin" else "test requirements"
+        raise RequestError(409, f"The plugin or {changed} changed. The plugin remains disabled. Review the ZIP again.")
+    retry = ("When an isolated worker is available, review the ZIP again." if session.role == "admin"
+             else "If the package looks correct, review the ZIP again later.")
     raise RequestError(409, "The isolated check did not pass. The plugin remains disabled. "
-                            "Check the source and dependencies. The trial must finish in 5 seconds. "
-                            "Review the ZIP again after making corrections.")
+                            "Check the source and dependencies. The trial must finish in 5 seconds. " + retry)

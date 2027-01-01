@@ -315,6 +315,7 @@ def test_late_or_disqualified_worker_cannot_activate_and_reviewer_gets_recovery_
     status, result = moderator.request(TRIAL, receipt)
     assert status == 409 and "disabled" in result["error"]
     assert "5 seconds" in result["error"] and "review the ZIP again" in result["error"]
+    assert "worker" not in result["error"]
     assert "Bench" not in str(result) and "joint-drift" not in site.admin.request("/api/attacks")[1]["available"]
     if problem == "lost isolation":
         status, retry = preview(moderator, archive(joint_files()))
