@@ -79,6 +79,8 @@ def test_saved_upload_is_private_and_disappears_only_after_the_last_chat(account
     third = demo_user(base)
     assert third.request(LIST + "/" + last["id"] + "/delete",
                          {"revision": last["revision"], "confirm": True})[0] == 200
+    # Neither uploading client has made another request since deletion.
+    assert not list(tmp_path.rglob("*.npz"))
     for owner in (original, second, third):
         assert owner.request(uploads) == (200, [])
         assert owner.request("/api/models") == (200, [])

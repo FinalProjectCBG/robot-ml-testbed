@@ -338,9 +338,8 @@ class AccountHandler(PluginHandler):
                     except Exception:
                         session.draft = previous
                         session.models.pop(key, None)
-                        (session.root / (key + ".npz")).unlink(missing_ok=True)
                         raise
-                    if session.tab:
+                    finally:
                         (session.root / (key + ".npz")).unlink(missing_ok=True)
                 if self.path in ("/api/campaign", "/api/propose", "/api/rerun"):
                     session.draft = session.pending[2]
