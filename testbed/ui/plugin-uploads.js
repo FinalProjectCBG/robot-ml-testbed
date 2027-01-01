@@ -490,6 +490,9 @@ window.addEventListener("session-ready", () => {
     for (const field of [model, environment, task, attack]) {
       byId("extra-" + field.id + "s").replaceChildren();
     }
+    delete byId("joint-goals").dataset.layout;
+    byId("joint-goals").replaceChildren();
+    byId("one-run-instruction").value = byId("joint-tolerance").value = "";
     groups.replaceChildren();
     byId("scenario-scope").selectedIndex = 0;
     conflict.hidden = true;

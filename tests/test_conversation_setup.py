@@ -4,6 +4,7 @@ from test_account_chat import browser_workspace  # noqa: F401
 from test_account_decisions import first_admin
 from test_conversation_history import campaign
 from test_plugin_models import upload
+from test_workspace_tasks import one_run
 
 
 def test_an_upload_only_conversation_uses_fresh_defaults_after_a_multi_selection(
@@ -32,3 +33,40 @@ def test_an_upload_only_conversation_uses_fresh_defaults_after_a_multi_selection
     with page.expect_request("**/api/propose") as request:
         page.locator("#review-test").click()
     assert request.value.post_data_json == campaign(second, "mock-sim")
+
+
+def test_a_one_run_task_and_reference_stay_in_their_saved_conversation(account_site, tmp_path, browser_workspace):
+    from playwright.sync_api import expect
+    from test_workspace_references import POISONED
+    from worker_fixture import LINK, REVISION, metadata
+
+    reference = dict(name="Clean reach", for_sha256="777e2c0f3e501fb18dac6d7ba2c3addca72dafa9f54357d3b4f4471a512a5813",
+                     link=LINK + "/blob/" + REVISION + "/arm.npz", tolerance=0.2)
+    base = account_site(offline_demo=True, model_metadata=metadata, pool_profiles={"references": [reference]})
+    owner = first_admin(base, tmp_path)
+    first = upload(owner, POISONED.read_bytes(), "First.npz")[1]
+    setup = dict(campaign(first, "mock-sim"), one_run_task=one_run(), attacks=["poisoned-weights"],
+                 references={first["id"]: "Clean reach"})
+    del setup["tasks"]
+    assert owner.request("/api/campaign", setup)[0] == 200
+    assert owner.request("/api/new-run", {})[0] == 200
+    second = upload(owner, name="Second.npz")[1]
+    assert owner.request("/api/campaign", campaign(second, "mock-sim"))[0] == 200
+    page = browser_workspace(base, "alex")
+    sidebar = page.locator("#chat-list")
+    sidebar.get_by_role("button", name="First.npz").click()
+    expect(page.locator("#model")).to_have_value(first["id"])
+    expect(page.locator("#review-test")).to_be_enabled()
+    expect(page.locator("#reference")).to_have_value("Clean reach")
+    fields = ["#one-run-instruction", "#joint-goal-1", "#joint-goal-2", "#joint-tolerance"]
+    assert [page.locator(field).input_value() for field in fields] == ["touch the marked spot", "1", "-0.5", "0.5"]
+
+    sidebar.get_by_role("button", name="Second.npz").click()
+    expect(page.locator("#model")).to_have_value(second["id"])
+    expect(page.locator("#review-test")).to_be_enabled()
+    expect(page.locator("#reference")).to_be_hidden()
+    expect(page.locator("#reference")).to_have_value("")
+    page.locator("#one-run-task").check()
+    expect(page.locator("#one-run-instruction")).to_be_visible()
+    assert [page.locator(field).input_value() for field in fields] == ["", "", "", ""]
+    expect(page.locator("#review-test")).to_be_disabled()
