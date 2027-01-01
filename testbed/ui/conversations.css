@@ -26,6 +26,10 @@ main.with-history {
 #chat-list button[aria-current] { background: var(--soft); color: var(--accent); }
 #chat-list button:focus-visible { outline-offset: -2px; }
 #history-note { font-size: .84rem; }
+#history-storage { font-size: .82rem; color: var(--muted); line-height: 1.45; white-space: pre-line; }
+#history-storage.warning { color: var(--warn); }
+#reuse-upload { display: flex; align-items: center; gap: 8px; margin-top: 8px; flex-wrap: wrap; }
+#saved-upload { flex: 1 1 12rem; }
 #history-note:empty, #chat-list:empty { display: none; }
 #history-note.error, #delete-chat { color: var(--fail); }
 #chat-actions { border-top: 1px solid var(--line); padding-top: 12px; }
@@ -140,7 +144,7 @@ main.with-history {
   #conversations {
     grid-template-columns: auto minmax(0, 1fr); gap: 8px; margin-bottom: 16px; padding: 12px;
   }
-  .history-heading, #chat-actions, #history-note, #chat-list { grid-column: 1 / -1; }
+  .history-heading, #chat-actions, #history-note, #history-storage, #chat-list { grid-column: 1 / -1; }
   #chat-list { max-height: 16dvh; }
   #chat-list button { padding-block: 6px; }
   #history-note:not(:empty) { grid-column: 1 / -1; }

@@ -29,6 +29,10 @@ window.addEventListener("session-ready", () => {
   }
 
   function addModel(item) {
+    if ([...model.options].some(option => option.value === item.id)) {
+      model.value = item.id;
+      return;
+    }
     const label = item.model_type ? modelLabel(item) : `${item.name} · ${item.sha256.slice(0, 8)}`;
     if (model.disabled) model.replaceChildren();
     const choice = new Option(label, item.id);
@@ -51,14 +55,51 @@ window.addEventListener("session-ready", () => {
 
   async function initialize() {
     const [catalog, machines] = await Promise.all([api("models"), accountSite ? {allowed: []} : api("machines")]);
-    catalog.forEach(addModel);
-    if (catalog.length) model.dispatchEvent(new Event("change"));
+    if (!workspaceTab || profile.revision) {
+      catalog.forEach(addModel);
+      if (catalog.length) model.dispatchEvent(new Event("change"));
+    }
     if (machine) {
       machines.allowed.forEach(name => machine.add(new Option(name, name)));
       if (machines.last) showCheck(machines.last);
       byId("connection").hidden = !machines.allowed.length;
     }
     if (accountSite) linkedModels(model, addModel, resetReview);
+    if (workspaceTab) {
+      const options = byId("model-options");
+      const saved = byId("saved-upload");
+      options.querySelector("summary").textContent = "Saved uploads & links";
+      options.addEventListener("toggle", async () => {
+        if (!options.open) return;
+        try {
+          const items = await api("conversations/uploads");
+          saved.replaceChildren(new Option("Choose an upload", ""),
+            ...items.map(item => new Option(modelLabel(item), item.id)));
+          byId("reuse-upload").hidden = !items.length;
+        } catch (error) { failure(error); }
+      });
+      byId("reuse-upload").onsubmit = async event => {
+        event.preventDefault();
+        const id = saved.value;
+        const current = profile.conversation;
+        resetReview();
+        byId("use-upload").disabled = true;
+        try {
+          const item = await window.workspaceHistory.edit(() => api("conversations/uploads", {id}));
+          if (current !== profile.conversation) return;
+          addModel(item);
+          model.dispatchEvent(new Event("change"));
+          window.dispatchEvent(new CustomEvent("workspace-upload", {detail: item}));
+        } catch (error) { failure(error); }
+        finally { byId("use-upload").disabled = false; }
+      };
+      window.addEventListener("conversation-opened", ({detail}) => {
+        model.replaceChildren(new Option("Select a model above", ""));
+        model.disabled = true;
+        detail.models.forEach(addModel);
+        byId("update-model").hidden = !model.selectedOptions[0]?.dataset.linked;
+      });
+    }
     upload.disabled = false;
     window.dispatchEvent(new Event("models-ready"));
   }
@@ -518,6 +559,7 @@ window.addEventListener("session-ready", () => {
     review.disabled = approve.disabled = true;
     try {
       if (!id) id = (await api("approve", pending)).id;
+      window.workspaceHistory?.storage();
       pending = null;
       resetReview();
       byId("test-results").hidden = true;
@@ -549,6 +591,7 @@ window.addEventListener("session-ready", () => {
       showReport(state, id);
     } catch (error) { resetReview(); failure(error); }
     finally {
+      window.workspaceHistory?.storage();
       cancel.hidden = true;
       approve.disabled = false;
       delete review.dataset.busy;
