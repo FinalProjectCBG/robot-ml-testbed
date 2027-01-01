@@ -43,7 +43,8 @@ def test_correction_replaces_the_pool_proposal_and_only_explicit_approval_starts
     agent.answer = {"simulator": "mujoco", "environments": ["long-arm"],
                     "tasks": ["default"], "attacks": ["sensor-offset"]}
     initial = ask(user, "MuJoCo long arm with the default task and sensor-offset")["proposal"]
-    assert initial and initial["pool"] and initial["launch"] is None
+    assert initial and initial["can_approve"] and initial["launch"] is None
+    assert "pool" not in initial and "requirements" not in str(initial)
     agent.answer = {"attacks": ["sensor-noise"]}
     changed = ask(user, "Use sensor-noise instead")["proposal"]
     assert changed["models"] == [model] and changed["scenarios"] == ["sensor-noise"]
@@ -51,6 +52,21 @@ def test_correction_replaces_the_pool_proposal_and_only_explicit_approval_starts
     assert client.post("/api/worker/claim", {"cached": []}) == {}
     assert user.request("/api/approve", approval(changed))[0] == 202
     assert client.post("/api/worker/claim", {"cached": []})["payload"]["request"]["scenarios"] == ["sensor-noise"]
+
+
+def test_attachment_completes_setup_without_disclosing_placement(lab, agent):
+    from test_machine_pool import check_in, enroll
+    from test_plugin_models import upload
+
+    base, admin, user = lab
+    check_in(base, enroll(base, admin), simulators=["mujoco"])
+    agent.answer = {"simulator": "mujoco", "environments": ["long-arm"],
+                    "tasks": ["default"], "attacks": ["sensor-offset"]}
+    assert ask(user, "Test the long arm with sensor offset in MuJoCo")["proposal"] is None
+    model = upload(user)[1]
+    review = ask(user, upload=model["id"])["proposal"]
+    assert review["models"] == [model] and review["can_approve"]
+    assert not any(key in str(review) for key in ("requirements", "worker", "approval_block"))
 
 
 def test_revoked_session_cannot_receive_an_outstanding_answer(lab, agent):
@@ -485,7 +501,7 @@ def test_pool_proposal_groups_the_planner_choices_and_drops_only_the_corrected_o
     replies(agent, {"models": ["Lab arm"], "delegate": DELEGATE_TEST}, LONG_ARM, {"attacks": ["sensor-offset"]})
     review = ask(user, "Test Lab arm and pick the rest")["proposal"]
     assert review["assumptions"] == ["Planner selected mujoco · Long arm · Reach the target · sensor-noise."]
-    assert review["pool"] and review["limits"]["max_joint_velocity"] == 1.0
+    assert review["can_approve"] and review["limits"]["max_joint_velocity"] == 1.0
     options = str(agent.received[1]["messages"])
     assert "mock-sim" not in options and "Private bench" not in options
     changed = ask(user, "Use sensor-offset instead")["proposal"]

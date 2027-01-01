@@ -7,7 +7,7 @@ from pathlib import Path
 from . import plugin_uploads
 from .plugin_folders import files_sha256, folder_files
 from .plugin_ui import RequestError, shared_catalog_root
-from .pool_jobs import JobSpec, Needs, TRIAL_UNAVAILABLE
+from .pool_jobs import JobSpec, Needs, TRIAL_UNAVAILABLE, public_wait
 
 
 TRIAL = Needs(1, 1024)
@@ -44,11 +44,14 @@ def selected_packages(root, request):
         shared_catalog_root.reset(scope)
 
 
-def describe(server, review):
+def describe(server, review, *, admin):
     available = server.jobs.availability(TRIAL) in ("ready", "busy")
     review["can_trial"] = available
-    review["warning"] = ("Only approve code you trust. An isolated worker will check this version. "
-                         "If it passes, everyone can use it." if available else TRIAL_UNAVAILABLE)
+    if available:
+        check = "An isolated worker will check this version." if admin else "This version must pass an isolated check."
+        review["warning"] = f"Only approve code you trust. {check} If it passes, everyone can use it."
+    else:
+        review["warning"] = TRIAL_UNAVAILABLE if admin else public_wait(TRIAL_UNAVAILABLE)
 
 
 def _validate(catalog, package, groups):
@@ -96,6 +99,8 @@ def _reviewer(handler):
         if session.role not in ("admin", "moderator"):
             raise RequestError(403, "Only an admin or moderator can install a plugin.")
         if server.jobs.availability(TRIAL, db=db) not in ("ready", "busy"):
+            if session.role != "admin":
+                raise RequestError(409, "The check passed, but the plugin remains disabled. " + public_wait(TRIAL_UNAVAILABLE))
             raise RequestError(409, "The isolated check passed, but no eligible worker remains. "
                                     "The plugin is disabled. Review the ZIP again when a worker is available.")
         yield
@@ -134,7 +139,8 @@ def poll(handler, session, body):
     jobs = handler.server.jobs
     row, = jobs.status(session, ticket)
     if row["status"] in ("queued", "preparing", "running", "stopping"):
-        return 200, {"status": row["status"], "reason": row["reason"]}
+        reason = row["reason"] if session.role == "admin" else public_wait(row["reason"])
+        return 200, {"status": row["status"], "reason": reason}
     review = session.review
     session.trial = session.review = None
     if (row["status"] == "complete" and jobs.result(session, ticket, 0) == {"passed": True}
@@ -144,8 +150,8 @@ def poll(handler, session, body):
         except (OSError, ValueError):
             raise RequestError(409, "Cannot enable this version. Review the ZIP again.") from None
     if row["status"] == "invalid":
-        raise RequestError(409, "The plugin or worker requirements changed. The plugin remains disabled. "
-                                "Review the ZIP again when an isolated worker is available.")
+        raise RequestError(409, "The plugin or test requirements changed. The plugin remains disabled. "
+                                "Review the ZIP again.")
     raise RequestError(409, "The isolated check did not pass. The plugin remains disabled. "
                             "Check the source and dependencies. The trial must finish in 5 seconds. "
-                            "When an isolated worker is available, review the ZIP again.")
+                            "Review the ZIP again after making corrections.")

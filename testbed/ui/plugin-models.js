@@ -286,8 +286,9 @@ window.addEventListener("session-ready", () => {
   function showProposal(result) {
     approve.hidden = false;
     if (accountSite) {
-      approve.disabled = !result.pool;
-      byId("approval-note").hidden = !!result.pool;
+      approve.disabled = !(result.can_approve ?? result.pool);
+      byId("approval-note").textContent = approve.disabled ? result.approval_block ?? profile.worker_block : "";
+      byId("approval-note").hidden = !approve.disabled;
     }
     byId("review-reference").hidden = true;
     pending = {id: result.id, digest: result.digest};
@@ -403,7 +404,7 @@ window.addEventListener("session-ready", () => {
       return [status, progress, source[part.reuse]].filter(Boolean).join(" · ");
     }
     if (part.status === "starting" || part.status === "running") {
-      const remote = {queued: "Queued on worker", uploading: "Sending test files", "copying back": "Reading results"};
+      const remote = {queued: accountSite ? "Queued" : "Queued on worker", uploading: "Sending test files", "copying back": "Reading results"};
       const stage = remote[part.stage] || (part.status === "starting" ? "Starting" : "Running");
       const scenario = part.current_scenario === "baseline" ? "Clean baseline" : part.current_scenario;
       return [stage, scene, scenario].filter(Boolean).join(" · ");
@@ -671,9 +672,9 @@ window.addEventListener("session-ready", () => {
           showApproval(state);
         }
         if (["complete", "failed", "partial", "cancelled", "interrupted", "invalid"].includes(state.status)) break;
-        if (state.pool || state.pairs.length > 1) showReport(state, id);
+        if (accountSite || state.pairs.length > 1) showReport(state, id);
         if (state.status === "cancelling") feedback("Cancelling");
-        else if (state.pool || state.pairs.length > 1) feedback("");
+        else if (accountSite || state.pairs.length > 1) feedback("");
         else feedback(progressLabel(state.results[0], state.simulator + " · " + state.preset.label));
         await new Promise(resolve => setTimeout(resolve, 300));
       } while (true);

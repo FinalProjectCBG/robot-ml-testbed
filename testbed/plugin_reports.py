@@ -89,7 +89,8 @@ def readable(summary):
     runtime = "isolated" if summary.get("runtime") == "isolated" else model.get("machine", "local")
     pin = model.get("manifest")
     version = f'{pin["repository"]} · {pin["checkpoint"]} · Revision {pin["revision"]}' if pin else model["sha256"]
-    lines = [model["name"], f'{summary["model_type"]} · {runtime}', version,
+    family = summary["model_type"]
+    lines = [model["name"], f"{family} · {runtime}" if "runtime" in summary else family, version,
              f'{summary["preset"]["simulator"]} · {summary["preset"]["label"]}',
              f'{task["label"]} · {task["instruction"]}' if task else "Simulator task", ""]
     preset = summary["preset"]

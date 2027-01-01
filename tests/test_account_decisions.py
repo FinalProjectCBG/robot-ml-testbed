@@ -316,7 +316,8 @@ def test_chrome_shows_private_decisions_and_a_separate_role_change(start_demo, t
         expect(maya.locator("#upload-model")).to_be_enabled()
         maya.locator("#upload-model").set_input_files(POLICY)
         maya.locator("#review-test").click()
-        expect(maya.locator("#approval-note")).to_contain_text("isolated worker")
+        expect(maya.locator("#approval-note")).to_contain_text("Testing is unavailable")
+        expect(maya.locator("#approval-note")).not_to_contain_text("worker")
         expect(maya.locator("#approve-test")).to_be_disabled()
         with maya.expect_response(base + "/api/campaign/discard") as discarded:
             maya.get_by_role("button", name="Cancel proposal").click()

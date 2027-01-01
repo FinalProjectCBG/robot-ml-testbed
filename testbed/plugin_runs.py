@@ -273,9 +273,13 @@ def preview(server, session, selection, *, legacy=False, metadata_only=False, sa
     ticket = secrets.token_hex(16)
     digest = campaign_digest(selection, summary, jobs)
     if saved and not jobs:
-        raise RequestError(409, "No eligible worker is available. Ask an admin to check the machine pool.")
+        reason = ("No eligible worker is available. Ask an admin to check the machine pool." if session.role == "admin"
+                  else pool_campaign.TEST_UNAVAILABLE)
+        raise RequestError(409, reason)
     if saved and digest != saved["proposal"]["digest"]:
         change = changed_input(saved["proposal"], summary)
+        if change == "worker requirements" and session.role != "admin":
+            change = "test requirements"
         raise RequestError(409, f"The saved {change} changed. Choose a replacement in Advanced setup.")
     session.pending = ticket, digest, copy.deepcopy(selection), summary, jobs
     return dict(summary, id=ticket, digest=digest)
@@ -482,6 +486,9 @@ def resolve_campaign(server, session, selection, *, metadata_only=False, coverag
     if coverage_only:
         return rows
     if not any("reason" not in row for row in rows):
+        if metadata_only and session.role != "admin":
+            from .pool_campaign import public_pair
+            rows = [public_pair(row) for row in rows]
         if len(rows) == 1:
             row = rows[0]
             reason = row["reason"]
