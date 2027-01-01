@@ -152,6 +152,10 @@ class AccountServer(ThreadingHTTPServer):
             # Retry at the next sweep. Every worker request also checks access.
             pass
 
+    def session_for(self, token):
+        with self.session_lock:
+            return self.sessions.get(token)
+
     def check_session(self, token, session, *, active=False):
         with self.session_lock:
             now = self.clock()
@@ -370,8 +374,7 @@ class AccountHandler(PluginHandler):
             name = data["username"]
             return self.sign_in("urn:testbed:offline", name, name, name + "@example.test", started)
 
-        with server.session_lock:
-            session = server.sessions.get(cookie.value) if cookie else None
+        session = server.session_for(cookie.value) if cookie else None
         if not session:
             return self.error(401, "Sign in first.")
         # Check the open page's session on polls too. Another tab may have

@@ -177,6 +177,43 @@ def test_private_upload_runs_from_checked_bytes_without_entering_cache(lab, tmp_
     assert not any(p.is_file() and p.stat().st_size for p in cache.rglob("*"))
 
 
+@pytest.mark.parametrize("change", ["role", "suspend", "signout"])
+def test_approved_campaigns_rotate_accounts_and_stop_only_revoked_work(lab, change):
+    from test_pool_jobs import claim, event, finish, start
+    from testbed.worker_client import WorkerError
+
+    base, admin, user, identity = lab
+    client = WorkerClient(base, identity["token"])
+    check_in(base, identity, simulators=["mujoco"], clean=True)
+    presets = ["default", "long-arm"]
+    first = launch(admin, selection(admin, environments=presets, attacks=["sensor-noise"]))
+    second = launch(user, selection(user, environments=presets))
+    assert admin.request("/api/runs/" + second)[0] == user.request("/api/runs/" + first)[0] == 404
+    jobs = []
+    for index, scenario in enumerate(["sensor-noise", "sensor-offset", "sensor-noise"]):
+        job = claim(client)
+        assert job["payload"]["request"]["scenarios"] == [scenario]
+        assert start(client, job, "fetched")["executor"] == index
+        jobs.append(job)
+    assert not claim(client)
+    rows = user.request("/api/runs/" + second)[1]["results"]
+    assert [row["status"] for row in rows] == ["running", "queued"]
+    if change == "signout":
+        assert user.request("/api/end-session", {})[0] == 200
+    else:
+        action = decision(account(admin), change, **({"role": "moderator"} if change == "role" else {}))
+        assert admin.request("/api/admin/accounts", action)[0] == 200
+    assert event(client, jobs[1], "poll")["stop"]
+    assert all(not event(client, jobs[index], "poll")["stop"] for index in (0, 2))
+    with pytest.raises(WorkerError):
+        finish(client, jobs[1], late=True)
+    assert user.request("/api/runs/" + second)[0] == 401
+    rows = admin.request("/api/runs/" + first)[1]["results"]
+    assert [row["status"] for row in rows] == ["running", "running"]
+    event(client, jobs[1], "failure", cleaned=True)
+    assert not claim(client)
+
+
 def four_jobs(user):
     from test_plugin_models import upload
 

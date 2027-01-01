@@ -19,6 +19,15 @@ def machine(site, name="Bench 1", **facts):
     return worker
 
 
+def authenticated_visit(server, client):
+    """Bind trusted queue inputs to the exact session authenticated over HTTP."""
+    from http.cookies import SimpleCookie
+
+    assert client.request("/api/session")[0] == 200
+    cookie, = SimpleCookie(client.cookie).values()
+    return server.session_for(cookie.value)
+
+
 @pytest.fixture
 def site(tmp_path):
     site = SimpleNamespace(now=0)
@@ -27,7 +36,7 @@ def site(tmp_path):
     threading.Thread(target=server.serve_forever, args=(0.02,), daemon=True).start()
     try:
         site.admin = first_admin(site.base, tmp_path)
-        site.visit = list(server.sessions.values())[-1]
+        site.visit = authenticated_visit(server, site.admin)
         site.worker = machine(site)
         yield site
     finally:
@@ -163,7 +172,7 @@ def approved_user(site):
     pending(site.base)
     assert site.admin.request("/api/admin/accounts", decision(account(site.admin)))[0] == 200
     client = demo_user(site.base)
-    return client, list(site.server.sessions.values())[-1]
+    return client, authenticated_visit(site.server, client)
 
 
 def test_account_turns_span_visits_and_cache_preference_preserves_oldest_compatible_job(site):
@@ -171,8 +180,7 @@ def test_account_turns_span_visits_and_cache_preference_preserves_oldest_compati
 
     queue = site.server.jobs
     _, maya = approved_user(site)
-    demo_user(site.base, "alex")
-    other_visit = list(site.server.sessions.values())[-1]
+    other_visit = authenticated_visit(site.server, demo_user(site.base, "alex"))
     hot = machine(site, "Warm")
     revision = "b" * 40
     linked = Needs(1, 1024, revisions=(revision,))
@@ -310,8 +318,7 @@ def test_sign_out_during_start_check_cancels_only_that_visit_and_rejects_stale_a
     event(worker, waiting, "failure", cleaned=True)
     with pytest.raises(RequestError):
         queue.submit(site.visit, "new", [JobSpec(Needs(1, 512), {})])
-    demo_user(site.base, "alex")
-    fresh = list(site.server.sessions.values())[-1]
+    fresh = authenticated_visit(site.server, demo_user(site.base, "alex"))
     with pytest.raises(RequestError):
         queue.result(fresh, "review", 0)
 
@@ -378,8 +385,7 @@ def test_plugin_trials_require_current_reviewer_and_matching_success_on_the_assi
     with pytest.raises(RequestError):
         queue.submit(maya, "illegal", [trial])
     assert site.admin.request("/api/admin/accounts", decision(account(site.admin), "role", role="moderator"))[0] == 200
-    demo_user(site.base)
-    reviewer = list(site.server.sessions.values())[-1]
+    reviewer = authenticated_visit(site.server, demo_user(site.base))
     queue.submit(reviewer, "trust", [trial])
     job = claim(worker)
     assert job["kind"] == "trial" and job["payload"]["digest"] == "abc"
@@ -517,8 +523,7 @@ def test_restart_discards_queue_and_old_assignments_even_after_worker_reconnects
         with pytest.raises(WorkerError):
             finish(returning, old, stale=True)
         assert not claim(returning)
-        demo_user(base, "alex")
-        fresh = list(restarted.sessions.values())[-1]
+        fresh = authenticated_visit(restarted, demo_user(base, "alex"))
         from testbed.plugin_ui import RequestError
         with pytest.raises(RequestError):
             restarted.jobs.status(fresh, "old")
