@@ -272,6 +272,7 @@ def test_unknown_ambiguous_and_code_dependent_adapters_are_explained_and_skipped
     for config, hint in [
         ({"type": "smolvla", "auto_map": {"AutoModel": "run.Custom"}}, "code"),
         ({"type": "smolvla", "trust_remote_code": True}, "code"),
+        ({"type": "smolvla", "custom_pipelines": {"serve": {"impl": "run.Custom"}}}, "code"),
         ({"type": "smolvla", "model_type": "qwen2"}, "ambiguous"),
         ({"model_type": "qwen2", "architectures": ["CustomForCausalLM"]}, "adapter"),
         ({"model_type": "dreamer"}, "adapter"),
