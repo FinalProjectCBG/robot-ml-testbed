@@ -1,7 +1,7 @@
 body:has(main.with-history #test-results[hidden]) #new-run { display: none; }
 main.with-history {
-  width: 100%; display: grid; grid-template-columns: clamp(208px, 17vw, 272px) minmax(0, 1fr);
-  grid-template-rows: auto minmax(0, 1fr); gap: 0 16px; padding: 16px;
+  width: 100%; display: grid; grid-template-columns: clamp(196px, var(--history-width, clamp(208px, 17vw, 272px)), min(400px, 100% - 752px)) 16px minmax(0, 1fr);
+  grid-template-rows: auto minmax(0, 1fr); gap: 0; padding: 16px;
 }
 #conversations {
   grid-row: 1 / 3; display: grid; gap: 12px; grid-template-columns: minmax(0, 1fr);
@@ -45,14 +45,52 @@ main.with-history {
 #confirm-chat.danger { color: var(--fail-bg); background: var(--fail); }
 
 /* The signed-in Workspace keeps the chat and the current test independently scrollable. */
-#test-pane:not(:has(> :not([hidden]))) { display: none; }
+.panel-button {
+  display: grid; place-items: center; width: 36px; padding: 0;
+  background: none; color: var(--muted);
+}
+.panel-button svg { width: 20px; height: 20px; }
+.panel-button:hover, .panel-button[aria-expanded=false] { color: var(--accent); background: var(--soft); }
+#toggle-results { margin-left: auto; }
+main.results-only, main.hide-history { grid-template-columns: minmax(0, 1fr); }
+.panel-divider {
+  display: grid; place-items: center; cursor: col-resize; touch-action: none; user-select: none;
+}
+.panel-divider::before {
+  content: ""; width: 4px; height: 42px; background: var(--edge); border-radius: 2px;
+}
+.panel-divider:is(:hover, :focus-visible, :active)::before { background: var(--accent); }
+#history-divider { grid-row: 1 / 3; grid-column: 2; }
+.results-only :is(#conversations, #history-divider, #setup),
+.hide-history :is(#conversations, #history-divider),
+main:is(.hide-results, :not(.has-results)) :is(#test-pane, #results-divider) { display: none; }
 .with-history #workspace {
   display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr);
-  min-height: 0; gap: 16px;
+  min-height: 0; gap: 0;
 }
-.with-history #workspace:has(#test-pane > :not([hidden])) {
-  grid-template-columns: minmax(0, 47fr) minmax(0, 53fr);
+.has-results:not(.hide-results, .results-only) #workspace {
+  grid-template-columns: minmax(0, 1fr) 16px clamp(360px, var(--results-width, calc((100% - 16px) * .53)), 100% - 376px);
 }
+main.results-only #workspace { grid-template-columns: 16px minmax(0, 1fr); }
+#panel-actions {
+  display: flex; align-items: center; gap: 10px; position: sticky; top: 0; z-index: 2;
+  padding: 10px 14px 10px 20px; background: var(--panel);
+  border-bottom: 1px solid var(--line);
+}
+#proposal-heading { font-size: 1.08rem; margin-right: auto; }
+#test-pane #test-results > .actions, #test-pane:has(#test-results[hidden]) #comparison-status,
+main:not(.results-only) #restore-panels, .expanded #restore-panels,
+#test-pane:not(.expanded) #fullscreen-results :is(span, path:last-child),
+.expanded #fullscreen-results path:first-child { display: none; }
+#fullscreen-results { flex: none; }
+.expanded #fullscreen-results {
+  display: flex; gap: 8px; width: auto; padding-inline: 12px; color: var(--accent); background: var(--soft);
+}
+#test-pane.expanded {
+  position: fixed; inset: 0; width: 100%; height: 100dvh; max-height: none; z-index: 10;
+  border: none; border-radius: 0; overscroll-behavior: contain;
+}
+.expanded .studio canvas { height: clamp(260px, 57dvh, 960px); }
 .with-history #setup {
   width: min(100%, 820px); justify-self: center; padding: 8px 12px; margin: 0;
   border: none; background: none; overflow-y: auto; gap: 12px;
@@ -121,11 +159,8 @@ main.with-history {
   background: var(--panel); overflow: auto;
 }
 #test-pane #test-review {
-  display: flex; flex-direction: column; gap: 12px; min-height: 100%; padding: 0 20px;
+  display: flex; flex-direction: column; gap: 12px; min-height: calc(100% - 57px); padding: 12px 20px 0;
   border-top: none; font-size: .92rem;
-}
-#proposal-heading {
-  padding-block: 18px; font-size: 1.08rem; border-bottom: 1px solid var(--line);
 }
 #test-pane #test-review > .actions {
   position: sticky; bottom: 0; margin-top: auto; background: var(--panel); padding-block: 14px;
@@ -148,7 +183,8 @@ main.with-history {
   #chat-list { max-height: 16dvh; }
   #chat-list button { padding-block: 6px; }
   #history-note:not(:empty) { grid-column: 1 / -1; }
-  .with-history #workspace { display: flex; flex-direction: column; }
+  .panel-divider { display: none; }
+  .with-history #workspace { display: flex; flex-direction: column; gap: 16px; }
   .with-history #setup { padding: 0 4px; width: 100%; max-height: none; }
   .with-history #chat-log { flex: 0 1 auto; max-height: 36dvh; min-height: 100px; }
   .with-history #chat-log:has(#chat-welcome):not(:has(.msg)) { min-height: min(34dvh, 340px); }
