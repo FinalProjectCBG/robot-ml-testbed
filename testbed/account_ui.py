@@ -254,7 +254,8 @@ class AccountHandler(PluginHandler):
 
     def end_headers(self):
         if self.workspace_session and self.command == "POST" and self.path in (
-                "/api/models", "/api/model-links", "/api/campaign", "/api/propose", "/api/workspace/chat"):
+                "/api/models", "/api/model-links", "/api/campaign", "/api/propose", "/api/workspace/chat",
+                "/api/conversations/uploads"):
             session = self.workspace_session[1]
             self.send_header("X-Conversation", session.conversation)
             self.send_header("X-Revision", str(session.revision))
@@ -329,7 +330,7 @@ class AccountHandler(PluginHandler):
                     session.revision = 0
                 if self.path == "/api/models":
                     session.draft["models"] = [result["id"]]
-                    self.server.history.save(session, result["name"])
+                    self.server.history.save(session, result["name"], policy=result)
                 if self.path in ("/api/campaign", "/api/propose"):
                     session.draft = session.pending[2]
                     task = result.get("task") or {}
@@ -503,9 +504,17 @@ class AccountHandler(PluginHandler):
 
     def workspace(self, session):
         activate_tab(session, self.headers.get("X-Workspace-Tab"))
+        if self.path in ("/api/models", "/api/model-links", "/api/campaign", "/api/propose", "/api/approve",
+                         "/api/simulators", "/api/attacks", "/api/workspace/chat"):
+            self.server.history.forget_deleted(session)
         if self.command == "POST" and self.path in (
-                "/api/models", "/api/model-links", "/api/campaign", "/api/propose", "/api/approve"):
+                "/api/models", "/api/model-links", "/api/campaign", "/api/propose", "/api/approve",
+                "/api/conversations/uploads"):
             self.server.history.check_edit(session, self.headers)
+        if self.path == "/api/conversations/uploads":
+            if self.command == "GET":
+                return self.send(200, self.server.history.uploads(session))
+            return self.send(200, self.server.history.reuse(session, self.read_json()))
         match = re.fullmatch(r"/api/conversations/([\w-]+)/(open|rename|delete)", self.path)
         if match and self.command == "POST":
             identity, action = match.groups()
@@ -521,7 +530,7 @@ class AccountHandler(PluginHandler):
             else:
                 if data:
                     return self.error(400, "Open a saved conversation without changing it.")
-                saved = self.server.history.get(session, identity)
+                saved = self.server.history.get(session, identity, opening=True)
             session.pending = session.chat_turn = session.last_run = None
             session.checkpoints.clear()
             session.assumptions.clear()

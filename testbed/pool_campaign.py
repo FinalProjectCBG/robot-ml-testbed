@@ -138,17 +138,12 @@ def plan(server, gate, jobs, pair, request, catalog, reference):
                  "sources": sources, "need": vars(need)})
 
 
-def _source(session, source):
+def _source(server, session, source):
     if "revision" in source:
         return source
-    path = session.root / (source["id"] + ".npz")
-    try:
-        with path.open("rb") as stream:
-            data = stream.read(MAX_MODEL_BYTES + 1)
-        if path.is_symlink() or len(data) > MAX_MODEL_BYTES or hashlib.sha256(data).hexdigest() != source["sha256"]:
-            raise ValueError
-    except (OSError, ValueError):
-        raise RequestError(409, "The uploaded model changed. Review a fresh proposal.") from None
+    data = server.history.policy(session, source["id"])
+    if len(data) > MAX_MODEL_BYTES or hashlib.sha256(data).hexdigest() != source["sha256"]:
+        raise RequestError(409, "The uploaded model changed. Review a fresh proposal.")
     return {"data": base64.b64encode(data).decode("ascii"), "sha256": source["sha256"]}
 
 
@@ -183,7 +178,7 @@ def _valid(server, session, job):
                                                   {"attacks": selected}, [current], reference)
         if verified["matches"] != matches or selected_packages(server.catalog_root, request) != job["plugins"]:
             return False
-        _source(session, job["sources"]["model"])
+        _source(server, session, job["sources"]["model"])
         return vars(_requirements(server, request, job["sources"].values(), job["plugins"])) == job["need"]
     finally:
         shared_catalog_root.reset(token)
@@ -211,7 +206,7 @@ def submit(handler, session):
     pairs = (pair for pair in summary["pairs"] if not pair.get("reason"))
     for index, job in enumerate(jobs):
         request = job["request"]
-        payload = {role: _source(session, source) for role, source in job["sources"].items()}
+        payload = {role: _source(server, session, source) for role, source in job["sources"].items()}
         payload.update(request=execution_request(request), plugins=job["plugins"], policy=job["policy"])
         specs.append(JobSpec(Needs(**job["need"]), payload, validate=partial(_valid, server, session, job)))
         children.append(dict(status="queued", model=next(pairs)["model"], index=index, preset=request["metadata"]["preset"],

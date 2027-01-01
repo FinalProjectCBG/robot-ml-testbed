@@ -17,6 +17,12 @@ TAB_FIELDS = ("conversation", "revision", "history", "draft", "delegate", "assum
               "pending_link", "checkpoints", "pending", "chat_turn", "last_run")
 
 
+def model_ids(draft):
+    if "models" in draft:
+        return draft["models"]
+    return [draft["model"]] if "model" in draft else []
+
+
 def activate_tab(session, tab):
     if tab == session.tab:
         return
@@ -46,6 +52,16 @@ class Conversations:
                 messages TEXT NOT NULL
             )""")
             db.execute("CREATE INDEX IF NOT EXISTS recent ON conversations (issuer, subject, updated DESC)")
+            db.execute("""CREATE TABLE IF NOT EXISTS history_inputs (
+                id TEXT PRIMARY KEY, issuer TEXT NOT NULL, subject TEXT NOT NULL,
+                model TEXT NOT NULL, data BLOB, link TEXT
+            )""")
+            db.execute("CREATE INDEX IF NOT EXISTS owner_inputs ON history_inputs (issuer, subject)")
+            db.execute("""CREATE TABLE IF NOT EXISTS conversation_inputs (
+                conversation TEXT REFERENCES conversations(id) ON DELETE CASCADE,
+                input TEXT REFERENCES history_inputs(id), PRIMARY KEY (conversation, input)
+            )""")
+            db.execute("CREATE INDEX IF NOT EXISTS input_uses ON conversation_inputs (input)")
 
     @contextmanager
     def connect(self):
@@ -53,6 +69,7 @@ class Conversations:
             raise sqlite3.OperationalError("Linked history store")
         with closing(sqlite3.connect(self.path.absolute().as_uri() + "?mode=rw", uri=True)) as db:
             db.row_factory = sqlite3.Row
+            db.execute("PRAGMA foreign_keys=ON")
             with db:
                 yield db
 
@@ -71,10 +88,65 @@ class Conversations:
             raise RequestError(404, "Conversation not found.")
         return row
 
-    def get(self, session, identity):
+    def get(self, session, identity, *, opening=False):
         with self.connect() as db:
+            db.execute("BEGIN")
             row = self._find(db, session, identity)
-            return dict(row, draft=json.loads(row["draft"]), messages=json.loads(row["messages"]))
+            draft = json.loads(row["draft"])
+            saved = dict(row, draft=draft, messages=json.loads(row["messages"]))
+            if opening:
+                saved["models"] = []
+                for key in model_ids(draft):
+                    item = db.execute("""SELECT model, link FROM history_inputs
+                                         WHERE id=? AND issuer=? AND subject=?""", (key, *session.identity)).fetchone()
+                    if item:
+                        session.models[key] = json.loads(item["model"])
+                        saved["models"].append(session.models[key])
+                        if item["link"]:
+                            session.model_links[key] = tuple(json.loads(item["link"]))
+            return saved
+
+    def policy(self, session, key):
+        with self.connect() as db:
+            row = db.execute("""SELECT data FROM history_inputs WHERE id=? AND issuer=? AND subject=?""",
+                             (key, *session.identity)).fetchone()
+            if not row:
+                raise RequestError(404, "Private upload unavailable.")
+            return row["data"]
+
+    def uploads(self, session):
+        with self.connect() as db:
+            return [json.loads(row["model"]) for row in db.execute("""
+                SELECT model FROM history_inputs WHERE issuer=? AND subject=? AND data IS NOT NULL
+                ORDER BY rowid DESC""", session.identity)]
+
+    def reuse(self, session, data):
+        key = data.get("id")
+        if set(data) != {"id"} or not isinstance(key, str):
+            raise RequestError(400, "Choose one saved upload.")
+        with self.connect() as db:
+            row = db.execute("""SELECT model FROM history_inputs
+                                WHERE id=? AND issuer=? AND subject=? AND data IS NOT NULL""",
+                             (key, *session.identity)).fetchone()
+            if not row:
+                raise RequestError(404, "Private upload unavailable.")
+            model = json.loads(row["model"])
+        session.pending = session.chat_turn = None
+        session.draft["models"] = [key]
+        self.save(session, model["name"])
+        session.models[key] = model
+        return model
+
+    def forget_deleted(self, session):
+        if not session.models:
+            return
+        with self.connect() as db:
+            available = {row["id"] for row in db.execute(
+                "SELECT id FROM history_inputs WHERE issuer=? AND subject=?", session.identity)}
+        for key in session.models.keys() - available:
+            del session.models[key]
+            session.model_links.pop(key, None)
+            (session.root / (key + ".npz")).unlink(missing_ok=True)
 
     @staticmethod
     def check_revision(row, revision):
@@ -152,8 +224,10 @@ class Conversations:
                 finally:
                     os.close(handle)
             db.execute("DELETE FROM conversations WHERE id=?", (identity,))
+            db.execute("""DELETE FROM history_inputs WHERE issuer=? AND subject=? AND NOT EXISTS
+                          (SELECT 1 FROM conversation_inputs WHERE input=history_inputs.id)""", session.identity)
 
-    def save(self, session, title, *, message=None, reply=None, upload=False):
+    def save(self, session, title, *, message=None, reply=None, upload=False, policy=None):
         with self.connect() as db:
             db.execute("BEGIN IMMEDIATE")
             messages = []
@@ -161,6 +235,15 @@ class Conversations:
                 row = self._find(db, session, session.conversation)
                 self.check_revision(row, session.revision)
                 messages = json.loads(row["messages"])
+            if policy:
+                key = policy["id"]
+                data = (session.root / (key + ".npz")).read_bytes()
+                db.execute("INSERT INTO history_inputs VALUES (?, ?, ?, ?, ?, NULL)",
+                           (key, *session.identity, json.dumps(policy), data))
+            for key in model_ids(session.draft):
+                if key in session.model_links:
+                    db.execute("INSERT OR IGNORE INTO history_inputs VALUES (?, ?, ?, ?, NULL, ?)",
+                               (key, *session.identity, json.dumps(session.models[key]), json.dumps(session.model_links[key])))
             # The first request fixes the suggested title. An upload event
             # alone leaves room for a more useful model and task label.
             requested = bool(message) and not upload
@@ -177,6 +260,11 @@ class Conversations:
                           WHERE issuer=excluded.issuer AND subject=excluded.subject""",
                        (session.conversation, *session.identity, title, time.time_ns(), json.dumps(session.draft),
                         json.dumps(messages), requested))
+            for key in model_ids(session.draft):
+                if not db.execute("SELECT 1 FROM history_inputs WHERE id=? AND issuer=? AND subject=?",
+                                  (key, *session.identity)).fetchone():
+                    raise RequestError(404, "Saved model unavailable.")
+                db.execute("INSERT OR IGNORE INTO conversation_inputs VALUES (?, ?)", (session.conversation, key))
         session.revision += 1
         if reply:
             session.history = messages[-12:]
