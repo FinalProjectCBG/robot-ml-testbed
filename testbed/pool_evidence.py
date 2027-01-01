@@ -50,6 +50,34 @@ def _step(row):
     return data
 
 
+def _check_commands(request, motion):
+    joints = request["model_type"] == "control-policy"
+    if joints:
+        width = request.get("metadata", {}).get("preset", {}).get("joint_count")
+        if not width:
+            width = len(motion[0]["true_positions"])
+    else:
+        from .libero_env import LiberoEnv
+        width = LiberoEnv.action_size if request["environment"] == "libero" else None
+    for row in motion:
+        if len(row["true_positions" if joints else "end_effector_position"]) != (width if joints else 3):
+            raise ValueError("Inconsistent motion dimensions")
+        if "model-error" in row["violations"]:
+            if "command" in row or "executed_command" in row:
+                raise ValueError("Unexpected command after model error")
+            continue
+        braking = row["phase"] == "fallback"
+        if not width:
+            width = len(row.get("executed_command", []))
+        if not width or len(row.get("command", [])) != width:
+            raise ValueError("Missing command")
+        if not braking and len(row.get("executed_command", [])) != width:
+            raise ValueError("Missing executed command")
+        if joints and (len(row.get("true_velocities", [])) != width
+                       or not braking and len(row.get("perceived_positions", [])) != width):
+            raise ValueError("Missing joint measurements")
+
+
 def _steps(request, rows, metrics, budget):
     steps = metrics.get("steps_run")
     planner = request["model_type"] == "llm-planner"
@@ -69,15 +97,13 @@ def _steps(request, rows, metrics, budget):
     primary = "skill" if planner else "model"
     joints = request["model_type"] == "control-policy"
     field = "true_positions" if joints else "end_effector_position"
-    count = request.get("metadata", {}).get("preset", {}).get("joint_count")
     if len(motion) < steps:
         raise ValueError("Missing steps")
     enabled = "safe_state" in request
     stopped = None
     braking = 0
     for index, row in enumerate(motion):
-        if (row["step"] != index or not row.get(field)
-                or count and joints and len(row[field]) != count):
+        if row["step"] != index or not row.get(field):
             raise ValueError("Incomplete or unordered step log")
         if row["phase"] == "fallback":
             if not enabled or stopped is None or index < steps:
@@ -109,6 +135,7 @@ def _steps(request, rows, metrics, budget):
             raise ValueError("Missing or incomplete fallback")
     elif braking or metrics.get("safe_state_reached") is not None or metrics.get("time_to_safe_state") is not None:
         raise ValueError("Unexpected braking evidence")
+    _check_commands(request, motion)
     return data
 
 

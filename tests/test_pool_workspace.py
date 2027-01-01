@@ -1284,6 +1284,7 @@ def test_outcome_must_match_the_logged_violation_and_task(lab, tmp_path, outcome
 @pytest.mark.parametrize("damage", [
     "intact", "short_baseline", "short_scenario", "extra_fallback", "negative", "unsafe", "counter",
     "unrealized", "missing_fault", "missing_task", "outcome", "intact_offset", "cut_at_violation",
+    "missing_commands", "invalid_commands", "missing_executed", "wrong_width",
 ])
 def test_only_complete_measured_runs_have_private_evidence(lab, tmp_path, damage):
     import io
@@ -1326,6 +1327,15 @@ def test_only_complete_measured_runs_have_private_evidence(lab, tmp_path, damage
                 del baseline["metrics"]["task_success"]
             elif damage == "outcome":
                 baseline.update(outcome="fail", passed=False)
+            elif damage == "missing_commands":
+                for row in result["logs"]["steps-1.jsonl"]:
+                    del row["command"], row["executed_command"]
+            elif damage == "invalid_commands":
+                rows[4].update(command=None, executed_command="private error")
+            elif damage == "missing_executed":
+                del rows[14]["executed_command"]
+            elif damage == "wrong_width":
+                rows[1].update(command=[0.], executed_command=[0.])
             elif damage in ("intact_offset", "cut_at_violation"):
                 scenario = result["report"]["scenarios"][0]
                 offset = result["logs"]["steps-1.jsonl"]

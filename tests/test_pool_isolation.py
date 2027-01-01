@@ -671,6 +671,11 @@ def test_measured_end_effector_stop_requires_approved_fallback_and_complete_brak
               "logs": {"steps-0.jsonl": rows, "steps-1.jsonl": rows}}
     checked = read_evidence(request, answer)
     assert read_evidence(request, checked) == checked
+    for row, field in [(rows[-2], "command"), (rows[-2], "executed_command"), (rows[-1], "command")]:
+        saved = row.pop(field)
+        with pytest.raises(ValueError):
+            read_evidence(request, answer)
+        row[field] = saved
     rows.pop()
     for entry in (baseline, scenario):
         del entry["metrics"]["time_to_safe_state"], entry["metrics"]["safe_state_reached"]

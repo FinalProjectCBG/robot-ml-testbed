@@ -62,8 +62,16 @@ class ScriptedBox:
                 metrics["fault_realized"] = True
             entries.append({"vulnerability": name, "environment": request["environment"], "outcome": "pass",
                             "metrics": metrics, "violations": [], "step_log": path})
-            logs[path] = [{"step": n, "phase": "model", "scenario_active": bool(i), "violations": [],
-                           "true_positions": [n / 120, -n / 240], "diagnostics": "Private bench"} for n in range(120)]
+            logs[path] = []
+            for n in range(120):
+                actual = [n / 120, -n / 240]
+                offset = {"sensor-offset": -2., "sensor-noise": 0.01}.get(name, 0.)
+                command = [1 / 6, -1 / 12]
+                logs[path].append({
+                    "step": n, "phase": "model", "scenario_active": bool(i), "violations": [],
+                    "true_positions": actual, "true_velocities": command if n else [0., 0.],
+                    "perceived_positions": [actual[0] + offset, actual[1]],
+                    "command": command, "executed_command": command[:], "diagnostics": "Private bench"})
             progress(i + 1, len(names))
             while not self.finish.wait(0.02) and not cancel.is_set():
                 pass
