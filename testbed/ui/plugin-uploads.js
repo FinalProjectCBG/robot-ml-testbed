@@ -346,6 +346,17 @@ window.addEventListener("session-ready", () => {
     const scene = {simulator: simulator.value, environments: selectedNames("environment")};
     const oneRun = draft ? draft.one_run_task : taskSettings()?.one_run_task;
     jointControls(scene, oneRun?.success.goal);
+    const missing = scene.environments.filter(id => !choices[scene.simulator]?.some(item => item.id === id));
+    if (workspaceTab && missing.length) {
+      currentScene = scene;
+      currentAttacks = null;
+      const notice = byId("environment-conflict");
+      notice.textContent = "Environment unavailable · " + missing.join(", ") + ". Choose a replacement.";
+      notice.hidden = false;
+      task.disabled = attack.disabled = true;
+      updateAvailability();
+      return;
+    }
     if (draft?.one_run_task) {
       const {instruction, success} = draft.one_run_task;
       byId("one-run-instruction").value = instruction || "";
@@ -399,7 +410,15 @@ window.addEventListener("session-ready", () => {
     environment.disabled = custom.disabled = false;
     const presets = choices[simulator.value] || [];
     environment.replaceChildren(...presets.map(item => new Option(item.label, item.id)));
-    if (presets.some(item => item.id === previous)) environment.value = previous;
+    if (workspaceTab && draft?.environments) {
+      for (const id of draft.environments) {
+        if (presets.some(item => item.id === id)) continue;
+        const option = new Option(id + " (unavailable)", id);
+        option.disabled = true;
+        environment.add(option);
+      }
+    }
+    if ([...environment.options].some(option => option.value === previous)) environment.value = previous;
     extraChoices(environment, draft?.environments);
     if (!draft && byId("advanced-setup").open) byId("setup").dispatchEvent(new Event("change"));
     return refreshTasks(selected, draft);

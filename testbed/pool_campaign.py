@@ -148,6 +148,26 @@ def _source(server, session, source):
     return {"data": base64.b64encode(data).decode("ascii"), "sha256": source["sha256"]}
 
 
+def check_models(server, session, proposal):
+    references = {pair["model"]["id"]: pair["reference"] for pair in proposal["pairs"] if pair.get("reference")}
+    for model in proposal["models"]:
+        try:
+            if "manifest" in model:
+                model_sources.recheck(model["manifest"], metadata=server.model_metadata)
+            else:
+                _source(server, session, model)
+        except (ValueError, RequestError):
+            raise RequestError(409, f'The saved model {model["name"]} changed or is unavailable. '
+                               'Choose a replacement in Advanced setup.') from None
+        reference = references.get(model["id"])
+        if reference:
+            try:
+                model_sources.recheck(reference["manifest"], metadata=server.model_metadata)
+            except ValueError:
+                raise RequestError(409, f'The saved reference {reference["name"]} changed or is unavailable. '
+                                   'Choose a replacement in Advanced setup.') from None
+
+
 def _valid(server, session, job):
     """Recheck this job without reading the current draft or following a moving model link."""
     token = shared_catalog_root.set(server.catalog_root)

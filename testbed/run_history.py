@@ -56,6 +56,25 @@ def status(states):
     return "partial" if "complete" in states else "failed"
 
 
+def active(db, identity):
+    """Only read counters for this owner's active jobs. Never load reports in the sidebar."""
+    rows = db.execute("""
+        SELECT conversation, status, completed, total FROM history_reservations
+        JOIN history_jobs USING(ticket) JOIN conversations ON conversation=conversations.id
+        WHERE issuer=? AND subject=? AND status IN ('queued','preparing','running','stopping')
+    """, identity)
+    groups = {}
+    for row in rows:
+        groups.setdefault(row["conversation"], []).append(row)
+    progress = {}
+    for key, jobs in groups.items():
+        progress[key] = {"status": status({job["status"] for job in jobs})}
+        if all(job["total"] for job in jobs):
+            progress[key].update(completed=sum(job["completed"] for job in jobs),
+                                 total=sum(job["total"] for job in jobs))
+    return progress
+
+
 def list_runs(db, conversation):
     rows = db.execute("""SELECT ticket AS id, approved_at, json_extract(snapshot, '$.approved_by') AS approved_by
                          FROM history_runs WHERE conversation=? AND approved_at IS NOT NULL

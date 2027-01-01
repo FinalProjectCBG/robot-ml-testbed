@@ -254,7 +254,7 @@ class AccountHandler(PluginHandler):
 
     def end_headers(self):
         if self.workspace_session and self.command == "POST" and self.path in (
-                "/api/models", "/api/model-links", "/api/campaign", "/api/propose", "/api/workspace/chat",
+                "/api/models", "/api/model-links", "/api/campaign", "/api/propose", "/api/rerun", "/api/workspace/chat",
                 "/api/conversations/uploads"):
             session = self.workspace_session[1]
             self.send_header("X-Conversation", session.conversation)
@@ -342,7 +342,7 @@ class AccountHandler(PluginHandler):
                         raise
                     if session.tab:
                         (session.root / (key + ".npz")).unlink(missing_ok=True)
-                if self.path in ("/api/campaign", "/api/propose"):
+                if self.path in ("/api/campaign", "/api/propose", "/api/rerun"):
                     session.draft = session.pending[2]
                     task = result.get("task") or {}
                     label = task.get("label") or task.get("instruction") or "Simulator task"
@@ -534,13 +534,29 @@ class AccountHandler(PluginHandler):
 
     def workspace(self, session):
         activate_tab(session, self.headers.get("X-Workspace-Tab"))
-        if self.path in ("/api/models", "/api/model-links", "/api/campaign", "/api/propose", "/api/approve",
+        if self.path in ("/api/models", "/api/model-links", "/api/campaign", "/api/propose", "/api/approve", "/api/rerun",
                          "/api/simulators", "/api/attacks", "/api/workspace/chat"):
             self.server.history.forget_deleted(session)
         if self.command == "POST" and self.path in (
                 "/api/models", "/api/model-links", "/api/campaign", "/api/propose", "/api/approve",
-                "/api/conversations/uploads"):
+                "/api/rerun", "/api/conversations/uploads"):
             self.server.history.check_edit(session, self.headers)
+        if self.path == "/api/rerun" and self.command == "POST":
+            from . import plugin_runs
+            body = self.read_json()
+            if set(body) != {"id"} or not isinstance(body["id"], str):
+                raise RequestError(400, "Choose one saved run.")
+            if session.checkpoints or session.chat_turn:
+                raise RequestError(409, "Finish the current selection before reviewing a rerun.")
+            session.pending = None
+            saved = self.server.history.rerun(session, body["id"])
+            selection = saved["selection"]
+            proposal = plugin_runs.preview(self.server, session, selection, legacy="models" not in selection,
+                                           metadata_only=True, saved=saved)
+            session.assumptions.clear()
+            session.delegate.clear()
+            session.pending_link = False
+            return self.send(200, proposal)
         if self.path == "/api/conversations/uploads":
             if self.command == "GET":
                 return self.send(200, self.server.history.uploads(session))

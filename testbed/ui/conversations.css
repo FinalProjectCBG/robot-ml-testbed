@@ -24,6 +24,7 @@ main.with-history {
 }
 #reload-chats:hover, #chat-list button:hover { background: var(--raised); color: var(--ink); }
 #chat-list button[aria-current] { background: var(--soft); color: var(--accent); }
+#chat-list small { display: block; font-size: .82rem; color: var(--accent); }
 #chat-list button:focus-visible { outline-offset: -2px; }
 #history-note { font-size: .84rem; }
 #history-storage { font-size: .82rem; color: var(--muted); line-height: 1.45; white-space: pre-line; }

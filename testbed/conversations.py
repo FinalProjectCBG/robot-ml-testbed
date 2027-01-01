@@ -97,7 +97,8 @@ class Conversations:
             rows = db.execute("""SELECT id, title, revision FROM conversations
                                  WHERE issuer=? AND subject=? ORDER BY updated DESC""", session.identity)
             query = term.strip().casefold()
-            return [dict(row) for row in rows if query in row["title"].casefold()]
+            progress = run_history.active(db, session.identity)
+            return [dict(row, **progress.get(row["id"], {})) for row in rows if query in row["title"].casefold()]
 
     def _usage(self, db, session):
         self._reap(db)
@@ -160,15 +161,44 @@ class Conversations:
             saved = dict(row, draft=draft, messages=json.loads(row["messages"]))
             saved["runs"] = run_history.list_runs(db, identity)
             if opening:
-                saved["models"] = []
-                for key in model_ids(draft):
-                    item = db.execute("""SELECT model, link FROM history_inputs
-                                         WHERE id=? AND issuer=? AND subject=?""", (key, *session.identity)).fetchone()
-                    if item:
-                        session.models[key] = json.loads(item["model"])
-                        saved["models"].append(session.models[key])
-                        if item["link"]:
-                            session.model_links[key] = tuple(json.loads(item["link"]))
+                saved["models"] = self._models(db, session, draft)
+            return saved
+
+    @staticmethod
+    def _models(db, session, draft):
+        models = []
+        for key in model_ids(draft):
+            item = db.execute("""SELECT model, link FROM history_inputs
+                                 WHERE id=? AND issuer=? AND subject=?""", (key, *session.identity)).fetchone()
+            if item:
+                session.models[key] = json.loads(item["model"])
+                models.append(session.models[key])
+                if item["link"]:
+                    session.model_links[key] = tuple(json.loads(item["link"]))
+        return models
+
+    def previous(self, session, selection):
+        """An unchanged review through chat or Advanced setup is also a rerun."""
+        if not session.revision:
+            return
+        with self.connect() as db:
+            self._find(db, session, session.conversation)
+            rows = db.execute("""SELECT ticket, json_extract(snapshot, '$.selection') AS selection
+                                 FROM history_runs WHERE conversation=? AND approved_at IS NOT NULL
+                                 ORDER BY approved_at DESC""", (session.conversation,))
+            for row in rows:
+                if json.loads(row["selection"]) == selection:
+                    return self.rerun(session, row["ticket"])
+
+    def rerun(self, session, ticket):
+        with self.connect() as db:
+            self._find(db, session, session.conversation)
+            row = db.execute("""SELECT snapshot FROM history_runs WHERE conversation=? AND ticket=?
+                                AND approved_at IS NOT NULL""", (session.conversation, ticket)).fetchone()
+            if not row:
+                raise RequestError(404, "No such saved run.")
+            saved = json.loads(row["snapshot"])
+            self._models(db, session, saved["selection"])
             return saved
 
     def run(self, session, identity, ticket, url, suffix):

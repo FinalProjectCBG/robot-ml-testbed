@@ -21,7 +21,7 @@ function ended() {
 }
 
 function api(path, body) {
-  if (window.workspaceHistory && ["propose", "campaign", "model-links"].includes(path)) {
+  if (window.workspaceHistory && ["propose", "campaign", "rerun", "model-links"].includes(path)) {
     return window.workspaceHistory.edit(() => request(path, body));
   }
   return request(path, body);

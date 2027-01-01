@@ -191,9 +191,11 @@ window.addEventListener("session-ready", () => {
     feedback(error.message, true, "history-note");
   }
 
-  async function refresh() {
+  let poll;
+  async function refresh(passive = false) {
+    clearTimeout(poll);
     const request = ++latest;
-    storage();
+    if (passive !== true) storage();
     const query = search.value.trim();
     try {
       const rows = await api("conversations?q=" + encodeURIComponent(query));
@@ -201,13 +203,25 @@ window.addEventListener("session-ready", () => {
       const current = rows.find(item => item.id === profile.conversation);
       byId("chat-actions").hidden = !current;
       if (current) selected = current;
-      list.replaceChildren(...rows.map(item => {
+      if (rows.some(item => item.status)) poll = setTimeout(() => refresh(true), 1000);
+      else if (passive === true) storage();
+      const buttons = rows.map(item => {
         const button = document.createElement("button");
         button.textContent = item.title;
+        if (item.status) {
+          const progress = document.createElement("small");
+          progress.textContent = item.status[0].toUpperCase() + item.status.slice(1);
+          if (item.total) progress.textContent += " · " + item.completed + " of " + item.total;
+          button.append(progress);
+        }
         if (item === current) button.setAttribute("aria-current", "true");
         button.onclick = () => openChat(item);
         return button;
-      }));
+      });
+      if (list.childElementCount !== buttons.length || buttons.some((button, i) => !button.isEqualNode(list.children[i]))) {
+        list.replaceChildren(...buttons);
+      }
+      if (passive === true) return;
       feedback(rows.length ? "" : query ? "No matching conversations." : "No saved conversations yet.",
         false, "history-note");
     } catch (error) { if (request === latest) failure(error); }
@@ -262,7 +276,7 @@ window.addEventListener("session-ready", () => {
 
   let writes = Promise.resolve();
   window.workspaceHistory = {
-    storage,
+    refresh, storage,
     // An edit made while the previous review is returning needs its new revision.
     edit(operation) {
       const conversation = profile.conversation;
