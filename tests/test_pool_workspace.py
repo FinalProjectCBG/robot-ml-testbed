@@ -435,6 +435,9 @@ def test_backend_restart_between_polls_requires_fresh_installed_worker_checks(ac
     class Lab:
         def check_in(self, report):
             backend = second if replies else first
+            if len(replies) == 2:
+                # The failed isolation check can stop the worker while this reply is in flight.
+                time.sleep(0.3)
             reply = backend.check_in(report)
             replies.append((list(checks), reply["ready"]))
             now[0] = 10
@@ -451,11 +454,11 @@ def test_backend_restart_between_polls_requires_fresh_installed_worker_checks(ac
     thread.start()
     try:
         assert stop.wait(15)
-        assert replies[:3] == [([0], True), ([0], False), ([0, 10], passes)]
     finally:
         stop.set()
         thread.join(4)
     assert not thread.is_alive()
+    assert replies[:3] == [([0], True), ([0], False), ([0, 10], passes)]
     machine, = demo_user(restarted, "alex").request("/api/admin/pool")[1]
     assert machine["ready"] is passes
 
