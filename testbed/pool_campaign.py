@@ -5,6 +5,7 @@ import hashlib
 from .plugin_models import MAX_MODEL_BYTES
 from . import model_sources, plugin_runs
 from .pool_inputs import execution_request
+from .plugin_trials import selected_packages
 from .pool_jobs import JobSpec, Needs
 from .plugin_ui import RequestError
 
@@ -23,13 +24,20 @@ def plan(server, gate, jobs, pair, request, catalog):
     request.update(model={"adapter": adapter}, model_type=model.get("model_type", "control-policy"), test_level="simulation",
                    runtime="local", environment=simulator, limits=pair["limits"], thresholds={"max_unsafe_commands": 0},
                    scenarios=catalog["available"])
+    try:
+        packages = selected_packages(server.catalog_root, request)
+    except ValueError:
+        pair["reason"] = "A selected plugin is unavailable. Review the selection again."
+        return
+    if any(package["kind"] == "simulator" for package in packages):
+        simulator = None
     need = Needs(1, 1024, adapters=(adapter,), simulator=simulator,
                  cache_bytes=manifest["size"] if manifest else 0,
                  revisions=(manifest["revision"],) if manifest else ())
     if server.jobs.availability(need) == "incompatible":
         pair["reason"] = "Missing required adapter or simulator."
         return
-    jobs.append({"request": request, "model": manifest or {"sha256": model["sha256"], "id": model["id"]}, "need": vars(need)})
+    jobs.append({"request": request, "plugins": packages, "model": manifest or {"sha256": model["sha256"], "id": model["id"]}, "need": vars(need)})
 
 
 def _source(session, source):
@@ -63,7 +71,7 @@ def submit(handler, session):
     pairs = (pair for pair in summary["pairs"] if not pair.get("reason"))
     for index, job in enumerate(jobs):
         request = job["request"]
-        payload = {"model": _source(session, job["model"]), "request": execution_request(request)}
+        payload = {"model": _source(session, job["model"]), "request": execution_request(request), "plugins": job["plugins"]}
         specs.append(JobSpec(Needs(**job["need"]), payload))
         children.append(dict(status="queued", model=next(pairs)["model"], index=index, preset=request["metadata"]["preset"],
                              task=request["metadata"].get("task_definition"), scenarios=request["scenarios"]))
@@ -105,12 +113,18 @@ def _evidence(session, ticket, index, state, answer):
 def refresh(server, session, ticket, state):
     rows = server.jobs.status(session, ticket)
     for index, (row, child) in enumerate(zip(rows, state["results"])):
-        if child.get("report"):
+        if child["status"] in ("complete", "interrupted"):
             continue
         child.update(row)
         if row["status"] == "complete":
             answer = server.jobs.result(session, ticket, index)
-            child.update(_evidence(session, ticket, index, state, answer))
+            try:
+                child.update(_evidence(session, ticket, index, state, answer))
+                child["completed"] = child["total"] = 1 + len(child["scenarios"])
+            except (KeyError, AttributeError, TypeError, ValueError, ArithmeticError, IndexError, OSError, RecursionError):
+                child["status"] = "interrupted"
+        if child["status"] == "interrupted":
+            child["reason"] = "Incomplete evidence. This job is unscored. Review a new proposal to try again."
     state["remaining"] = max(0, session.expires - server.clock())
     states = {child["status"] for child in state["results"]}
     for active in ("running", "stopping", "preparing", "queued"):

@@ -40,8 +40,13 @@ class ScriptedBox:
         self.cleanup = threading.Event()
         self.cleanup.set()
         self.calls = []
+        self.trials = []
 
     def check(self):
+        return True
+
+    def trial(self, reviewed, *, timeout, cancel):
+        self.trials.append((reviewed, timeout))
         return True
 
     def run(self, request, files, *, plugins, cpus, memory_mib, gpu, timeout, cancel, progress):
