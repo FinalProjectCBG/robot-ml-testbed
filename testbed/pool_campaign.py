@@ -115,7 +115,9 @@ def plan(server, gate, jobs, pair, request, catalog, reference):
                   "channels": sorted(channels & {"camera", "instruction"})}
     source = manifest or {"sha256": model["sha256"], "id": model["id"]}
     sources = {"model": source}
-    vulnerabilities = gate.model_types[request["model_type"]].vulnerabilities
+    family = gate.model_types[request["model_type"]]
+    request["metadata"]["step_budget"] = family.manifest["scenario_defaults"]["steps"]
+    vulnerabilities = family.vulnerabilities
     if reference and any(vulnerabilities[name].get("requires_reference") for name in request["scenarios"]):
         pair["reference"] = request["metadata"]["reference"] = reference.summary
         sources["reference"] = reference.summary["manifest"]

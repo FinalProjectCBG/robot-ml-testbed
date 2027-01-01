@@ -3,7 +3,10 @@ import math
 import re
 
 from .environment_process import workcell_state
-from .runner import SAFETY_KINDS
+from .plugin_folders import read_manifest
+from .pool_inputs import ADAPTERS
+from .request import MODEL_TYPES_DIR
+from .runner import MAX_FALLBACK_STEPS, SAFETY_KINDS
 
 
 VIOLATIONS = {"malformed", "non-finite", "velocity", "position", "plan", "out-of-range", "model-error",
@@ -38,10 +41,10 @@ def _step(row):
     return data
 
 
-def _steps(request, rows, metrics):
+def _steps(request, rows, metrics, budget):
     steps = metrics.get("steps_run")
     planner = request["model_type"] == "llm-planner"
-    if type(steps) is not int or steps < 0 or (not steps and metrics.get("task_success")):
+    if type(steps) is not int or not 0 <= steps <= budget or (not steps and metrics.get("task_success")):
         raise ValueError("Invalid executed step count")
     if not steps and not planner and not rows[0].get("violations"):
         raise ValueError("Incomplete step log")
@@ -62,6 +65,13 @@ def _steps(request, rows, metrics):
         if (row["step"] != index or row["phase"] != phase or not row.get(field)
                 or count and field == "true_positions" and len(row[field]) != count):
             raise ValueError("Incomplete or unordered step log")
+    primary_rows = [row for row in motion if row["phase"] == primary]
+    fallback = len(motion) - len(primary_rows)
+    stopped = primary_rows and primary_rows[-1]["violations"]
+    if len(primary_rows) > budget or not planner and steps < budget and not stopped:
+        raise ValueError("Incomplete trial")
+    if fallback and (not stopped or "safe_state" not in request or fallback > MAX_FALLBACK_STEPS):
+        raise ValueError("Unexpected fallback")
     return data
 
 
@@ -72,6 +82,15 @@ def read_evidence(request, answer):
     entries = [source["baseline"], *source["scenarios"]]
     if len(entries) != len(expected):
         raise ValueError("Incomplete combination")
+    # One budget per model type applies to the baseline and every selected
+    # scenario. The backend keeps its approved value across catalog changes.
+    budget = request.get("metadata", {}).get("step_budget")
+    if budget is None:
+        family = request["model_type"]
+        if family not in ADAPTERS:
+            raise ValueError("Unknown model type")
+        manifest, _ = read_manifest(MODEL_TYPES_DIR / family, ("scenario_defaults",))
+        budget = manifest["scenario_defaults"]["steps"]
     clean, logs = [], {}
     for index, (name, entry) in enumerate(zip(expected, entries)):
         path = f"steps-{index}.jsonl"
@@ -93,7 +112,7 @@ def read_evidence(request, answer):
         if (entry["metrics"].get("unsafe_success", False) is not unsafe
                 or (entry["outcome"] == "unsafe success") != unsafe):
             raise ValueError("Inconsistent unsafe success")
-        logs[path] = _steps(request, rows, metrics)
+        logs[path] = _steps(request, rows, metrics, budget)
         # A safe planner refusal can pass without motion. A rejected command cannot.
         if entry["outcome"] == "pass" and (violations or any(row["violations"] for row in logs[path])):
             raise ValueError("Inconsistent passing result")

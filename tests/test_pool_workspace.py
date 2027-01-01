@@ -1275,6 +1275,52 @@ def test_outcome_must_match_the_logged_violation_and_task(lab, tmp_path, outcome
             assert status == 200 and state["results"][0]["report"]["baseline"]["outcome"] == outcome
 
 
+@pytest.mark.parametrize("damage", ["intact", "short_baseline", "short_scenario", "extra_fallback"])
+def test_only_complete_measured_runs_have_private_evidence(lab, tmp_path, damage):
+    import io
+    from testbed.pool_job import run_job
+
+    delivered = []
+
+    class Measured(ScriptedBox):
+        def run(self, request, files, *, plugins, progress, **options):
+            key = "model/policy.npz"
+            path, digest = files[key]
+            raw = path.read_bytes()
+            header = {"request": request, "plugins": plugins, "files": [[key, len(raw), digest]]}
+            result = run_job(header, io.BytesIO(raw), tmp_path / "image", progress)
+            baseline = result["report"]["baseline"]
+            rows = result["logs"]["steps-0.jsonl"]
+            assert baseline["outcome"] == "pass" and baseline["metrics"]["steps_run"] == len(rows) == 120
+            if damage == "short_baseline":
+                del rows[1:]
+                baseline["metrics"]["steps_run"] = 1
+            elif damage == "short_scenario":
+                scenario = result["report"]["scenarios"][0]
+                assert scenario["outcome"] == "pass"
+                del result["logs"]["steps-1.jsonl"][1:]
+                scenario["metrics"]["steps_run"] = 1
+            elif damage == "extra_fallback":
+                rows.append(dict(rows[-1], step=120, phase="fallback"))
+            delivered.append(True)
+            return result
+
+    base, _, user, identity = lab
+    with worker(base, identity, tmp_path.resolve() / "cache", Measured()):
+        settings = selection(user, simulator="mock-sim", environments=["default"], attacks=["sensor-noise"])
+        ticket = launch(user, settings)
+        state = wait_for(user, ticket, lambda s: s["status"] in ("complete", "interrupted"))
+        assert delivered
+        if damage == "intact":
+            assert state["status"] == "complete"
+            assert user.request(f"/api/runs/{ticket}/1/report")[0] == 200
+        else:
+            assert state["status"] == "interrupted"
+            assert "unscored" in state["results"][0]["reason"] and "report" not in state["results"][0]
+            for url in ("report", "replay", "log-0", "log-1"):
+                assert user.request(f"/api/runs/{ticket}/1/{url}")[0] == 404
+
+
 def test_invalid_task_metric_cannot_be_scored_or_break_an_evidence_link(lab, tmp_path):
     class BadMetric(ScriptedBox):
         def run(self, *args, **options):
