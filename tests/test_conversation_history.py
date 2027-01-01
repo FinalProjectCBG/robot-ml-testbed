@@ -532,3 +532,27 @@ def test_reload_restores_the_conversation_while_following_a_queued_second_run(
     expect(page.locator("#attack")).to_have_value("sensor-noise")
     page.locator("#run-history").select_option(first)
     expect(page.locator("#comparison")).to_contain_text("Complete")
+
+
+def test_unfinished_checkpoint_selection_does_not_block_another_manual_review(
+        account_site, tmp_path, browser_workspace):
+    from playwright.sync_api import expect
+    from test_account_model_links import HF, LINK, METADATA, POLICY as model
+
+    sources = {METADATA + "?blobs=true": dict(HF, siblings=[model, dict(model, rfilename="second.npz")])}
+    base = account_site(offline_demo=True, model_metadata=sources.__getitem__)
+    owner = first_admin(base, tmp_path)
+    assert owner.request("/api/campaign", campaign(upload(owner)[1]))[0] == 200
+    page = browser_workspace(base, "alex")
+    page.locator("#model-options summary").click()
+    page.locator("#public-link").fill(LINK)
+    page.locator("#check-model").click()
+    expect(page.locator("#model-answer")).to_contain_text("Which checkpoint")
+    page.locator("#chat-list").get_by_role("button", name="Reach.npz").click()
+    expect(page.locator("#model-answer")).to_be_hidden()
+    expect(page.locator("#model option:checked")).to_contain_text("Reach.npz")
+    expect(page.locator("#attack")).to_be_enabled()
+    page.locator("#attack").select_option("sensor-noise")
+    expect(page.locator("#review-test")).to_be_enabled()
+    page.locator("#review-test").click()
+    expect(page.locator("#review-scenarios")).to_contain_text("sensor-noise")

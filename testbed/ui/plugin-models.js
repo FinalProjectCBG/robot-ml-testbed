@@ -788,6 +788,7 @@ function linkedModels(model, addModel, resetReview) {
   }
 
   if (profile.checkpoints.length) showCheckpoints(profile.checkpoints);
+  window.addEventListener("conversation-opened", ready);
   model.addEventListener("change", showUpdate);
   showUpdate();
   if (profile.chat) {
