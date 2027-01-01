@@ -311,7 +311,7 @@ def begin(session, body, *, named_models=(), history=None):
     redact = secrets.Redactor(values)
     body["message"] = redact(body["message"])
     if history:
-        model_ids, rows = history.chat_context(session, ticket, MAX_CHAT_JOBS + 1)
+        model_ids, rows, active = history.chat_context(session, ticket, MAX_CHAT_JOBS + 1)
     else:
         model_ids, rows = session.models, session.runs.get(session.last_run, {}).get("results", [])
     choices = redact(catalog(session, model_ids))
@@ -351,6 +351,7 @@ def begin(session, body, *, named_models=(), history=None):
         try:
             edit = validated(redact(response), signed_in=history is not None)
             if history is not None and edit.get("intent") == "redirect":
+                edit["active"] = active
                 edit["has_result"] = any("outcomes" in row for row in summary["results"])
                 return edit
             edit = normalize(edit, draft, choices, assumed_simulator=assumed_simulator)
@@ -699,6 +700,9 @@ def finish(server, session, body, edit, *, metadata_only=False, planner=None):
     intent = edit.pop("intent", "update") if edit else None
     if metadata_only and intent == "redirect" and session.pending:
         reply = "Let’s stay with the robot test. Review the pending proposal or tell me what to change."
+        return respond(session, body, reply, preserve=True)
+    if metadata_only and intent == "redirect" and edit.get("active"):
+        reply = "Let’s stay with the robot test. Follow its progress in Test results."
         return respond(session, body, reply, preserve=True)
     if intent in ("answer", "redirect"):
         reply = edit.get("answer", "I can help with robot tests here.")
