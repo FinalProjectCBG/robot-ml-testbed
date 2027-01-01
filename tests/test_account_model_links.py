@@ -72,6 +72,23 @@ def test_checkpoint_choices_are_limited_to_the_link_and_the_current_visit(lab, s
     assert "choices" not in direct and direct["model"]["manifest"]["revision"] == "e" * 40
 
 
+@pytest.mark.parametrize("size, reason", [(4194305, "4 MiB"), (None, "bounded download size")])
+def test_only_qualifying_policy_is_selected_and_an_invalid_direct_link_explained(lab, sources, size, reason):
+    _, _, _, user = lab
+    bad = {"rfilename": "policies/other.npz", "blobId": "f" * 40}
+    if size is not None:
+        bad["size"] = size
+    both = dict(HF, siblings=[POLICY, bad])
+    sources[METADATA + "?blobs=true"] = sources[METADATA + "/revision/main?blobs=true"] = both
+    status, response = user.request("/api/model-links", {"link": LINK})
+    assert status == 200 and "choices" not in response
+    assert response["model"]["manifest"]["checkpoint"] == "policies/arm.npz"
+    sources[METADATA + "?blobs=true"] = dict(HF, siblings=[bad])
+    for target in (LINK + "/blob/main/policies/other.npz", LINK):
+        status, response = user.request("/api/model-links", {"link": target})
+        assert status == 400 and reason in response["error"]
+
+
 def test_moving_branch_requires_explicit_update_and_fresh_review(lab, sources):
     _, _, _, user = lab
     model = user.request("/api/model-links", {"link": LINK})[1]["model"]

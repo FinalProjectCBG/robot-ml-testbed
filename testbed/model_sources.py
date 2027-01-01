@@ -3,6 +3,8 @@ import http.client
 import json
 import re
 
+from .plugin_models import MAX_MODEL_BYTES
+
 
 class SourceError(ValueError):
     """An explanation safe to show without response contents or credentials."""
@@ -193,11 +195,13 @@ def resolve(link, *, metadata=None):
             raise SourceError("Too many checkpoints to inspect. Link to a specific folder or file.")
         choices, rejected = [], []
         for path in checkpoints:
-            if path.endswith(".npz"):
-                file = _file(entries[path])
-                choices.append(dict(source, checkpoint=path, size=file["size"], adapter="numpy-mlp", files=[file]))
-                continue
             try:
+                if path.endswith(".npz"):
+                    file = _file(entries[path])
+                    if file["size"] > MAX_MODEL_BYTES:
+                        raise SourceError("A NumPy policy must fit within 4 MiB.")
+                    choices.append(dict(source, checkpoint=path, size=file["size"], adapter="numpy-mlp", files=[file]))
+                    continue
                 bundle = _bundle(metadata, source, path.removesuffix("config.json"), entries)
                 if not direct or target in {file["path"] for file in bundle["files"]}:
                     choices.append(bundle)
