@@ -290,6 +290,7 @@ class AccountHandler(PluginHandler):
         session.account_id = account["id"]
         session.store = store
         session.identity = issuer, subject
+        session.username = account["username"]
         session.revision = 0
         session.run_conversations = {}
         session.run_leases = {}
@@ -345,7 +346,7 @@ class AccountHandler(PluginHandler):
                     session.draft = session.pending[2]
                     task = result.get("task") or {}
                     label = task.get("label") or task.get("instruction") or "Simulator task"
-                    self.server.history.save(session, result["models"][0]["name"] + " · " + label)
+                    self.server.history.save(session, result["models"][0]["name"] + " · " + label, proposal=result)
         return super().send(status, result, *args, **kwargs)
 
     def read_body(self, *args, **kwargs):
@@ -426,7 +427,11 @@ class AccountHandler(PluginHandler):
         # Check the open page's session on polls too. Another tab may have
         # replaced the shared browser cookie with a different account.
         history_request = self.path.startswith("/api/conversations")
-        if (self.command == "POST" or self.path == "/api/session-time" or history_request) and not hmac.compare_digest(
+        # Browser download links cannot set a CSRF header. Only these exact
+        # GETs may use just the session cookie, still checked against the owner.
+        download = (self.command == "GET" and "X-CSRF-Token" not in self.headers and
+                    re.fullmatch(r"/api/conversations/[\w-]+/runs/[0-9a-f]{32}/[1-9]\d*/(report|log-\d+)", self.path))
+        if (self.command == "POST" or self.path == "/api/session-time" or history_request and not download) and not hmac.compare_digest(
                 session.csrf.encode(), self.headers.get("X-CSRF-Token", "").encode()):
             return self.error(403, "Refresh this page to use the current session.")
         # Initial catalog requests and progress polling run without user input.
@@ -592,12 +597,13 @@ class AccountHandler(PluginHandler):
                 if session.chat_turn is pending:
                     session.chat_turn = None
             if "message" in body:
-                self.server.history.save(session, "", message=body["message"], reply=turn["reply"])
+                self.server.history.save(session, "", message=body["message"], reply=turn["reply"],
+                                         proposal=turn.get("proposal"))
             elif "upload" in body:
                 model = session.models[body["upload"]]
                 action = "Selected " if "manifest" in model else "Uploaded "
                 self.server.history.save(session, model["name"], message=action + model["name"],
-                                         reply=turn["reply"], upload=True)
+                                         reply=turn["reply"], upload=True, proposal=turn.get("proposal"))
             turn["linked"] = [session.models[key] for key in session.draft.get("models", [])
                               if key in session.model_links]
             return self.send(200, turn)
@@ -608,6 +614,10 @@ class AccountHandler(PluginHandler):
                 return self.send(200, self.server.history.recent(session, term))
             if route == "/api/conversations/storage":
                 return self.send(200, self.server.history.storage(session))
+            match = re.fullmatch(r"/api/conversations/([\w-]+)/runs/([0-9a-f]{32})(/.*)?", self.path)
+            if match:
+                from . import pool_campaign
+                return pool_campaign.serve(self, session, *match.groups())
             if self.path.startswith("/api/conversations/"):
                 return self.send(200, self.server.history.get(session, self.path.removeprefix("/api/conversations/")))
             if self.path == "/attack-catalog.js" and session.role != "admin":
@@ -688,8 +698,8 @@ class AccountHandler(PluginHandler):
             session.pending = None
             return self.error(409, "A reviewed model changed or is no longer public. Review the selection again.")
         combinations = sum(not pair.get("reason") for pair in summary["pairs"])
-        with server.history.approval(session, ticket, combinations), server.session_lock:
-            self.check_access(*self.workspace_session)
+        self.check_access(*self.workspace_session)
+        with server.current_session(*self.workspace_session), server.history.approval(session, ticket, combinations):
             session.pending = None
             cancel = session.cancellations[ticket] = threading.Event()
             state = session.runs[ticket] = {"status": "running", "results": []}
