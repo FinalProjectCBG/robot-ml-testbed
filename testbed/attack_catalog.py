@@ -91,9 +91,15 @@ def _catalog_manifest(folder, fields):
     return read_manifest(folder, fields)
 
 
+def _upload_roots():
+    yield plugins.TEST_PLUGINS_DIR
+    if shared_catalog_root.get() is not None:
+        yield shared_catalog_root.get() / "test_plugins"
+
+
 def uses_type(slug):
     """An installed manifest still reserves its types if its code is unavailable."""
-    for root in (request.MODEL_TYPES_DIR, plugins.TEST_PLUGINS_DIR):
+    for root in (request.MODEL_TYPES_DIR, *_upload_roots()):
         if root.is_symlink() or not root.is_dir():
             continue
         for folder in root.iterdir():
@@ -185,9 +191,8 @@ def _packages():
                     yield binding, "built-in", _bundled(binding, contracts.get(family), fields)
             except (ValueError, KeyError, TypeError, OSError):
                 continue
-    yield from _uploads(plugins.TEST_PLUGINS_DIR, reserved, contracts)
-    if shared_catalog_root.get() is not None:
-        yield from _uploads(shared_catalog_root.get() / "test_plugins", reserved, contracts)
+    for root in _upload_roots():
+        yield from _uploads(root, reserved, contracts)
 
 
 def memberships():
