@@ -722,6 +722,40 @@ def test_paused_fetch_leaves_the_only_executor_free_for_a_private_job(lab, tmp_p
         assert len(box.calls) == 2
 
 
+def test_shared_download_waiters_leave_free_executors_for_ready_private_work(lab, tmp_path):
+    import threading
+    from test_plugin_models import upload
+    from worker_fixture import fetch
+
+    base, _, user, identity = lab
+    box, directory = ScriptedBox(), tmp_path.resolve() / "cache"
+    release, requests = threading.Event(), []
+
+    def blocked(url):
+        requests.append(url)
+        assert release.wait(30)
+        return fetch(url)
+
+    with worker(base, identity, directory, box, source=blocked):
+        try:
+            settings = selection(user)
+            waiting = [launch(user, settings) for _ in range(4)]
+            for ticket in waiting:
+                wait_for(user, ticket, lambda s: s["status"] == "preparing")
+            # Further cache misses must wait without preventing a later ready job.
+            extra = launch(user, settings)
+            ready = launch(user, dict(settings, models=[upload(user)[1]["id"]]))
+            state = wait_for(user, ready, lambda s: s["status"] == "complete")
+            assert state["results"][0]["reuse"] == "private" and len(box.calls) == 1
+            assert user.request("/api/runs/" + extra)[1]["status"] == "queued"
+            assert len(requests) == 1 and len(list(directory.iterdir())) == 1
+        finally:
+            release.set()
+        for ticket in [*waiting, extra]:
+            wait_for(user, ticket, lambda s: s["status"] == "complete")
+        assert len(requests) == 1 and len(box.calls) == 6
+
+
 def test_waiting_gpu_preparations_leave_both_cpu_executors_available(account_site, tmp_path):
     import threading
     from test_plugin_simulators import grid, preview_simulator

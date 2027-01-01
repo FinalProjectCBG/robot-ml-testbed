@@ -87,10 +87,11 @@ class Worker:
                 if self.fault.is_set():
                     break
                 with self.lock:
-                    # Bound preparation threads separately. A slow public fetch does not
-                    # occupy a slot that could already run a ready private policy.
+                    # The scheduler bounds pending downloads plus one batch of waiters.
+                    # Keep room for a full batch of ready work even if they all share one fetch.
                     preparing = sum(job.fetching for job in self.active)
-                    capacity = len(self.active) - min(preparing, self.downloads) < self.executors
+                    pending = min(preparing, self.downloads + self.executors)
+                    capacity = len(self.active) - pending < self.executors
                 requested = self.clock()
                 if capacity and requested - self.checked < 60:
                     claim = self.client.post("/api/worker/claim", {"cached": self.cache.cached_files()})

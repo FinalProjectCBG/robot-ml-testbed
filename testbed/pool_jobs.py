@@ -257,12 +257,19 @@ class PoolJobs:
                 raise RequestError(400, "Invalid cached revisions.")
             self.cached[worker["id"]] = (now, set(data["cached"]))
             waiting = [job for job in self.jobs if job.status == "queued" and self._can_claim(worker, job, now)]
+            # Bound the backlog of cache misses separately from ready jobs. Multiple
+            # preparations can wait on one transfer without occupying any executor.
+            limits = worker["limits"]
+            preparing = sum(job.worker == worker["id"] and job.status == "preparing"
+                            and not self._hit(worker, job.spec.need, now) for job in self.jobs)
+            if preparing >= limits["downloads"] + limits["executors"]:
+                waiting = [job for job in waiting if self._hit(worker, job.spec.need, now)]
             if not waiting:
                 return {}
             # min is stable: first eligible job wins ties across campaigns.
             job = min(waiting, key=lambda j: self.turns.get(j.session.account_id, 0))
             need = job.spec.need
-            if (need.cache_files or need.revisions) and not self._hit(worker, need, now):
+            if not self._hit(worker, need, now):
                 for other in workers:
                     if self._hit(other, need, now) and self._can_claim(other, job, now):
                         return {}
@@ -280,7 +287,7 @@ class PoolJobs:
         updated, cached = self.cached.get(worker["id"], (0, ()))
         # Revision-only claims remain valid for older callers without pinned file identities.
         required = need.cache_files or need.revisions
-        return now - updated <= 10 and all(item in cached for item in required)
+        return not required or (now - updated <= 10 and all(item in cached for item in required))
 
     def _slot(self, worker, need):
         if not worker["ready"] or not _eligible(worker, need):
