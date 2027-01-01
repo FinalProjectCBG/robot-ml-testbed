@@ -291,6 +291,8 @@ def test_chrome_shows_private_setup_and_worker_limits_for_each_role(lab, tmp_pat
         expect(reviewer.locator("#manage-plugins")).to_be_visible()
         expect(reviewer.locator("#open-catalog")).not_to_be_visible()
         expect(reviewer.locator("#upload-data")).not_to_be_visible()
+        guide = reviewer.locator("#simulator-guide").text_content()
+        assert "MuJoCo" in guide and "execution machine" not in guide
         reviewer.get_by_role("button", name="Attack manifest").click()
         expect(reviewer.locator("#attack-guide")).not_to_contain_text("host’s permissions")
         expect(reviewer.locator("#attack-guide")).to_contain_text("isolated check")
