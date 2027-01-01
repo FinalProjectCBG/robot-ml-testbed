@@ -417,7 +417,7 @@ def test_pinned_planner_runs_both_members_of_the_approved_pair(tmp_path, monkeyp
     if cpu_smoke:
         # Pin this synthetic bundle instead of fetching the real checkpoint in CI.
         monkeypatch.setattr("testbed.pool_inputs.TINY_QWEN_FILES",
-                            "76b12dbd97461f35efff1d628dd9dcfef820459997a7f5d8ad117d0b5899be10", raising=False)
+                            "76b12dbd97461f35efff1d628dd9dcfef820459997a7f5d8ad117d0b5899be10")
     observed = []
     # Only external inference libraries are synthetic. The runner, launch recipe, planner
     # adapter, control pairing, simulator and logs use the product's existing code.

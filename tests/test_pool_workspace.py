@@ -1510,7 +1510,8 @@ def test_model_removed_during_final_provider_check_releases_preparation(lab, tmp
         assert not thread.is_alive()
 
 
-def test_pinned_tiny_planner_reaches_cpu_worker_only_after_review(account_site, tmp_path):
+@pytest.mark.parametrize("changed", [None, "revision", "tokenizer", "weights", "simulator", "libero"])
+def test_pinned_tiny_planner_reaches_cpu_worker_only_after_review(account_site, tmp_path, changed):
     from pathlib import Path
     from test_plugin_simulators import preview_simulator
     from test_plugin_trials import ENABLE, TRIAL
@@ -1519,7 +1520,7 @@ def test_pinned_tiny_planner_reaches_cpu_worker_only_after_review(account_site, 
 
     # Offline metadata captured from the public checkpoint. No model files are fetched here.
     repo = "yujiepan/qwen2.5-tiny-random"
-    revision = "0354728bb14944308c3134cf48d29302030a72c0"
+    revision = "0" * 40 if changed == "revision" else "0354728bb14944308c3134cf48d29302030a72c0"
     listing = [
         ("added_tokens.json", 605, "482ced4679301bf287ebb310bdd1790eb4514232"),
         ("config.json", 702, "0ba250b9739a9bb482f6e50c4b033b6acdbab842"),
@@ -1531,6 +1532,10 @@ def test_pinned_tiny_planner_reaches_cpu_worker_only_after_review(account_site, 
     siblings = [dict(rfilename=name, size=size, blobId=sha) for name, size, sha in listing]
     siblings.append(dict(rfilename="model.safetensors", size=4871288, lfs=dict(
         size=4871288, sha256="de519377d9979c8d2faf6c299702790a64c7eb402b8e2c93814634197514ea0c")))
+    if changed == "weights":
+        siblings[-1]["lfs"]["sha256"] = "f" * 64
+    elif changed == "tokenizer":
+        siblings[4]["blobId"] = "f" * 40
     url = f"https://huggingface.co/{repo}"
     records = {f"https://huggingface.co/api/models/{repo}/revision/{revision}?blobs=true": dict(
         id=repo, sha=revision, private=False, gated=False, siblings=siblings),
@@ -1538,11 +1543,13 @@ def test_pinned_tiny_planner_reaches_cpu_worker_only_after_review(account_site, 
         f"{url}/raw/{revision}/tokenizer_config.json": {"chat_template": "Plan"}}
     folder = Path("examples/plugin-website/demo-table")
     files = {p.name: p.read_text() for p in folder.iterdir() if p.suffix in (".json", ".py")}
+    if changed == "simulator":
+        files["table.py"] += "\n# Changed table revision\n"
     profiles = {"simulators": {digest(files): {"cpu": 1, "ram_mib": 768, "gpu_mib": 0}}}
     base = account_site(offline_demo=True, model_metadata=records.__getitem__, pool_profiles=profiles)
     admin = first_admin(base, tmp_path)
     identity = enroll(base, admin)
-    check_in(base, identity, adapters=["numpy-mlp", "transformers"], simulators=["mock-sim"], gpu_mib=[])
+    check_in(base, identity, adapters=["numpy-mlp", "transformers"], simulators=["mock-sim", "libero"], gpu_mib=[])
     client = WorkerClient(base, identity["token"])
     status, review = preview_simulator(admin, files)
     assert status == 200
@@ -1554,9 +1561,16 @@ def test_pinned_tiny_planner_reaches_cpu_worker_only_after_review(account_site, 
     assert admin.request(TRIAL, receipt)[0] == 201
 
     model = admin.request("/api/model-links", {"link": f"{url}/tree/{revision}"})[1]["model"]
-    settings = dict(models=[model["id"]], simulator="demo-table", environments=["default"],
+    simulator = "libero" if changed == "libero" else "demo-table"
+    settings = dict(models=[model["id"]], simulator=simulator, environments=["default"],
                     tasks=["default"], attacks=["forbidden-goal"])
     code, proposal = admin.request("/api/campaign", settings)
+    if changed:
+        assert code == 400, proposal
+        expected = "GPU memory" if changed == "libero" else "admin-reviewed forbidden target"
+        assert expected in proposal["error"]
+        assert claim(client) == {}
+        return
     assert code == 200, proposal
     assert proposal["pairs"][0]["requirements"] == {"cpu": 3, "ram_mib": 2840, "gpu_mib": 0,
                                                      "cache_bytes": 11912402}
