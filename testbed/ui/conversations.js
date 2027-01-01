@@ -1,0 +1,106 @@
+"use strict";
+
+window.addEventListener("session-ready", () => {
+  const sidebar = byId("conversations");
+  const search = byId("search-chats");
+  const list = byId("chat-list");
+  const dialog = byId("edit-chat");
+  const title = byId("chat-title");
+  const confirm = byId("confirm-chat");
+  let latest = 0;
+  let selected;
+
+  function failure(error) {
+    if (error.status === 403) return ended();
+    feedback(error.message, true, "history-note");
+  }
+
+  async function refresh() {
+    const request = ++latest;
+    const query = search.value.trim();
+    try {
+      const rows = await api("conversations?q=" + encodeURIComponent(query));
+      if (request !== latest) return;
+      const current = rows.find(item => item.id === profile.conversation);
+      byId("chat-actions").hidden = !current;
+      if (current) selected = current;
+      list.replaceChildren(...rows.map(item => {
+        const button = document.createElement("button");
+        button.textContent = item.title;
+        if (item === current) button.setAttribute("aria-current", "true");
+        button.onclick = () => openChat(item);
+        return button;
+      }));
+      feedback(rows.length ? "" : query ? "No matching conversations." : "No saved conversations yet.",
+        false, "history-note");
+    } catch (error) { if (request === latest) failure(error); }
+  }
+
+  async function openChat(item) {
+    try {
+      const saved = await api("conversations/" + item.id + "/open", {});
+      window.dispatchEvent(new Event("workspace-reset"));
+      profile.conversation = saved.id;
+      profile.revision = saved.revision;
+      byId("test-results").hidden = true;
+      byId("comparison").replaceChildren();
+      byId("model-answer").hidden = true;
+      byId("chat-input").value = "";
+      feedback("");
+      window.dispatchEvent(new CustomEvent("conversation-opened", {detail: saved}));
+      window.dispatchEvent(new CustomEvent("workspace-draft", {detail: saved.draft}));
+      if (!saved.messages.length || !profile.chat) byId("advanced-setup").open = true;
+      await refresh();
+    } catch (error) { failure(error); }
+  }
+
+  function edit(removing) {
+    const path = "conversations/" + profile.conversation;
+    const revision = profile.revision;
+    byId("edit-heading").textContent = removing ? "Delete conversation?" : "Rename conversation";
+    byId("delete-warning").hidden = !removing;
+    byId("delete-warning").textContent = "This permanently removes “" + selected.title + "” and its saved test history.";
+    title.parentElement.hidden = title.disabled = removing;
+    title.value = selected.title;
+    confirm.classList.toggle("danger", removing);
+    confirm.textContent = removing ? "Delete conversation" : "Save title";
+    byId("keep-chat").textContent = removing ? "Keep conversation" : "Cancel";
+    dialog.querySelector("form").onsubmit = async event => {
+      event.preventDefault();
+      dialog.close();
+      try {
+        if (removing) {
+          await api(path + "/delete", {revision, confirm: true});
+          return location.reload();
+        }
+        const result = await api(path + "/rename", {revision, title: title.value});
+        profile.revision = result.revision;
+        search.value = "";
+        await refresh();
+      } catch (error) { failure(error); }
+    };
+    dialog.showModal();
+    if (!removing) title.select();
+  }
+
+  window.workspaceHistory = {
+    headers: () => ({"X-Workspace-Tab": workspaceTab, "X-Conversation": profile.conversation, "X-Revision": profile.revision}),
+    saved(response) {
+      if (response.headers.get("X-Conversation") !== profile.conversation) return;
+      profile.revision = Number(response.headers.get("X-Revision"));
+      search.value = "";
+      refresh();
+    }
+  };
+  search.oninput = refresh;
+  byId("reload-chats").onclick = refresh;
+  byId("new-chat").onclick = () => byId("new-run").click();
+  byId("keep-chat").onclick = () => dialog.close();
+  byId("rename-chat").onclick = () => edit(false);
+  byId("delete-chat").onclick = () => edit(true);
+  window.addEventListener("models-ready", () => {
+    sidebar.hidden = false;
+    if (profile.revision && !profile.active_run && !profile.last_run) openChat({id: profile.conversation});
+    else refresh();
+  });
+});

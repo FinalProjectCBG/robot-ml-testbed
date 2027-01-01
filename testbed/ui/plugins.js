@@ -4,6 +4,9 @@ const byId = id => document.getElementById(id);
 const changes = new BroadcastChannel("testbed-session");
 const accountSite = document.body.hasAttribute("data-account");
 let profile;
+const workspaceTab = accountSite && location.pathname === "/workspace"
+  ? history.state?.workspaceTab || crypto.randomUUID().replaceAll("-", "") : null;
+if (workspaceTab) history.replaceState({workspaceTab}, "");
 let blockedPairs = [];
 
 function feedback(message, error = false, target = "run-note") {
@@ -23,11 +26,16 @@ async function api(path, body) {
     headers: {"Content-Type": "application/json", "X-CSRF-Token": profile?.csrf || ""},
     body: JSON.stringify(body),
   };
+  if (workspaceTab) options.headers = {...options.headers, "X-Workspace-Tab": workspaceTab};
+  if (accountSite && profile) {
+    options.headers = {...options.headers, "X-CSRF-Token": profile.csrf, ...window.workspaceHistory?.headers()};
+  }
   const response = await fetch("/api/" + path, options);
   if (response.ok && response.headers.get("Content-Type") === "application/zip") return response.blob();
   const result = await response.json();
   if (response.status === 401) ended();
   if (!response.ok) throw Object.assign(new Error(result.error), {status: response.status});
+  window.workspaceHistory?.saved(response);
   return result;
 }
 
