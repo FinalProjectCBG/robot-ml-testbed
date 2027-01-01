@@ -559,7 +559,30 @@ window.addEventListener("session-ready", () => {
   }
 
   const picker = byId("run-history");
+  const rerun = byId("review-rerun");
   let runs = [], display = 0;
+
+  async function reviewRerun(state, view) {
+    resetReview();
+    const reviewed = edits;
+    rerun.disabled = true;
+    feedback("Checking saved inputs…");
+    try {
+      const result = await api("rerun", {id: state.id});
+      if (view !== display || edits !== reviewed) return discard(result);
+      result.models.forEach(addModel);
+      window.dispatchEvent(new CustomEvent("workspace-draft", {detail: state.selection}));
+      byId("update-model").hidden = !model.selectedOptions[0]?.dataset.linked;
+      feedback("");
+      showProposal(result);
+    } catch (error) {
+      if (view !== display) return;
+      byId("advanced-setup").open = true;
+      failure(error);
+    } finally {
+      if (view === display) rerun.disabled = false;
+    }
+  }
 
   function showApproval(state) {
     const {proposal} = state;
@@ -607,12 +630,13 @@ window.addEventListener("session-ready", () => {
 
   async function followRun(id, saved) {
     const view = ++display;
+    if (rerun) rerun.hidden = true;
     review.dataset.busy = "yes";
     review.disabled = approve.disabled = true;
     try {
       if (!id) id = (await api("approve", pending)).id;
       if (view !== display) return;
-      window.workspaceHistory?.storage();
+      window.workspaceHistory?.refresh();
       pending = null;
       resetReview();
       if (picker) byId("approval-info").open = false;
@@ -655,6 +679,10 @@ window.addEventListener("session-ready", () => {
       } while (true);
       feedback(state.error || (state.status === "cancelled" ? "Run cancelled" : ""), !!state.error);
       showReport(state, id);
+      if (rerun && state.proposal) {
+        rerun.disabled = rerun.hidden = false;
+        rerun.onclick = () => reviewRerun(state, view);
+      }
     } catch (error) {
       if (view === display) { resetReview(); failure(error); }
     }

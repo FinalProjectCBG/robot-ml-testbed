@@ -240,14 +240,24 @@ def propose(handler, session):
     handler.send(200, proposal)
 
 
-def preview(server, session, selection, *, legacy=False, metadata_only=False):
+def preview(server, session, selection, *, legacy=False, metadata_only=False, saved=None):
     """Require complete choices from chat and the Workspace controls."""
     session.pending = None
     if not legacy and (not {"simulator", "models", "environments"} <= selection.keys()
                        or not {"tasks", "one_run_task"} & selection.keys()
                        or not {"attacks", "attack_types"} & selection.keys()):
         raise RequestError(400, "Choose a simulator, models, environments, tasks and scenarios.")
-    summary, jobs = resolve_campaign(server, session, selection, metadata_only=metadata_only)
+    if metadata_only:
+        saved = saved or server.history.previous(session, selection)
+        if saved:
+            from . import pool_campaign
+            pool_campaign.check_models(server, session, saved["proposal"])
+    try:
+        summary, jobs = resolve_campaign(server, session, selection, metadata_only=metadata_only)
+    except RequestError as error:
+        if not saved:
+            raise
+        raise RequestError(409, f"{error} Choose a replacement in Advanced setup.") from None
     # The picker also sends defaults for models whose scenarios use no reference.
     references = selection.pop("references", {})
     used = {pair["model"]["id"] for pair in summary["pairs"] if pair.get("reference")}
@@ -255,8 +265,25 @@ def preview(server, session, selection, *, legacy=False, metadata_only=False):
         selection["references"] = {key: name for key, name in references.items() if key in used}
     ticket = secrets.token_hex(16)
     digest = campaign_digest(selection, summary, jobs)
+    if saved and not jobs:
+        raise RequestError(409, "No eligible worker is available. Ask an admin to check the machine pool.")
+    if saved and digest != saved["proposal"]["digest"]:
+        change = changed_input(saved["proposal"], summary)
+        raise RequestError(409, f"The saved {change} changed. Choose a replacement in Advanced setup.")
     session.pending = ticket, digest, copy.deepcopy(selection), summary, jobs
     return dict(summary, id=ticket, digest=digest)
+
+
+def changed_input(previous, current):
+    if previous["simulator_revision"] != current["simulator_revision"]:
+        return "simulator revision"
+    for old, new in zip(previous["pairs"], current["pairs"]):
+        for field, label in (("task", "task"), ("preset", "environment"), ("reference", "reference"),
+                             ("matches", "scenario selection or plugin"), ("requirements", "worker requirements"),
+                             ("excluded", "scenario exclusions"), ("reason", "combination availability")):
+            if old.get(field) != new.get(field):
+                return label
+    return "test inputs"
 
 
 def campaign_digest(selection, summary, jobs):

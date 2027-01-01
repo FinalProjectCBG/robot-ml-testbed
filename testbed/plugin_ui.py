@@ -289,7 +289,7 @@ class PluginHandler(BaseHTTPRequestHandler):
         if self.path == "/api/session" and self.command == "GET":
             return self.send(200, session.profile())
         if self.path == "/api/new-run" and self.command == "POST":
-            if session.cancellations:
+            if session.cancellations and not self.worker_block:
                 return self.error(409, "Finish or cancel the current test before starting a new run.")
             session.pending = None
             session.chat_turn = None
