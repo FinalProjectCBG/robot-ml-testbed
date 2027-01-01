@@ -637,5 +637,6 @@ def finish(server, session, body, edit, *, metadata_only=False):
                 reply += alternatives(session.draft)
             return respond(session, body, reply)
         proposal["assumptions"] = [*session.assumptions.values(), *proposal["assumptions"]]
-        reply = "Review the test below. Use Approve to start it."
+        reply = ("Review the proposed test. Use Approve to start it." if metadata_only else
+                 "Review the test below. Use Approve to start it.")
     return respond(session, body, reply, proposal)

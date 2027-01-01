@@ -1,6 +1,25 @@
 "use strict";
 
 window.addEventListener("session-ready", () => {
+  const pane = byId("test-pane");
+  const review = byId("test-review");
+  review.prepend(byId("proposal-heading"));
+  pane.append(review, byId("cancel-test"), byId("test-results"));
+  byId("workspace").append(pane);
+
+  if (profile.chat) {
+    const welcome = byId("chat-welcome");
+    byId("chat-log").prepend(welcome);
+    welcome.hidden = false;
+  }
+  const tools = byId("setup-tools");
+  const upload = byId("upload-model");
+  upload.title = "Upload a NumPy control policy (.npz, up to 4 MiB)";
+  upload.labels[0].prepend(byId("attach-icon"));
+  tools.append(upload.parentElement, byId("model-options"), byId("advanced-setup"));
+  byId("setup").append(tools);
+  byId("worker-note").textContent = "Tests run on an isolated worker after your approval.";
+
   const sidebar = byId("conversations");
   const search = byId("search-chats");
   const list = byId("chat-list");
