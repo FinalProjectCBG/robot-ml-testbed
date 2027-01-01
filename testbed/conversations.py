@@ -367,6 +367,8 @@ class Conversations:
                 self.release(session, ticket)
                 path.unlink(missing_ok=True)
                 raise
+        if pool:
+            session.revision += 1
 
     @staticmethod
     def release(session, ticket):

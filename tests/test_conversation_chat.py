@@ -33,6 +33,26 @@ def context(agent):
     return json.loads(agent.received[-1]["messages"][0]["content"].splitlines()[-1])
 
 
+def test_approving_browser_can_delete_the_completed_run_without_reopening(lab, worker, agent, browser_workspace):
+    from playwright.sync_api import expect
+    from test_workspace_layout import review_arm
+
+    base, _, owner = lab
+    page = browser_workspace(base)
+    review_arm(page, agent)
+    page.get_by_role("button", name="Approve and run").click()
+    expect(page.locator("#comparison")).to_contain_text("Queued")
+    complete_job(worker)
+    expect(page.locator("#comparison")).to_contain_text("Complete")
+    item, = owner.request(LIST)[1]
+    page.locator("#delete-chat").click()
+    with page.expect_response("**/api/conversations/*/delete") as deleted:
+        page.get_by_role("button", name="Delete conversation", exact=True).click()
+    assert deleted.value.request.post_data_json == {"revision": item["revision"], "confirm": True}
+    assert deleted.value.status == 200
+    assert owner.request(LIST) == (200, [])
+
+
 def test_repeated_changes_of_subject_keep_the_experiment_in_chrome(lab, worker, agent, browser_workspace):
     from playwright.sync_api import expect
     from test_workspace_chat_page import say
