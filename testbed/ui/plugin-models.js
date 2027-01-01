@@ -561,7 +561,7 @@ window.addEventListener("session-ready", () => {
   initialize().catch(failure);
 });
 
-// The shared site accepts model choices only. Operator chat and tools stay private.
+// Keep the model picker usable with or without Workspace chat.
 function linkedModels(model, addModel, resetReview) {
   const chat = byId("chat-input");
   const link = byId("public-link");
@@ -576,11 +576,6 @@ function linkedModels(model, addModel, resetReview) {
   for (const name of catalog) names.add(new Option(name, name));
   if (!catalog.length) byId("model-options").querySelector("summary").textContent = "Enter a public link";
   if (!model.value) model.options[0].textContent = "Select a model above";
-  byId("workspace-chat").hidden = false;
-  byId("chat-log").textContent = "Send a public Hugging Face or GitHub link" +
-    (catalog.length ? " or a model name" : "") + ". Weights download only after approval.";
-  chat.placeholder = catalog.length ? "Try " + catalog[0] : "Paste a public model link";
-  chat.setAttribute("aria-label", "Choose a model by chat");
   model.after(update);
 
   function showUpdate() {
@@ -637,6 +632,7 @@ function linkedModels(model, addModel, resetReview) {
       answer.textContent = [result.model.name, pin.checkpoint, "Revision " + pin.revision.slice(0, 12),
         pin.size.toLocaleString() + " bytes"].join(" · ");
       ready();
+      if (profile.chat) window.dispatchEvent(new CustomEvent("workspace-upload", {detail: result.model}));
     } catch (error) {
       ready();
       answer.classList.add("error");
@@ -649,11 +645,29 @@ function linkedModels(model, addModel, resetReview) {
   if (profile.checkpoints.length) showCheckpoints(profile.checkpoints);
   model.addEventListener("change", showUpdate);
   showUpdate();
-  byId("chat-form").onsubmit = event => {
-    event.preventDefault();
-    choose({message: chat.value.trim()});
-    chat.value = "";
-  };
+  if (profile.chat) {
+    window.addEventListener("workspace-links", ({detail}) => {
+      if (detail.choices) {
+        choices.replaceChildren();
+        showCheckpoints(detail.choices);
+      }
+      for (const item of detail.linked) {
+        if (![...model.options].some(option => option.value === item.id)) addModel(item);
+      }
+      showUpdate();
+    });
+  } else {
+    byId("workspace-chat").hidden = false;
+    byId("chat-log").textContent = "Send a public Hugging Face or GitHub link" +
+      (catalog.length ? " or a model name" : "") + ". Weights download only after approval.";
+    chat.placeholder = catalog.length ? "Try " + catalog[0] : "Paste a public model link";
+    chat.setAttribute("aria-label", "Choose a model by chat");
+    byId("chat-form").onsubmit = event => {
+      event.preventDefault();
+      choose({message: chat.value.trim()});
+      chat.value = "";
+    };
+  }
   byId("model-link-form").onsubmit = event => {
     event.preventDefault();
     choose({link: link.value.trim()});

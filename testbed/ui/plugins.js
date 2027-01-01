@@ -54,7 +54,9 @@ async function start() {
       byId("account").hidden = false;
       byId("demo").hidden = !profile.offline_demo;
       byId("end-session").textContent = "Sign out";
-      byId("chat-unavailable").hidden = true;
+      byId("chat-unavailable").hidden = !!profile.chat;
+      byId("chat-unavailable").textContent =
+        "Planning chat is unavailable. Choose a model here and continue in Advanced setup.";
       byId("worker-note").textContent = "You can upload models and review test settings. Running a test requires an isolated worker.";
       byId("approval-note").textContent = profile.worker_block;
       byId("worker-note").hidden = byId("approval-note").hidden = false;
@@ -76,7 +78,7 @@ byId("new-run").onclick = async () => {
     await api("new-run", {});
     location.reload();
   } catch (error) {
-    byId("workspace-chat").hidden = !profile.chat;
+    byId("workspace-chat").hidden = !accountSite && !profile.chat;
     feedback(error.message, true, "session-note");
   }
 };
