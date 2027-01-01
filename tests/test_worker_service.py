@@ -252,6 +252,23 @@ def test_installer_rejects_writable_module_before_consuming_a_code(machine):
     assert not machine.prompts and not machine.requests and not machine.commands
 
 
+@pytest.mark.parametrize("mode", [INSTALL, ["--service"]], ids=["install", "service"])
+def test_installed_worker_imports_only_the_verified_package_from_checkout(tmp_path, mode):
+    from pathlib import Path
+
+    script = tmp_path / "scripts" / "pool_worker.py"
+    script.parent.mkdir()
+    script.write_bytes(Path(pool_worker.__file__).read_bytes())
+    package = tmp_path / "testbed"
+    package.mkdir()
+    (package / "__init__.py").write_text("import json\nraise SystemExit('trusted package reached')\n")
+    shadow = tmp_path / "json.py"
+    shadow.write_text("raise SystemExit('writable module imported')\n")
+    shadow.chmod(0o666)
+    run = subprocess.run([sys.executable, "-I", "-B", str(script), *mode], capture_output=True, timeout=5)
+    assert run.stderr.strip() == b"trusted package reached"
+
+
 def test_setup_checks_host_encryption_before_prompting_and_blocks_ambiguous_reenrollment(machine):
     host = machine
     host.fail = "encrypt"

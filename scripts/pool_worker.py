@@ -1,6 +1,7 @@
 """Enroll a trusted Linux host and serve approved jobs using an installed isolation image."""
 import argparse
 import getpass
+import importlib.util
 import os
 import signal
 import stat
@@ -24,7 +25,14 @@ def project_path(installed):
                     raise ValueError
         except (OSError, ValueError):
             raise SystemExit("Untrusted worker source. Check checkout ownership and permissions.") from None
-    if str(root) not in sys.path:
+        # The verified package is the only checkout code needed by the service.
+        # Adding its parent would let unrelated files shadow dependencies.
+        if "testbed" not in sys.modules:
+            spec = importlib.util.spec_from_file_location("testbed", package / "__init__.py")
+            module = importlib.util.module_from_spec(spec)
+            sys.modules["testbed"] = module
+            spec.loader.exec_module(module)
+    elif str(root) not in sys.path:
         sys.path.insert(0, str(root))
 
 
