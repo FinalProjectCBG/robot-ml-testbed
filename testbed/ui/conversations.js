@@ -212,7 +212,7 @@ window.addEventListener("session-ready", () => {
   async function refresh(passive = false) {
     clearTimeout(poll);
     const request = ++latest;
-    if (passive !== true) storage();
+    if (!passive) storage();
     const query = search.value.trim();
     try {
       const rows = await api("conversations?q=" + encodeURIComponent(query));
@@ -220,10 +220,12 @@ window.addEventListener("session-ready", () => {
       const current = rows.find(item => item.id === profile.conversation);
       byId("chat-actions").hidden = !current;
       if (current) selected = current;
-      if (rows.some(item => item.status)) poll = setTimeout(() => refresh(true), 1000);
-      else if (passive === true) storage();
+      // A second signed-in device may approve work while this sidebar is open.
+      const delay = rows.some(item => item.status) ? 1000 : 4000;
+      poll = setTimeout(() => refresh(true), delay);
       const buttons = rows.map(item => {
         const button = document.createElement("button");
+        button.dataset.conversation = item.id;
         button.textContent = item.title;
         if (item.status) {
           const progress = document.createElement("small");
@@ -237,8 +239,9 @@ window.addEventListener("session-ready", () => {
       });
       if (list.childElementCount !== buttons.length || buttons.some((button, i) => !button.isEqualNode(list.children[i]))) {
         list.replaceChildren(...buttons);
+        if (passive) storage();
       }
-      if (passive === true) return;
+      if (passive && byId("history-note").classList.contains("error")) return;
       feedback(rows.length ? "" : query ? "No matching conversations." : "No saved conversations yet.",
         false, "history-note");
     } catch (error) { if (request === latest) failure(error); }
@@ -312,8 +315,8 @@ window.addEventListener("session-ready", () => {
       refresh();
     }
   };
-  search.oninput = refresh;
-  byId("reload-chats").onclick = refresh;
+  search.oninput = () => refresh();
+  byId("reload-chats").onclick = () => refresh();
   byId("new-chat").onclick = () => byId("new-run").click();
   byId("keep-chat").onclick = () => dialog.close();
   byId("rename-chat").onclick = () => edit(false);

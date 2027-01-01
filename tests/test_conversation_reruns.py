@@ -332,3 +332,25 @@ def test_chat_repeat_reports_changed_scenario_code_and_keeps_saved_results(accou
     assert "scenario" in turn["reply"].lower() and "replacement" in turn["reply"].lower()
     assert claim(worker) == {}
     assert owner.request(path + "/runs/" + ticket)[1]["results"][0]["status"] == "complete"
+
+
+
+def test_an_already_open_second_session_notices_new_progress_without_picking_up_control(lab, browser_workspace):
+    from playwright.sync_api import expect
+
+    base, _, owner, identity = lab
+    check_in(base, identity, simulators=["mujoco"])
+    worker = WorkerClient(base, identity["token"])
+    page = browser_workspace(base)
+    sidebar = page.get_by_role("complementary", name="Conversations")
+    expect(sidebar).to_contain_text("No saved conversations")
+    launch(owner, campaign(upload(owner)[1]))
+    job = claim(worker)
+    start(worker, job)
+    event(worker, job, "progress", completed=1, total=2)
+    entry = sidebar.get_by_role("button", name="Reach.npz")
+    expect(entry).to_contain_text("Running · 1 of 2", timeout=7000)
+    expect(sidebar).not_to_contain_text("No saved conversations")
+    entry.click()
+    expect(page.locator("#comparison")).to_contain_text("1 of 2")
+    expect(page.get_by_role("button", name="Cancel run")).not_to_be_visible()
