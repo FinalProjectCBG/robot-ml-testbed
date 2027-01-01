@@ -396,7 +396,7 @@ def read_evidence(request, answer):
     preset = request.get("metadata", {}).get("preset", {})
     expected_scene = preset.get("scene_sha256") or request.get("revisions", {}).get("scene")
     if request["environment"] == "mujoco":
-        from .chat_ui import ARM_SCENE_SHA256
+        from .report_view import ARM_SCENE_SHA256
         if not request.get("scene"):
             expected_scene = ARM_SCENE_SHA256
         if scene.get("name") != "MuJoCo":

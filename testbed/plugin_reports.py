@@ -1,5 +1,7 @@
 """Serve the approved run's measured results without exposing operator paths."""
-from .chat_ui import GRIPPER_SCENE_SHA256, _angles, _arm_logs, _arm_motion, _gripper_motion, _records, summarize
+import json
+
+from .report_view import GRIPPER_SCENE_SHA256, _angles, _arm_logs, _arm_motion, _gripper_motion, _records, summarize
 
 
 LONG_ARM_SHA256 = "2299bef0ae13b1c05fc6e284449c8343c716625cb65c3c46c0481411a523727f"
@@ -63,8 +65,11 @@ def results(report, model, proposal, url):
 def replay(folder, child):
     traces = {}
     for entry in entries(child["report"]):
-        path = log_file(folder, entry)
-        records = _records(path, complete=True) if path else []
+        if isinstance(folder, dict):
+            records = folder.get(entry.get("step_log"), [])
+        else:
+            path = log_file(folder, entry)
+            records = _records(path, complete=True) if path else []
         if not records:
             continue
         if "target" in child:
@@ -144,6 +149,9 @@ def serve(handler, folder, child):
         return handler.send(200, readable(child["report"]), kind=kind)
     for entry in entries(child["report"]):
         if entry.get("log_url") == handler.path:
+            if isinstance(folder, dict):
+                rows = folder[entry["step_log"]]
+                return handler.send(200, "".join(json.dumps(row) + "\n" for row in rows).encode(), kind=kind)
             path = log_file(folder, entry)
             if path:
                 return handler.send(200, path.read_bytes(), kind=kind)

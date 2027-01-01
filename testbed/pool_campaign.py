@@ -6,7 +6,8 @@ import re
 from functools import partial
 from types import SimpleNamespace
 
-from . import model_sources, plugin_runs
+from . import model_sources, plugin_reports, plugin_runs
+from .conversations import EVIDENCE_BYTES
 from .plugin_models import MAX_MODEL_BYTES
 from .plugin_presets import presets
 from .plugin_tasks import tasks, task_request
@@ -208,11 +209,12 @@ def submit(handler, session):
         request = job["request"]
         payload = {role: _source(server, session, source) for role, source in job["sources"].items()}
         payload.update(request=execution_request(request), plugins=job["plugins"], policy=job["policy"])
-        specs.append(JobSpec(Needs(**job["need"]), payload, validate=partial(_valid, server, session, job)))
-        children.append(dict(status="queued", model=next(pairs)["model"], index=index, preset=request["metadata"]["preset"],
+        model = next(pairs)["model"]
+        specs.append(JobSpec(Needs(**job["need"]), payload, validate=partial(_valid, server, session, job),
+                             evidence=partial(_evidence, request, model)))
+        children.append(dict(status="queued", model=model, index=index, preset=request["metadata"]["preset"],
                              task=request["metadata"].get("task_definition"), scenarios=request["scenarios"]))
-    with server.history.approval(session, ticket, len(specs)):
-        server.jobs.submit(session, ticket, specs)
+    server.jobs.submit(session, ticket, specs, save_run=True)
     session.pool_requests[ticket] = [job["request"] for job in jobs]
     session.last_run = ticket
     session.runs[ticket] = {"status": "queued", "simulator": summary["environment"], "models": summary["models"],
@@ -220,52 +222,38 @@ def submit(handler, session):
     return handler.send(202, {"id": ticket})
 
 
-def _evidence(session, ticket, index, state, answer):
-    from . import plugin_reports
-
-    request = session.pool_requests[ticket][index]
-    evidence = read_evidence(request, answer)
-    report = evidence["report"]
-    matches = request["metadata"]["scenario_selection"]["matches"]
-    for scenario, match in zip(report["scenarios"], matches):
-        scenario["match"] = match
-    root = session.root / ticket
-    if len(state["results"]) > 1:
-        root /= f"{index+1:02}"
-    root.mkdir(mode=0o700, parents=True, exist_ok=True)
-    for name, rows in evidence["logs"].items():
-        with (root / name).open("x") as stream:
-            for row in rows:
-                stream.write(json.dumps(row, allow_nan=False) + "\n")
-    model = state["results"][index]["model"]
-    result = plugin_reports.results(report, model, SimpleNamespace(request=request), f"/api/runs/{ticket}/{index+1}")
-    if result.get("replay_url") and not plugin_reports.replay(root, result):
-        del result["replay_url"]
-    return result
+def _evidence(request, model, answer):
+    try:
+        evidence = read_evidence(request, answer)
+        report = evidence["report"]
+        matches = request["metadata"]["scenario_selection"]["matches"]
+        for scenario, match in zip(report["scenarios"], matches):
+            scenario["match"] = match
+        result = plugin_reports.results(report, model, SimpleNamespace(request=request), "")
+        if result.get("replay_url") and not plugin_reports.replay(evidence["logs"], result):
+            del result["replay_url"]
+        summary = json.dumps(result, allow_nan=False, separators=(",", ":")).encode()
+        logs = json.dumps(evidence["logs"], allow_nan=False, separators=(",", ":")).encode()
+        if len(summary) + len(logs) <= EVIDENCE_BYTES:
+            return summary, logs, 1 + len(request["scenarios"])
+    except (KeyError, AttributeError, TypeError, ValueError, ArithmeticError, IndexError, OSError, RecursionError):
+        return None
 
 
-def refresh(server, session, ticket, state):
-    rows = server.jobs.status(session, ticket)
-    for index, (row, child) in enumerate(zip(rows, state["results"])):
-        if child["status"] in ("complete", "interrupted"):
-            continue
-        child.update(row)
-        if row["status"] == "complete":
-            answer = server.jobs.result(session, ticket, index)
-            try:
-                child.update(_evidence(session, ticket, index, state, answer))
-                child["completed"] = child["total"] = 1 + len(child["scenarios"])
-            except (KeyError, AttributeError, TypeError, ValueError, ArithmeticError, IndexError, OSError, RecursionError):
-                child["status"] = "interrupted"
-        if child["status"] == "interrupted":
-            child["reason"] = "Incomplete evidence. This job is unscored. Review a new proposal to try again."
-    state["remaining"] = max(0, session.expires - server.clock())
-    states = {child["status"] for child in state["results"]}
-    for active in ("running", "stopping", "preparing", "queued"):
-        if active in states:
-            state["status"] = active
-            return
-    if len(states) == 1:
-        state["status"] = states.pop()
-    else:
-        state["status"] = "partial" if "complete" in states else "failed"
+def serve(handler, session, conversation, ticket, suffix, *, visit=False):
+    """Resolve every URL through live owner-scoped rows, including old visit links."""
+    server = handler.server
+    rows = server.jobs.status(session, ticket) if visit else None
+    url = f"/api/runs/{ticket}" if visit else f"/api/conversations/{conversation}/runs/{ticket}"
+    state, logs = server.history.run(session, conversation, ticket, url, suffix)
+    if suffix:
+        return plugin_reports.serve(handler, logs, state)
+    state["can_cancel"] = ticket in session.cancellations and session.run_conversations.get(ticket) == conversation
+    if visit:
+        for row, child in zip(rows, state["results"]):
+            if child["status"] == row["status"] and row["reason"]:
+                child["reason"] = row["reason"]
+        session.runs[ticket] = state
+    if visit or state["can_cancel"]:
+        state["remaining"] = max(0, session.expires - server.clock())
+    return handler.send(200, state)

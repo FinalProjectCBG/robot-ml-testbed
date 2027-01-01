@@ -634,7 +634,8 @@ def run_status(handler, session, ticket):
         return handler.error(404, "No such run in this session.")
     if run.get("pool"):
         from . import pool_campaign
-        pool_campaign.refresh(handler.server, session, key, run)
+        return pool_campaign.serve(handler, session, session.run_conversations[key], key,
+                                   ticket[len(key):], visit=True)
     if key == ticket:
         return handler.send(200, run)
     for index, child in enumerate(run["results"], 1):
