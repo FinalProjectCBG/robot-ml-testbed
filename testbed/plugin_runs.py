@@ -127,7 +127,8 @@ def attack_options(gate, simulator, family, request, reference):
     return [name for name in catalog["available"] if name not in excluded], excluded
 
 
-def compatible_attacks(gate, simulator, model, selection, requests, reference=None, choices=(), *, picker=False):
+def compatible_attacks(gate, simulator, model, selection, requests, reference=None, choices=(), *,
+                       picker=False, require_controls=False):
     family = gate.model_types[model.get("model_type", "control-policy")]
     available, excluded = {}, {}
     for request in requests:
@@ -160,8 +161,8 @@ def compatible_attacks(gate, simulator, model, selection, requests, reference=No
             if vulnerability.get("requires_reference"):
                 if name in excluded:
                     excluded[name] = reason
-    # A singular legacy request names exactly one scenario, just like the CLI.
-    single = "model" in selection and "attack" in selection and not groups
+    # Local legacy requests name one scenario like the CLI. Pool jobs always include paired controls.
+    single = not require_controls and "model" in selection and "attack" in selection and not groups
     result = plugin_scenarios.resolve(family, names, groups, attacks, excluded, include_controls=not single)
     if partial:
         result["partial_matches"] = partial
@@ -372,6 +373,7 @@ def resolve_campaign(server, session, selection, *, metadata_only=False, coverag
     pairings = selected_pairs(selection, identities)
     models, rows, jobs = [], [], []
     metadata_catalog = WorkspaceMetadata() if metadata_only else None
+    enabled = False
     if metadata_only and not coverage_only:
         from . import pool_campaign
         enabled = pool_campaign.enabled(server)
@@ -395,7 +397,7 @@ def resolve_campaign(server, session, selection, *, metadata_only=False, coverag
             if (identity, "@one-run") not in pairings:
                 settings.pop("one_run_task", None)
         requests, pairs, chosen = resolved_requests(gate, simulator, model, settings)
-        revision = pool_campaign.simulator_revision if metadata_only and not coverage_only and enabled else added_sha256
+        revision = pool_campaign.simulator_revision if enabled else added_sha256
         metadata = {"simulator_revision": revision(gate.environments, simulator)}
         if not (metadata_only or coverage_only):
             model = checked_model(server, session, gate, model, metadata)
@@ -408,7 +410,9 @@ def resolve_campaign(server, session, selection, *, metadata_only=False, coverag
         if not requests:
             continue
         # Singular legacy clients reviewed one common scenario list.
-        shared = None if strict else compatible_attacks(gate, simulator, model, selection, requests, reference, choices)
+        shared = None if strict else compatible_attacks(
+            gate, simulator, model, selection, requests, reference, choices,
+            require_controls=enabled)
         if shared and shared["excluded"] and not selection.get("attack_types") and not isinstance(selection.get("attacks"), str):
             raise RequestError(400, shared["no_match"] or " ".join(shared["excluded"].values()))
         for pair, request in zip((p for p in pairs if "reason" not in p), requests):

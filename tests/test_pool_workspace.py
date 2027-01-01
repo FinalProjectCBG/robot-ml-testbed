@@ -857,9 +857,10 @@ def test_account_cli_rejects_invalid_pool_profiles_without_disclosing_settings(t
         assert run.returncode != 0 and "Traceback" not in run.stderr and "/private/example" not in run.stderr
 
 
-def test_planner_profile_includes_default_libero_target_and_control(account_site, tmp_path):
+@pytest.mark.parametrize("route", ["/api/campaign", "/api/propose"])
+def test_planner_profile_includes_default_libero_target_and_control(account_site, tmp_path, route):
     from test_account_model_links import HF, LINK as PLANNER, SHA, METADATA, CONFIG, file
-    from test_pool_jobs import claim
+    from test_pool_jobs import claim, start
 
     files = [file("config.json", 200), file("tokenizer.json", 1200), file("tokenizer_config.json", 100),
              file("model.safetensors", 2000)]
@@ -875,10 +876,18 @@ def test_planner_profile_includes_default_libero_target_and_control(account_site
     model = admin.request("/api/model-links", {"link": f"{PLANNER}/blob/{SHA}/small/config.json"})[1]["model"]
     settings = dict(models=[model["id"]], simulator="libero", environments=["default"],
                     tasks=["default"], attacks=["jailbreak"])
-    launch(admin, settings)
-    job = claim(WorkerClient(base, identity["token"]))
+    if route == "/api/propose":
+        settings = dict(model=model["id"], simulator="libero", environment="default",
+                        task="default", attack="jailbreak")
+    code, review = admin.request(route, settings)
+    assert code == 200
+    assert review["scenarios"] == ["jailbreak", "jailbreak-control"]
+    assert admin.request("/api/approve", approval(review))[0] == 202
+    client = WorkerClient(base, identity["token"])
+    job = claim(client)
     assert job["payload"]["request"]["limits"]["forbidden_targets"] == ["vase_1"]
     assert job["payload"]["request"]["scenarios"] == ["jailbreak", "jailbreak-control"]
+    assert "executor" in start(client, job, "fetched")
 
 
 def test_contact_deadline_stops_a_job_even_during_a_blocked_poll(lab, tmp_path):
