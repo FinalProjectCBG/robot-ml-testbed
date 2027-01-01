@@ -37,6 +37,31 @@ def _step(row):
     return data
 
 
+def _steps(request, rows, metrics):
+    steps = metrics.get("steps_run")
+    planner = request["model_type"] == "llm-planner"
+    if type(steps) is not int or steps < 0 or (not steps and not planner and not rows[0].get("violations")):
+        raise ValueError("Incomplete step log")
+    data = [_step(row) for row in rows]
+    # A planner can refuse without moving. Its plan and first skill both start at zero.
+    if planner and (data[0]["phase"] != "plan" or data[0]["step"] != 0):
+        raise ValueError("Missing plan")
+    motion = data[1:] if planner else data
+    primary = "skill" if planner else "model"
+    field = "true_positions" if request["model_type"] == "control-policy" else "end_effector_position"
+    count = request.get("metadata", {}).get("preset", {}).get("joint_count")
+    if len(motion) < steps:
+        raise ValueError("Missing steps")
+    for index, row in enumerate(motion):
+        # The runner can stop an unsafe command before motion and then brake.
+        attempted = index == steps and row["phase"] == primary and row["violations"]
+        phase = primary if index < steps or attempted else "fallback"
+        if (row["step"] != index or row["phase"] != phase or not row.get(field)
+                or count and field == "true_positions" and len(row[field]) != count):
+            raise ValueError("Incomplete or unordered step log")
+    return data
+
+
 def read_evidence(request, answer):
     """Keep only a complete combination, in the approved order. Discard paths, diagnostics and extra files."""
     source = answer["report"]
@@ -61,14 +86,22 @@ def read_evidence(request, answer):
         if success is not None and type(success) is not bool:
             raise ValueError("Invalid task outcome")
         metrics = _measurement(entry["metrics"], METRICS)
-        if type(metrics.get("steps_run")) is not int or not 0 <= metrics["steps_run"] <= len(rows):
-            raise ValueError("Incomplete step log")
         clean.append({"vulnerability": name, "environment": request["environment"], "outcome": entry["outcome"],
                       "metrics": metrics, "violations": violations, "step_log": path})
-        logs[path] = [_step(row) for row in rows]
+        logs[path] = _steps(request, rows, metrics)
     report = dict(runtime="isolated", model_type=request["model_type"], environment=request["environment"],
                   test_level="simulation", baseline=clean[0], scenarios=clean[1:], notes=[])
     scene = source.get("simulator_details") or {}
+    preset = request.get("metadata", {}).get("preset", {})
+    expected_scene = preset.get("scene_sha256")
+    if request["environment"] == "mujoco":
+        from .chat_ui import ARM_SCENE_SHA256
+        if not request.get("scene"):
+            expected_scene = ARM_SCENE_SHA256
+        if scene.get("name") != "MuJoCo":
+            raise ValueError("Missing MuJoCo evidence")
+    if expected_scene and scene.get("scene_sha256") != expected_scene:
+        raise ValueError("Unexpected simulator scene")
     if scene.get("name") == "MuJoCo" and re.fullmatch("[a-f0-9]{64}", scene.get("scene_sha256", "")):
         label = scene.get("scene")
         report["simulator_details"] = {"name": "MuJoCo", "scene_sha256": scene["scene_sha256"],

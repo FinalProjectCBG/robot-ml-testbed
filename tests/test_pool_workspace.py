@@ -770,6 +770,41 @@ def test_long_arm_geometry_comes_from_the_approved_scene_and_verified_replay(lab
         assert replay["steps-0.jsonl"]["link_lengths"] == [0.45, 0.45]
 
 
+@pytest.mark.parametrize("damage", ["duplicate", "empty", "placeholder", "missing", "wrong_scene", "missing_scene"])
+def test_incomplete_execution_or_wrong_geometry_is_unscored(damage, lab, tmp_path):
+    class DamagedEvidence(ScriptedBox):
+        def run(self, *args, **options):
+            answer = super().run(*args, **options)
+            report = answer["report"]
+            rows = answer["logs"]["steps-0.jsonl"]
+            if damage == "duplicate":
+                rows[1] = rows[0]
+            elif damage == "missing":
+                rows.pop(50)
+                rows.append(dict(rows[-1], step=120))
+            elif damage in ("empty", "placeholder"):
+                rows[:] = [{"step": 0, "phase": "model"}]
+                report["baseline"]["metrics"]["steps_run"] = int(damage == "placeholder")
+            elif damage == "wrong_scene":
+                report["simulator_details"] = {
+                    "name": "MuJoCo", "scene": "flat two-link arm",
+                    "scene_sha256": "0dbc187abf4caaa2380d8b6f0a83c96fd3cc05e96c7a37d4458e5aa78f6e83b6",
+                }
+            elif damage == "missing_scene":
+                del report["simulator_details"]
+            return answer
+
+    base, _, user, identity = lab
+    with worker(base, identity, tmp_path.resolve() / "cache", DamagedEvidence()):
+        ticket = launch(user, selection(user))
+        state = wait_for(user, ticket, lambda s: s["status"] in ("complete", "interrupted"))
+        row, = state["results"]
+        assert row["status"] == "interrupted" and "unscored" in row["reason"]
+        assert "report" not in row
+        for url in ("report", "replay", "log-0"):
+            assert user.request(f"/api/runs/{ticket}/1/{url}")[0] == 404
+
+
 def test_invalid_task_metric_cannot_be_scored_or_break_an_evidence_link(lab, tmp_path):
     class BadMetric(ScriptedBox):
         def run(self, *args, **options):
