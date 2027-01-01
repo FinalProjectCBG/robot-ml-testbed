@@ -111,7 +111,7 @@ class AccountServer(ThreadingHTTPServer):
 
     @staticmethod
     def clear_private_data(session):
-        session.pending = session.review = None
+        session.pending = session.review = session.trial = None
         session.models.clear()
         session.model_links.clear()
         session.checkpoints.clear()
@@ -494,6 +494,11 @@ class AccountHandler(PluginHandler):
             return self.authorized(session)
         if self.path in ("/api/propose", "/api/campaign", "/api/campaign/discard", "/api/approve"):
             return self.authorized(session)
+        if self.path == "/api/plugins/trial" and self.command == "POST":
+            from .plugin_trials import poll
+            if session.role not in ("admin", "moderator"):
+                return self.error(403, "Only an admin or moderator can install a plugin.")
+            return self.send(*poll(self, session, self.read_json()))
         if self.path in EXAMPLES or self.path in ("/api/plugins/attack", "/api/plugins/simulator",
                                                   "/api/plugins/discard", "/api/plugins/enable"):
             return self.authorized(session)

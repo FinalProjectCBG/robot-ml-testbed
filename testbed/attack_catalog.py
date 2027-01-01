@@ -8,6 +8,7 @@ import zipfile
 
 from . import attack_types, plugins, request
 from .plugin_folders import Plugins, _same, folder_files, read_manifest
+from .plugin_ui import shared_catalog_root
 from .plugin_uploads import ZIP_LIMIT, attack_models, digest as files_digest, record, validate_attack_contents
 
 
@@ -118,8 +119,7 @@ def _manifest_identity(folder):
     return info.st_dev, info.st_ino
 
 
-def _uploads(reserved, contracts):
-    root = plugins.TEST_PLUGINS_DIR
+def _uploads(root, reserved, contracts):
     if not root.is_dir() or root.is_symlink():
         return
     # The runner reserves names across all plugin folders before loading any code.
@@ -185,7 +185,9 @@ def _packages():
                     yield binding, "built-in", _bundled(binding, contracts.get(family), fields)
             except (ValueError, KeyError, TypeError, OSError):
                 continue
-    yield from _uploads(reserved, contracts)
+    yield from _uploads(plugins.TEST_PLUGINS_DIR, reserved, contracts)
+    if shared_catalog_root.get() is not None:
+        yield from _uploads(shared_catalog_root.get() / "test_plugins", reserved, contracts)
 
 
 def memberships():
@@ -247,3 +249,20 @@ def package(model_type, name, digest=None):
                 raise ValueError('Scenario package changed')
             return _zip(files)
     raise ValueError("Scenario package unavailable")
+
+
+def shared_attacks(model_type, scenarios):
+    """Only a ZIP enabled in this installation may be sent to a worker."""
+    root = shared_catalog_root.get() / "test_plugins"
+    entries = {binding["name"]: (origin, files) for binding, origin, files in _packages()
+               if binding["model_type"] == model_type}
+    for name in scenarios:
+        if name not in entries:
+            raise ValueError("Scenario unavailable")
+        origin, files = entries[name]
+        if origin == "upload":
+            revision = files_digest(files)
+            folder = root / ("upload-" + revision)
+            if root.is_symlink() or folder.is_symlink() or not folder.is_dir():
+                raise ValueError("Review this scenario on the shared site first")
+            yield {"kind": "attack", "name": name, "digest": revision, "files": files}
