@@ -6,6 +6,8 @@ from test_account_decisions import first_admin
 from test_account_cognito import CONFIG, LabClient, provider  # noqa: F401
 from test_plugin_models import POLICY, upload
 from test_account_sessions import browser, sign_in  # noqa: F401
+from test_account_chat import browser_workspace  # noqa: F401
+from test_workspace_chat import CHAT, agent, ask, isolated_home  # noqa: F401
 
 
 LIST = "/api/conversations"
@@ -294,3 +296,92 @@ def test_another_listener_cannot_remove_a_running_conversation(account_site, tmp
         if owner.request("/api/runs/" + draft["id"])[1]["status"] == "complete":
             break
     assert other.request(deletion, data)[0] == 200
+
+
+def test_complete_transcript_survives_sign_out_even_when_the_provider_fails(account_site, tmp_path, agent):
+    owner = first_admin(account_site(offline_demo=True, llm_config=agent.config), tmp_path)
+    agent.answer = {"simulator": "mujoco"}
+    ask(owner, "Plan a MuJoCo test")
+    for number in range(6):
+        ask(owner, "Review option " + str(number))
+    agent.status = 503
+    assert ask(owner, "What next?")["fallback"]
+    assert owner.request("/api/end-session", {})[0] == 200
+    again = demo_user(account_site(offline_demo=True, llm_config=agent.config), "alex")
+    item, = again.request(LIST)[1]
+    assert item["title"] == "Plan a MuJoCo test"
+    reopened = again.request(LIST + "/" + item["id"] + "/open", {})[1]
+    assert reopened["draft"] == {"simulator": "mujoco"}
+    messages = reopened["messages"]
+    assert len(messages) == 16
+    assert messages[0] == {"role": "user", "content": "Plan a MuJoCo test"}
+    assert messages[1]["role"] == "assistant" and "Which model" in messages[1]["content"]
+    assert messages[-2] == {"role": "user", "content": "What next?"}
+    assert "Advanced setup" in messages[-1]["content"]
+    agent.status = 200
+    agent.answer = {"environments": ["long-arm"]}
+    follow_up = ask(again, "Try the long arm")
+    assert follow_up["draft"] == {"simulator": "mujoco", "environments": ["long-arm"]}
+    assert "What next?" in str(agent.received[-1]["messages"])
+    assert "Plan a MuJoCo test" not in str(agent.received[-1]["messages"])
+
+
+def test_chat_reply_returns_to_its_originating_tab_after_waiting(account_site, tmp_path, agent):
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+
+    owner = first_admin(account_site(offline_demo=True, llm_config=agent.config), tmp_path)
+    first = {"X-Workspace-Tab": "a" * 32}
+    second = {"X-Workspace-Tab": "b" * 32}
+    first_id = owner.request("/api/session", **first)[1]["conversation"]
+    entered, resume = threading.Event(), threading.Event()
+
+    def delayed():
+        entered.set()
+        resume.wait(6)
+        return {"simulator": "mujoco"}
+
+    agent.answer = delayed
+    with ThreadPoolExecutor() as executor:
+        turn = executor.submit(owner.request, CHAT, {"conversation": first_id, "message": "Arm test"}, **first)
+        try:
+            assert entered.wait(4)
+            assert owner.request("/api/session", **second)[1]["conversation"] != first_id
+        finally:
+            resume.set()
+        assert turn.result()[0] == 200
+    item, = owner.request(LIST)[1]
+    assert item["id"] == first_id
+    assert owner.request(LIST + "/" + first_id)[1]["draft"] == {"simulator": "mujoco"}
+
+
+def test_reopening_the_conversation_in_chrome_restores_both_sides_of_the_chat(
+        account_site, tmp_path, agent, browser_workspace):
+    from playwright.sync_api import expect
+    from test_workspace_chat_page import say
+
+    base = account_site(offline_demo=True, llm_config=agent.config)
+    first_admin(base, tmp_path)
+    page = browser_workspace(base, "alex")
+    agent.answer = {"simulator": "mujoco"}
+    say(page, "Compare the arms")
+    sidebar = page.get_by_role("complementary", name="Conversations")
+    entry = sidebar.get_by_role("button", name="Compare the arms")
+    expect(entry).to_be_visible()
+    sidebar.get_by_role("button", name="New chat").click()
+    expect(page.locator("#chat-log")).not_to_contain_text("Compare the arms")
+    entry.click()
+    expect(page.locator("#chat-log .user")).to_have_text("Compare the arms")
+    expect(page.locator("#chat-log .agent")).to_contain_text("Which model")
+    agent.answer = {"environments": ["long-arm"]}
+    say(page, "Try long-arm")
+    expect(page.locator("#chat-log .user")).to_have_count(2)
+    expect(entry).to_be_visible()
+    page.locator("#end-session").click()
+    expect(page.locator("#sign-in")).to_be_visible()
+    # Reading a saved transcript remains possible without a configured provider.
+    offline = browser_workspace(account_site(offline_demo=True), "alex")
+    offline.get_by_role("button", name="Compare the arms").click()
+    expect(offline.locator("#chat-log")).to_contain_text("Try long-arm")
+    expect(offline.locator("#chat-log")).to_contain_text("Which model")
+    expect(offline.locator("#advanced-setup")).to_be_visible()

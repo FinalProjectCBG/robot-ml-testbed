@@ -252,7 +252,7 @@ class AccountHandler(PluginHandler):
 
     def end_headers(self):
         if self.workspace_session and self.command == "POST" and self.path in (
-                "/api/models", "/api/model-links", "/api/campaign", "/api/propose"):
+                "/api/models", "/api/model-links", "/api/campaign", "/api/propose", "/api/workspace/chat"):
             session = self.workspace_session[1]
             self.send_header("X-Conversation", session.conversation)
             self.send_header("X-Revision", str(session.revision))
@@ -533,6 +533,7 @@ class AccountHandler(PluginHandler):
         if self.path == "/api/workspace/chat" and self.command == "POST" and session.chat:
             from .workspace_chat import begin, finish
             body = self.read_json()
+            self.server.history.check_edit(session, self.headers)
             pending = begin(session, body, named_models=self.server.named_models)
             # A slow provider must not block cancellation, manual review or progress.
             session.lock.release()
@@ -541,10 +542,14 @@ class AccountHandler(PluginHandler):
             finally:
                 session.lock.acquire()
             self.check_access(*self.workspace_session)
+            activate_tab(session, self.headers.get("X-Workspace-Tab"))
             if session.chat_turn is not pending:
                 raise RequestError(409, "This message was superseded.")
             session.chat_turn = None
+            self.server.history.check_edit(session, self.headers)
             turn = finish(self.server, session, body, result, metadata_only=True)
+            if "message" in body:
+                self.server.history.save(session, "", message=body["message"], reply=turn["reply"])
             turn["linked"] = [session.models[key] for key in session.draft.get("models", [])
                               if key in session.model_links]
             return self.send(200, turn)

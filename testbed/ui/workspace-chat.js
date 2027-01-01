@@ -1,7 +1,6 @@
 "use strict";
 
 window.addEventListener("session-ready", () => {
-  if (!profile.chat) return;
   const log = byId("chat-log");
   const form = byId("chat-form");
   const input = byId("chat-input");
@@ -10,6 +9,18 @@ window.addEventListener("session-ready", () => {
   const approve = byId("approve-test");
   const advanced = byId("advanced-setup");
   const badge = byId("chat-agent");
+  let current = 0;
+  window.addEventListener("conversation-opened", ({detail}) => {
+    current++;
+    send.disabled = send.hidden = false;
+    stop.hidden = true;
+    log.replaceChildren();
+    for (const message of detail.messages) {
+      line(message.role === "user" ? "user" : "agent", message.content);
+    }
+  });
+
+  if (!profile.chat) return;
   if (accountSite) log.querySelector("p").textContent =
     "Describe your test in your own words. Give a model name, paste a public link or upload a policy.";
   badge.textContent = profile.chat;
@@ -26,7 +37,6 @@ window.addEventListener("session-ready", () => {
     log.scrollTop = log.scrollHeight;
   }
 
-  let current = 0;
   async function submit(body, text) {
     const turn = ++current;
     if (text) line("user", text);
