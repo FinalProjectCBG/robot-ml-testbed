@@ -322,16 +322,23 @@ def test_late_or_disqualified_worker_cannot_activate_and_reviewer_gets_recovery_
         assert moderator.request(ENABLE, {"digest": retry["digest"]})[0] == 503
 
 
-def test_last_worker_revoked_after_passing_trial_blocks_publication(site, catalog):
+@pytest.mark.parametrize("change", ["revoke", "lower RAM", "revoke with undersized peer"])
+def test_no_capable_worker_after_passing_trial_blocks_publication(site, catalog, change):
     from test_machine_pool import manage
-    from test_pool_jobs import finish
+    from test_pool_jobs import finish, machine
 
     receipt, _ = queue(site.admin)
     job = claim(site.worker)
     start(site.worker, job)
     finish(site.worker, job, passed=True)
     registered, = site.admin.request("/api/admin/pool")[1]
-    assert manage(site.admin, registered, "revoke") == 200
+    if change == "lower RAM":
+        limits = dict(registered["limits"], ram_mib=512)
+        assert manage(site.admin, registered, "limits", limits=limits) == 200
+    else:
+        if change == "revoke with undersized peer":
+            machine(site, "Small", ram_mib=512)
+        assert manage(site.admin, registered, "revoke") == 200
     code, reply = site.admin.request(TRIAL, receipt)
     assert code == 409 and "worker" in reply["error"].lower()
     assert "joint-drift" not in site.admin.request("/api/attacks")[1]["available"]

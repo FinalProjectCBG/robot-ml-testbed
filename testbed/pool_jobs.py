@@ -171,7 +171,10 @@ class PoolJobs:
                 with self.server.session_lock:
                     self._refresh(db)
 
-    def availability(self, need):
+    def availability(self, need, *, db=None):
+        if db is not None:
+            # Publication already holds the pool transaction and session lock.
+            return self._availability(self.pool.inventory(db), need)
         with self.pool.transaction() as db, self.server.session_lock:
             return self._availability(self._refresh(db), need)
 

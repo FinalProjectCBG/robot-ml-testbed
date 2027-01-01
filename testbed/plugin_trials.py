@@ -98,7 +98,7 @@ def _reviewer(handler):
         server.accounts.checked_account(db, session)
         if session.role not in ("admin", "moderator"):
             raise RequestError(403, "Only an admin or moderator can install a plugin.")
-        if not any(worker["eligible"] for worker in server.pool.inventory(db)):
+        if server.jobs.availability(TRIAL, db=db) not in ("ready", "busy"):
             raise RequestError(409, "The isolated check passed, but no eligible worker remains. "
                                     "The plugin is disabled. Review the ZIP again when a worker is available.")
         yield
