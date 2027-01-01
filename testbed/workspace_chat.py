@@ -98,9 +98,9 @@ def workspace_model_types():
     return load_model_types(skip_broken=True)
 
 
-def catalog(session):
+def catalog(session, model_ids=None):
     models = [{k: m[k] for k in ("id", "name", "model_type", "joint_count") if k in m}
-              for m in session.models.values()]
+              for key, m in session.models.items() if model_ids is None or key in model_ids]
     tasks = [{k: t[k] for k in ("id", "label", "simulator", "environments", "instruction", "success")}
              for t in definitions("task")]
     scenarios = {key: list(family.vulnerabilities) for key, family in workspace_model_types().items()}
@@ -245,19 +245,29 @@ def validated(response):
     return edit
 
 
-def outcomes(session):
+MAX_CHAT_JOBS = 8
+MAX_CHAT_SCENARIOS = 8
+
+
+def outcomes(rows, *, bounded):
     """Only measured values from this conversation. Never forward logs, commands or operator details."""
-    latest = session.runs.get(session.last_run, {})
-    results = []
-    for row in latest.get("results", []):
+    summary = {"results": []}
+    if bounded and len(rows) > MAX_CHAT_JOBS:
+        summary["results_truncated"] = True
+        rows = rows[:MAX_CHAT_JOBS]
+    for row in rows:
         item = {"model": row["model"]["name"], "environment": row["preset"]["label"], "status": row["status"],
                 "task": row["task"]["label"] if row.get("task") else row["preset"].get("instruction") or "Simulator task"}
         report = row.get("report")
         if report:
+            scenarios = report["scenarios"]
+            if bounded and len(scenarios) > MAX_CHAT_SCENARIOS:
+                summary["results_truncated"] = True
+                scenarios = scenarios[:MAX_CHAT_SCENARIOS]
             item["outcomes"] = {scenario.get("vulnerability") or "baseline": scenario["outcome"]
-                                for scenario in [report["baseline"], *report["scenarios"]]}
-        results.append(item)
-    return results
+                                for scenario in [report["baseline"], *scenarios]}
+        summary["results"].append(item)
+    return summary
 
 
 def delegates(message):
@@ -269,7 +279,7 @@ def delegates(message):
     return re.search(r"\b(?:" + action + r"|up to you|your (?:call|choice|judgment)|surprise me)\b", message)
 
 
-def begin(session, body, *, named_models=()):
+def begin(session, body, *, named_models=(), history=None):
     if not session.chat or body.get("conversation") != session.conversation:
         raise RequestError(409, "Refresh the Workspace.")
     if set(body) == {"conversation", "cancel"} and body["cancel"] is True:
@@ -281,6 +291,11 @@ def begin(session, body, *, named_models=()):
             raise RequestError(404, "Select a model from this session.")
         session.chat_turn = lambda agent: {"models": [identity]}
         return session.chat_turn
+    ticket = None
+    if history and "run" in body:
+        ticket = body.pop("run")
+        if not isinstance(ticket, str) or not re.fullmatch("[0-9a-f]{32}", ticket):
+            raise RequestError(400, "Choose one saved run.")
     if set(body) != {"conversation", "message"} or not isinstance(body["message"], str) or not body["message"].strip():
         raise RequestError(400, "Describe your test.")
     values = secrets.read_all()
@@ -289,7 +304,11 @@ def begin(session, body, *, named_models=()):
         values = {str(index): value for index, value in enumerate((*values.values(), session.csrf))}
     redact = secrets.Redactor(values)
     body["message"] = redact(body["message"])
-    choices = redact(catalog(session))
+    if history:
+        model_ids, rows = history.chat_context(session, ticket, MAX_CHAT_JOBS + 1)
+    else:
+        model_ids, rows = session.models, session.runs.get(session.last_run, {}).get("results", [])
+    choices = redact(catalog(session, model_ids))
     if shared_catalog_root.get() is not None:
         from .model_sources import SourceError, location
         names = {model["name"] for model in choices["models"]}
@@ -302,9 +321,11 @@ def begin(session, body, *, named_models=()):
                     location(link)
                 except SourceError as error:
                     raise RequestError(400, str(error)) from None
-                identity = next((key for key, (url, _) in session.model_links.items() if url == link), link)
+                identity = next((key for key, (url, _) in session.model_links.items()
+                                 if key in model_ids and url == link), link)
                 choices["models"].append({"id": identity, "name": link})
-    context = json.dumps({"catalog": choices, "draft": redact(session.draft), "results": redact(outcomes(session))})
+    summary = redact(outcomes(rows, bounded=history is not None))
+    context = json.dumps({"catalog": choices, "draft": redact(session.draft), **summary})
     messages = [*redact(session.history), {"role": "user", "content": body["message"]}]
     draft = session.draft.copy()
     # A reviewed planner choice stays fixed for later edits by environment or task label.

@@ -591,7 +591,7 @@ class AccountHandler(PluginHandler):
             from .workspace_chat import begin, finish
             body = self.read_json()
             self.server.history.check_edit(session, self.headers)
-            pending = begin(session, body, named_models=self.server.named_models)
+            pending = begin(session, body, named_models=self.server.named_models, history=self.server.history)
 
             def ask_agent(request):
                 # Neither interpretation nor delegated selection may block cancellation.

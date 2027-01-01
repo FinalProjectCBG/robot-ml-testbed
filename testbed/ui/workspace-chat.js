@@ -83,7 +83,8 @@ window.addEventListener("session-ready", () => {
     const message = input.value.trim();
     if (!message || send.disabled) return;
     input.value = "";
-    submit({message}, message);
+    const run = accountSite && byId("run-history")?.value;
+    submit(run ? {message, run} : {message}, message);
   };
   window.addEventListener("workspace-upload", ({detail}) => {
     if (!advanced.open) submit({upload: detail.id}, (detail.manifest ? "Selected " : "Uploaded ") + detail.name);
