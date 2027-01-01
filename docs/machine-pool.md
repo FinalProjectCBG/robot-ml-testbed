@@ -74,7 +74,7 @@ Use bare, lowercase 64-digit hashes. The simulator key is the package digest sho
 
 ## Monitor, stop and recover
 
-Only Admins can see inventory. Enrollment and management grant no access to other sessions’ results. Closing a tab leaves the session running. Signing out, losing access or reaching the session expiry ends access to private results and cancels unfinished work. Active work can extend the session to eight hours at most.
+Only Admins can see inventory. Managing workers grants no access to another account’s results. Closing a tab leaves the session running. Active work can extend the session to eight hours at most. Only the approving session can cancel a run. Sign-out, loss of access, session expiry or backend restart cancels unfinished work. Completed jobs stay in the owner’s [private conversation history](account-access.md#private-conversation-history). Interrupted jobs remain unscored and require a new approval to retry.
 
 | What you see | What to do |
 | --- | --- |

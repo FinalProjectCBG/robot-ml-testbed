@@ -36,6 +36,19 @@ Both account modes require an [isolated worker](https://github.com/FinalProjectC
 
 For a second Workspace example, [review a model link or named model](model-links.md) using recorded public metadata. To exercise the queue and replay with a test-only worker, run the separate [offline pool walkthrough](pool-walkthrough.md).
 
+## Private conversation history
+
+Use the same private `--state-dir` across restarts. The server creates `demo-history.sqlite3` for the offline demo or `history.sqlite3` for hosted accounts, separately from access decisions. History starts with new work saved on this version. Existing operator folders stay untouched. The site never imports them.
+
+1. Open **Workspace**. A new chat stays off the list until you send a message, select or upload a model, or save a setup with **Review test**. Use **Search conversations** to find a title or **Rename** to keep your own title.
+2. Open **New chat** to work on a second test. The sidebar shows progress in other conversations. Closing the tab leaves the session active. Only the browser session that approved a run can cancel it. If another tab changes the setup, refresh before editing or approving.
+3. Sign back in with the same account and choose a conversation. **Run history** opens on the latest run. Select an earlier one to inspect **Approval details**, download a **Report** or **Step log**, or play a supported **Replay**. The saved setup stays editable. **Review rerun** checks the original inputs and worker requirements. Replace changed or unavailable inputs, review any exclusions and approve a fresh proposal to run again.
+4. To remove a conversation, finish or cancel active work and wait for cleanup. Choose **Delete** and confirm **Delete conversation**. This removes its messages, approvals, results and replay data, and revokes the links. An upload stays until the last conversation using it is deleted. The separate access audit remains intact.
+
+Only the approved owner can open or delete a conversation. The site identifies that account by verified issuer and subject. Reusing an email address cannot transfer history. Suspension blocks access until reinstatement. Admins see installation usage and can manage access, plugins and workers without permission to read someone else’s work.
+
+The defaults are **2 GiB per account** and **20 GiB per installation**. Set positive byte counts with `--account-limit-bytes` and `--installation-limit-bytes` on `scripts/account_ui.py`. History storage includes saved data and 17 MiB reserved per runnable combination at approval. The sidebar warns at 80% of either limit. If space runs out, existing history remains readable. Delete unneeded conversations to free space or ask the operator for help. The server never evicts history automatically.
+
 ### Optional Workspace chat
 
 The account website starts without a chat provider. To use one OpenAI-compatible endpoint that supports tool calls, pass `--llm-config /private/workspace.json` to `scripts/account_ui.py`. The operator chooses the model and destination. There is no fallback provider. For example, a local fixture listening on port 9000 could use this file.
@@ -46,7 +59,9 @@ The account website starts without a chat provider. To use one OpenAI-compatible
 
 The offline demo accepts only loopback endpoints without a key. For hosted use, remote endpoints require HTTPS. If a key is required, set `api_key_secret` to the name managed with `scripts/manage_secrets.py`. Only use an authorized provider within the installation’s budget. Keep credentials out of prompts and configuration files.
 
-The provider sees the test catalog, recent messages, setup and a summary of results from the current conversation. Chat can prepare a review. Starting a test still requires a separate approval and an eligible worker. If chat fails, use **Advanced setup** to continue with the same choices.
+Choose a run under **Run history** and ask “Which scenarios failed?” The provider receives the question, up to 12 previous messages, the current setup, catalog choices and a summary of the selected run. Private model names come from this conversation only. The summary covers the first eight jobs with their model, task, environment and status. Completed jobs include the baseline and up to eight scenario outcomes each. Larger summaries are marked incomplete. Check the full report for omitted outcomes.
+
+Workspace excludes other conversations, raw logs, model files, replay data and configured secrets from chat requests. Chat can prepare a review. Starting a test still requires a separate approval and an eligible worker. If chat fails, use **Advanced setup** to continue with the same choices. Saved results remain available.
 
 ## Check the walkthrough offline
 
@@ -54,7 +69,7 @@ Use an environment with `requirements-dev.txt`, Python Playwright and Google Chr
 
 ```sh
 ROBOT_TESTBED_ENV_FILE=/dev/null DOCKER_HOST=unix:///nonexistent/docker.sock \
-  python -m pytest -q -rs tests/test_account_*.py tests/test_plugin_sessions.py
+  python -m pytest -q -rs tests/test_account_*.py tests/test_conversation_*.py tests/test_plugin_sessions.py
 ```
 
 Check for skipped browser tests. The [Chrome walkthrough](../tests/test_account_decisions.py) starts the CLI twice and checks the durable history. [Workspace tests](../tests/test_account_workspace.py) check isolation, role restrictions and private operator routes. [Session tests](../tests/test_account_sessions.py) use a non-executing test worker to check that cancellation is requested and old links fail even if the worker ignores it. [Hosted login tests](../tests/test_account_cognito.py) use a loopback provider, including an outage. Failed verification or an unavailable provider must leave the visitor without a session or demo option.
@@ -94,7 +109,7 @@ Use only with an authorized existing [Cognito user pool](https://docs.aws.amazon
 
 Keep the hosted `accounts.sqlite3`, catalog and private session directory protected and separate from the demo’s `demo.sqlite3`. Only the operator runs `scripts/account_admin.py`. For hosted accounts omit `--offline-demo` and use the lab state directory. After the first verified sign-in, obtain the verified [issuer and subject](https://docs.aws.amazon.com/cognito/latest/developerguide/amazon-cognito-user-pools-using-the-id-token.html) through an authorized identity check. Use the stable subject, never a username or email.
 
-Use local storage with directory locks and no symbolic links. Closing the website clears its private uploads. After a crash, restarting in the same mode reclaims abandoned uploads from marked listener directories under `sessions/`. Other live listeners keep their own files. Older builds left unmarked folders there. Stop all older listeners before inspecting those folders and remove only confirmed temporary uploads.
+Use local storage with directory locks and no symbolic links. Keep the history databases outside publicly served directories. Closing the website clears temporary session copies. After a crash, restarting in the same mode reclaims abandoned copies from marked listener directories under `sessions/`. Saved uploads remain in the owner’s history. Other live listeners keep their own files. Older builds left unmarked folders there. Stop all older listeners before inspecting those folders and remove only confirmed temporary uploads.
 
 ```sh
 python scripts/account_admin.py bootstrap --state-dir /private/lab \
@@ -110,4 +125,4 @@ For subsequent actions replace `bootstrap` with the command below, use the affec
 | No usable Admin remains | Use `recover` for a verified Admin or verified replacement. It grants Admin and unlocks that account. It fails before bootstrap or while an Admin remains usable. |
 | Verified email changes | The next verified login suspends an approved account for Admin review. A recreated identity with a new subject must apply again. |
 
-Session warnings begin in the last five minutes. Inactivity ends a visit after 30 minutes. Active work can extend it only to eight hours. Sign-out, expiry and access changes invalidate private work. Use the site to suspend an account promptly. [Provider token revocation](https://docs.aws.amazon.com/cognito/latest/developerguide/token-revocation.html) alone cannot invalidate an existing local session.
+Session warnings begin in the last five minutes. Inactivity ends a visit after 30 minutes. Active work can extend it only to eight hours. Sign-out, expiry, access changes and server restart end the session and cancel unfinished work. Completed results survive. Interrupted combinations stay unscored. Use the site to suspend an account promptly. [Provider token revocation](https://docs.aws.amazon.com/cognito/latest/developerguide/token-revocation.html) alone cannot invalidate an existing local session.
