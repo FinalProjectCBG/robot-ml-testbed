@@ -116,6 +116,7 @@ class PoolJobs:
         if not any(j.session is session and j.campaign == job.campaign and
                    (j.assignment or j.status == "queued") for j in self.jobs):
             session.cancellations.pop(job.campaign, None)
+            self.server.history.release(session, job.campaign)
             session.idle_until = self.server.clock() + self.idle_timeout
 
     def _can_claim(self, worker, job, now):

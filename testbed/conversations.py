@@ -1,0 +1,182 @@
+"""Private, persistent Workspace history. The account audit lives in a separate store."""
+import fcntl
+import json
+import os
+import re
+import sqlite3
+import time
+from contextlib import closing, contextmanager
+from pathlib import Path
+
+from .plugin_ui import RequestError, Session
+
+
+# Keep one authenticated visit for worker control. Each Workspace tab has its
+# own editable state and proposal, including across a reload of that tab.
+TAB_FIELDS = ("conversation", "revision", "history", "draft", "delegate", "assumptions",
+              "pending_link", "checkpoints", "pending", "chat_turn", "last_run")
+
+
+def activate_tab(session, tab):
+    if tab == session.tab:
+        return
+    if tab and not re.fullmatch("[0-9a-f]{32}", tab):
+        raise RequestError(400, "Invalid Workspace tab.")
+    session.tabs[session.tab] = {key: getattr(session, key) for key in TAB_FIELDS}
+    view = session.tabs.pop(tab, None)
+    if view is None:
+        fresh = Session(session.role, session.root, session.expires)
+        fresh.revision = 0
+        view = {key: getattr(fresh, key) for key in TAB_FIELDS}
+    session.tab = tab
+    for key, value in view.items():
+        setattr(session, key, value)
+
+
+class Conversations:
+    def __init__(self, directory, offline_demo):
+        self.path = Path(directory) / ("demo-history.sqlite3" if offline_demo else "history.sqlite3")
+        if self.path.is_symlink():
+            raise OSError("Choose a private history store without symbolic links.")
+        with closing(sqlite3.connect(self.path)) as db, db:
+            db.execute("""CREATE TABLE IF NOT EXISTS conversations (
+                id TEXT PRIMARY KEY, issuer TEXT NOT NULL, subject TEXT NOT NULL,
+                title TEXT NOT NULL, updated INTEGER NOT NULL, draft TEXT NOT NULL,
+                revision INTEGER NOT NULL DEFAULT 1, renamed INTEGER NOT NULL DEFAULT 0,
+                messages TEXT NOT NULL
+            )""")
+            db.execute("CREATE INDEX IF NOT EXISTS recent ON conversations (issuer, subject, updated DESC)")
+
+    @contextmanager
+    def connect(self):
+        if self.path.parent.is_symlink() or self.path.is_symlink():
+            raise sqlite3.OperationalError("Linked history store")
+        with closing(sqlite3.connect(self.path.absolute().as_uri() + "?mode=rw", uri=True)) as db:
+            db.row_factory = sqlite3.Row
+            with db:
+                yield db
+
+    def recent(self, session, term=""):
+        with self.connect() as db:
+            rows = db.execute("""SELECT id, title, revision FROM conversations
+                                 WHERE issuer=? AND subject=? ORDER BY updated DESC""", session.identity)
+            query = term.strip().casefold()
+            return [dict(row) for row in rows if query in row["title"].casefold()]
+
+    @staticmethod
+    def _find(db, session, identity):
+        row = db.execute("""SELECT id, title, revision, draft, messages FROM conversations
+                            WHERE id=? AND issuer=? AND subject=?""", (identity, *session.identity)).fetchone()
+        if not row:
+            raise RequestError(404, "Conversation not found.")
+        return row
+
+    def get(self, session, identity):
+        with self.connect() as db:
+            row = self._find(db, session, identity)
+            return dict(row, draft=json.loads(row["draft"]), messages=json.loads(row["messages"]))
+
+    @staticmethod
+    def check_revision(row, revision):
+        if type(revision) is not int or revision != row["revision"]:
+            raise RequestError(409, "This conversation changed. Refresh and try again.")
+
+    def check_edit(self, session, headers):
+        if (headers.get("X-Conversation", session.conversation) != session.conversation
+                or headers.get("X-Revision", str(session.revision)) != str(session.revision)):
+            raise RequestError(409, "This conversation changed. Refresh and try again.")
+        if session.revision:
+            with self.connect() as db:
+                self.check_revision(self._find(db, session, session.conversation), session.revision)
+
+    def rename(self, session, identity, data):
+        title = data.get("title")
+        if (set(data) != {"revision", "title"} or not isinstance(title, str)
+                or not title.isprintable() or not 1 <= len(title.strip()) <= 100):
+            raise RequestError(400, "Enter a title of up to 100 characters.")
+        with self.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            row = self._find(db, session, identity)
+            self.check_revision(row, data["revision"])
+            db.execute("""UPDATE conversations SET title=?, renamed=1, revision=revision+1, updated=?
+                          WHERE id=?""", (title.strip(), time.time_ns(), identity))
+        if session.conversation == identity and session.revision == row["revision"]:
+            session.revision += 1
+        return {"id": identity, "title": title.strip(), "revision": row["revision"] + 1}
+
+    def _lease_path(self, identity):
+        return self.path.with_name(f".{self.path.stem}-{identity}.lock")
+
+    @contextmanager
+    def approval(self, session, ticket):
+        """Serialize the final revision check and dispatch with edits and deletion."""
+        with self.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            self.check_revision(self._find(db, session, session.conversation), session.revision)
+            # Hold a shared lease until cancellation or completion. A second
+            # listener also sees it, and a crashed listener cannot leave it held.
+            handle = os.open(self._lease_path(session.conversation), os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+            try:
+                fcntl.flock(handle, fcntl.LOCK_SH)
+                session.run_leases[ticket] = handle
+                yield
+                session.run_conversations[ticket] = session.conversation
+            except BaseException:
+                self.release(session, ticket)
+                raise
+
+    @staticmethod
+    def release(session, ticket):
+        handle = session.run_leases.pop(ticket, None)
+        if handle is not None:
+            os.close(handle)
+
+    def delete(self, session, identity, data):
+        if set(data) != {"revision", "confirm"} or data["confirm"] is not True:
+            raise RequestError(400, "Confirm deletion of this conversation.")
+        with self.connect() as db:
+            db.execute("PRAGMA secure_delete=ON")
+            db.execute("BEGIN IMMEDIATE")
+            row = self._find(db, session, identity)
+            self.check_revision(row, data["revision"])
+            try:
+                handle = os.open(self._lease_path(identity), os.O_RDWR | os.O_NOFOLLOW)
+            except FileNotFoundError:
+                pass
+            else:
+                try:
+                    fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    self._lease_path(identity).unlink()
+                except BlockingIOError:
+                    raise RequestError(409, "Finish or cancel the active run before deleting this conversation.")
+                finally:
+                    os.close(handle)
+            db.execute("DELETE FROM conversations WHERE id=?", (identity,))
+
+    def save(self, session, title, *, message=None, reply=None, upload=False):
+        with self.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            messages = []
+            if session.revision:
+                row = self._find(db, session, session.conversation)
+                self.check_revision(row, session.revision)
+                messages = json.loads(row["messages"])
+            # The first request fixes the suggested title. An upload event
+            # alone leaves room for a more useful model and task label.
+            requested = bool(message) and not upload
+            if requested:
+                title = " ".join(message.split())[:100]
+            if message:
+                messages.append({"role": "user", "content": message})
+            if reply:
+                messages.append({"role": "assistant", "content": reply})
+            db.execute("""INSERT INTO conversations (id, issuer, subject, title, updated, draft, messages, renamed)
+                          VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET updated=excluded.updated,
+                          title=CASE WHEN renamed THEN title ELSE excluded.title END, renamed=renamed OR excluded.renamed,
+                          revision=revision+1, draft=excluded.draft, messages=excluded.messages
+                          WHERE issuer=excluded.issuer AND subject=excluded.subject""",
+                       (session.conversation, *session.identity, title, time.time_ns(), json.dumps(session.draft),
+                        json.dumps(messages), requested))
+        session.revision += 1
+        if reply:
+            session.history = messages[-12:]
