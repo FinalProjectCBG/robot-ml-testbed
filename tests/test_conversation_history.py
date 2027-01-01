@@ -401,3 +401,47 @@ def test_upload_reply_survives_reopening_without_replacing_the_first_request_tit
     agent.answer = {"simulator": "mujoco"}
     ask(owner, "Test this arm")
     assert owner.request(path)[1]["title"] == "Test this arm"
+
+
+@pytest.mark.parametrize("source", ["models", "model-links"])
+def test_late_model_response_cannot_edit_the_next_conversation(
+        account_site, tmp_path, agent, browser_workspace, source):
+    from playwright.sync_api import expect
+    from test_workspace_chat_page import say
+    from worker_fixture import LINK, metadata
+
+    base = account_site(offline_demo=True, llm_config=agent.config, named_models={"Lab arm": LINK},
+                        model_metadata=metadata)
+    owner = first_admin(base, tmp_path)
+    agent.answer = {"simulator": "mujoco"}
+    ask(owner, "Original experiment")
+    item, = owner.request(LIST)[1]
+    path = LIST + "/" + item["id"]
+    before = owner.request(path)[1]
+    page = browser_workspace(base, "alex")
+    say(page, "Separate experiment")
+    delayed = []
+
+    def hold(route):
+        response = route.fetch()
+        assert response.ok
+        delayed.append((route, response))
+
+    page.route("**/api/" + source, hold, times=1)
+    if source == "models":
+        page.locator("#upload-model").set_input_files(POLICY)
+    else:
+        page.locator("#model-options summary").click()
+        page.locator("#named-model").select_option("Lab arm")
+    for _ in range(100):
+        if delayed:
+            break
+        page.wait_for_timeout(25)
+    route, response = delayed[0]
+    page.locator("#chat-list").get_by_role("button", name="Original experiment").click()
+    expect(page.locator("#chat-log")).to_contain_text("Original experiment")
+    route.fulfill(response=response)
+    expect(page.locator("#upload-model")).to_be_enabled()
+    assert page.locator("#chat-log .user").all_text_contents() == ["Original experiment"]
+    assert not page.locator("#model").input_value()
+    assert owner.request(path)[1] == before
