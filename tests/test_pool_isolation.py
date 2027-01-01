@@ -543,6 +543,65 @@ def test_disk_inputs_are_regular_bounded_files_without_symlink_ancestry(runtime,
     assert (runtime / "commands").read_text().count(" create ") == 1
 
 
+from test_account_access import account_site  # noqa: F401
+
+
+@pytest.mark.parametrize("matched", [True, False])
+def test_added_simulator_scene_digest_reaches_the_private_report(account_site, runtime, executor, matched):
+    import hashlib
+    import json
+    import time
+    from test_account_decisions import first_admin
+    from test_machine_pool import enroll
+    from test_plugin_scenes import worlds, WEST
+    from test_plugin_simulators import preview_simulator
+    from test_plugin_trials import ENABLE, TRIAL
+    from test_pool_workspace import launch, selection, wait_for
+    from testbed.plugin_uploads import digest
+    from worker_fixture import metadata, ScriptedBox, worker
+
+    approved = hashlib.sha256(b"West").hexdigest()
+    files = worlds([WEST])
+    profiles = {"simulators": {digest(files): {"cpu": 2, "ram_mib": 1536, "gpu_mib": 0}}}
+    base = account_site(offline_demo=True, model_metadata=metadata, pool_profiles=profiles)
+    admin = first_admin(base, runtime)
+    identity = enroll(base, admin)
+    cli = runtime / "docker"
+    cli.write_text(cli.read_text().replace('print((root / "result").read_text())',
+                                          'sys.stdin.buffer.read(); print((root / "result").read_text())'))
+
+    class Grid(ScriptedBox):
+        def run(self, request, files, **options):
+            result = super().run(request, files, **options)
+            result["report"]["simulator_details"] = {
+                "name": "/private/host", "scene": "/private/file",
+                "scene_sha256": approved if matched else "0" * 64}
+            (runtime / "result").write_text(json.dumps(result))
+            return executor.run(request, files, plugins=options["plugins"])
+
+    with worker(base, identity, runtime.resolve() / "cache", Grid()):
+        code, review = preview_simulator(admin, files)
+        assert code == 200
+        status, receipt = admin.request(ENABLE, {"digest": review["digest"]})
+        assert status == 202
+        until = time.monotonic() + 6
+        while time.monotonic() < until:
+            status, _ = admin.request(TRIAL, receipt)
+            if status != 200:
+                break
+            time.sleep(0.05)
+        assert status == 201
+        ticket = launch(admin, selection(admin, simulator="grid-world", environments=["west"]))
+        state = wait_for(admin, ticket, lambda s: s["status"] in ("complete", "interrupted"))
+        status, report = admin.request(f"/api/runs/{ticket}/1/report")
+        if matched:
+            assert state["status"] == "complete" and status == 200
+            assert state["results"][0]["report"]["scene_sha256"] == approved
+            assert approved in str(report) and "/private/" not in str(report) + str(state)
+        else:
+            assert state["status"] == "interrupted" and status == 404
+
+
 def test_partial_logs_cannot_score_a_combination(tmp_path):
     import io
     from testbed.pool_job import run_job

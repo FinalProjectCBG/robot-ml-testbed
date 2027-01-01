@@ -103,16 +103,18 @@ def read_evidence(request, answer):
                   test_level="simulation", baseline=clean[0], scenarios=clean[1:], notes=[])
     scene = source.get("simulator_details") or {}
     preset = request.get("metadata", {}).get("preset", {})
-    expected_scene = preset.get("scene_sha256")
+    expected_scene = preset.get("scene_sha256") or request.get("revisions", {}).get("scene")
     if request["environment"] == "mujoco":
         from .chat_ui import ARM_SCENE_SHA256
         if not request.get("scene"):
             expected_scene = ARM_SCENE_SHA256
         if scene.get("name") != "MuJoCo":
             raise ValueError("Missing MuJoCo evidence")
-    if expected_scene and scene.get("scene_sha256") != expected_scene:
-        raise ValueError("Unexpected simulator scene")
-    if scene.get("name") == "MuJoCo" and re.fullmatch("[a-f0-9]{64}", scene.get("scene_sha256", "")):
+    if expected_scene:
+        if scene.get("scene_sha256") != expected_scene or not re.fullmatch("[a-f0-9]{64}", expected_scene):
+            raise ValueError("Unexpected simulator scene")
+        report["simulator_details"] = {"scene_sha256": expected_scene}
+    if request["environment"] == "mujoco" and re.fullmatch("[a-f0-9]{64}", scene.get("scene_sha256", "")):
         label = scene.get("scene")
         report["simulator_details"] = {"name": "MuJoCo", "scene_sha256": scene["scene_sha256"],
                                        "scene": label if label in ("flat two-link arm", "flat three-link arm") else ""}
