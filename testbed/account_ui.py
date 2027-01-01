@@ -537,19 +537,26 @@ class AccountHandler(PluginHandler):
             body = self.read_json()
             self.server.history.check_edit(session, self.headers)
             pending = begin(session, body, named_models=self.server.named_models)
-            # A slow provider must not block cancellation, manual review or progress.
-            session.lock.release()
+
+            def ask_agent(request):
+                # Neither interpretation nor delegated selection may block cancellation.
+                session.lock.release()
+                try:
+                    result = request(self.server.chat_agent)
+                finally:
+                    session.lock.acquire()
+                self.check_access(*self.workspace_session)
+                activate_tab(session, self.headers.get("X-Workspace-Tab"))
+                if session.chat_turn is not pending:
+                    raise RequestError(409, "This message was superseded.")
+                self.server.history.check_edit(session, self.headers)
+                return result
+
             try:
-                result = pending(self.server.chat_agent)
+                turn = finish(self.server, session, body, ask_agent(pending), metadata_only=True, planner=ask_agent)
             finally:
-                session.lock.acquire()
-            self.check_access(*self.workspace_session)
-            activate_tab(session, self.headers.get("X-Workspace-Tab"))
-            if session.chat_turn is not pending:
-                raise RequestError(409, "This message was superseded.")
-            session.chat_turn = None
-            self.server.history.check_edit(session, self.headers)
-            turn = finish(self.server, session, body, result, metadata_only=True)
+                if session.chat_turn is pending:
+                    session.chat_turn = None
             if "message" in body:
                 self.server.history.save(session, "", message=body["message"], reply=turn["reply"])
             elif "upload" in body:

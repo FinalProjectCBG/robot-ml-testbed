@@ -320,6 +320,30 @@ def test_last_waiter_cancels_partial_transfer_and_queued_request_never_downloads
     assert sum(p.stat().st_size for p in tmp_path.iterdir()) == 3
 
 
+def test_new_request_for_cancelled_file_waits_for_partial_cleanup_then_fetches(tmp_path, source):
+    cache = source.cache(tmp_path, budget=3)
+    approved = source.manifest(A)
+    url = f"{HF}/resolve/{A}/{POLICY}"
+    blocked = source.responses[url] = Blocked(b"abc")
+    cancel = Event()
+    with ThreadPoolExecutor(1) as pool:
+        try:
+            first = pool.submit(use, cache, approved, cancel=cancel)
+            assert blocked.started.wait(2)
+            cancel.set()
+            with pytest.raises(CacheError, match="cancelled"):
+                first.result(2)
+            source.responses[url] = [b"abc"]
+            second = pool.submit(use, cache, approved)
+            with pytest.raises(TimeoutError):
+                second.result(0.15)
+            assert source.requests == [url]
+        finally:
+            blocked.resume.set()
+        assert second.result(2) == "fetched"
+    assert source.requests == [url, url] and cache.revisions() == [A]
+
+
 def test_five_minutes_without_new_bytes_stops_even_a_blocked_reader(tmp_path, source):
     now = [0]
     cache = source.cache(tmp_path, clock=lambda: now[0])
