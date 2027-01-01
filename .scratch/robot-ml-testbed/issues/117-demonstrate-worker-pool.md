@@ -8,8 +8,8 @@ Document setup and demonstrate the private pool through the actual website with 
 
 **Blocked by** [115 · Approve and follow a private parallel campaign](115-workspace-pool-runs.md), [116 · Validate shared plugin installations on isolated workers](116-pool-plugin-trials.md)
 
-**Status** ready-for-agent
+**Status** Built locally, awaiting review. The [Chrome walkthrough](../../../docs/pool-walkthrough.md) used offline identities, a simulated model source and a scripted CPU worker. Real Linux isolation, systemd installation and reboot, GPU execution and live model weight downloads remain unverified.
 
-- [ ] Show admin enrollment, a tester submitting a public model link, review and approval, three jobs running, a fourth waiting, cancellation and reuse. Include the isolated plugin flow or its explicit block.
-- [ ] Cover reproducible worker and image prerequisites, operator self-test, capacity, cache, cleanup, failed isolation, and troubleshooting. Keep the real shared site blocked unless isolated operation is verified.
-- [ ] Record which checks used synthetic workers, which ran on real isolated Linux, and which public-source or GPU tests remain pending. No spending, publication or live deployment.
+- [x] Show admin enrollment, a tester submitting a public model link, review and approval, three jobs running, a fourth waiting, cancellation and reuse. Include the isolated plugin flow or its explicit block.
+- [x] Cover reproducible worker and image prerequisites, operator self-test, capacity, cache, cleanup, failed isolation, and troubleshooting. Keep the real shared site blocked unless isolated operation is verified.
+- [x] Record which checks used synthetic workers, which ran on real isolated Linux, and which public-source or GPU tests remain pending. No spending, publication or live deployment.

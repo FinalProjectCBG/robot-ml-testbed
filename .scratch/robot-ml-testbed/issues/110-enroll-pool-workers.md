@@ -8,8 +8,8 @@ Let admins enroll Linux machines, inspect their health and capacity, and manage 
 
 **Blocked by** None (can start immediately)
 
-**Status** ready-for-agent
+**Status** Built locally, awaiting review. Offline tests covered admin controls, enrollment, revocation and recovery with a simulated worker and service manager. Installation and reboot on a Linux host running systemd remain unverified.
 
-- [ ] An admin can issue a single-use ten-minute code. Enrollment yields a distinct revocable worker identity. Expired, repeated and unauthorized requests fail. Do not persist or log raw credentials or enrollment codes.
-- [ ] Accept authenticated check-ins and reports of hardware, installed adapters, simulators and successful isolation and offline self-tests. Machines with failed checks cannot accept jobs. Keep the record across backend restarts. Require confirmed cleanup before returning lost capacity to service.
-- [ ] Show health, utilization, configurable limits and three default executors on a dedicated admin page. Allow pausing, draining, reducing capacity without killing work, safe removal and immediate revocation. Hide user work and restrict every route by role.
+- [x] An admin can issue a single-use ten-minute code. Enrollment yields a distinct revocable worker identity. Expired, repeated and unauthorized requests fail. Do not persist or log raw credentials or enrollment codes.
+- [x] Accept authenticated check-ins and reports of hardware, installed adapters, simulators and successful isolation and offline self-tests. Machines with failed checks cannot accept jobs. Keep the record across backend restarts. Require confirmed cleanup before returning lost capacity to service.
+- [x] Show health, utilization, configurable limits and three default executors on a dedicated admin page. Allow pausing, draining, reducing capacity without killing work, safe removal and immediate revocation. Hide user work and restrict every route by role.
