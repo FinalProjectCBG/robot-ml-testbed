@@ -219,13 +219,15 @@ def test_reused_email_cannot_open_history_after_identity_change(account_site, tm
     assert first.request(provider(first))[0] == 303
     assert operator(tmp_path, "bootstrap", "stable-id", hosted=True).returncode == 0
     claims = {"cognito:username": "second-user"}
+    second_pool = CONFIG["pool_id"]
     if changed == "issuer":
-        second = LabClient(account_site(cognito=dict(CONFIG, pool_id="us-east-1_Other")))
+        second_pool = "us-east-1_Other"
+        second = LabClient(account_site(cognito=dict(CONFIG, pool_id=second_pool)))
         claims["iss"] = "https://cognito-idp.us-east-1.amazonaws.com/us-east-1_Other"
     else:
         second = LabClient(first.url)
         claims["sub"] = "replacement"
-    assert second.request(provider(second, **claims))[0] == 303
+    assert second.request(provider(second, expected_pool=second_pool, **claims))[0] == 303
     assert second.request("/api/account")[0] == 200
     assert second.request("/api/request-access", {"reason": "Separate account"})[0] == 201
     time.sleep(1)
@@ -237,7 +239,7 @@ def test_reused_email_cannot_open_history_after_identity_change(account_site, tm
     path = LIST + "/" + item["id"]
     assert first.request("/api/admin/accounts", decision(account(first, "second-user")))[0] == 200
     time.sleep(1)
-    assert second.request(provider(second, **claims))[0] == 303
+    assert second.request(provider(second, expected_pool=second_pool, **claims))[0] == 303
     assert second.request("/api/account")[1]["role"] == "user"
     assert second.request(LIST) == (200, [])
     assert second.request(path)[0] == 404
