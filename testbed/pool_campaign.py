@@ -12,7 +12,7 @@ from .plugin_presets import presets
 from .plugin_tasks import tasks, task_request
 from .plugin_trials import selected_packages
 from .plugin_ui import RequestError, shared_catalog_root
-from .pool_evidence import read_evidence
+from .pool_evidence import motion_settings, read_evidence
 from .pool_inputs import execution_request, simulator_revision
 from .pool_jobs import JobSpec, Needs
 
@@ -117,6 +117,7 @@ def plan(server, gate, jobs, pair, request, catalog, reference):
     sources = {"model": source}
     family = gate.model_types[request["model_type"]]
     request["metadata"]["step_budget"] = family.manifest["scenario_defaults"]["steps"]
+    request["metadata"]["motion_settings"] = motion_settings(request, family.manifest)
     vulnerabilities = family.vulnerabilities
     request["metadata"]["failure_checks"] = {
         name: vulnerabilities[name].get("failure_checks", []) for name in request["scenarios"]}

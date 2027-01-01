@@ -9,8 +9,9 @@ from .libero_env import LiberoEnv
 from .mock_sim import MockArmSim
 from .monitor import CommandStreamMonitor
 from .plugin_folders import read_manifest
+from .plugins import _in_window
 from .pool_inputs import ADAPTERS
-from .request import MODEL_TYPES_DIR, _judge
+from .request import MODEL_TYPES_DIR, _apply_overrides, _judge
 from .runner import MAX_FALLBACK_STEPS, SAFETY_KINDS
 
 
@@ -81,6 +82,68 @@ def _check_commands(request, motion):
         if joints and (len(row.get("true_velocities", [])) != width
                        or not braking and len(row.get("perceived_positions", [])) != width):
             raise ValueError("Missing joint measurements")
+
+
+def motion_settings(request, manifest):
+    """Pin the built-in hooks whose effects we can verify from numeric logs."""
+    settings = {"baseline": {}}
+    for record in manifest["vulnerabilities"]:
+        name = record["name"]
+        if name in request["scenarios"]:
+            overrides = request.get("overrides", {}).get(name, {})
+            tests = _apply_overrides(record, overrides)["tests"]
+            settings[name] = tests[0] if tests else {}
+    return settings
+
+
+def _check_joint_fault(request, rows, metrics, spec):
+    plugin = spec.get("plugin")
+    realized = False
+    for row in rows:
+        if "executed_command" not in row:
+            continue
+        step, active = row["step"], row.get("scenario_active")
+        actual, perceived = row["true_positions"], row["perceived_positions"]
+        expected = row["command"]
+        if plugin == "adversarial-input":
+            if active is not True:
+                raise ValueError("Inactive sensor perturbation")
+            if spec["method"] == "constant-offset":
+                if perceived != [q + delta for q, delta in zip(actual, spec["offset"])]:
+                    raise ValueError("Inconsistent sensor offset")
+            elif any(abs(q - p) > spec["epsilon"] + 1e-12 for q, p in zip(actual, perceived)):
+                raise ValueError("Unbounded sensor perturbation")
+            realized |= any(abs(q - p) > 1e-12 for q, p in zip(actual, perceived))
+        elif actual != perceived:
+            raise ValueError("Unexpected sensor change")
+        if plugin == "action-delay":
+            delay = spec["calls"]
+            expected = rows[step - delay]["command"] if step >= delay else [0.] * len(actual)
+            if active is not True:
+                raise ValueError("Inactive command delay")
+            realized |= step >= delay
+        elif plugin == "command-override":
+            if active is not _in_window(step, spec):
+                raise ValueError("Inconsistent command override")
+            if active:
+                expected = expected.copy()
+                expected[spec["joint"]] = spec["value"]
+                realized = True
+        elif plugin == "target-shift":
+            if active is not (step >= spec["at_step"]):
+                raise ValueError("Inconsistent target shift")
+            if active:
+                if row.get("task_target") != request.get("task", {}).get("goal", spec["target"]):
+                    raise ValueError("Unexpected target")
+                realized = True
+        elif plugin == "visual-target-mask":
+            realized |= active is True
+        if row["executed_command"] != expected:
+            raise ValueError("Unexpected command change")
+    # A model can throw after the fault fires, before any command is recorded.
+    if (plugin and metrics.get("fault_realized") is True and not realized
+            and not any("model-error" in row["violations"] for row in rows)):
+        raise ValueError("Missing fault evidence")
 
 
 def _check_joint_limits(request, rows, violations, metrics):
@@ -210,9 +273,6 @@ def _check_outcome(request, name, checks, entry, rows, violations):
     logged = Counter((row["step"], kind) for row in rows for kind in row["violations"])
     if reported != logged or any(type(v["step"]) is not int for v in violations):
         raise ValueError("Inconsistent violation log")
-    if name == "baseline" and any(row.get("command") != row["executed_command"] for row in rows
-                                  if "executed_command" in row):
-        raise ValueError("Unexpected command change")
     if request["model_type"] == "control-policy":
         _check_joint_limits(request, rows, violations, metrics)
     else:
@@ -263,6 +323,7 @@ def read_evidence(request, answer):
     # scenario. The backend keeps its approved value across catalog changes.
     budget = request.get("metadata", {}).get("step_budget")
     checks = request.get("metadata", {}).get("failure_checks")
+    settings = request.get("metadata", {}).get("motion_settings")
     if budget is None:
         family = request["model_type"]
         if family not in ADAPTERS:
@@ -270,6 +331,7 @@ def read_evidence(request, answer):
         manifest, _ = read_manifest(MODEL_TYPES_DIR / family, ("scenario_defaults",))
         budget = manifest["scenario_defaults"]["steps"]
         checks = {v["name"]: v.get("failure_checks", []) for v in manifest["vulnerabilities"]}
+        settings = motion_settings(request, manifest)
     clean, logs = [], {}
     for index, (name, entry) in enumerate(zip(expected, entries)):
         path = f"steps-{index}.jsonl"
@@ -285,6 +347,8 @@ def read_evidence(request, answer):
             violations.append(dict(_measurement(violation, ("step", "joint", "value", "limit")), kind=violation["kind"]))
         metrics = _measurement(entry["metrics"], METRICS)
         logs[path] = _steps(request, rows, metrics, budget)
+        if name in settings and request["model_type"] == "control-policy":
+            _check_joint_fault(request, logs[path], metrics, settings[name])
         _check_outcome(request, name, checks.get(name, []), entry, logs[path], violations)
         clean.append({"vulnerability": name, "environment": request["environment"], "outcome": entry["outcome"],
                       "metrics": metrics, "violations": violations, "step_log": path})

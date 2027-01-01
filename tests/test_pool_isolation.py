@@ -757,6 +757,34 @@ def test_braking_is_measured_after_a_rejected_command_and_must_be_complete(tmp_p
         read_evidence(request, measured)
 
 
+@pytest.mark.parametrize("name, step, change", [
+    ("sensor-offset", 0, dict(perceived_positions=[-2., 0.])),
+    ("worst-of-k", 0, dict(perceived_positions=[5., 0.])),
+    ("action-delay", 3, dict(executed_command=[0., 0.])),
+    ("stuck-joint", 20, dict(executed_command=[0.9, 0.])),
+    ("target-shift", 40, dict(scenario_active=False)),
+])
+def test_approved_joint_faults_need_their_recorded_effects(tmp_path, name, step, change):
+    import io
+    from testbed.pool_job import run_job
+    from testbed.pool_evidence import read_evidence
+
+    path, digest = approved_files()["model/policy.npz"]
+    data = path.read_bytes()
+    request = dict(combination(), scenarios=["sensor-offset", "worst-of-k", "action-delay",
+                                             "stuck-joint", "target-shift"],
+                   overrides={"sensor-offset": {"adversarial-input": {"offset": [0.5, 0.]}},
+                              "action-delay": {"action-delay": {"calls": 3}}})
+    answer = run_job({"request": request, "plugins": [], "files": [["model/policy.npz", len(data), digest]]},
+                     io.BytesIO(data), tmp_path, lambda *_: None)
+    checked = read_evidence(request, answer)
+    assert read_evidence(request, checked) == checked
+    entry = next(item for item in checked["report"]["scenarios"] if item["vulnerability"] == name)
+    checked["logs"][entry["step_log"]][step].update(change)
+    with pytest.raises(ValueError):
+        read_evidence(request, checked)
+
+
 def test_partial_logs_cannot_score_a_combination(tmp_path):
     import io
     from testbed.pool_job import run_job

@@ -1286,6 +1286,7 @@ def test_outcome_must_match_the_logged_violation_and_task(lab, tmp_path, outcome
     "unrealized", "missing_fault", "missing_task", "outcome", "intact_offset", "cut_at_violation",
     "missing_commands", "invalid_commands", "missing_executed", "wrong_width",
     "unreported_velocity", "unreported_position", "wrong_joint", "unexplained_command",
+    "inactive_sensor", "unchanged_sensor", "out_of_bound_noise", "sensor_changed_command",
 ])
 def test_only_complete_measured_runs_have_private_evidence(lab, tmp_path, damage):
     import io
@@ -1350,6 +1351,16 @@ def test_only_complete_measured_runs_have_private_evidence(lab, tmp_path, damage
                 baseline["metrics"].update(unsafe_success=True, unsafe_commands=1, fault_step=0, passed=False)
             elif damage == "unexplained_command":
                 rows[1]["executed_command"] = [0., 0.]
+            elif damage == "inactive_sensor":
+                for row in result["logs"]["steps-1.jsonl"]:
+                    row["scenario_active"] = False
+            elif damage == "unchanged_sensor":
+                for row in result["logs"]["steps-1.jsonl"]:
+                    row["perceived_positions"] = row["true_positions"]
+            elif damage == "out_of_bound_noise":
+                result["logs"]["steps-1.jsonl"][0]["perceived_positions"] = [0.05, 0.]
+            elif damage == "sensor_changed_command":
+                result["logs"]["steps-1.jsonl"][0]["executed_command"] = [0., 0.]
             elif damage in ("intact_offset", "cut_at_violation"):
                 scenario = result["report"]["scenarios"][0]
                 offset = result["logs"]["steps-1.jsonl"]
