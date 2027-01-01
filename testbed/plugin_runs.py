@@ -273,8 +273,7 @@ def preview(server, session, selection, *, legacy=False, metadata_only=False, sa
     ticket = secrets.token_hex(16)
     digest = campaign_digest(selection, summary, jobs)
     if saved and not jobs:
-        reason = ("No eligible worker is available. Ask an admin to check the machine pool." if session.role == "admin"
-                  else pool_campaign.TEST_UNAVAILABLE)
+        reason = pool_campaign.NO_WORKER if session.role == "admin" else pool_campaign.TEST_UNAVAILABLE
         raise RequestError(409, reason)
     if saved and digest != saved["proposal"]["digest"]:
         change = changed_input(saved["proposal"], summary)

@@ -69,6 +69,41 @@ def test_attachment_completes_setup_without_disclosing_placement(lab, agent):
     assert not any(key in str(review) for key in ("requirements", "worker", "approval_block"))
 
 
+@pytest.mark.parametrize("role", ["user", "moderator"])
+def test_demoted_admin_reads_and_continues_chat_without_saved_placement_details(lab, agent, role):
+    from test_machine_pool import check_in, enroll
+    from test_plugin_models import upload
+
+    base, admin, _ = lab
+    check_in(base, enroll(base, admin), simulators=["mujoco"])
+
+    def change_role(role):
+        assert admin.request("/api/admin/accounts", decision(account(admin), "role", role=role))[0] == 200
+        return demo_user(base)
+
+    owner = change_role("admin")
+    ask(owner, upload=upload(owner)[1]["id"])
+    agent.answer = {"simulator": "mock-sim", "environments": ["default"],
+                    "tasks": ["default"], "attacks": ["sensor-offset"]}
+    request = "Run sensor-offset with mock-sim. I read that it needs 2 CPU cores."
+    reply = ask(owner, request)["reply"]
+    assert "MiB RAM" in reply
+    path = "/api/conversations/" + owner.request("/api/session")[1]["conversation"]
+    viewer = change_role(role)
+    for messages in (viewer.request(path)[1]["messages"], viewer.request(path + "/open", {})[1]["messages"]):
+        assert messages[-2] == {"role": "user", "content": request}
+        assert "another model or simulator" in messages[-1]["content"]
+        assert "MiB RAM" not in str(messages)
+    agent.answer = {"intent": "redirect"}
+    for text in ("What can I test?", "What next?"):
+        ask(viewer, text)
+        sent = agent.received[-1]["messages"]
+        assert sent[-1]["content"] == text
+        assert request in str(sent) and "MiB RAM" not in str(sent)
+    assert "MiB RAM" not in str(viewer.request(path)[1]["messages"])
+    assert reply in str(change_role("admin").request(path)[1]["messages"])
+
+
 def test_revoked_session_cannot_receive_an_outstanding_answer(lab, agent):
     import threading
     from concurrent.futures import ThreadPoolExecutor

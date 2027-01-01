@@ -19,6 +19,8 @@ from .pool_jobs import JobSpec, Needs, public_wait
 
 
 TEST_UNAVAILABLE = "Testing is unavailable. Try again later or ask an admin for help."
+NO_WORKER = "No eligible worker is available. Ask an admin to check the machine pool."
+COMBINATION_UNAVAILABLE = "This combination is unavailable. Choose another model or simulator, or ask an admin."
 
 
 def enabled(server):
@@ -102,10 +104,17 @@ def _describe(need):
     return ", ".join(requirements)
 
 
+def public_reply(text):
+    """Translate saved assistant diagnostics, including multiline exclusions and earlier admin replies."""
+    text = re.sub(r"Unavailable combination\. Requires [^\n]*?\.(?=\s|$)", COMBINATION_UNAVAILABLE, text)
+    text = text.replace(NO_WORKER, TEST_UNAVAILABLE)
+    return text.replace("The saved worker requirements changed.", "The saved test requirements changed.")
+
+
 def public_pair(pair):
     visible = dict(pair)
     if visible.pop("requirements", None) and visible.get("reason"):
-        visible["reason"] = "This combination is unavailable. Choose another model or simulator, or ask an admin."
+        visible["reason"] = COMBINATION_UNAVAILABLE
     return visible
 
 
