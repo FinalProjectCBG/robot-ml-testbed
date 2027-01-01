@@ -1,7 +1,7 @@
 """Serve the approved run's measured results without exposing operator paths."""
 import json
 
-from .chat_ui import GRIPPER_SCENE_SHA256, _angles, _arm_logs, _arm_motion, _gripper_motion, _records, summarize
+from .report_view import GRIPPER_SCENE_SHA256, _angles, _arm_logs, _arm_motion, _gripper_motion, _records, summarize
 
 
 LONG_ARM_SHA256 = "2299bef0ae13b1c05fc6e284449c8343c716625cb65c3c46c0481411a523727f"

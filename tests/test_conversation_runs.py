@@ -321,3 +321,48 @@ def test_reopened_run_shows_progress_without_borrowing_control_from_its_owner(la
     expect(panel).not_to_contain_text("left in session")
     assert finish(client, job, **evidence(job)) == {}
     expect(panel.get_by_role("link", name="Report")).to_be_visible()
+
+
+def test_saved_evidence_opens_without_the_original_plugins_or_operator_code(lab, tmp_path):
+    import shutil
+    import subprocess
+    import sys
+    from pathlib import Path
+    from test_pool_jobs import claim, finish, start
+    from test_pool_workspace import launch
+    from testbed.worker_client import WorkerClient
+
+    base, _, owner, identity = lab
+    check_in(base, identity, simulators=["mujoco"])
+    ticket = launch(owner, selection(owner))
+    client = WorkerClient(base, identity["token"])
+    job = claim(client)
+    start(client, job, "fetched")
+    assert finish(client, job, **evidence(job)) == {}
+    item, = owner.request(LIST)[1]
+    assert owner.request("/api/end-session", {})[0] == 200
+
+    # A fresh copy without the original model types, simulator or test plugins.
+    repo = Path(__file__).resolve().parents[1]
+    site = tmp_path / "empty-catalog"
+    shutil.copytree(repo / "testbed", site / "testbed")
+    (site / "scripts").mkdir()
+    shutil.copy(repo / "scripts/account_ui.py", site / "scripts")
+    backend = site / "llm_backends" / "operator"
+    backend.mkdir(parents=True)
+    (backend / "manifest.json").write_text(
+        '{"name":"operator","description":"lab","module":"backend.py","settings":[],"requires_key":false}')
+    marker = tmp_path / "operator-loaded"
+    (backend / "backend.py").write_text(f"open({str(marker)!r}, 'w').close()")
+    args = [sys.executable, "-u", "scripts/account_ui.py", "--offline-demo", "--state-dir", str(tmp_path), "--port", "0"]
+    with subprocess.Popen(args, cwd=site, stdout=subprocess.PIPE, text=True) as listener:
+        try:
+            again = demo_user(listener.stdout.readline().split()[3])
+            run, = again.request(LIST + "/" + item["id"] + "/open", {})[1]["runs"]
+            assert run["id"] == ticket
+            done, = again.request(run["url"])[1]["results"]
+            assert "sensor-offset" in again.request(done["report_url"])[1]
+            assert len(again.request(done["replay_url"])[1]["steps-1.jsonl"]["steps"]) == 120
+            assert not marker.exists()
+        finally:
+            listener.terminate()
