@@ -366,3 +366,36 @@ def test_an_already_open_second_session_notices_new_progress_without_picking_up_
     entry.click()
     expect(page.locator("#comparison")).to_contain_text("1 of 2")
     expect(page.get_by_role("button", name="Cancel run")).not_to_be_visible()
+
+
+def test_manual_review_checks_changed_plugins_even_with_an_unused_default_reference(
+        account_site, tmp_path, monkeypatch):
+    from pathlib import Path
+    from test_account_decisions import first_admin
+    from test_machine_pool import enroll
+    from test_workspace_references import POISONED
+    from testbed import plugins
+    from worker_fixture import LINK, REVISION, metadata
+
+    original = Path(plugins.__file__).read_bytes()
+    plugin = tmp_path / "plugins.py"
+    plugin.write_bytes(original)
+    monkeypatch.setattr(plugins, "__file__", str(plugin))
+    reference = dict(name="Clean reach", for_sha256="777e2c0f3e501fb18dac6d7ba2c3addca72dafa9f54357d3b4f4471a512a5813",
+                     link=LINK + "/blob/" + REVISION + "/arm.npz", tolerance=0.2)
+    base = account_site(offline_demo=True, model_metadata=metadata, pool_profiles={"references": [reference]})
+    owner = first_admin(base, tmp_path)
+    identity = enroll(base, owner)
+    check_in(base, identity, simulators=["mujoco"])
+    worker = WorkerClient(base, identity["token"])
+    model = upload(owner, POISONED.read_bytes())[1]
+    setup = dict(campaign(model), references={model["id"]: "Clean reach"})
+    path, ticket = finished_run(owner, worker, setup)
+    assert "references" not in owner.request(path)[1]["draft"]
+    plugin.write_bytes(original.replace(b"adversarial-input", b"adversarial-Input"))
+    status, error = owner.request("/api/campaign", setup)
+    assert status == 409
+    assert "plugin" in error["error"] and "replacement" in error["error"]
+    assert owner.request(path + "/runs/" + ticket)[1]["status"] == "complete"
+    assert owner.request("/api/campaign", dict(setup, attacks=["sensor-noise"]))[0] == 200
+    assert claim(worker) == {}
