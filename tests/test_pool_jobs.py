@@ -298,6 +298,11 @@ def test_failed_cleanup_or_lost_isolation_quarantines_all_executors_until_clean(
     third = claim(worker)
     start(worker, third)
     worker.check_in(report(busy=1, isolation=False))
+    # Refresh the queue during quarantine, as the background sweep can do.
+    assert not claim(worker)
+    waiting = queue.status(site.visit, "four")[3]
+    assert waiting["status"] == "queued" and "offline" in waiting["reason"].lower()
+    assert queue.availability(Needs(1, 512)) == "incompatible"
     assert worker.check_in(report())["cleanup_required"]
     with pytest.raises(WorkerError):
         finish(worker, third, invalid=True)

@@ -55,8 +55,11 @@ def _capacity(worker, field):
     return min(worker["report"][field], worker["limits"][field] or worker["report"][field])
 
 
-def _eligible(worker, need):
-    if (not worker["eligible"] or not isinstance(need, Needs)
+def _eligible(worker, need, *, queued=False):
+    # A failed check can leave compatible jobs waiting for recovery, but it
+    # must never qualify a new proposal or allow a worker to claim work.
+    recovering = queued and worker["cleanup_required"] and worker["mode"] in ("active", "paused")
+    if (not (worker["eligible"] or recovering) or not isinstance(need, Needs)
             or any(type(n) is not int or n <= 0 for n in (need.cpu, need.ram_mib))
             or any(type(n) is not int or n < 0 for n in (need.gpu_mib, need.cache_bytes))):
         return False
@@ -157,7 +160,7 @@ class PoolJobs:
                 self._release(job, "interrupted")
         for job in self.jobs:
             if job.status == "queued":
-                eligible = [w for w in workers if _eligible(w, job.spec.need)]
+                eligible = [w for w in workers if _eligible(w, job.spec.need, queued=True)]
                 if not eligible:
                     self._release(job, "invalid")
                 elif all(w["id"] == job.previous for w in eligible):
@@ -180,8 +183,8 @@ class PoolJobs:
         with self.pool.transaction() as db, self.server.session_lock:
             return self._availability(self._refresh(db), need)
 
-    def _availability(self, workers, need):
-        matches = [worker for worker in workers if _eligible(worker, need)]
+    def _availability(self, workers, need, *, queued=False):
+        matches = [worker for worker in workers if _eligible(worker, need, queued=queued)]
         if not matches:
             return "incompatible"
         if any(self._slot(worker, need) for worker in matches):
@@ -241,7 +244,7 @@ class PoolJobs:
                     reason = ""
                     if job.status == "queued":
                         candidates = [w for w in workers if w["id"] != job.previous]
-                        reason = _WAIT[self._availability(candidates, job.spec.need)]
+                        reason = _WAIT[self._availability(candidates, job.spec.need, queued=True)]
                         now = self.server.clock()
                         if (job.shortages and any(job.shortages.get(w["id"], now) > now for w in candidates)
                                 and not any(self._can_claim(w, job, now) for w in candidates)):
