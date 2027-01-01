@@ -219,6 +219,11 @@ def validated(response, *, signed_in=False):
             return {"intent": intent, **edit}
     if intent != "update" or not edit or "answer" in edit:
         raise ValueError
+    # Providers may include both scenario lists when only one has selections.
+    if signed_in and (edit.get("attacks") or edit.get("attack_types")):
+        for key in CLEAR["scenarios"]:
+            if edit.get(key) == []:
+                del edit[key]
     for key, value in edit.items():
         if key == "references":
             if not isinstance(value, dict) or not value or not all(text(k) and text(v) for k, v in value.items()):
