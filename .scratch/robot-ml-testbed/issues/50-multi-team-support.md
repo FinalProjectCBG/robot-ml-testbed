@@ -1,6 +1,6 @@
 # 50: Multi-team support instead of personal use
 
-**GitHub:** https://github.com/shay7210/robot-ml-testbed/issues/2
+**GitHub:** https://github.com/FinalProjectCBG/robot-ml-testbed/issues/2
 
 **What to build:** The testbed is built for one person on one Mac today: one chat at a time on 127.0.0.1, one secrets file, one set of remote-machine settings, and results in local folders. Change it so several teams can share it:
 - users and teams, with sign-in;
@@ -8,7 +8,7 @@
 - run history, reports and videos kept per team;
 - secrets and remote-machine settings kept per user or team.
 
-**Status:** open. **Needs grilling first.** The design is not settled.
+**Status:** The [approved #2 spec](../../../spec/spec-2-private-conversation-history.md) supersedes this historical brief. The owner chose private conversation history on one backend. Team membership and sharing are outside the approved scope.
 
 **Blocked by:** the current remote-machines work (tickets 40–46). It is related to ticket 49, because plugins may become per team.
 
