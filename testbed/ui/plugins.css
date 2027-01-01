@@ -86,7 +86,10 @@ main input[type=file]::file-selector-button { color: var(--accent); margin-right
 .pair-status { font-size: .8rem; font-weight: 600; margin-right: auto; color: var(--muted); }
 [data-status=complete] .pair-status { color: var(--pass); }
 [data-status=skipped] .pair-status, [data-status=cancelled] .pair-status { color: var(--warn); }
-[data-status=failed] .pair-status { color: var(--fail); }
+.session-remaining { color: var(--muted); font-size: .8rem; }
+[data-status=running] .pair-status { color: var(--accent); }
+[data-status=stopping] .pair-status { color: var(--warn); }
+:is([data-status=failed], [data-status=invalid], [data-status=interrupted]) .pair-status { color: var(--fail); }
 .outcomes { table-layout: fixed; overflow-wrap: anywhere; }
 .outcomes :is(th, td) { padding: 10px 4px; vertical-align: middle; }
 .outcomes :is(th, td):first-child { padding-left: 0; width: 34%; }

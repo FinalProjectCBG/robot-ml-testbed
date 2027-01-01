@@ -232,6 +232,10 @@ window.addEventListener("session-ready", () => {
 
   function showProposal(result) {
     approve.hidden = false;
+    if (accountSite) {
+      approve.disabled = !result.pool;
+      byId("approval-note").hidden = !!result.pool;
+    }
     byId("review-reference").hidden = true;
     pending = {id: result.id, digest: result.digest};
     if (result.partial) pending.partial = true;
@@ -336,6 +340,12 @@ window.addEventListener("session-ready", () => {
   }
 
   function progressLabel(part, scene) {
+    if (part.index != null) {
+      const status = part.status[0].toUpperCase() + part.status.slice(1);
+      const progress = part.completed + " of " + (part.total || part.scenarios.length + 1);
+      const source = {private: "Private upload", fetched: "Fetched", reused: "Reused"};
+      return [status, progress, source[part.reuse]].filter(Boolean).join(" · ");
+    }
     if (part.status === "starting" || part.status === "running") {
       const remote = {queued: "Queued on worker", uploading: "Sending test files", "copying back": "Reading results"};
       const stage = remote[part.stage] || (part.status === "starting" ? "Starting" : "Running");
@@ -345,9 +355,10 @@ window.addEventListener("session-ready", () => {
     return part.status[0].toUpperCase() + part.status.slice(1);
   }
 
-  function childResult(part) {
+  function childResult(part, id) {
     const card = document.createElement("article");
     card.dataset.status = part.status;
+    card.dataset.reason = part.reason || "";
     const title = document.createElement("h3");
     title.textContent = [modelLabel(part.model), part.task?.label || "Simulator task"].join(" · ");
     const header = document.createElement("div");
@@ -362,6 +373,28 @@ window.addEventListener("session-ready", () => {
     description.textContent = [taskDescription(part.task), !part.reason && jointDescription(part.preset, part.task)]
       .filter(Boolean).join(" · ");
     card.append(title, description, header);
+    if (part.index != null) {
+      const details = document.createElement("p");
+      const pin = part.model.manifest;
+      details.textContent = pin ? "Revision " + pin.revision : "SHA-256 " + part.model.sha256;
+      card.append(details);
+      if (["queued", "preparing", "running", "stopping"].includes(part.status)) {
+        const remaining = document.createElement("span");
+        remaining.className = "session-remaining";
+        header.append(remaining);
+        if (part.status !== "stopping") {
+          const button = document.createElement("button");
+          button.className = "secondary cancel-job";
+          button.textContent = "Cancel job";
+          button.onclick = async () => {
+            button.disabled = true;
+            try { await api("runs/" + id + "/cancel", {index: part.index}); }
+            catch (error) { button.disabled = false; failure(error); }
+          };
+          header.append(button);
+        }
+      }
+    }
     const report = part.report;
     if (!report) {
       const message = part.reason || part.error || (part.status === "skipped" && "The run was cancelled before this test started.");
@@ -440,7 +473,7 @@ window.addEventListener("session-ready", () => {
     return card;
   }
 
-  function showReport(state) {
+  function showReport(state, id) {
     byId("result-model").textContent = [...state.models.map(model => {
       const hash = model.weights_sha256 || model.sha256 || model.fingerprint;
       return [model.model_type ? modelLabel(model) : model.name, hash?.slice(0, 12)].filter(Boolean).join(" · ");
@@ -449,15 +482,21 @@ window.addEventListener("session-ready", () => {
     const parts = state.pairs.map(pair => pair.reason ? {...pair, status: "skipped"} : results.next().value);
     const counts = new Map();
     for (const part of parts) counts.set(part.status, (counts.get(part.status) || 0) + 1);
-    byId("comparison-status").textContent = ["complete", "running", "starting", "queued", "failed", "cancelled", "skipped"]
+    byId("comparison-status").textContent = ["complete", "running", "starting", "preparing", "queued", "stopping", "failed", "interrupted", "invalid", "cancelled", "skipped"]
       .filter(status => counts.has(status)).map(status => counts.get(status) + " " + status).join(" · ");
     const comparison = byId("comparison");
     // Keep open reports and replays in place while the other tasks run.
     parts.forEach((part, index) => {
       const previous = comparison.children[index];
-      if (!previous) comparison.append(childResult(part));
-      else if (previous.dataset.status !== part.status || previous.querySelector(".pair-status").textContent !== progressLabel(part)) {
-        previous.replaceWith(childResult(part));
+      if (!previous) comparison.append(childResult(part, id));
+      else if (previous.dataset.status !== part.status || previous.dataset.reason !== (part.reason || "")
+        || previous.querySelector(".pair-status").textContent !== progressLabel(part)) {
+        previous.replaceWith(childResult(part, id));
+      }
+      const remaining = comparison.children[index].querySelector(".session-remaining");
+      if (remaining) {
+        const minutes = Math.ceil(state.remaining / 60);
+        remaining.textContent = Math.floor(minutes / 60) + "h " + minutes % 60 + "m left in session";
       }
     });
     byId("test-results").hidden = false;
@@ -488,15 +527,15 @@ window.addEventListener("session-ready", () => {
           await new Promise(resolve => setTimeout(resolve, 1000));
           continue;
         }
-        if (["complete", "failed", "partial", "cancelled"].includes(state.status)) break;
-        if (state.pairs.length > 1) showReport(state);
+        if (["complete", "failed", "partial", "cancelled", "interrupted", "invalid"].includes(state.status)) break;
+        if (state.pool || state.pairs.length > 1) showReport(state, id);
         if (state.status === "cancelling") feedback("Cancelling");
-        else if (state.pairs.length > 1) feedback("");
+        else if (state.pool || state.pairs.length > 1) feedback("");
         else feedback(progressLabel(state.results[0], state.simulator + " · " + state.preset.label));
         await new Promise(resolve => setTimeout(resolve, 300));
       } while (true);
       feedback(state.error || (state.status === "cancelled" ? "Run cancelled" : ""), !!state.error);
-      showReport(state);
+      showReport(state, id);
     } catch (error) { resetReview(); failure(error); }
     finally {
       cancel.hidden = true;

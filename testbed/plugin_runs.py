@@ -262,7 +262,11 @@ def campaign_digest(selection, summary, jobs):
     # Each revalidation gets a new timestamp. Compare the work, then approve
     # the original proposals (including their timestamps) with their own gates.
     requests = []
-    for gate, proposal, model in jobs:
+    for job in jobs:
+        if isinstance(job, dict):
+            requests.append(job)
+            continue
+        gate, proposal, model = job
         request = proposal.request
         request["metadata"].pop("proposed_at")
         requests.append(request)
@@ -368,6 +372,9 @@ def resolve_campaign(server, session, selection, *, metadata_only=False, coverag
     pairings = selected_pairs(selection, identities)
     models, rows, jobs = [], [], []
     metadata_catalog = WorkspaceMetadata() if metadata_only else None
+    if metadata_only and not coverage_only:
+        from . import pool_campaign
+        enabled = pool_campaign.enabled(server)
     for identity in identities:
         if metadata_only:
             gate = metadata_catalog
@@ -426,6 +433,8 @@ def resolve_campaign(server, session, selection, *, metadata_only=False, coverag
                         pair["limits"]["forbidden_targets"] = []
                 else:
                     pair["limits"] = control_limits()
+                if enabled:
+                    pool_campaign.plan(server, gate, jobs, pair, request, catalog)
                 continue
             proposal = propose_row(session, gate, simulator, model, request, catalog, metadata, reference)
             pair.update(plugins=revisions(gate, proposal), reference=request["metadata"].get("reference"),
@@ -453,6 +462,8 @@ def resolve_campaign(server, session, selection, *, metadata_only=False, coverag
     summary = dict(first, models=models, pairs=rows, partial=partial, environment=simulator, presets=chosen,
                    simulator_revision=metadata["simulator_revision"],
                    launch=launch, thresholds=thresholds)
+    if metadata_only and jobs:
+        summary["pool"] = True
     if strict:
         summary["counts"] = {kind: sum(row.get("counts", {}).get(kind, 0) for row in rows)
                              for kind in first["counts"]}
@@ -473,6 +484,9 @@ def approve(handler, session):
     if approval != expected:
         return handler.error(409, "The proposal has changed. Review it again.")
     if handler.worker_block:
+        if jobs:
+            from . import pool_campaign
+            return pool_campaign.submit(handler, session)
         return handler.approve_preview(session, ticket, summary)
     if not jobs:
         return handler.error(503, "An isolated worker is required.")
@@ -506,6 +520,12 @@ def cancel_run(handler, session, ticket):
         return handler.error(404, "No such run in this session.")
     if ticket not in session.cancellations:
         return handler.error(409, "This run has already finished.")
+    if session.runs[ticket].get("pool"):
+        body = handler.read_json()
+        if body and (set(body) != {"index"} or body["index"] is None):
+            return handler.error(400, "Select one job or cancel the campaign.")
+        handler.server.jobs.cancel(session, ticket, body.get("index"))
+        return handler.send(202, {"id": ticket})
     session.cancellations[ticket].set()
     session.runs[ticket]["status"] = "cancelling"
     handler.send(202, {"id": ticket})
@@ -607,6 +627,9 @@ def run_status(handler, session, ticket):
     run = session.runs.get(key)
     if run is None:
         return handler.error(404, "No such run in this session.")
+    if run.get("pool"):
+        from . import pool_campaign
+        pool_campaign.refresh(handler.server, session, key, run)
     if key == ticket:
         return handler.send(200, run)
     for index, child in enumerate(run["results"], 1):

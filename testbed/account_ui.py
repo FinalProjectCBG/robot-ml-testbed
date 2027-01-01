@@ -116,6 +116,7 @@ class AccountServer(ThreadingHTTPServer):
         session.model_links.clear()
         session.checkpoints.clear()
         session.runs.clear()
+        session.pool_requests.clear()
         shutil.rmtree(session.root, ignore_errors=True)
 
     def revoke_account(self, account_id):

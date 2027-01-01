@@ -75,7 +75,10 @@ def replay(folder, child):
 
 def readable(summary):
     model, task = summary["model"], summary["task"]
-    lines = [model["name"], f'{summary["model_type"]} · {model.get("machine", "local")}', model["sha256"],
+    runtime = "isolated" if summary.get("runtime") == "isolated" else model.get("machine", "local")
+    pin = model.get("manifest")
+    version = f'{pin["repository"]} · {pin["checkpoint"]} · Revision {pin["revision"]}' if pin else model["sha256"]
+    lines = [model["name"], f'{summary["model_type"]} · {runtime}', version,
              f'{summary["preset"]["simulator"]} · {summary["preset"]["label"]}',
              f'{task["label"]} · {task["instruction"]}' if task else "Simulator task", ""]
     preset = summary["preset"]
