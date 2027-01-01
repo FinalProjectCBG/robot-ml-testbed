@@ -179,6 +179,7 @@ def validate_attack_contents(files, manifest, *, contracts=None):
 
 def _check_attack(files, manifest):
     from . import attack_types, plugins
+    from .plugin_ui import shared_catalog_root
     from .request import MODEL_TYPES_DIR
 
     binding = validate_attack_contents(files, manifest)
@@ -187,11 +188,14 @@ def _check_attack(files, manifest):
     model, _ = read_manifest(MODEL_TYPES_DIR / family, ("name",))
     scenarios = [v.get("name") for v in model.get("vulnerabilities", []) if isinstance(v, dict)]
     ensure_available(name, plugins.TEST_PLUGINS_DIR, [*plugins.TEST_PLUGINS, "baseline", *scenarios])
+    if shared_catalog_root.get() is not None:
+        ensure_available(name, shared_catalog_root.get() / "test_plugins", ())
     return groups
 
 
 def _check_simulator(files, manifest):
     from .environments import ENVIRONMENTS, SIMULATORS_DIR, _check_manifest, check_scenes
+    from .plugin_ui import shared_catalog_root
 
     name = manifest["name"]
     if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_-]{0,79}", name):
@@ -226,6 +230,8 @@ def _check_simulator(files, manifest):
             if relative not in files and not any(name.startswith(relative + "/") for name in files):
                 raise ValueError("Missing simulator start script")
     ensure_available(name, SIMULATORS_DIR, ENVIRONMENTS)
+    if shared_catalog_root.get() is not None:
+        ensure_available(name, shared_catalog_root.get() / "simulators", ())
 
 
 def review(data, kind="attack"):
