@@ -342,6 +342,11 @@ def test_complete_transcript_survives_sign_out_even_when_the_provider_fails(acco
         ask(owner, "Review option " + str(number))
     agent.status = 503
     assert ask(owner, "What next?")["fallback"]
+    sent = agent.received[-1]["messages"]
+    assert len(sent[1:-1]) == 12
+    assert "Plan a MuJoCo test" not in str(sent)
+    assert sent[1] == {"role": "user", "content": "Review option 0"}
+    assert sent[-1] == {"role": "user", "content": "What next?"}
     assert owner.request("/api/end-session", {})[0] == 200
     again = demo_user(account_site(offline_demo=True, llm_config=agent.config), "alex")
     item, = again.request(LIST)[1]
