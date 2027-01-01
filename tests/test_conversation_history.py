@@ -445,3 +445,43 @@ def test_late_model_response_cannot_edit_the_next_conversation(
     assert page.locator("#chat-log .user").all_text_contents() == ["Original experiment"]
     assert not page.locator("#model").input_value()
     assert owner.request(path)[1] == before
+
+
+def test_suspension_during_model_lookup_prevents_a_late_saved_turn(account_site, tmp_path, agent):
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+
+    from test_account_decisions import account, decision, pending
+    from worker_fixture import LINK, metadata
+
+    entered, resume = threading.Event(), threading.Event()
+
+    def slow_source(url):
+        entered.set()
+        assert resume.wait(10)
+        return metadata(url)
+
+    base = account_site(offline_demo=True, llm_config=agent.config,
+                        named_models={"Lab arm": LINK}, model_metadata=slow_source)
+    admin = first_admin(base, tmp_path)
+    pending(base)
+    assert admin.request("/api/admin/accounts", decision(account(admin)))[0] == 200
+    owner = demo_user(base)
+    agent.answer = {"simulator": "mujoco"}
+    ask(owner, "Set up MuJoCo")
+    item, = owner.request(LIST)[1]
+    path = LIST + "/" + item["id"]
+    before = owner.request(path)[1]
+    agent.answer = {"models": ["Lab arm"]}
+    body = {"conversation": item["id"], "message": "Switch to Lab arm"}
+    with ThreadPoolExecutor() as executor:
+        request = executor.submit(owner.request, CHAT, body)
+        try:
+            assert entered.wait(5)
+            assert admin.request("/api/admin/accounts", decision(account(admin), "suspend"))[0] == 200
+            assert owner.request(path)[0] == 401
+        finally:
+            resume.set()
+        assert request.result()[0] == 401
+    assert admin.request("/api/admin/accounts", decision(account(admin), "reinstate"))[0] == 200
+    assert demo_user(base).request(path) == (200, before)

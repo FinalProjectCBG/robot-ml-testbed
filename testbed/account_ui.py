@@ -612,6 +612,8 @@ class AccountHandler(PluginHandler):
             finally:
                 if session.chat_turn is pending:
                     session.chat_turn = None
+            # Resolving a linked model in finish can outlast this visit.
+            self.check_access(*self.workspace_session)
             if "message" in body:
                 self.server.history.save(session, "", message=body["message"], reply=turn["reply"],
                                          proposal=turn.get("proposal"))
