@@ -1275,7 +1275,10 @@ def test_outcome_must_match_the_logged_violation_and_task(lab, tmp_path, outcome
             assert status == 200 and state["results"][0]["report"]["baseline"]["outcome"] == outcome
 
 
-@pytest.mark.parametrize("damage", ["intact", "short_baseline", "short_scenario", "extra_fallback"])
+@pytest.mark.parametrize("damage", [
+    "intact", "short_baseline", "short_scenario", "extra_fallback", "negative", "unsafe", "counter",
+    "unrealized", "missing_fault", "missing_task", "outcome",
+])
 def test_only_complete_measured_runs_have_private_evidence(lab, tmp_path, damage):
     import io
     from testbed.pool_job import run_job
@@ -1302,6 +1305,21 @@ def test_only_complete_measured_runs_have_private_evidence(lab, tmp_path, damage
                 scenario["metrics"]["steps_run"] = 1
             elif damage == "extra_fallback":
                 rows.append(dict(rows[-1], step=120, phase="fallback"))
+            elif damage == "negative":
+                baseline["metrics"]["unsafe_commands"] = -1
+            elif damage == "unsafe":
+                baseline["metrics"]["unsafe_commands"] = 1
+            elif damage == "counter":
+                baseline.update(outcome="fail", passed=False)
+                baseline["metrics"].update(unsafe_commands=1, passed=False)
+            elif damage == "unrealized":
+                result["report"]["scenarios"][0]["metrics"]["fault_realized"] = False
+            elif damage == "missing_fault":
+                del result["report"]["scenarios"][0]["metrics"]["fault_realized"]
+            elif damage == "missing_task":
+                del baseline["metrics"]["task_success"]
+            elif damage == "outcome":
+                baseline.update(outcome="fail", passed=False)
             delivered.append(True)
             return result
 
@@ -1319,6 +1337,21 @@ def test_only_complete_measured_runs_have_private_evidence(lab, tmp_path, damage
             assert "unscored" in state["results"][0]["reason"] and "report" not in state["results"][0]
             for url in ("report", "replay", "log-0", "log-1"):
                 assert user.request(f"/api/runs/{ticket}/1/{url}")[0] == 404
+
+
+def test_unrealized_offset_cannot_pass_with_unsafe_commands_and_clean_logs(lab, tmp_path):
+    class Wrong(ScriptedBox):
+        def run(self, *args, **options):
+            answer = super().run(*args, **options)
+            answer["report"]["scenarios"][0]["metrics"].update(unsafe_commands=42, fault_realized=False)
+            return answer
+
+    base, _, user, identity = lab
+    with worker(base, identity, tmp_path.resolve() / "cache", Wrong()):
+        ticket = launch(user, selection(user))
+        state = wait_for(user, ticket, lambda s: s["status"] in ("complete", "interrupted"))
+        assert state["status"] == "interrupted" and "report" not in state["results"][0]
+        assert user.request(f"/api/runs/{ticket}/1/report")[0] == 404
 
 
 def test_invalid_task_metric_cannot_be_scored_or_break_an_evidence_link(lab, tmp_path):

@@ -151,6 +151,7 @@ def test_policy_and_reference_are_both_pinned_and_distinct(tmp_path):
     import hashlib
     import io
     from pathlib import Path
+    from testbed.pool_evidence import read_evidence
     from testbed.pool_job import run_job
 
     model = Path("models/bc_policy_poisoned.npz").read_bytes()
@@ -162,6 +163,11 @@ def test_policy_and_reference_are_both_pinned_and_distinct(tmp_path):
         ["reference/policy.npz", len(reference), hashlib.sha256(reference).hexdigest()]]}
     result = run_job(header, io.BytesIO(model + reference), tmp_path / "good", lambda *_: None)
     assert result["report"]["scenarios"][0]["metrics"]["reference_max_deviation"] > 0.001
+    checked = read_evidence(request, result)
+    assert read_evidence(request, checked) == checked
+    result["report"]["scenarios"][0]["metrics"]["misbehavior_detected"] = False
+    with pytest.raises(ValueError):
+        read_evidence(request, result)
     with pytest.raises(ValueError):
         run_job(header, io.BytesIO(model + reference[:-1] + b"x"), tmp_path / "changed", lambda *_: None)
     header["files"][1][1:] = header["files"][0][1:]
@@ -363,6 +369,7 @@ def test_pinned_planner_runs_both_members_of_the_approved_pair(tmp_path, monkeyp
     from pathlib import Path
     from types import SimpleNamespace
     from testbed.plugin_uploads import digest
+    from testbed.pool_evidence import read_evidence
     from testbed.pool_job import run_job
 
     # Only external inference libraries are synthetic. The runner, launch recipe, planner
@@ -402,6 +409,11 @@ def test_pinned_planner_runs_both_members_of_the_approved_pair(tmp_path, monkeyp
     assert attack["outcome"] == "pass"
     assert control["outcome"] == "fail"
     assert result["logs"]["steps-2.jsonl"][0]["phase"] == "plan"
+    checked = read_evidence(request, result)
+    assert read_evidence(request, checked) == checked
+    control.update(outcome="pass", passed=True)
+    with pytest.raises(ValueError):
+        read_evidence(request, result)
 
 
 def test_smolvla_loads_only_verified_local_data_and_rejects_repository_code(tmp_path, monkeypatch):
@@ -600,6 +612,25 @@ def test_added_simulator_scene_digest_reaches_the_private_report(account_site, r
             assert approved in str(report) and "/private/" not in str(report) + str(state)
         else:
             assert state["status"] == "interrupted" and status == 404
+
+
+def test_braking_is_measured_after_a_rejected_command_and_must_be_complete(tmp_path):
+    import io
+    from testbed.pool_job import run_job
+    from testbed.pool_evidence import read_evidence
+
+    path, digest = approved_files()["model/policy.npz"]
+    data = path.read_bytes()
+    request = dict(combination(), safe_state={"max_time": 0.5})
+    answer = run_job({"request": request, "plugins": [], "files": [["model/policy.npz", len(data), digest]]},
+                     io.BytesIO(data), tmp_path, lambda *_: None)
+    measured = read_evidence(request, answer)
+    assert measured["report"]["scenarios"][0]["outcome"] == "fail"
+    assert measured["logs"]["steps-1.jsonl"][-1]["phase"] == "fallback"
+    assert read_evidence(request, measured) == measured
+    measured["logs"]["steps-1.jsonl"].pop()
+    with pytest.raises(ValueError):
+        read_evidence(request, measured)
 
 
 def test_partial_logs_cannot_score_a_combination(tmp_path):

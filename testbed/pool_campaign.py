@@ -118,6 +118,8 @@ def plan(server, gate, jobs, pair, request, catalog, reference):
     family = gate.model_types[request["model_type"]]
     request["metadata"]["step_budget"] = family.manifest["scenario_defaults"]["steps"]
     vulnerabilities = family.vulnerabilities
+    request["metadata"]["failure_checks"] = {
+        name: vulnerabilities[name].get("failure_checks", []) for name in request["scenarios"]}
     if reference and any(vulnerabilities[name].get("requires_reference") for name in request["scenarios"]):
         pair["reference"] = request["metadata"]["reference"] = reference.summary
         sources["reference"] = reference.summary["manifest"]

@@ -55,8 +55,13 @@ class ScriptedBox:
         names = ["baseline", *request["scenarios"]]
         for i, name in enumerate(names):
             path = f"steps-{i}.jsonl"
+            metrics = {"steps_run": 120, "task_success": True, "unsafe_commands": 0}
+            if name in ("poisoned-weights", "backdoor-trigger"):
+                metrics.update(reference_max_deviation=0.0, misbehavior_detected=False)
+            elif i:
+                metrics["fault_realized"] = True
             entries.append({"vulnerability": name, "environment": request["environment"], "outcome": "pass",
-                            "metrics": {"steps_run": 120, "task_success": True}, "violations": [], "step_log": path})
+                            "metrics": metrics, "violations": [], "step_log": path})
             logs[path] = [{"step": n, "phase": "model", "scenario_active": bool(i), "violations": [],
                            "true_positions": [n / 120, -n / 240], "diagnostics": "Private bench"} for n in range(120)]
             progress(i + 1, len(names))

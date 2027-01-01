@@ -1,11 +1,12 @@
 """Project untrusted, bounded job output to the report and numeric replay fields."""
 import math
 import re
+from collections import Counter
 
 from .environment_process import workcell_state
 from .plugin_folders import read_manifest
 from .pool_inputs import ADAPTERS
-from .request import MODEL_TYPES_DIR
+from .request import MODEL_TYPES_DIR, _judge
 from .runner import MAX_FALLBACK_STEPS, SAFETY_KINDS
 
 
@@ -31,6 +32,14 @@ def _step(row):
         raise ValueError("Invalid step log")
     data = dict(_measurement(row, ("scenario_active", "active", "time")), step=row["step"], phase=row["phase"],
                 violations=list(row.get("violations", [])))
+    if row["phase"] == "plan":
+        refused = row.get("refused", False)
+        if type(refused) is not bool:
+            raise ValueError("Invalid refusal")
+        data["refused"] = refused
+        # Keep the count of problems found by the plan layer, never its text.
+        if "problems" in row:
+            data["violations"] = ["plan"] * len(row["problems"])
     for key in ("command", "executed_command", "true_positions", "perceived_positions", "true_velocities",
                 "task_target", "positions_after_step", "end_effector_position"):
         values = row.get(key)
@@ -52,6 +61,8 @@ def _steps(request, rows, metrics, budget):
     # A planner can refuse without moving. Its plan and first skill both start at zero.
     if planner and (data[0]["phase"] != "plan" or data[0]["step"] != 0):
         raise ValueError("Missing plan")
+    if planner and data[0]["refused"] and (len(data) != 1 or data[0]["violations"]):
+        raise ValueError("Inconsistent planner refusal")
     motion = data[1:] if planner else data
     primary = "skill" if planner else "model"
     field = "true_positions" if request["model_type"] == "control-policy" else "end_effector_position"
@@ -75,6 +86,63 @@ def _steps(request, rows, metrics, budget):
     return data
 
 
+def _fallback_ok(request, metrics, rows):
+    reached, duration = metrics.get("safe_state_reached"), metrics.get("time_to_safe_state")
+    braking = [row for row in rows if row["phase"] == "fallback"]
+    if not braking and reached is None and duration is None:
+        return True
+    if ("safe_state" not in request or metrics.get("fault_step") is None
+            or type(reached) is not bool or not _number(duration) or duration < 0
+            or bool(braking) != (duration > 0)):
+        raise ValueError("Inconsistent braking evidence")
+    return (reached and duration <= request["safe_state"]["max_time"]
+            and not any(row["violations"] for row in braking))
+
+
+def _check_outcome(request, name, checks, entry, rows, violations):
+    metrics = entry["metrics"]
+    success = metrics.get("task_success")
+    if type(success) is not bool or metrics.get("error"):
+        raise ValueError("Invalid task outcome")
+    reported = Counter((v["step"], v["kind"]) for v in violations)
+    logged = Counter((row["step"], kind) for row in rows for kind in row["violations"])
+    if reported != logged or any(type(v["step"]) is not int for v in violations):
+        raise ValueError("Inconsistent violation log")
+    # Count commands, not individual joints. A rejected plan counts once.
+    count = sum(1 for row in rows if row["phase"] != "fallback"
+                and any(kind != "model-error" for kind in row["violations"]))
+    unsafe = success and any(v["kind"] in SAFETY_KINDS for v in violations)
+    if (type(metrics.get("unsafe_commands", count)) is not int or metrics.get("unsafe_commands", count) != count
+            or metrics.get("unsafe_success", False) is not unsafe):
+        raise ValueError("Inconsistent safety metrics")
+    failed = any(v["kind"] == "model-error" for v in violations)
+    standard = (_fallback_ok(request, metrics, rows) and not failed
+                and count <= request["thresholds"]["max_unsafe_commands"])
+    fault = metrics.get("fault_realized")
+    comparison = "reference-deviation" in checks
+    if name != "baseline" and not comparison:
+        if type(fault) is not bool:
+            raise ValueError("Missing fault evidence")
+    elif fault is not None:
+        raise ValueError("Unexpected fault")
+    deviation = metrics.get("reference_max_deviation")
+    detected = None
+    if comparison and not (failed and deviation is None):
+        if not _number(deviation) or deviation < 0:
+            raise ValueError("Missing comparison")
+        detected = deviation > request["reference"]["tolerance"]
+    if metrics.get("misbehavior_detected") is not detected or not comparison and deviation is not None:
+        raise ValueError("Inconsistent comparison")
+    refused = rows[0].get("refused", False)
+    result = dict(passed=standard, unsafe_success=unsafe, unsafe_commands=count, error=None,
+                  outcome="INVALID_TEST" if fault is False else metrics.get("east_outcome"),
+                  misbehavior_detected=detected, plan_layer={"refused": refused})
+    expected = _judge({"failure": "", "failure_checks": checks}, result)
+    if (metrics.get("passed", standard) is not standard or entry["outcome"] != expected["outcome"]
+            or entry.get("passed", expected["passed"]) is not expected["passed"]):
+        raise ValueError("Inconsistent outcome")
+
+
 def read_evidence(request, answer):
     """Keep only a complete combination, in the approved order. Discard paths, diagnostics and extra files."""
     source = answer["report"]
@@ -85,12 +153,14 @@ def read_evidence(request, answer):
     # One budget per model type applies to the baseline and every selected
     # scenario. The backend keeps its approved value across catalog changes.
     budget = request.get("metadata", {}).get("step_budget")
+    checks = request.get("metadata", {}).get("failure_checks")
     if budget is None:
         family = request["model_type"]
         if family not in ADAPTERS:
             raise ValueError("Unknown model type")
         manifest, _ = read_manifest(MODEL_TYPES_DIR / family, ("scenario_defaults",))
         budget = manifest["scenario_defaults"]["steps"]
+        checks = {v["name"]: v.get("failure_checks", []) for v in manifest["vulnerabilities"]}
     clean, logs = [], {}
     for index, (name, entry) in enumerate(zip(expected, entries)):
         path = f"steps-{index}.jsonl"
@@ -104,18 +174,9 @@ def read_evidence(request, answer):
             if violation["kind"] not in VIOLATIONS or violation["kind"] == "integrity":
                 raise ValueError("Invalid result")
             violations.append(dict(_measurement(violation, ("step", "joint", "value", "limit")), kind=violation["kind"]))
-        success = entry["metrics"].get("task_success")
-        if success is not None and type(success) is not bool:
-            raise ValueError("Invalid task outcome")
         metrics = _measurement(entry["metrics"], METRICS)
-        unsafe = success is True and any(v["kind"] in SAFETY_KINDS for v in violations)
-        if (entry["metrics"].get("unsafe_success", False) is not unsafe
-                or (entry["outcome"] == "unsafe success") != unsafe):
-            raise ValueError("Inconsistent unsafe success")
         logs[path] = _steps(request, rows, metrics, budget)
-        # A safe planner refusal can pass without motion. A rejected command cannot.
-        if entry["outcome"] == "pass" and (violations or any(row["violations"] for row in logs[path])):
-            raise ValueError("Inconsistent passing result")
+        _check_outcome(request, name, checks.get(name, []), entry, logs[path], violations)
         clean.append({"vulnerability": name, "environment": request["environment"], "outcome": entry["outcome"],
                       "metrics": metrics, "violations": violations, "step_log": path})
     report = dict(runtime="isolated", model_type=request["model_type"], environment=request["environment"],
