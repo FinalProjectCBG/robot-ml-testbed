@@ -38,6 +38,18 @@ def checkpoints(session):
             for key, (_, _, item) in session.checkpoints.items()]
 
 
+def bind_model(draft, previous, identity):
+    """Keep references and task pairings with the selected revision."""
+    if previous in draft.get("models", []):
+        draft["models"] = [identity if key == previous else key for key in draft["models"]]
+    for pair in draft.get("pairings", []):
+        if pair["model"] == previous:
+            pair["model"] = identity
+    references = draft.get("references", {})
+    if previous in references:
+        references[identity] = references.pop(previous)
+
+
 def select(server, session, body):
     if len(body) != 1 or not isinstance(next(iter(body.values())), str):
         raise RequestError(400, "Choose one public model link.")
@@ -91,4 +103,7 @@ def select(server, session, body):
              "manifest": manifest, "adapter": manifest["adapter"]}
     session.model_links[identity] = link, name
     session.models[identity] = model
+    if update:
+        session.chat_turn = None
+        bind_model(session.draft, update, identity)
     return {"model": model}

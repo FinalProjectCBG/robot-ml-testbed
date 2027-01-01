@@ -268,6 +268,8 @@ class AccountHandler(PluginHandler):
         role = account["role"] if fresh else None
         now = server.clock()
         session = Session(role, server.root / secrets.token_hex(16), now + MAX_SESSION)
+        if server.chat_agent:
+            session.chat = "Workspace chat"
         session.idle_until = now + IDLE_TIMEOUT
         session.account_id = account["id"]
         session.store = store
@@ -467,6 +469,24 @@ class AccountHandler(PluginHandler):
                         server.clear_private_data(session)
 
     def workspace(self, session):
+        if self.path == "/api/workspace/chat" and self.command == "POST" and session.chat:
+            from .workspace_chat import begin, finish
+            body = self.read_json()
+            pending = begin(session, body, named_models=self.server.named_models)
+            # A slow provider must not block cancellation, manual review or progress.
+            session.lock.release()
+            try:
+                result = pending(self.server.chat_agent)
+            finally:
+                session.lock.acquire()
+            self.check_access(*self.workspace_session)
+            if session.chat_turn is not pending:
+                raise RequestError(409, "This message was superseded.")
+            session.chat_turn = None
+            turn = finish(self.server, session, body, result, metadata_only=True)
+            turn["linked"] = [session.models[key] for key in session.draft.get("models", [])
+                              if key in session.model_links]
+            return self.send(200, turn)
         if self.command == "GET":
             if self.path == "/attack-catalog.js" and session.role != "admin":
                 return self.error(403, "Only an admin can do that.")
@@ -553,7 +573,8 @@ class AccountHandler(PluginHandler):
 
 
 def make_account_server(state_dir, port=8765, *, offline_demo=False, cognito=None, clock=time.monotonic,
-                        demo_worker=None, model_metadata=None, named_models=None, pool_profiles=None):
+                        demo_worker=None, model_metadata=None, named_models=None, pool_profiles=None,
+                        llm_config=None):
     if demo_worker is not None and not offline_demo:
         raise ValueError("Worker fixtures require the offline demo.")
     if offline_demo == (cognito is not None):
@@ -573,6 +594,8 @@ def make_account_server(state_dir, port=8765, *, offline_demo=False, cognito=Non
         raise ValueError("Choose a private catalog without symbolic links.")
     accounts = Accounts(state_dir, offline_demo)
     server = AccountServer(("127.0.0.1", port), AccountHandler)
+    from .workspace_chat import account_provider
+    server.chat_agent = account_provider(llm_config, offline_demo=offline_demo)
     server.clock = clock
     server.demo_worker = demo_worker
     server.model_metadata = model_metadata

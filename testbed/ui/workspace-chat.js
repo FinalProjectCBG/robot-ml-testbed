@@ -10,6 +10,8 @@ window.addEventListener("session-ready", () => {
   const approve = byId("approve-test");
   const advanced = byId("advanced-setup");
   const badge = byId("chat-agent");
+  if (accountSite) log.querySelector("p").textContent =
+    "Describe your test in your own words. Give a model name, paste a public link or upload a policy.";
   badge.textContent = profile.chat;
   badge.classList.toggle("scripted", profile.chat === "Scripted demo");
   byId("chat-unavailable").hidden = true;
@@ -37,6 +39,7 @@ window.addEventListener("session-ready", () => {
       if (turn !== current) return;
       line("agent", result.reply);
       if (!body.cancel && !result.preserve && !result.fallback) {
+        if (accountSite) window.dispatchEvent(new CustomEvent("workspace-links", {detail: result}));
         window.dispatchEvent(new CustomEvent("workspace-draft", {detail: result.draft}));
       }
       if (result.proposal) {
@@ -53,7 +56,7 @@ window.addEventListener("session-ready", () => {
       if (turn === current) {
         send.disabled = send.hidden = false;
         stop.hidden = true;
-        approve.disabled = !byId("cancel-test").hidden;
+        approve.disabled = !byId("cancel-test").hidden || (accountSite && !byId("approval-note").hidden);
         if (!body.cancel) input.focus({preventScroll: true});
       }
     }
@@ -73,6 +76,6 @@ window.addEventListener("session-ready", () => {
     submit({message}, message);
   };
   window.addEventListener("workspace-upload", ({detail}) => {
-    if (!advanced.open) submit({upload: detail.id}, "Uploaded " + detail.name);
+    if (!advanced.open) submit({upload: detail.id}, (detail.manifest ? "Selected " : "Uploaded ") + detail.name);
   });
 });

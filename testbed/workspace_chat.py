@@ -3,14 +3,46 @@ import json
 import math
 import re
 import unicodedata
+from pathlib import Path
+from urllib.parse import urlsplit
 
-from . import attack_catalog, attack_types, plugin_references, plugin_runs, plugin_scenarios, secrets
-from .environments import load_environments
+from . import attack_catalog, attack_types, linked_models, plugin_references, plugin_runs, plugin_scenarios, secrets
 from .machines import blank_secrets
-from .plugin_presets import definitions, presets, simulator_catalog
+from .plugin_presets import definitions, presets, simulator_catalog, workspace_environments
 from .request import load_model_types
 from .plugin_tasks import reset_options, task_catalog
-from .plugin_ui import RequestError
+from .plugin_ui import RequestError, shared_catalog_root
+
+
+def account_provider(config, *, offline_demo):
+    """Use only the explicitly configured endpoint. Never load operator plugins."""
+    if config is None:
+        return
+    from .openai_compat import OpenAICompatibleLLM
+    try:
+        settings = json.loads(Path(config).read_text())
+        if (settings["backend"] != "openai-compatible"
+                or settings.keys() - {"backend", "model", "options", "api_key_secret", "max_tokens", "note"}):
+            return
+        options, model = settings["options"], settings["model"]
+        url = options["base_url"]
+        endpoint = urlsplit(url)
+        local = endpoint.hostname in ("127.0.0.1", "::1", "localhost")
+        if (not endpoint.hostname or endpoint.username is not None or endpoint.port == 0
+                or endpoint.query or endpoint.fragment or not url.isprintable() or re.search(r"[\s\\]", url)
+                or endpoint.scheme not in ("https", "http") or not local and (offline_demo or endpoint.scheme != "https")):
+            return
+        timeout, tokens = options.get("timeout", 30), settings.get("max_tokens", 4096)
+        if (options.keys() - {"base_url", "timeout"} or not text(model)
+                or not number(timeout) or not 0 < timeout <= 3600 or type(tokens) is not int or tokens < 1):
+            return
+        key = settings.get("api_key_secret")
+        if key and offline_demo:
+            return
+        return OpenAICompatibleLLM(url, model, api_key=secrets.resolve([key])[key] if key else None,
+                                   max_tokens=tokens, timeout=timeout, retries=0)
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, OverflowError, RecursionError):
+        return None
 
 
 def provider(config):
@@ -60,12 +92,18 @@ TOOL = {"name": "workspace_draft", "description": "Collect named choices for rev
         "input_schema": {"type": "object", "properties": FIELDS, "additionalProperties": False}}
 
 
+def workspace_model_types():
+    if shared_catalog_root.get() is not None:
+        return plugin_runs.WorkspaceMetadata().model_types
+    return load_model_types(skip_broken=True)
+
+
 def catalog(session):
     models = [{k: m[k] for k in ("id", "name", "model_type", "joint_count") if k in m}
               for m in session.models.values()]
     tasks = [{k: t[k] for k in ("id", "label", "simulator", "environments", "instruction", "success")}
              for t in definitions("task")]
-    scenarios = {key: list(family.vulnerabilities) for key, family in load_model_types(skip_broken=True).items()}
+    scenarios = {key: list(family.vulnerabilities) for key, family in workspace_model_types().items()}
     return {"models": models, "simulators": simulator_catalog(None), "tasks": tasks,
             "attack_types": attack_types.read(), "scenarios": scenarios}
 
@@ -81,7 +119,7 @@ def resolve(name, options, field):
 
 
 def normalize(edit, draft, choices, *, assumed_simulator=False):
-    if "models" in edit:
+    if "models" in edit and shared_catalog_root.get() is None:
         ready = [name for name in edit["models"]
                  if not re.match(r"https?://(?:www\.)?(?:github\.com|huggingface\.co)/", name, re.I)]
         if ready != edit["models"]:
@@ -222,7 +260,7 @@ def outcomes(session):
     return results
 
 
-def begin(session, body):
+def begin(session, body, *, named_models=()):
     if not session.chat or body.get("conversation") != session.conversation:
         raise RequestError(409, "Refresh the Workspace.")
     if set(body) == {"conversation", "cancel"} and body["cancel"] is True:
@@ -236,9 +274,27 @@ def begin(session, body):
         return session.chat_turn
     if set(body) != {"conversation", "message"} or not isinstance(body["message"], str) or not body["message"].strip():
         raise RequestError(400, "Describe your test.")
-    redact = secrets.Redactor(secrets.read_all())
+    values = secrets.read_all()
+    if shared_catalog_root.get() is not None:
+        # Even the names of the operator's secrets are private to the operator.
+        values = {str(index): value for index, value in enumerate((*values.values(), session.csrf))}
+    redact = secrets.Redactor(values)
     body["message"] = redact(body["message"])
     choices = redact(catalog(session))
+    if shared_catalog_root.get() is not None:
+        from .model_sources import SourceError, location
+        names = {model["name"] for model in choices["models"]}
+        choices["models"].extend(redact({"id": name, "name": name}) for name in named_models if name not in names)
+        # Only the user may supply a URL. Reject credentials before contacting the provider.
+        for word in body["message"].split():
+            if "://" in word:
+                link = word.rstrip(".,)")
+                try:
+                    location(link)
+                except SourceError as error:
+                    raise RequestError(400, str(error)) from None
+                identity = next((key for key, (url, _) in session.model_links.items() if url == link), link)
+                choices["models"].append({"id": identity, "name": link})
     context = json.dumps({"catalog": choices, "draft": redact(session.draft), "results": redact(outcomes(session))})
     messages = [*redact(session.history), {"role": "user", "content": body["message"]}]
     draft = session.draft.copy()
@@ -247,8 +303,12 @@ def begin(session, body):
     def interpret(agent):
         try:
             response = agent.respond(SYSTEM + "\n" + context, messages, [TOOL])
+        except Exception:
+            # A connection failure or malformed provider payload may contain private headers.
+            return None
+        try:
             return normalize(validated(redact(response)), draft, choices, assumed_simulator=assumed_simulator)
-        except (RuntimeError, ValueError, OverflowError, KeyError, TypeError):
+        except (ValueError, OverflowError, KeyError, TypeError, RecursionError):
             return None
 
     session.chat_turn = interpret
@@ -266,7 +326,7 @@ def compatible_environment(draft, name, catalogs):
             return False
     custom = draft.get("one_run_task")
     if custom and custom.get("instruction") and "goal" in custom["success"]:
-        catalog = load_environments()
+        catalog = workspace_environments()
         entry = catalog[simulator]
         if "joint-command" not in entry["capabilities"]:
             return False
@@ -322,7 +382,8 @@ def best_setup(server, session, catalogs):
             if all(compatible_environment(candidate, name, catalogs) for name in candidate["environments"]):
                 return candidate
             continue
-        rows = plugin_runs.resolve_campaign(server, session, candidate, coverage_only=True)
+        rows = plugin_runs.resolve_campaign(server, session, candidate, coverage_only=True,
+                                            metadata_only=shared_catalog_root.get() is not None)
         if not any("scenarios" in row for row in rows):
             continue
         if all(not row.get("reason") and not row.get("excluded") for row in rows):
@@ -377,7 +438,8 @@ def choose(server, session):
                 break
     if ("scenarios" in session.delegate and not {"attacks", "attack_types"} & draft.keys()
             and models and not task_question(draft)):
-        options = [plugin_runs.attack_catalog(simulator, model, draft, server.references)["available"]
+        options = [plugin_runs.attack_catalog(simulator, model, draft, server.references,
+                                              metadata_only=shared_catalog_root.get() is not None)["available"]
                    for model in models]
         for name in options[0]:
             if all(name in choices for choices in options):
@@ -390,8 +452,8 @@ def retain_comparison_references(server, session, changed_simulator, supplied):
     draft = session.draft
     if not draft.get("references"):
         return
-    capabilities = load_environments()[draft["simulator"]]["capabilities"] if changed_simulator else None
-    families = load_model_types(skip_broken=True)
+    capabilities = workspace_environments()[draft["simulator"]]["capabilities"] if changed_simulator else None
+    families = workspace_model_types()
     for identity in list(draft["references"]):
         if identity not in draft.get("models", []):
             del draft["references"][identity]
@@ -425,7 +487,8 @@ def reference_question(server, session):
             continue
         model = session.models[identity]
         settings = {k: draft[k] for k in ("models", "environments", "tasks", "one_run_task") if k in draft}
-        options = plugin_runs.attack_catalog(simulator, model, settings, server.references)
+        options = plugin_runs.attack_catalog(simulator, model, settings, server.references,
+                                             metadata_only=shared_catalog_root.get() is not None)
         if options.get("blocked") or len(options["references"]) < 2:
             continue
         selected = draft.get("attacks", [])
@@ -462,7 +525,7 @@ def task_question(draft):
         task = draft["one_run_task"]
         if not task.get("instruction"):
             return "What should the robot do?"
-        entry = load_environments().get(draft["simulator"])
+        entry = workspace_environments().get(draft["simulator"])
         if not entry or "joint-command" not in entry["capabilities"] or (
                 "instruction" not in entry["options"] and entry.get("task_instruction") != task["instruction"]):
             return "This simulator cannot measure that task." + alternatives(draft)
@@ -482,7 +545,7 @@ def respond(session, body, reply, proposal=None, **flags):
     return turn
 
 
-def finish(server, session, body, edit):
+def finish(server, session, body, edit, *, metadata_only=False):
     intent = edit.pop("intent", "update") if edit else None
     if intent in ("answer", "redirect"):
         reply = edit.get("answer", "I can help with robot tests here.")
@@ -499,6 +562,17 @@ def finish(server, session, body, edit):
     if edit is None:
         return {"draft": session.draft, "proposal": None, "fallback": True,
                 "reply": "Chat couldn’t process this message. Try again or continue in Advanced setup."}
+    if metadata_only and "models" in edit:
+        for name in edit["models"]:
+            if name in session.models:
+                continue
+            request = {"name": name} if name in server.named_models else {"link": name}
+            result = linked_models.select(server, session, request)
+            if "choices" in result:
+                edit.pop("models")
+                edit.setdefault("clear", []).append("models")
+                break
+            linked_models.bind_model(edit, name, result["model"]["id"])
     problem = edit.pop("problem", None)
     pending_link = edit.pop("pending_link", False)
     clear = edit.pop("clear", [])
@@ -536,6 +610,9 @@ def finish(server, session, body, edit):
     if supplied:
         edit["references"] = {**session.draft.get("references", {}), **supplied}
     session.draft.update(edit)
+    if metadata_only and session.checkpoints:
+        return respond(session, body, "Choose a checkpoint or cancel the selection.",
+                       choices=linked_models.checkpoints(session))
     try:
         retain_comparison_references(server, session, changed_simulator, supplied)
         choose(server, session)
@@ -553,7 +630,7 @@ def finish(server, session, body, edit):
             prompt = reference_question(server, session)
             if prompt:
                 return respond(session, body, prompt)
-            proposal = plugin_runs.preview(server, session, session.draft)
+            proposal = plugin_runs.preview(server, session, session.draft, metadata_only=metadata_only)
         except RequestError as error:
             reply = str(error)
             if "one_run_task" in session.draft:

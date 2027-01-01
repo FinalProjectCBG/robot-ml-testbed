@@ -36,6 +36,18 @@ Both account modes require an [isolated worker](https://github.com/FinalProjectC
 
 For a second Workspace example, [review a model link or named model](model-links.md) using recorded public metadata. To exercise the queue and replay with a test-only worker, run the separate [offline pool walkthrough](pool-walkthrough.md).
 
+### Optional Workspace chat
+
+The account website starts without a chat provider. To use one OpenAI-compatible endpoint that supports tool calls, pass `--llm-config /private/workspace.json` to `scripts/account_ui.py`. The operator chooses the model and destination. There is no fallback provider. For example, a local fixture listening on port 9000 could use this file.
+
+```json
+{"backend":"openai-compatible","model":"offline","options":{"base_url":"http://127.0.0.1:9000/v1"}}
+```
+
+The offline demo accepts only loopback endpoints without a key. For hosted use, remote endpoints require HTTPS. If a key is required, set `api_key_secret` to the name managed with `scripts/manage_secrets.py`. Only use an authorized provider within the installation’s budget. Keep credentials out of prompts and configuration files.
+
+The provider sees the test catalog, recent messages, setup and a summary of results from the current conversation. Chat can prepare a review. Starting a test still requires a separate approval and an eligible worker. If chat fails, use **Advanced setup** to continue with the same choices.
+
 ## Check the walkthrough offline
 
 Use an environment with `requirements-dev.txt`, Python Playwright and Google Chrome installed. Run from the repository root.
