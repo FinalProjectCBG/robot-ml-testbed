@@ -711,6 +711,9 @@ def finish(server, session, body, edit, *, metadata_only=False, planner=None):
                 prompt = reference_question(server, session)
             except RequestError as error:
                 prompt = str(error)
+            if not prompt and metadata_only and intent == "redirect":
+                reply = ("Let’s stay with the robot test. Open Advanced setup and select Review test "
+                         "to check your saved choices.")
         return respond(session, body, reply + (" " + prompt if prompt else ""), preserve=True)
     session.pending = None
     if intent == "cancel":
