@@ -12,6 +12,14 @@ Call `box = LinuxSandbox(image_id)` and `box.check()` on the trusted host. A suc
 
 Every job checks restrictions before running. The container has a read-only root, a non-root user, dropped capabilities, no new privileges, no external network, private scratch memory, no host bind mounts, a PID limit of 128 and a fixed environment. It receives the approved files over standard input. Size the RAM reservation for **both** the temporary copy of the weights and working memory. A GPU reservation passes one numbered device only. An unexpected GPU, driver mount or missing controller blocks execution. A Docker container shares the host kernel. Keep the host patched and approve executable packages only after review.
 
+## Installed worker recovery
+
+The [installed service](machine-pool.md) holds an exclusive lock on its private local state directory (mode `0700`) for its entire run. Installation creates `instance-id` (mode `0600`) once. This random local identifier is independent of the enrollment code and worker credential. It appears in the Docker name and `org.robot-ml-testbed.worker` label for every self-test, job and plugin trial. Keep the directory on the original machine. Never copy or regenerate the marker to force a restart.
+
+At every service start the worker lists all containers with its exact label, including stopped ones. It checks each full container ID, label, worker-specific name and pinned image ID before removing any leftovers. It confirms the list is empty, runs fresh isolation and offline checks, then checks the list again before reporting clean capacity. An ambiguous match, incomplete removal or failed check blocks work. Keep the machine out of service while an authorized operator verifies ownership and cleanup. Drain before changing the image. Older manually launched workers require separate cleanup.
+
+The first authenticated check-in carries `restart: true` so the backend retires this worker's previous assignments even within the heartbeat timeout. Started jobs are interrupted and late results are rejected. Preparation may retry once on another eligible worker. Revocation remains in effect and requires manual cleanup confirmation.
+
 ## Host interface
 
 Import `LinuxSandbox` and `IsolationError` from `testbed.pool_isolation`. Use the same successfully checked instance while the worker holds the reservation. Immediately before calling it, verify the exact approval, session, selected packages, model revision and reference, resource reservation and remaining execution time.
