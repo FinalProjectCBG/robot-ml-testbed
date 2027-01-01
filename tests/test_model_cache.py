@@ -422,6 +422,50 @@ def test_hosted_transport_follows_only_trusted_hf_redirects_and_sends_no_credent
             key.lower() for key in headers}
 
 
+def test_hf_us_cdn_accepts_only_the_direct_pinned_file_transfer(tmp_path, source, https):
+    url = f"{HF}/resolve/{A}/{POLICY}"
+    storage = "https://us.aws.cdn.hf.co/xet-bridge-us/" + "a" * 24 + "/" + "b" * 64 + "?test=offline"
+    https.responses[url] = (302, {"Location": storage}, b"")
+    https.responses[storage] = (200, {"Content-Length": "3"}, b"abc")
+    cache = ModelCache(tmp_path)
+    assert use(cache, source.manifest(A)) == "fetched"
+    assert [target for _, target, _ in https.requests if target not in source.metadata] == [url, storage]
+    assert use(cache, source.manifest(A)) == "reused"
+    assert sum(target == storage for _, target, _ in https.requests) == 1
+
+
+def test_hf_us_cdn_rejects_lookalikes_second_hops_and_wrong_bytes(tmp_path, source, https):
+    cache = ModelCache(tmp_path)
+    approved = source.manifest(A)
+    url = f"{HF}/resolve/{A}/{POLICY}"
+    host = "us.aws.cdn.hf.co"
+    path = "/xet-bridge-us/" + "a" * 24 + "/" + "b" * 64
+    cdn = f"https://{host}{path}?test=offline"
+    for location in (cdn.replace("https:", "http:"), cdn.replace(host, "sub." + host),
+                     cdn.replace(host, host + ".example.org"), cdn.replace(host, host + ":443"),
+                     cdn.replace(host, host + "@localhost"), cdn.replace("-us/", "-eu/"),
+                     cdn.replace("/aaa", "/aa"), cdn.replace("/bbb", "/bbbb"),
+                     cdn.replace("/aaa", "/gaa"), cdn.replace("?", "/extra?"), cdn + "#fragment"):
+        https.responses[url] = (302, {"Location": location}, b"")
+        with pytest.raises(CacheError):
+            use(cache, approved)
+        assert https.requests[-1][1] == url
+    same = f"/api/resolve-cache/models/lab/reach/{A}/{POLICY}"
+    https.responses[url] = (307, {"Location": same}, b"")
+    https.responses["https://huggingface.co" + same] = (302, {"Location": cdn}, b"")
+    with pytest.raises(CacheError):
+        use(cache, approved)
+    assert https.requests[-1][1] == "https://huggingface.co" + same
+    https.responses[url] = (302, {"Location": cdn}, b"")
+    for reply in ((302, {"Location": url}, b""), (200, {}, b"abd"), (200, {}, b"abcd")):
+        https.requests.clear()
+        https.responses[cdn] = reply
+        with pytest.raises(CacheError):
+            use(cache, approved)
+        assert [target for _, target, _ in https.requests if target not in source.metadata] == [url, cdn]
+    assert cache.revisions() == []
+
+
 def test_unsafe_redirects_partial_or_inconsistent_responses_never_reach_disk(tmp_path, source, https):
     cache = ModelCache(tmp_path)
     approved = source.manifest(A)
