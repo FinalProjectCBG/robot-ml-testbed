@@ -194,3 +194,123 @@ def test_discard_or_replacement_revokes_trial_and_late_result(site, catalog, rep
     if replace:
         assert admin.request(ENABLE, {"digest": changed["digest"]})[0] == 202
         assert claim(worker)["payload"]["files"]["notes"] == "new review"
+
+
+TYPES = "/api/admin/attack-types"
+
+
+def typed_attack(admin):
+    from test_plugin_uploads import changed
+    assert admin.request(TYPES, {"action": "create", "id": "lab-offset", "name": "Lab offset"})[0] == 200
+    files = changed(joint_files(), "vulnerability.json", kind="attack")
+    return changed(files, attack_type=["lab-offset"])
+
+
+@pytest.mark.parametrize("stage", ["approval", "start", "publication"])
+def test_the_reviewed_attack_type_must_still_match_at_each_step(site, moderator, catalog, stage):
+    from test_pool_jobs import event, finish
+
+    status, review = preview(moderator, archive(typed_attack(site.admin)))
+    assert status == 200 and review["attack_types"] == {"lab-offset": "Lab offset"}
+    rename = {"action": "rename", "id": "lab-offset", "name": "Other label"}
+    approval = {"digest": review["digest"]}
+    if stage == "approval":
+        assert site.admin.request(TYPES, rename)[0] == 200
+        assert moderator.request(ENABLE, approval)[0] == 409
+        assert not claim(site.worker)
+        return
+    status, receipt = moderator.request(ENABLE, approval)
+    assert status == 202
+    job = claim(site.worker)
+    if stage == "start":
+        assert site.admin.request(TYPES, rename)[0] == 200
+        assert start(site.worker, job) == {"stop": True}
+        event(site.worker, job, "failure", cleaned=True)
+    else:
+        assert start(site.worker, job)["remaining"] == 5
+        finish(site.worker, job, passed=True)
+        assert site.admin.request(TYPES, rename)[0] == 200
+    assert moderator.request(TRIAL, receipt)[0] == 409
+    assert "joint-drift" not in site.admin.request("/api/attacks")[1]["available"]
+
+
+def test_enabled_shared_attack_keeps_its_type_in_the_catalog(site, catalog):
+    from test_pool_jobs import finish
+
+    receipt, _ = queue(site.admin, typed_attack(site.admin))
+    job = claim(site.worker)
+    assert start(site.worker, job)["remaining"] == 5
+    finish(site.worker, job, passed=True)
+    assert site.admin.request(TRIAL, receipt)[0] == 201
+    status, result = site.admin.request(TYPES, {"action": "delete", "id": "lab-offset"})
+    assert status == 409 and "still uses" in result["error"]
+    assert site.admin.request("/api/attacks")[1]["attack_types"]["lab-offset"] == "Lab offset"
+
+
+@pytest.mark.parametrize("access", ["sign out", "role", "expiry"])
+def test_passing_trial_cannot_publish_after_reviewer_loses_access(site, moderator, catalog, access):
+    from test_account_decisions import account, decision
+    from test_pool_jobs import finish
+
+    receipt, _ = queue(moderator)
+    job = claim(site.worker)
+    assert start(site.worker, job)["remaining"] == 5
+    finish(site.worker, job, passed=True)
+    if access == "role":
+        change = decision(account(site.admin), "role", role="user")
+        assert site.admin.request("/api/admin/accounts", change)[0] == 200
+    elif access == "expiry":
+        site.now = 8 * 3600
+    else:
+        assert moderator.request("/api/end-session", {})[0] == 200
+    assert moderator.request(TRIAL, receipt)[0] == 401
+    fresh = demo_user(site.base)
+    assert fresh.request(TRIAL, receipt)[0] in (403, 404)
+    assert "plugin_trial" not in fresh.request("/api/session")[1]
+    assert "joint-drift" not in fresh.request("/api/attacks")[1]["available"]
+
+
+@pytest.mark.parametrize("problem", ["time limit", "lost isolation"])
+def test_late_or_disqualified_worker_cannot_activate_and_reviewer_gets_recovery_steps(
+        site, moderator, catalog, problem):
+    from test_machine_pool import report
+    from test_pool_jobs import event, finish
+    from testbed.worker_client import WorkerError
+
+    receipt, _ = queue(moderator)
+    job = claim(site.worker)
+    assert start(site.worker, job)["remaining"] == 5
+    if problem == "time limit":
+        site.now = 5
+    else:
+        site.worker.check_in(report(isolation=False, busy=1))
+    with pytest.raises(WorkerError):
+        finish(site.worker, job, passed=True)
+    if problem == "time limit":
+        assert moderator.request(TRIAL, receipt)[1]["status"] == "stopping"
+        event(site.worker, job, "failure", cleaned=True)
+    status, result = moderator.request(TRIAL, receipt)
+    assert status == 409 and "disabled" in result["error"]
+    assert "5 seconds" in result["error"] and "review the ZIP again" in result["error"]
+    assert "Bench" not in str(result) and "joint-drift" not in site.admin.request("/api/attacks")[1]["available"]
+    if problem == "lost isolation":
+        status, retry = preview(moderator, archive(joint_files()))
+        assert status == 200 and not retry["can_trial"]
+        assert moderator.request(ENABLE, {"digest": retry["digest"]})[0] == 503
+
+
+def test_operator_installation_does_not_count_as_a_shared_simulator_trial(site, simulators):
+    from test_plugin_simulators import grid, preview_simulator
+    from testbed.plugin_trials import selected_packages
+
+    files = grid()
+    status, review = preview_simulator(site.admin, files)
+    assert status == 200 and not claim(site.worker)
+    folder = simulators / ("upload-" + review["digest"])
+    folder.mkdir()
+    for name, text in files.items():
+        (folder / name).write_bytes(text.encode())
+    request = {"model_type": "control-policy", "environment": "grid-world", "scenarios": ["sensor-offset"]}
+    with pytest.raises(ValueError):
+        selected_packages(site.server.catalog_root, request)
+    assert not claim(site.worker)

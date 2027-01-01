@@ -36,6 +36,8 @@ def selected_packages(root, request):
                 if folder.name != "upload-" + revision or plugin_uploads.digest(files) != revision:
                     raise ValueError("Simulator changed")
                 packages.append({"kind": "simulator", "name": name, "digest": revision, "files": files})
+            elif folder.name.startswith("upload-"):
+                raise ValueError("Review this simulator on the shared site first")
         return packages
     except OSError:
         raise ValueError("Package unavailable") from None
@@ -50,14 +52,40 @@ def describe(server, review):
                          "If it passes, everyone can use it." if available else UNAVAILABLE)
 
 
+def _validate(catalog, package, groups):
+    # Worker start is a separate HTTP request, outside the Workspace context.
+    if catalog is None or catalog.is_symlink() or package["kind"] not in ("attack", "simulator"):
+        raise ValueError("Missing shared catalog")
+    scope = shared_catalog_root.set(catalog)
+    try:
+        files = package["files"]
+        manifest, current = plugin_uploads.check_package(files, package["kind"])
+        if (manifest["name"] != package["name"] or current != groups
+                or plugin_uploads.digest(files) != package["digest"]):
+            raise ValueError("Review changed")
+        return True
+    finally:
+        shared_catalog_root.reset(scope)
+
+
 def submit(server, session):
     if session.trial:
         raise RequestError(409, "A trial is already in progress.")
     if server.jobs.availability(TRIAL) not in ("ready", "busy"):
         raise RequestError(503, UNAVAILABLE)
     package = {key: session.review[key] for key in ("kind", "name", "digest", "files")}
+    groups = session.review.get("attack_types")
+    catalog = server.catalog_root
+
+    def validate():
+        return _validate(catalog, package, groups)
+
+    try:
+        validate()
+    except (RequestError, OSError, ValueError):
+        raise RequestError(409, "The reviewed plugin is no longer valid. Review the ZIP again.") from None
     ticket = secrets.token_hex(16)
-    server.jobs.submit(session, ticket, [JobSpec(TRIAL, package, kind="trial", timeout=5)])
+    server.jobs.submit(session, ticket, [JobSpec(TRIAL, package, kind="trial", timeout=5, validate=validate)])
     session.trial = ticket, package
     return {"id": ticket}
 
@@ -73,7 +101,7 @@ def _reviewer(handler):
         yield
 
 
-def _publish(handler, package):
+def _publish(handler, package, groups):
     catalog = handler.server.catalog_root
     if shared_catalog_root.get() != catalog or catalog.is_symlink() or package["kind"] not in ("attack", "simulator"):
         raise ValueError("Missing shared catalog")
@@ -90,8 +118,7 @@ def _publish(handler, package):
             path.write_bytes(source.encode())
         # Serialize with attack type changes before checking their current definitions.
         with plugin_uploads.publication(catalog):
-            check = plugin_uploads._check_simulator if simulator else plugin_uploads._check_attack
-            check(files, plugin_uploads.record(files["manifest.json"]))
+            _validate(catalog, package, groups)
             root.mkdir(exist_ok=True)
             if files_sha256(folder_files(folder)) != revision or (root / folder.name).exists():
                 raise ValueError("Package changed")
@@ -113,8 +140,12 @@ def poll(handler, session, body):
     if (row["status"] == "complete" and jobs.result(session, ticket, 0) == {"passed": True}
             and review and all(review[key] == value for key, value in package.items())):
         try:
-            return 201, _publish(handler, package)
+            return 201, _publish(handler, package, review.get("attack_types"))
         except (OSError, ValueError):
             raise RequestError(409, "Cannot enable this version. Review the ZIP again.") from None
+    if row["status"] == "invalid":
+        raise RequestError(409, "The plugin or worker requirements changed. The plugin remains disabled. "
+                                "Review the ZIP again when an isolated worker is available.")
     raise RequestError(409, "The isolated check did not pass. The plugin remains disabled. "
-                            "Check the source, settings and dependencies, then review the ZIP again.")
+                            "Check the source and dependencies. The trial must finish in 5 seconds. "
+                            "When an isolated worker is available, review the ZIP again.")

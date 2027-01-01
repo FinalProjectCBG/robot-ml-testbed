@@ -234,11 +234,17 @@ def _check_simulator(files, manifest):
         ensure_available(name, shared_catalog_root.get() / "simulators", ())
 
 
+def check_package(files, kind):
+    """Validate declarations against the current catalog without importing the package."""
+    manifest = record(files["manifest.json"])
+    groups = (_check_simulator if kind == "simulator" else _check_attack)(files, manifest)
+    return manifest, groups
+
+
 def review(data, kind="attack"):
     try:
         files = archive_files(data)
-        manifest = record(files["manifest.json"])
-        groups = (_check_simulator if kind == "simulator" else _check_attack)(files, manifest)
+        manifest, groups = check_package(files, kind)
         revision = digest(files)
         result = {"kind": kind, "name": manifest["name"], "source": manifest.get("source", "Uploaded ZIP"),
                   "files": files, "warning": WARNING, "digest": revision, "version": manifest.get("version", revision[:12])}
@@ -305,8 +311,7 @@ def enable(reviewed):
         if files_sha256(folder_files(folder)) != revision:
             raise ValueError("Upload changed after review")
         with publication(root):
-            check = _check_simulator if simulator else _check_attack
-            check(reviewed["files"], record(reviewed["files"]["manifest.json"]))
+            check_package(reviewed["files"], reviewed["kind"])
             if (root / folder.name).exists():
                 raise ValueError("Plugin folder already exists")
             folder.rename(root / folder.name)

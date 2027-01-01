@@ -380,7 +380,8 @@ class AccountHandler(PluginHandler):
                 session.csrf.encode(), self.headers.get("X-CSRF-Token", "").encode()):
             return self.error(403, "Refresh this page to use the current session.")
         # Initial catalog requests and progress polling run without user input.
-        passive = (self.path in ("/api/session-time", "/api/attacks", "/api/simulators", "/api/tasks", "/api/attack-types")
+        passive = (self.path in ("/api/session-time", "/api/attacks", "/api/simulators", "/api/tasks", "/api/attack-types",
+                                 "/api/plugins/trial")
                    or self.command == "GET" and (self.path in ("/api/models", "/api/session", "/api/admin/pool")
                                                 or self.path.startswith("/api/runs/")))
         timing = server.check_session(cookie.value, session, active=not passive)
@@ -476,7 +477,12 @@ class AccountHandler(PluginHandler):
         if self.path == "/api/session":
             if self.command == "POST" and self.read_json():
                 return self.error(400, "Session settings are controlled by the server.")
-            return self.send(200, dict(session.profile(), worker_block=self.worker_block,
+            profile = session.profile()
+            if session.trial:
+                ticket, package = session.trial
+                profile["plugin_trial"] = {key: package[key] for key in ("kind", "name", "digest")}
+                profile["plugin_trial"]["id"] = ticket
+            return self.send(200, dict(profile, worker_block=self.worker_block,
                                        offline_demo=self.server.offline_demo, checkpoints=linked_models.checkpoints(session),
                                        named_models=list(self.server.named_models)))
         if self.path == "/api/model-links" and self.command == "POST":
