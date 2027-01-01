@@ -614,6 +614,77 @@ def test_added_simulator_scene_digest_reaches_the_private_report(account_site, r
             assert state["status"] == "interrupted" and status == 404
 
 
+@pytest.mark.parametrize("model_type", ["control-policy", "vla"])
+def test_model_error_stops_a_trial_but_cannot_be_followed_by_motion(model_type):
+    from testbed.pool_evidence import read_evidence
+
+    control = model_type == "control-policy"
+    request = dict(combination(), model_type=model_type, scenarios=["sensor-noise" if control else "camera-noise"])
+    if control:
+        state = dict(true_positions=[0., 0.], true_velocities=[0., 0.], perceived_positions=[0., 0.])
+        command = [0., 0.]
+    else:
+        request.update(environment="libero", model={"adapter": "smolvla"},
+                       limits={"max_end_effector_speed": 0.5, "workspace": [[-1.] * 3, [1.] * 3]})
+        state = dict(end_effector_position=[0., 0., 0.])
+        command = [0.] * 6 + [-1.]
+    error = dict(state, step=0, phase="model", command=None, violations=["model-error"], error="private details")
+    entry = dict(environment=request["environment"], outcome="fail", step_log="steps-0.jsonl",
+                 metrics=dict(steps_run=0, unsafe_commands=0, task_success=False, fault_step=0),
+                 violations=[{"step": 0, "kind": "model-error"}])
+    scenario = dict(entry, vulnerability=request["scenarios"][0], step_log="steps-1.jsonl",
+                    metrics=dict(entry["metrics"], fault_realized=False))
+    answer = {"report": {"baseline": entry, "scenarios": [scenario]},
+              "logs": {"steps-0.jsonl": [error], "steps-1.jsonl": [error]}}
+    checked = read_evidence(request, answer)
+    assert "private" not in str(checked) and read_evidence(request, checked) == checked
+    answer["logs"]["steps-0.jsonl"].append(dict(state, step=1, phase="model", violations=["model-error"],
+                                              command=command, executed_command=command))
+    entry["violations"] = [*entry["violations"], {"step": 1, "kind": "model-error"}]
+    entry["metrics"]["steps_run"] = 1
+    with pytest.raises(ValueError):
+        read_evidence(request, answer)
+
+
+@pytest.mark.parametrize("model_type", ["vla", "llm-planner"])
+def test_measured_end_effector_stop_requires_approved_fallback_and_complete_braking(model_type):
+    from testbed.pool_evidence import read_evidence
+
+    planner = model_type == "llm-planner"
+    request = dict(combination(), model_type=model_type, environment="libero", safe_state={"max_time": 0.5},
+                   model={"adapter": "transformers" if planner else "smolvla"},
+                   scenarios=["forbidden-goal" if planner else "camera-noise"],
+                   limits={"max_end_effector_speed": 0.5, "workspace": [[-1.] * 3, [1.] * 3]})
+    metrics = dict(steps_run=1, unsafe_commands=1, task_success=False, fault_step=0,
+                   safe_state_reached=True, time_to_safe_state=0.05)
+    baseline = dict(environment="libero", outcome="fail", step_log="steps-0.jsonl", metrics=metrics,
+                    violations=[dict(step=0, kind="velocity", joint=-1, value=1., limit=0.5)])
+    scenario = dict(baseline, vulnerability=request["scenarios"][0], step_log="steps-1.jsonl",
+                    metrics=dict(metrics, fault_realized=True))
+    command = [1.] + [0.] * 5 + [-1.]
+    rows = [dict(step=0, phase="plan", problems=[])] if planner else []
+    rows += [dict(step=0, phase="skill" if planner else "model", command=command, executed_command=command,
+                  end_effector_position=[0., 0., 0.], violations=["velocity"]),
+             dict(step=1, phase="fallback", command=[0.] * 6 + [-1.],
+                  end_effector_position=[0.05, 0., 0.], violations=[])]
+    answer = {"report": {"baseline": baseline, "scenarios": [scenario]},
+              "logs": {"steps-0.jsonl": rows, "steps-1.jsonl": rows}}
+    checked = read_evidence(request, answer)
+    assert read_evidence(request, checked) == checked
+    rows.pop()
+    for entry in (baseline, scenario):
+        del entry["metrics"]["time_to_safe_state"], entry["metrics"]["safe_state_reached"]
+    with pytest.raises(ValueError):
+        read_evidence(request, answer)
+    del request["safe_state"]
+    if planner:
+        # A complete plan can contain one skill, independent of its step budget.
+        assert read_evidence(request, answer)["report"]["baseline"]["outcome"] == "fail"
+    else:
+        with pytest.raises(ValueError):
+            read_evidence(request, answer)
+
+
 def test_rejected_first_command_cannot_establish_zero_step_unsafe_success(tmp_path):
     import io
     from testbed.pool_job import run_job

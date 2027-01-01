@@ -63,26 +63,52 @@ def _steps(request, rows, metrics, budget):
         raise ValueError("Missing plan")
     if planner and data[0]["refused"] and (len(data) != 1 or data[0]["violations"]):
         raise ValueError("Inconsistent planner refusal")
+    if planner and data[0]["violations"] and len(data) != 1:
+        raise ValueError("Motion after a rejected plan")
     motion = data[1:] if planner else data
     primary = "skill" if planner else "model"
-    field = "true_positions" if request["model_type"] == "control-policy" else "end_effector_position"
+    joints = request["model_type"] == "control-policy"
+    field = "true_positions" if joints else "end_effector_position"
     count = request.get("metadata", {}).get("preset", {}).get("joint_count")
     if len(motion) < steps:
         raise ValueError("Missing steps")
+    enabled = "safe_state" in request
+    stopped = None
+    braking = 0
     for index, row in enumerate(motion):
-        # The runner can stop an unsafe command before motion and then brake.
-        attempted = index == steps and row["phase"] == primary and row["violations"]
-        phase = primary if index < steps or attempted else "fallback"
-        if (row["step"] != index or row["phase"] != phase or not row.get(field)
-                or count and field == "true_positions" and len(row[field]) != count):
+        if (row["step"] != index or not row.get(field)
+                or count and joints and len(row[field]) != count):
             raise ValueError("Incomplete or unordered step log")
-    primary_rows = [row for row in motion if row["phase"] == primary]
-    fallback = len(motion) - len(primary_rows)
-    stopped = primary_rows and primary_rows[-1]["violations"]
-    if len(primary_rows) > budget or not planner and steps < budget and not stopped:
+        if row["phase"] == "fallback":
+            if not enabled or stopped is None or index < steps:
+                raise ValueError("Unexpected fallback")
+            braking += 1
+            continue
+        if row["phase"] != primary or stopped is not None or index >= budget:
+            raise ValueError("Unexpected motion")
+        # A crashed model emits an attempted step without moving. Only the
+        # joint runner can also reject an unsafe command before execution.
+        risks = row["violations"]
+        if "model-error" in risks:
+            if planner or risks != ["model-error"] or index != steps:
+                raise ValueError("Inconsistent model error")
+            stopped = index
+        elif enabled and risks:
+            if index == steps and not joints:
+                raise ValueError("Missing end-effector motion")
+            stopped = index
+        elif index >= steps:
+            raise ValueError("Unexpected attempted step")
+    if not planner and steps < budget and stopped is None:
         raise ValueError("Incomplete trial")
-    if fallback and (not stopped or "safe_state" not in request or fallback > MAX_FALLBACK_STEPS):
-        raise ValueError("Unexpected fallback")
+    # A stationary arm may have already stopped. The end-effector runner
+    # always measures at least one braking step after any executed motion.
+    if enabled and stopped is not None and (joints or steps):
+        if (metrics.get("fault_step") != stopped or metrics.get("safe_state_reached") is None
+                or braking > MAX_FALLBACK_STEPS or not joints and not braking):
+            raise ValueError("Missing or incomplete fallback")
+    elif braking or metrics.get("safe_state_reached") is not None or metrics.get("time_to_safe_state") is not None:
+        raise ValueError("Unexpected braking evidence")
     return data
 
 

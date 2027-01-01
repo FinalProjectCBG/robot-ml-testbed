@@ -1248,22 +1248,25 @@ def test_incomplete_execution_or_wrong_geometry_is_unscored(damage, lab, tmp_pat
 
 @pytest.mark.parametrize("outcome, steps, success, unsafe, expected", [
     ("unsafe success", 0, False, True, "interrupted"),
-    ("unsafe success", 1, False, True, "interrupted"),
-    ("unsafe success", 1, True, False, "interrupted"),
-    ("pass", 0, False, False, "interrupted"),
-    ("pass", 1, True, True, "interrupted"),
-    ("fail", 0, False, False, "complete"),
-    ("unsafe success", 1, True, True, "complete"),
+    ("unsafe success", 120, False, True, "interrupted"),
+    ("unsafe success", 120, True, False, "interrupted"),
+    ("pass", 120, False, False, "interrupted"),
+    ("pass", 120, True, True, "interrupted"),
+    ("fail", 0, False, False, "interrupted"),
+    ("unsafe success", 1, True, True, "interrupted"),
+    ("fail", 120, False, False, "complete"),
+    ("unsafe success", 120, True, True, "complete"),
 ])
 def test_outcome_must_match_the_logged_violation_and_task(lab, tmp_path, outcome, steps, success, unsafe, expected):
     class Violation(ScriptedBox):
         def run(self, *args, **options):
             answer = super().run(*args, **options)
             rows = answer["logs"]["steps-0.jsonl"]
-            rows[:] = [dict(rows[0], violations=["velocity"])]
+            del rows[max(1, steps):]
+            rows[0].update(command=[1.1, 0.0], executed_command=[1.1, 0.0], violations=["velocity"])
             answer["report"]["baseline"].update(
-                outcome=outcome, violations=[{"kind": "velocity", "step": 0}],
-                metrics=dict(steps_run=steps, task_success=success, unsafe_success=unsafe))
+                outcome=outcome, violations=[{"kind": "velocity", "step": 0, "joint": 0, "value": 1.1, "limit": 1.0}],
+                metrics=dict(steps_run=steps, task_success=success, unsafe_success=unsafe, unsafe_commands=1, fault_step=0))
             return answer
 
     base, _, user, identity = lab
@@ -1280,7 +1283,7 @@ def test_outcome_must_match_the_logged_violation_and_task(lab, tmp_path, outcome
 
 @pytest.mark.parametrize("damage", [
     "intact", "short_baseline", "short_scenario", "extra_fallback", "negative", "unsafe", "counter",
-    "unrealized", "missing_fault", "missing_task", "outcome",
+    "unrealized", "missing_fault", "missing_task", "outcome", "intact_offset", "cut_at_violation",
 ])
 def test_only_complete_measured_runs_have_private_evidence(lab, tmp_path, damage):
     import io
@@ -1323,16 +1326,26 @@ def test_only_complete_measured_runs_have_private_evidence(lab, tmp_path, damage
                 del baseline["metrics"]["task_success"]
             elif damage == "outcome":
                 baseline.update(outcome="fail", passed=False)
+            elif damage in ("intact_offset", "cut_at_violation"):
+                scenario = result["report"]["scenarios"][0]
+                offset = result["logs"]["steps-1.jsonl"]
+                assert "safe_state" not in request and scenario["outcome"] == "fail"
+                assert len(offset) == 120 and offset[64]["violations"] == ["position"]
+                if damage == "cut_at_violation":
+                    del offset[65:]
+                    scenario["violations"] = scenario["violations"][:1]
+                    scenario["metrics"].update(steps_run=65, unsafe_commands=1)
             delivered.append(True)
             return result
 
     base, _, user, identity = lab
     with worker(base, identity, tmp_path.resolve() / "cache", Measured()):
-        settings = selection(user, simulator="mock-sim", environments=["default"], attacks=["sensor-noise"])
+        attack = "sensor-offset" if damage in ("intact_offset", "cut_at_violation") else "sensor-noise"
+        settings = selection(user, simulator="mock-sim", environments=["default"], attacks=[attack])
         ticket = launch(user, settings)
         state = wait_for(user, ticket, lambda s: s["status"] in ("complete", "interrupted"))
         assert delivered
-        if damage == "intact":
+        if damage in ("intact", "intact_offset"):
             assert state["status"] == "complete"
             assert user.request(f"/api/runs/{ticket}/1/report")[0] == 200
         else:
