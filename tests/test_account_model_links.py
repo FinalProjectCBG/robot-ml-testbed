@@ -190,6 +190,31 @@ def test_bad_sibling_does_not_hide_a_supported_policy(lab, sources, damage):
     assert result["model"]["manifest"]["checkpoint"] == "policies/arm.npz"
 
 
+@pytest.mark.parametrize("failure", ["json", "transport", "access", "repository"])
+def test_only_malformed_checkpoint_json_is_local_to_a_sibling(account_site, tmp_path, failure):
+    from testbed.model_sources import SourceError
+
+    def provider(url):
+        if failure == "repository":
+            raise ValueError("private repository parse details")
+        if url.endswith("/config.json"):
+            if failure == "transport":
+                raise TimeoutError("private transport details")
+            if failure == "access":
+                raise SourceError("Public model metadata is unavailable.")
+            raise ValueError("private JSON parse details")
+        return dict(HF, siblings=[dict(POLICY, rfilename="small/arm.npz"), *BUNDLE])
+
+    base = account_site(offline_demo=True, model_metadata=provider)
+    admin = first_admin(base, tmp_path)
+    for link in (LINK + "/blob/main/small/config.json", LINK, LINK + "/tree/main/small"):
+        status, result = admin.request("/api/model-links", {"link": link})
+        if failure == "json" and "/blob/" not in link:
+            assert status == 200 and result["model"]["manifest"]["checkpoint"] == "small/arm.npz"
+        else:
+            assert status == 400 and "private" not in str(result)
+
+
 def test_smolvla_file_review_includes_only_data_and_compatible_scenarios(lab, sources):
     _, _, _, user = lab
     sources[METADATA + "/revision/main?blobs=true"] = dict(HF, siblings=[

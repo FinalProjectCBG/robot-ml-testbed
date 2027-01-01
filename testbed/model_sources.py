@@ -113,7 +113,14 @@ def _settings(metadata, source, path, files):
         url = f"https://raw.githubusercontent.com/{repository}/{revision}/{path}"
     else:
         url = f"https://huggingface.co/{repository}/raw/{revision}/{path}"
-    settings = metadata(url)
+    try:
+        settings = metadata(url)
+    except SourceError:
+        # Provider access and response-size failures invalidate discovery.
+        raise OSError("Cannot retrieve public checkpoint metadata.") from None
+    except (ValueError, RecursionError):
+        # A malformed document invalidates only its own checkpoint.
+        raise SourceError("Expected a JSON model configuration.") from None
     if not isinstance(settings, dict):
         raise SourceError("Expected a JSON model configuration.")
     if settings.get("auto_map") or settings.get("trust_remote_code") or settings.get("custom_pipelines"):
