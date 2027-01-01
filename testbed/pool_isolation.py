@@ -162,8 +162,10 @@ class LinuxSandbox:
             with tempfile.TemporaryDirectory() as home:
                 if self.instance:
                     self._recover(home)
+                # Docker 29 can omit Volumes. A map lookup yields JSON null
+                # for that absent key without relaxing the other required fields.
                 info = self._command(home, "image", "inspect", "--format",
-                                     "{{.Os}} {{json .Config.Volumes}} {{.Id}}", self._image)
+                                     '{{.Os}} {{json (index .Config "Volumes")}} {{.Id}}', self._image)
                 if info != f"linux null {self._image}":
                     return False
                 answer = self._execute(home, {"operation": "check", "cpus": 1, "memory_mib": 1024}, timeout=30)
