@@ -764,3 +764,36 @@ def test_invalid_task_metric_cannot_be_scored_or_break_an_evidence_link(lab, tmp
         state = wait_for(user, ticket, lambda s: s["status"] in ("complete", "interrupted"))
         assert state["status"] == "interrupted"
         assert user.request("/api/runs/" + ticket + "/1/report")[0] == 404
+
+
+def test_model_removed_during_final_provider_check_releases_preparation(lab, tmp_path):
+    import threading
+    from testbed.model_cache import ModelCache
+    from testbed.pool_worker import Worker
+    from worker_fixture import fetch
+
+    base, _, user, identity = lab
+    directory = tmp_path.resolve() / "cache"
+
+    def damaged(url):
+        entry = metadata(url)
+        # Simulate loss of an already downloaded blob before it is handed to the worker.
+        for path in directory.glob("sha256:*"):
+            if not path.suffix:
+                path.rename(directory / "damaged")
+        return entry
+
+    box, stop = ScriptedBox(), threading.Event()
+    host = Worker(WorkerClient(base, identity["token"]), ModelCache(directory, metadata=damaged, fetch=fetch),
+                  box, cpu=8, ram_mib=16384, gpu_mib=[])
+    thread = threading.Thread(target=host.serve, args=(stop,), daemon=True)
+    thread.start()
+    try:
+        assert host.ready.wait(4)
+        ticket = launch(user, selection(user))
+        state = wait_for(user, ticket, lambda s: s["status"] == "invalid")
+        assert "report" not in state["results"][0] and not box.calls
+    finally:
+        stop.set()
+        thread.join(6)
+        assert not thread.is_alive()

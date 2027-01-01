@@ -254,8 +254,8 @@ class Assignment(threading.Thread):
         except CacheBusy:
             if not self.cancel.is_set():
                 action = "unavailable"
-        except CacheError:
-            if not self.cancel.is_set():
+        except (CacheError, OSError):
+            if not self.running and not self.cancel.is_set():
                 action = "invalid"
         except IsolationError as error:
             cleaned = error.cleaned
