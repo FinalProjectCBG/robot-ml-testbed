@@ -1,6 +1,6 @@
 # 118 · Connect signed-in Workspace to the test planner
 
-GitHub task [#2](https://github.com/FinalProjectCBG/robot-ml-testbed/issues/2) · [Spec](../../../spec/spec-2-private-conversation-history.md)
+GitHub issue [#2](https://github.com/FinalProjectCBG/robot-ml-testbed/issues/2) · [Spec](../../../spec/spec-2-private-conversation-history.md)
 
 **What to build**
 

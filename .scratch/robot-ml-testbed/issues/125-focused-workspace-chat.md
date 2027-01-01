@@ -1,6 +1,6 @@
 # 125 · Keep signed-in chat focused on the testbed
 
-GitHub task [#2](https://github.com/FinalProjectCBG/robot-ml-testbed/issues/2) · [Spec](../../../spec/spec-2-private-conversation-history.md#testing-decisions) · [Chat rules](../../../spec/spec-74-chat-setup.md)
+GitHub issue [#2](https://github.com/FinalProjectCBG/robot-ml-testbed/issues/2) · [Spec](../../../spec/spec-2-private-conversation-history.md#testing-decisions) · [Chat rules](../../../spec/spec-74-chat-setup.md)
 
 **What to build**
 

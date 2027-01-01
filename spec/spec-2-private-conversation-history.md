@@ -1,6 +1,6 @@
 # Private conversation history in Workspace
 
-[GitHub #2](https://github.com/FinalProjectCBG/robot-ml-testbed/issues/2) · Approved design · Implementation separate · Builds on [account access](https://github.com/FinalProjectCBG/robot-ml-testbed/issues/71) and [the worker pool](https://github.com/FinalProjectCBG/robot-ml-testbed/issues/78)
+[GitHub #2](https://github.com/FinalProjectCBG/robot-ml-testbed/issues/2) · Approved design · Builds on [account access](https://github.com/FinalProjectCBG/robot-ml-testbed/issues/71) and [the worker pool](https://github.com/FinalProjectCBG/robot-ml-testbed/issues/78)
 
 ## Problem statement
 
