@@ -47,7 +47,7 @@ def test_public_policy_review_pins_provider_files_and_size_without_downloading(l
     status, preview = user.request("/api/campaign", selection)
     assert status == 200 and preview["models"] == [model] and preview["pairs"][0]["model"] == model
     status, blocked = user.request("/api/approve", {"id": preview["id"], "digest": preview["digest"]})
-    assert status == 503 and "isolated worker" in blocked["error"]
+    assert status == 503 and "Testing is unavailable" in blocked["error"] and "worker" not in blocked["error"]
 
 
 def test_checkpoint_choices_are_limited_to_the_link_and_the_current_visit(lab, sources):

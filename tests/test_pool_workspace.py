@@ -181,8 +181,12 @@ def launch(user, settings):
     return proposal["id"]
 
 
-def test_worker_runs_once_and_returns_private_evidence_and_verified_reuse(lab, tmp_path):
+@pytest.mark.parametrize("role", ["user", "admin"])
+def test_worker_runs_once_and_returns_private_evidence_and_verified_reuse(lab, tmp_path, role):
     base, admin, user, identity = lab
+    other = admin
+    if role == "admin":
+        other, user = user, admin
     box = ScriptedBox()
     with worker(base, identity, tmp_path.resolve() / "cache", box):
         settings = selection(user)
@@ -191,16 +195,20 @@ def test_worker_runs_once_and_returns_private_evidence_and_verified_reuse(lab, t
             state = wait_for(user, ticket, lambda s: s["status"] == "complete")
             row, = state["results"]
             assert row["reuse"] == reuse and row["completed"] == row["total"] == 2
-            assert row["report"]["runtime"] == "isolated"
+            if role == "admin":
+                assert row["report"]["runtime"] == "isolated"
+            else:
+                assert "runtime" not in row["report"] and "worker" not in str(state).lower()
             assert row["report"]["scenarios"][0]["match"]["kind"] == "attack"
             log = row["report"]["baseline"]["log_url"]
             status, report = user.request(row["report_url"])
-            assert status == 200 and REVISION in report and "isolated" in report
+            assert status == 200 and REVISION in report
+            assert ("isolated" in report) == (role == "admin")
             assert "Private bench" not in str(state) + report + user.request(log)[1]
             assert len(user.request(row["replay_url"])[1]["steps-0.jsonl"]["steps"]) == 120
-            for other in (admin, demo_user(base)):
+            for visitor in (other, demo_user(base, "alex" if role == "admin" else "maya")):
                 for url in (row["report_url"], row["replay_url"], log, "/api/runs/" + ticket):
-                    assert other.request(url)[0] == 404
+                    assert visitor.request(url)[0] == 404
     assert len(box.calls) == 2
     assert box.calls[0][0]["scene"] == "long-arm"
     assert list(box.calls[0][1]) == ["model/policy.npz"]
@@ -698,7 +706,8 @@ def test_temporary_disk_shortage_waits_for_another_host(lab, tmp_path, monkeypat
     assert not limited.calls and len(other.calls) == 1
 
 
-def test_gpu_profile_excludes_impossible_jobs_and_requires_explicit_partial_approval(account_site, tmp_path):
+@pytest.mark.parametrize("role", ["admin", "user"])
+def test_gpu_profile_excludes_impossible_jobs_and_requires_explicit_partial_approval(account_site, tmp_path, role):
     from test_account_model_links import HF, LINK as VLA_LINK, METADATA, SHA, file
     from test_pool_jobs import claim, start
 
@@ -714,47 +723,93 @@ def test_gpu_profile_excludes_impossible_jobs_and_requires_explicit_partial_appr
     admin = first_admin(base, tmp_path)
     identity = enroll(base, admin)
     client = WorkerClient(base, identity["token"])
+    owner = admin
+    if role == "user":
+        pending(base)
+        assert admin.request("/api/admin/accounts", decision(account(admin)))[0] == 200
+        owner = demo_user(base)
     models = []
     for size in ("large", "small"):
-        result = admin.request("/api/model-links", {"link": f"{VLA_LINK}/blob/{SHA}/{size}/config.json"})
+        result = owner.request("/api/model-links", {"link": f"{VLA_LINK}/blob/{SHA}/{size}/config.json"})
         assert result[0] == 200
         models.append(result[1]["model"]["id"])
     settings = dict(models=models, simulator="libero", environments=["default"], tasks=["default"],
                     attacks=["camera-noise", "adversarial-image"])
     capabilities = dict(simulators=["libero"], adapters=["smolvla"])
     check_in(base, identity, **capabilities, gpu_mib=[])
-    status, blocked = admin.request("/api/campaign", settings)
-    assert status == 400 and "GPU" in blocked["error"]
+    status, blocked = owner.request("/api/campaign", settings)
+    assert status == 400 and ("GPU" in blocked["error"]) == (role == "admin")
     assert not claim(client)
     check_in(base, identity, **capabilities, gpu_mib=[8192])
     from test_machine_pool import manage
     entry = admin.request("/api/admin/pool")[1][0]
     assert manage(admin, identity, "limits", limits=dict(entry["limits"], cache_gib=1)) == 200
-    status, preview = admin.request("/api/campaign", settings)
+    status, preview = owner.request("/api/campaign", settings)
     assert status == 200 and preview["partial"] is True and preview["counts"]["attacks"] == 1
     assert preview["counts"]["faults"] == 1
-    assert "cache" in preview["pairs"][0]["reason"].lower()
-    assert preview["pairs"][1]["requirements"]["gpu_mib"] > 0
-    assert admin.request("/api/approve", approval(preview))[0] == 409
-    assert admin.request("/api/approve", dict(approval(preview), partial=True))[0] == 202
+    if role == "admin":
+        assert "cache" in preview["pairs"][0]["reason"].lower()
+        assert preview["pairs"][1]["requirements"]["gpu_mib"] > 0
+    else:
+        assert "choose another model" in preview["pairs"][0]["reason"].lower()
+        assert not any(word in str(preview).lower() for word in ("gpu", "cache", "cpu", "requirements"))
+        assert preview["can_approve"] and "approval_block" not in preview
+    assert owner.request("/api/approve", approval(preview))[0] == 409
+    assert owner.request("/api/approve", dict(approval(preview), partial=True))[0] == 202
     job = claim(client)
     assert job["payload"]["model"]["checkpoint"] == "small/config.json"
     assert start(client, job, "fetched")["gpu"] == 0
     assert not claim(client)
 
 
-def test_wait_reason_identifies_cache_space_without_naming_a_machine(lab):
+@pytest.mark.parametrize("role", ["user", "moderator", "admin"])
+def test_placement_is_private_in_preview_queue_and_history(lab, role):
     from test_pool_jobs import claim, event
 
     base, admin, user, identity = lab
     check_in(base, identity, simulators=["mujoco"])
     client = WorkerClient(base, identity["token"])
-    ticket = launch(user, selection(user))
+    if role == "moderator":
+        assert admin.request("/api/admin/accounts", decision(account(admin), "role", role=role))[0] == 200
+        user = demo_user(base)
+    elif role == "admin":
+        user = admin
+    session = user.request("/api/session")[1]
+    if role != "admin":
+        assert "worker" not in str(session).lower() and "approval_block" not in session
+        assert user.request("/api/admin/pool")[0] == 403
+    setup = selection(user)
+    status, blocked = user.request("/api/campaign", dict(setup, simulator="mock-sim", environments=["default"]))
+    assert status == 400
+    if role == "admin":
+        assert "MiB RAM" in blocked["error"]
+    else:
+        assert "another model or simulator" in blocked["error"]
+        assert "MiB" not in blocked["error"]
+    status, preview = user.request("/api/campaign", setup)
+    assert status == 200 and preview["models"][0]["manifest"]["revision"] == REVISION
+    assert preview["pairs"][0]["limits"]
+    assert ("requirements" in preview["pairs"][0]) == (role == "admin")
+    ticket = preview["id"]
+    assert user.request("/api/approve", approval(preview))[0] == 202
+    assert ("worker" in user.request("/api/runs/" + ticket)[1]["results"][0]["reason"]) == (role == "admin")
     event(client, claim(client), "unavailable", cleaned=True)
     url = "/api/runs/" + ticket
     row, = user.request(url)[1]["results"]
     assert row["status"] == "queued"
-    assert "cache space" in row["reason"].lower() and "Private bench" not in row["reason"]
+    assert "Private bench" not in row["reason"]
+    if role == "admin":
+        assert "cache space" in row["reason"].lower()
+    else:
+        assert row["reason"] == "Waiting to prepare the model."
+        conversation = user.request("/api/conversations")[1][0]["id"]
+        saved = user.request(f"/api/conversations/{conversation}/runs/{ticket}")[1]
+        assert saved["proposal"] == preview
+        assert saved["requests"][0]["limits"] == preview["pairs"][0]["limits"]
+        assert "runtime" not in saved["requests"][0]
+        for view in (preview, user.request(url)[1], saved):
+            assert not any(word in str(view).lower() for word in
+                           ("worker", "requirements", "ram_mib", "gpu_mib", "cache_bytes", "private bench"))
     assert not claim(client)
 
     spare = enroll(base, admin, "Spare")
@@ -1193,7 +1248,8 @@ def test_cancel_race_with_invalid_model_still_acknowledges_cleanup(lab, tmp_path
         assert not thread.is_alive()
 
 
-def test_single_job_progress_and_its_visible_resource_profile_in_chrome(lab, tmp_path):
+@pytest.mark.parametrize("name", ["maya", "alex"])
+def test_single_job_progress_and_its_visible_resource_profile_in_chrome(lab, tmp_path, name):
     sync_api = pytest.importorskip("playwright.sync_api")
     base, _, _, identity = lab
     box = ScriptedBox()
@@ -1208,7 +1264,7 @@ def test_single_job_progress_and_its_visible_resource_profile_in_chrome(lab, tmp
         expect = sync_api.expect
         page.goto(base)
         page.locator("#sign-in").click()
-        page.locator("#demo-user").select_option("maya")
+        page.locator("#demo-user").select_option(name)
         page.locator("#demo-continue").click()
         page.locator("#open-workspace").click()
         page.locator("#chat-input").fill(LINK)
@@ -1217,7 +1273,12 @@ def test_single_job_progress_and_its_visible_resource_profile_in_chrome(lab, tmp
         page.locator("#simulator").select_option("mujoco")
         page.locator("#attack").select_option("sensor-offset")
         page.locator("#review-test").click()
-        expect(page.locator("#review-pairs")).to_contain_text("1024 MiB RAM")
+        if name == "alex":
+            expect(page.locator("#review-pairs")).to_contain_text("1024 MiB RAM")
+        else:
+            expect(page.locator("#review-pairs")).to_be_visible()
+            expect(page.locator("#review-pairs")).not_to_contain_text("MiB")
+            assert "worker" not in page.locator("body").inner_text().lower()
         page.locator("#approve-test").click()
         rows = page.locator("#comparison article")
         expect(rows).to_have_count(1)

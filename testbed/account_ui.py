@@ -22,7 +22,7 @@ from .accounts import Accounts
 from .cognito import Cognito
 from .conversations import ACCOUNT_LIMIT_BYTES, INSTALLATION_LIMIT_BYTES, Conversations, activate_tab
 from .machine_pool import MachinePool
-from .pool_jobs import PoolJobs
+from .pool_jobs import PoolJobs, public_wait
 from .plugin_ui import ASSETS, EXAMPLES, PLUGIN_ROLES, PluginHandler, RequestError, Session, UI, shared_catalog_root
 from .plugin_uploads import publication
 
@@ -219,8 +219,9 @@ def workspace_page(role, *, history=False):
                             '<script src="/conversations.js" defer></script>\n' + init)
         page = page.replace("<main>", '<main class="with-history">' + (UI / "conversations.html").read_text())
     page = page.replace("<!-- model links -->", (UI / "linked-models.html").read_text())
-    page = page.replace("<!-- account trial -->", "<p>You can review the source here. "
-                        "Trials and installation require an isolated worker.</p>")
+    trial = ("Trials and installation require an isolated worker." if role == "admin" else
+             "The plugin must pass an isolated check before installation.")
+    page = page.replace("<!-- account trial -->", f"<p>You can review the source here. {trial}</p>")
     hidden = ["operator"]
     if role != "admin":
         hidden.append("admin")
@@ -346,6 +347,13 @@ class AccountHandler(PluginHandler):
                     task = result.get("task") or {}
                     label = task.get("label") or task.get("instruction") or "Simulator task"
                     self.server.history.save(session, result["models"][0]["name"] + " · " + label, proposal=result)
+                # Persist the exact reviewed inputs. Only project the response sent to the browser.
+                if session.role != "admin":
+                    from .pool_campaign import public_proposal
+                    if self.path in ("/api/campaign", "/api/propose", "/api/rerun"):
+                        result = public_proposal(result)
+                    elif self.path == "/api/workspace/chat" and result.get("proposal"):
+                        result = dict(result, proposal=public_proposal(result["proposal"]))
         return super().send(status, result, *args, **kwargs)
 
     def read_body(self, *args, **kwargs):
@@ -511,6 +519,8 @@ class AccountHandler(PluginHandler):
             try:
                 return self.workspace(session)
             except RequestError as error:
+                if session.role != "admin" and public_wait(str(error)) != str(error):
+                    raise RequestError(error.status, public_wait(str(error))) from None
                 if error.status == 507:
                     # Chat and Advanced setup both edit the live tab before saving.
                     # Never forward a rejected message or approve an unsaved draft.
@@ -670,7 +680,9 @@ class AccountHandler(PluginHandler):
                 ticket, package = session.trial
                 profile["plugin_trial"] = {key: package[key] for key in ("kind", "name", "digest")}
                 profile["plugin_trial"]["id"] = ticket
-            return self.send(200, dict(profile, revision=session.revision, worker_block=self.worker_block,
+            if session.role == "admin":
+                profile["worker_block"] = self.worker_block
+            return self.send(200, dict(profile, revision=session.revision,
                                        offline_demo=self.server.offline_demo, checkpoints=linked_models.checkpoints(session),
                                        named_models=list(self.server.named_models)))
         if self.path == "/api/model-links" and self.command == "POST":
@@ -715,7 +727,8 @@ class AccountHandler(PluginHandler):
         # plugin code. Neither website launched by the CLI has this fixture.
         server = self.server
         if not server.offline_demo or server.demo_worker is None:
-            return self.error(503, self.worker_block)
+            from .pool_campaign import TEST_UNAVAILABLE
+            return self.error(503, self.worker_block if session.role == "admin" else TEST_UNAVAILABLE)
         try:
             for model in summary["models"]:
                 if "manifest" in model:

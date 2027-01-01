@@ -152,13 +152,23 @@ class Conversations:
             raise RequestError(404, "Conversation not found.")
         return row
 
+    @staticmethod
+    def _visible_messages(session, messages):
+        # A former admin can reopen the chat after a role change. Apply the
+        # current role to browser reads and provider context, never to storage.
+        if session.role == "admin":
+            return messages
+        from .pool_campaign import public_reply
+        return [dict(item, content=public_reply(item["content"])) if item["role"] == "assistant" else item
+                for item in messages]
+
     def get(self, session, identity, *, opening=False):
         with self.connect() as db:
             db.execute("BEGIN IMMEDIATE")
             row = self._find(db, session, identity)
             self._reap(db)
             draft = json.loads(row["draft"])
-            saved = dict(row, draft=draft, messages=json.loads(row["messages"]))
+            saved = dict(row, draft=draft, messages=self._visible_messages(session, json.loads(row["messages"])))
             saved["runs"] = run_history.list_runs(db, identity)
             if opening:
                 saved["models"] = self._models(db, session, draft)
@@ -437,4 +447,4 @@ class Conversations:
             self._check_space(db, session)
         session.revision += 1
         if reply:
-            session.history = messages[-12:]
+            session.history = self._visible_messages(session, messages[-12:])

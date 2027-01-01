@@ -57,11 +57,11 @@ async function start() {
       byId("chat-unavailable").hidden = !!profile.chat;
       byId("chat-unavailable").textContent =
         "Planning chat is unavailable. Choose a model here and continue in Advanced setup.";
-      byId("worker-note").textContent = "You can upload models and review test settings. Running a test requires an isolated worker.";
-      byId("approval-note").textContent = profile.worker_block;
-      byId("worker-note").hidden = byId("approval-note").hidden = false;
+      byId("worker-note").textContent = profile.role === "admin"
+        ? "Tests run on an isolated worker after your approval." : "Review and approve your test before it starts.";
+      byId("worker-note").hidden = false;
       byId("approve-test").disabled = true;
-      if (byId("plugin-help")) byId("plugin-help").textContent = "Review package contents here. An isolated worker is required to test or enable code.";
+      if (byId("plugin-help")) byId("plugin-help").textContent = "Review the contents and approve only code you trust. Plugins must pass a check before installation.";
     }
     feedback("", false, "session-note");
     sessionStorage.removeItem("testbed-ended");

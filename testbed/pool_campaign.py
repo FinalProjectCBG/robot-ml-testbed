@@ -15,7 +15,12 @@ from .plugin_trials import selected_packages
 from .plugin_ui import RequestError, shared_catalog_root
 from .pool_evidence import motion_settings, read_evidence
 from .pool_inputs import cpu_planner_bundle, execution_request, simulator_revision
-from .pool_jobs import JobSpec, Needs
+from .pool_jobs import JobSpec, Needs, public_wait
+
+
+TEST_UNAVAILABLE = "Testing is unavailable. Try again later or ask an admin for help."
+NO_WORKER = "No eligible worker is available. Ask an admin to check the machine pool."
+COMBINATION_UNAVAILABLE = "This combination is unavailable. Choose another model or simulator, or ask an admin."
 
 
 def enabled(server):
@@ -97,6 +102,30 @@ def _describe(need):
     if need.cache_bytes:
         requirements.append(f"{need.cache_bytes:,} bytes of model cache")
     return ", ".join(requirements)
+
+
+def public_reply(text):
+    """Translate saved assistant diagnostics, including multiline exclusions and earlier admin replies."""
+    text = re.sub(r"Unavailable combination\. Requires [^\n]*?\.(?=\s|$)", COMBINATION_UNAVAILABLE, text)
+    text = text.replace(NO_WORKER, TEST_UNAVAILABLE)
+    return text.replace("The saved worker requirements changed.", "The saved test requirements changed.")
+
+
+def public_pair(pair):
+    visible = dict(pair)
+    if visible.pop("requirements", None) and visible.get("reason"):
+        visible["reason"] = COMBINATION_UNAVAILABLE
+    return visible
+
+
+def public_proposal(proposal):
+    """Keep placement out of previews and saved approvals, including the first pair at the top level."""
+    visible = public_pair(proposal)
+    visible["can_approve"] = visible.pop("pool", False)
+    if not visible["can_approve"]:
+        visible["approval_block"] = TEST_UNAVAILABLE
+    visible["pairs"] = [public_pair(pair) for pair in proposal["pairs"]]
+    return visible
 
 
 def plan(server, gate, jobs, pair, request, catalog, reference):
@@ -281,6 +310,14 @@ def serve(handler, session, conversation, ticket, suffix, *, visit=False):
     rows = server.jobs.status(session, ticket) if visit else None
     url = f"/api/runs/{ticket}" if visit else f"/api/conversations/{conversation}/runs/{ticket}"
     state, logs = server.history.run(session, conversation, ticket, url, suffix)
+    if session.role != "admin":
+        # History returns fresh copies. Apply current permissions even to older admin runs.
+        for child in ([state] if suffix else state["results"]):
+            if report := child.get("report"):
+                report.pop("runtime", None)
+                for entry in plugin_reports.entries(report):
+                    if entry.get("error"):
+                        entry["error"] = "The test could not finish. Ask an admin for help."
     if suffix:
         return plugin_reports.serve(handler, logs, state)
     state["can_cancel"] = ticket in session.cancellations and session.run_conversations.get(ticket) == conversation
@@ -288,7 +325,15 @@ def serve(handler, session, conversation, ticket, suffix, *, visit=False):
         for row, child in zip(rows, state["results"]):
             if child["status"] == row["status"] and row["reason"]:
                 child["reason"] = row["reason"]
+                if session.role != "admin" and row["status"] == "queued":
+                    child["reason"] = public_wait(row["reason"])
         session.runs[ticket] = state
     if visit or state["can_cancel"]:
         state["remaining"] = max(0, session.expires - server.clock())
+    if session.role != "admin":
+        proposal = public_proposal(state["proposal"])
+        state = dict(state, proposal=proposal, pairs=proposal["pairs"])
+        state.pop("pool")
+        state["requests"] = [{k: v for k, v in request.items() if k != "runtime"}
+                             for request in state["requests"]]
     return handler.send(200, state)

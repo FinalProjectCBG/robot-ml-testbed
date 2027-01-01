@@ -314,7 +314,8 @@ def test_rerun_explains_lost_worker_capabilities_and_rechecks_at_approval(lab):
     assert manage(admin, identity, "revoke") == 200
     assert owner.request("/api/approve", approval(proposal))[0] == 409
     status, error = owner.request("/api/rerun", {"id": ticket})
-    assert status == 409 and "worker" in error["error"].lower() and "Private bench" not in error["error"]
+    assert status == 409 and "Testing is unavailable" in error["error"]
+    assert "worker" not in error["error"].lower() and "Private bench" not in error["error"]
     assert len(owner.request(path)[1]["runs"]) == 1
 
 

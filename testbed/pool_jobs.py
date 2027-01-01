@@ -76,8 +76,18 @@ def _eligible(worker, need, *, prior_matches=()):
 
 
 _WAIT = {"offline": "Compatible capacity is offline.", "busy": "Compatible capacity is busy.",
-         "ready": "Waiting for a worker.", "incompatible": "No eligible machine. Review again."}
+         "ready": "Waiting for a worker.", "incompatible": "No eligible machine. Review again.",
+         "cache": "Waiting for model cache space."}
 TRIAL_UNAVAILABLE = "No isolated worker is available. Review the ZIP again when one is ready."
+
+
+def public_wait(reason):
+    return {_WAIT["busy"]: "The queue is busy. Your request will start automatically.",
+            _WAIT["offline"]: "Testing is temporarily unavailable. Your place in the queue is saved.",
+            _WAIT["cache"]: "Waiting to prepare the model.",
+            _WAIT["incompatible"]: "This combination is unavailable. Review your setup.",
+            _WAIT["ready"]: "Waiting to start.",
+            TRIAL_UNAVAILABLE: "Plugin checks are unavailable. Review the ZIP again later."}.get(reason, reason)
 
 
 _FIELDS = {"start": {"reuse"}, "progress": {"completed", "total"}, "poll": set(),
@@ -282,7 +292,7 @@ class PoolJobs:
                         now = self.server.clock()
                         if (job.shortages and any(job.shortages.get(w["id"], now) > now for w in candidates)
                                 and not any(self._can_claim(w, job, now) for w in candidates)):
-                            reason = "Waiting for model cache space."
+                            reason = _WAIT["cache"]
                     if job.status == "invalid":
                         reason = "Approved inputs or requirements changed. Review again."
                     rows.append({"status": job.status, "reason": reason, "completed": job.completed,

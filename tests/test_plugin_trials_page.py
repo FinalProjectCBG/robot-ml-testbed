@@ -23,7 +23,8 @@ def review_attack(page, site):
     select_file(page, "Upload attack ZIP", {
         "name": "policy.zip", "mimeType": "application/zip", "buffer": archive(joint_files())})
     expect(page.locator("#plugin-title")).to_contain_text("joint-drift")
-    expect(page.locator("#plugin-warning")).to_contain_text("isolated worker")
+    expect(page.locator("#plugin-warning")).to_contain_text("isolated check")
+    expect(page.locator("#plugin-warning")).not_to_contain_text("worker")
     assert not claim(site.worker)
     assert page.evaluate("document.body.scrollWidth <= window.innerWidth")
     page.get_by_role("button", name="Trust and enable attack").click()

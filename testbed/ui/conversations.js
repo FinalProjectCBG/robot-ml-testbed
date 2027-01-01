@@ -174,7 +174,6 @@ window.addEventListener("session-ready", () => {
   upload.labels[0].prepend(byId("attach-icon"));
   tools.append(upload.parentElement, byId("model-options"), byId("advanced-setup"));
   byId("setup").append(tools);
-  byId("worker-note").textContent = "Tests run on an isolated worker after your approval.";
 
   const sidebar = byId("conversations");
   const search = byId("search-chats");
