@@ -53,6 +53,41 @@ def test_approving_browser_can_delete_the_completed_run_without_reopening(lab, w
     assert owner.request(LIST) == (200, [])
 
 
+def test_empty_companion_list_preserves_the_selected_scenarios_or_group_for_review(lab, worker, agent):
+    _, _, owner = lab
+    agent.answer = {"models": ["Lab arm"], "simulator": "mujoco"}
+    setup = ask(owner, "Test Lab arm in MuJoCo")["draft"]
+    agent.answer = {"intent": "update", "environments": ["long-arm"], "tasks": ["default"],
+                    "attacks": ["sensor-offset", "sensor-noise"], "attack_types": []}
+    review = ask(owner, "Use the long arm, default reach task, sensor-offset and sensor-noise.")
+    assert review["draft"] == dict(setup, environments=["long-arm"], tasks=["default"],
+                                   attacks=["sensor-offset", "sensor-noise"])
+    assert sorted(review["proposal"]["scenarios"]) == ["sensor-noise", "sensor-offset"]
+    assert claim(worker) == {}
+
+    agent.answer = {"attacks": [], "attack_types": ["sensor-manipulation"]}
+    revised = ask(owner, "Use the sensor manipulation group instead.")
+    assert revised["draft"] == dict(setup, environments=["long-arm"], tasks=["default"],
+                                    attack_types=["sensor-manipulation"])
+    assert revised["proposal"]["selectors"] == {"attacks": [], "attack_types": ["sensor-manipulation"]}
+    assert revised["proposal"]["id"] != review["proposal"]["id"]
+    assert claim(worker) == {}
+
+
+@pytest.mark.parametrize("attacks, groups", [
+    ([], []), ([None], []), ([], "sensor-manipulation"), (["sensor-offset"], None),
+])
+def test_empty_scenario_lists_do_not_bypass_validation(lab, worker, agent, attacks, groups):
+    _, _, owner = lab
+    agent.answer = {"models": ["Lab arm"], "simulator": "mujoco"}
+    setup = ask(owner, "Test Lab arm in MuJoCo")["draft"]
+    agent.answer = {"environments": ["long-arm"], "tasks": ["default"],
+                    "attacks": attacks, "attack_types": groups}
+    turn = ask(owner, "Use the long arm and default reach task with sensor-offset.")
+    assert turn["fallback"] and turn["draft"] == setup and turn["proposal"] is None
+    assert claim(worker) == {}
+
+
 def test_repeated_changes_of_subject_keep_the_experiment_in_chrome(lab, worker, agent, browser_workspace):
     from playwright.sync_api import expect
     from test_workspace_chat_page import say
