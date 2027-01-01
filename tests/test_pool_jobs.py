@@ -298,12 +298,100 @@ def test_failed_cleanup_or_lost_isolation_quarantines_all_executors_until_clean(
     third = claim(worker)
     start(worker, third)
     worker.check_in(report(busy=1, isolation=False))
+    # Refresh the queue during quarantine, as the background sweep can do.
+    assert not claim(worker)
+    waiting = queue.status(site.visit, "four")[3]
+    assert waiting["status"] == "queued" and "offline" in waiting["reason"].lower()
+    assert queue.availability(Needs(1, 512)) == "incompatible"
     assert worker.check_in(report())["cleanup_required"]
     with pytest.raises(WorkerError):
         finish(worker, third, invalid=True)
     worker.check_in(report(clean=True, fresh=True))
     assert claim(worker)
     assert all(row["status"] == "interrupted" for row in queue.status(site.visit, "four")[:3])
+
+
+def test_failed_linux_recheck_keeps_approved_work_until_capabilities_are_verified_again(site, runtime):
+    from testbed.model_cache import ModelCache
+    from testbed.pool_isolation import LinuxSandbox
+    from testbed.pool_jobs import JobSpec, Needs
+    from testbed.pool_worker import Worker
+
+    queue, worker = site.server.jobs, site.worker
+    host = Worker(worker, ModelCache(runtime.resolve() / "cache"), LinuxSandbox(IMAGE),
+                  cpu=8, ram_mib=4096, gpu_mib=[])
+    stop = threading.Event()
+    stop.set()  # Only run the checks and heartbeat against the scripted Linux CLI.
+    host.serve(stop)
+    need = Needs(2, 1024, ("numpy-mlp",), "mock-sim")
+    queue.submit(site.visit, "waiting", [JobSpec(need, {})])
+
+    result = runtime / "result"
+    passed = result.read_text()
+    result.write_text('{"isolation":false}')
+    host.serve(stop)
+    machine, = site.admin.request("/api/admin/pool")[1]
+    assert machine["health"] == "failed" and machine["cleanup_required"]
+    assert machine["report"]["adapters"] == machine["report"]["simulators"] == []
+    assert not claim(worker) and queue.availability(need) == "incompatible"
+    waiting, = queue.status(site.visit, "waiting")
+    assert waiting["status"] == "queued" and "offline" in waiting["reason"].lower()
+
+    result.write_text(passed)
+    host.serve(stop)
+    assert start(worker, claim(worker))["executor"] == 0
+
+
+@pytest.mark.parametrize("change", ["adapter", "simulator", "limits", "revoke"])
+def test_quarantine_cannot_keep_work_after_the_last_compatible_worker_is_lost(site, change):
+    from test_machine_pool import manage
+    from testbed.pool_jobs import JobSpec, Needs
+
+    queue, worker = site.server.jobs, site.worker
+    registered, = site.admin.request("/api/admin/pool")[1]
+    need = Needs(2, 1024, ("numpy-mlp",), "grid")
+    queue.submit(site.visit, "waiting", [JobSpec(need, {})])
+    # This peer advertises matching software but has never passed its checks.
+    failed = machine(site, "other", restart=True, isolation=False)
+    worker.check_in(report(adapters=[], simulators=[], isolation=False))
+    assert queue.status(site.visit, "waiting")[0]["status"] == "queued"
+    if change == "revoke":
+        assert manage(site.admin, registered, "revoke") == 200
+    elif change == "limits":
+        limits = dict(registered["limits"], cpu=1)
+        assert manage(site.admin, registered, "limits", limits=limits) == 200
+    else:
+        changed = {"adapters": ["smolvla"]} if change == "adapter" else {"simulators": ["mock-sim"]}
+        assert worker.check_in(report(clean=True, fresh=True, **changed))["ready"]
+        assert not claim(worker)
+    assert not claim(failed)
+    assert queue.status(site.visit, "waiting")[0]["status"] == "invalid"
+
+
+@pytest.mark.parametrize("preparing", [False, True])
+@pytest.mark.parametrize("last_match", [False, True])
+def test_recovery_uses_the_last_verified_adapter_report_between_queue_polls(site, preparing, last_match):
+    from test_machine_pool import manage
+    from testbed.pool_jobs import JobSpec, Needs
+
+    queue, worker = site.server.jobs, site.worker
+    first, = site.admin.request("/api/admin/pool")[1]
+    spare = machine(site, "other", adapters=["smolvla"] if last_match else ["numpy-mlp"])
+    need = Needs(2, 1024, ("numpy-mlp",), "grid")
+    queue.submit(site.visit, "waiting", [JobSpec(need, {})])
+    if preparing:
+        assert claim(worker)
+
+    # Two check-ins with no intervening queue poll change the last known match.
+    adapters = ["numpy-mlp"] if last_match else ["smolvla"]
+    assert spare.check_in(report(clean=True, fresh=True, adapters=adapters))["ready"]
+    assert spare.check_in(report(isolation=False, adapters=[], simulators=[]))["cleanup_required"]
+    assert manage(site.admin, first, "revoke") == 200
+    assert not claim(spare)
+    row, = queue.status(site.visit, "waiting")
+    assert row["status"] == ("queued" if last_match else "invalid")
+    assert spare.check_in(report(clean=True, fresh=True))["ready"]
+    assert bool(claim(spare)) is last_match
 
 
 def test_sign_out_during_start_check_cancels_only_that_visit_and_rejects_stale_access(site):
