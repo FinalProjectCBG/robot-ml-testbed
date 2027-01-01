@@ -1,11 +1,150 @@
 "use strict";
 
+function setupDivider(name, container, panel, direction) {
+  const main = container.closest("main");
+  const divider = byId(name + "-divider");
+  const property = "--" + name + "-width";
+  const key = "workspace" + property;
+  const saved = sessionStorage.getItem(key);
+  if (saved) container.style.setProperty(property, saved);
+  const remember = () => sessionStorage.setItem(key, container.style.getPropertyValue(property));
+  const minimum = Number(divider.ariaValueMin);
+  const maximum = () => name === "history" ? Math.min(400, container.clientWidth - 784) : container.clientWidth - 376;
+  function updateSize() {
+    if (!divider.offsetWidth) return;
+    divider.ariaValueNow = panel.offsetWidth;
+    divider.ariaValueMax = maximum();
+    divider.ariaValueText = panel.offsetWidth + " pixels";
+  }
+  function resize(width) {
+    container.style.setProperty(property, Math.max(minimum, Math.min(maximum(), width)) + "px");
+  }
+  const observer = new ResizeObserver(updateSize);
+  observer.observe(panel);
+  observer.observe(container);
+  divider.onkeydown = event => {
+    const widths = {Home: minimum, End: maximum(),
+      ArrowLeft: panel.offsetWidth - direction * 24, ArrowRight: panel.offsetWidth + direction * 24};
+    if (!Object.hasOwn(widths, event.key)) return;
+    event.preventDefault();
+    resize(widths[event.key]);
+    remember();
+    updateSize();
+  };
+  let drag;
+  divider.onpointerdown = event => {
+    if (!event.isPrimary || event.button !== 0) return;
+    drag = {x: event.clientX, width: panel.getBoundingClientRect().width,
+      before: container.style.getPropertyValue(property), folded: main.classList.contains("results-only")};
+    divider.setPointerCapture(event.pointerId);
+  };
+  divider.onpointermove = event => {
+    if (!drag || !event.isPrimary) return;
+    if (name === "results") {
+      // The drag that reopens the layout restores the original widths.
+      if (drag.folded) {
+        if (event.clientX > innerWidth * .2) main.classList.remove("results-only");
+        return;
+      }
+      const fold = event.clientX < innerWidth * .12;
+      main.classList.toggle("results-only", fold);
+      if (fold) {
+        container.style.setProperty(property, drag.before);
+        return;
+      }
+    }
+    resize(drag.width + direction * (event.clientX - drag.x));
+  };
+  divider.onlostpointercapture = () => {
+    remember();
+    drag = null;
+  };
+}
+
+function setupFullscreen(pane) {
+  const button = byId("fullscreen-results");
+  function display(expanded) {
+    pane.classList.toggle("expanded", expanded);
+    button.ariaLabel = button.title = expanded ? "Exit full screen" : "Full screen";
+    pane.querySelector("robot-replay")?.scrollIntoView({block: "center"});
+  }
+  function exit() {
+    if (document.fullscreenElement === pane) document.exitFullscreen();
+    display(false);
+  }
+  button.onclick = () => {
+    if (pane.classList.contains("expanded")) return exit();
+    display(true);
+    // The fixed, viewport-sized pane also works where browser full screen is unavailable.
+    pane.requestFullscreen?.().catch(() => {});
+  };
+  document.addEventListener("fullscreenchange", () => display(document.fullscreenElement === pane));
+  document.addEventListener("keydown", event => {
+    if (event.key === "Escape" && pane.classList.contains("expanded")) exit();
+  });
+  return exit;
+}
+
+function setupPanels(pane) {
+  const main = pane.closest("main");
+  const title = byId("setup").querySelector(".actions");
+  const historyButton = byId("toggle-history");
+  const resultsButton = byId("toggle-results");
+  title.prepend(historyButton);
+  title.append(resultsButton);
+  setupDivider("history", main, byId("conversations"), 1);
+  setupDivider("results", byId("workspace"), pane, -1);
+
+  const exitFullscreen = setupFullscreen(pane);
+  const restore = () => main.classList.remove("results-only");
+  byId("restore-panels").onclick = restore;
+  const stacked = matchMedia("(max-width: 1024px)");
+  stacked.addEventListener("change", restore);
+
+  function toggle(button, name, className) {
+    function label() {
+      const open = !main.classList.contains(className);
+      button.setAttribute("aria-expanded", open);
+      button.ariaLabel = button.title = (open ? "Hide " : "Show ") + name;
+    }
+    button.onclick = () => {
+      const hidden = main.classList.toggle(className);
+      label();
+      if (stacked.matches && !hidden) byId(button.getAttribute("aria-controls")).scrollIntoView({block: "nearest"});
+    };
+    label();
+    return label;
+  }
+
+  toggle(historyButton, "history", "hide-history");
+  historyButton.hidden = false;
+  const updateResults = toggle(resultsButton, "test details", "hide-results");
+  function checkContent() {
+    const firstOpen = resultsButton.hidden;
+    resultsButton.hidden = !pane.querySelector(":scope > :not([hidden], #panel-actions)");
+    main.classList.toggle("has-results", !resultsButton.hidden);
+    byId("proposal-heading").textContent = !byId("test-review").hidden ? "Review test"
+      : !byId("test-results").hidden ? "Test results" : "Test details";
+    if (firstOpen && !resultsButton.hidden && stacked.matches) pane.scrollIntoView({block: "nearest"});
+    if (resultsButton.hidden) {
+      if (pane.classList.contains("expanded")) exitFullscreen();
+      restore();
+      main.classList.remove("hide-results");
+      updateResults();
+    }
+  }
+  const observer = new MutationObserver(checkContent);
+  for (const child of pane.children) observer.observe(child, {attributeFilter: ["hidden"]});
+  checkContent();
+}
+
 window.addEventListener("session-ready", () => {
   const pane = byId("test-pane");
   const review = byId("test-review");
-  review.prepend(byId("proposal-heading"));
+  byId("panel-actions").insertBefore(byId("comparison-status"), byId("restore-panels"));
   pane.append(review, byId("cancel-test"), byId("test-results"));
-  byId("workspace").append(pane);
+  byId("workspace").append(byId("results-divider"), pane);
+  setupPanels(pane);
 
   if (profile.chat) {
     const welcome = byId("chat-welcome");
