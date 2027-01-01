@@ -116,6 +116,10 @@ class PoolJobs:
             session.cancellations.pop(job.campaign, None)
             session.idle_until = self.server.clock() + self.idle_timeout
 
+    def _can_claim(self, worker, job, now):
+        return (worker["id"] != job.previous and job.shortages.get(worker["id"], now) <= now
+                and self._slot(worker, job.spec.need) is not None)
+
     def _refresh(self, db):
         workers = self.pool.inventory(db)
         by_id = {w["id"]: w for w in workers}
@@ -134,7 +138,10 @@ class PoolJobs:
             worker = by_id.get(job.worker)
             if (worker and worker["health"] == "healthy" and not worker["cleanup_required"]
                     and worker["generation"] == job.generation):
-                if job.status == "preparing" and not _eligible(worker, job.spec.need):
+                if job.status == "preparing" and (
+                        not _eligible(worker, job.spec.need)
+                        or worker["mode"] == "paused" and any(
+                            self._can_claim(other, job, self.server.clock()) for other in workers)):
                     job.status, job.after_stop = "stopping", "queued"
                 continue
             if job.status == "preparing" and job.previous is None:
@@ -237,8 +244,7 @@ class PoolJobs:
                            for item in data["cached"])):
                 raise RequestError(400, "Invalid cached revisions.")
             self.cached[worker["id"]] = (now, set(data["cached"]))
-            waiting = [job for job in self.jobs if job.status == "queued" and job.previous != worker["id"]
-                       and job.shortages.get(worker["id"], now) <= now and self._slot(worker, job.spec.need)]
+            waiting = [job for job in self.jobs if job.status == "queued" and self._can_claim(worker, job, now)]
             if not waiting:
                 return {}
             # min is stable: first eligible job wins ties across campaigns.
@@ -246,8 +252,7 @@ class PoolJobs:
             need = job.spec.need
             if need.revisions and not self._hit(worker, need, now):
                 for other in workers:
-                    if (other["id"] != job.previous and job.shortages.get(other["id"], now) <= now
-                            and self._hit(other, need, now) and self._slot(other, need)):
+                    if self._hit(other, need, now) and self._can_claim(other, job, now):
                         return {}
             self.sequence += 1
             self.turns[job.session.account_id] = self.sequence

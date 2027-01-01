@@ -474,6 +474,30 @@ def test_gpu_profile_excludes_impossible_jobs_and_requires_explicit_partial_appr
     assert not claim(client)
 
 
+def test_pause_transfers_only_preparation_after_confirmed_cleanup(lab):
+    from test_machine_pool import manage
+    from test_pool_jobs import claim, event, start
+
+    base, admin, user, identity = lab
+    spare = enroll(base, admin, "Spare")
+    for machine in (identity, spare):
+        check_in(base, machine, simulators=["mujoco"])
+    primary, other = [WorkerClient(base, machine["token"]) for machine in (identity, spare)]
+    launch(user, selection(user, environments=["default", "long-arm"]))
+    running, pending = claim(primary), claim(primary)
+    assert start(primary, running, "fetched")["executor"] == 0
+    assert manage(admin, identity, "pause") == 200
+    assert not event(primary, running, "poll")["stop"]
+    assert event(primary, pending, "poll")["stop"]
+    assert not claim(other)
+    event(primary, pending, "failure", cleaned=True)
+    retry = claim(other)
+    assert retry["payload"] == pending["payload"]
+    assert retry["assignment"] != pending["assignment"]
+    assert start(other, retry, "fetched")["executor"] == 0
+    assert not claim(other)
+
+
 def test_paused_fetch_leaves_the_only_executor_free_for_a_private_job(lab, tmp_path):
     import threading
     from test_machine_pool import manage
