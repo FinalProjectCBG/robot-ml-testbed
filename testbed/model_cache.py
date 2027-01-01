@@ -302,11 +302,16 @@ class ModelCache:
     def _obtain(self, manifest, path, data, cancel):
         # Waiters share the transfer by content digest. The network thread owns no executor.
         with self._changed:
-            while not path.exists() and path not in self._active and len(self._active) >= self._downloads:
+            while True:
                 _running(cancel)
+                transfer = self._active.get(path)
+                if transfer:
+                    # A cancelled transfer still owns the partial file until cleanup.
+                    if transfer.error is None:
+                        break
+                elif path.exists() or len(self._active) < self._downloads:
+                    break
                 self._changed.wait(0.05)
-            _running(cancel)
-            transfer = self._active.get(path)
             owner = not transfer and not path.exists()
             if owner:
                 transfer = self._active[path] = _Transfer(self.clock())
@@ -324,14 +329,17 @@ class ModelCache:
         return False
 
     def _transfer(self, manifest, path, data, transfer):
+        failure = None
         try:
             self._download(manifest, path, data, transfer)
         except CacheError as error:
-            transfer.error = error
+            failure = error
         except Exception:
-            transfer.error = CacheError("Model download failed.")
+            failure = CacheError("Model download failed.")
         finally:
             with self._changed:
+                # Publish failure and retire the transfer together, before any retry.
+                transfer.error = transfer.error or failure
                 transfer.done = True
                 del self._active[path]
                 if not self._pins[path] and not path.exists():

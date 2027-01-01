@@ -48,7 +48,7 @@ window.addEventListener("session-ready", () => {
       const result = await api("workspace/chat", {conversation: profile.conversation, ...body});
       if (turn !== current) return;
       line("agent", result.reply);
-      if (!body.cancel && !result.preserve && !result.fallback) {
+      if (!body.cancel && !result.preserve && (accountSite || !result.fallback)) {
         if (accountSite) window.dispatchEvent(new CustomEvent("workspace-links", {detail: result}));
         window.dispatchEvent(new CustomEvent("workspace-draft", {detail: result.draft}));
       }
