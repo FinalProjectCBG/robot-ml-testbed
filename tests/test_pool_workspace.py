@@ -1032,7 +1032,9 @@ def test_long_arm_geometry_comes_from_the_approved_scene_and_verified_replay(lab
         assert replay["steps-0.jsonl"]["link_lengths"] == [0.45, 0.45]
 
 
-@pytest.mark.parametrize("damage", ["duplicate", "empty", "placeholder", "missing", "wrong_scene", "missing_scene"])
+@pytest.mark.parametrize("damage", [
+    "duplicate", "empty", "placeholder", "missing", "wrong_scene", "missing_scene", "zero_step_success",
+])
 def test_incomplete_execution_or_wrong_geometry_is_unscored(damage, lab, tmp_path):
     class DamagedEvidence(ScriptedBox):
         def run(self, *args, **options):
@@ -1047,6 +1049,10 @@ def test_incomplete_execution_or_wrong_geometry_is_unscored(damage, lab, tmp_pat
             elif damage in ("empty", "placeholder"):
                 rows[:] = [{"step": 0, "phase": "model"}]
                 report["baseline"]["metrics"]["steps_run"] = int(damage == "placeholder")
+            elif damage == "zero_step_success":
+                # One rejected attempt can be genuine. It cannot establish task success.
+                rows[:] = [dict(rows[0], violations=["velocity"])]
+                report["baseline"]["metrics"]["steps_run"] = 0
             elif damage == "wrong_scene":
                 report["simulator_details"] = {
                     "name": "MuJoCo", "scene": "flat two-link arm",

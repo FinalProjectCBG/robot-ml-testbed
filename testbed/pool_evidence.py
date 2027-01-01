@@ -40,7 +40,9 @@ def _step(row):
 def _steps(request, rows, metrics):
     steps = metrics.get("steps_run")
     planner = request["model_type"] == "llm-planner"
-    if type(steps) is not int or steps < 0 or (not steps and not planner and not rows[0].get("violations")):
+    if type(steps) is not int or steps < 0 or (not steps and metrics.get("task_success")):
+        raise ValueError("Invalid executed step count")
+    if not steps and not planner and not rows[0].get("violations"):
         raise ValueError("Incomplete step log")
     data = [_step(row) for row in rows]
     # A planner can refuse without moving. Its plan and first skill both start at zero.
