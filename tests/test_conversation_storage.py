@@ -117,6 +117,27 @@ def test_browser_reopens_a_saved_upload_and_reuses_it_in_a_new_chat(browser_work
 STORAGE = LIST + "/storage"
 
 
+def test_both_storage_warnings_start_at_exactly_eighty_percent(account_site, tmp_path):
+    owner = first_admin(account_site(offline_demo=True), tmp_path)
+    assert upload(owner)[0] == 201
+    row, = owner.request(LIST)[1]
+    used = owner.request(STORAGE)[1]["used"]
+    # Align to four bytes so 80% of an integral byte limit is exact.
+    if used % 4:
+        rename = LIST + "/" + row["id"] + "/rename"
+        title = row["title"] + "A" * (4 - used % 4)
+        assert owner.request(rename, {"title": title, "revision": row["revision"]})[0] == 200
+        used = owner.request(STORAGE)[1]["used"]
+    assert used % 4 == 0
+    boundary = used * 5 // 4
+    for limit, expected in [(boundary + 1, False), (boundary, True), (boundary - 1, True)]:
+        base = account_site(offline_demo=True, account_limit_bytes=limit, installation_limit_bytes=limit)
+        status, storage = demo_user(base, "alex").request(STORAGE)
+        assert status == 200 and storage["used"] == used
+        assert storage["warning"] is expected
+        assert storage["installation_warning"] is expected
+
+
 def test_usage_counts_a_shared_file_once_and_shows_admin_only_the_total(account_site, tmp_path):
     from test_account_decisions import account, decision, pending
 

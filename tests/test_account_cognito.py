@@ -85,7 +85,8 @@ def provider(monkeypatch):
             self.respond({"id_token": token})
 
         def do_GET(self):
-            assert self.path == "/us-east-1_Example/.well-known/jwks.json"
+            assert self.path in ("/us-east-1_Example/.well-known/jwks.json",
+                                 "/us-east-1_Other/.well-known/jwks.json")
             self.respond({"keys": [{"kid": "current", "alg": "RS256", "use": "sig", **key, **start.jwk}]})
 
     def local(host, **options):

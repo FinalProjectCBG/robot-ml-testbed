@@ -209,6 +209,42 @@ def test_linked_model_message_belongs_to_the_issuer_and_subject_not_reused_email
     assert replacement.request(LIST + "/" + item["id"])[0] == 404
 
 
+@pytest.mark.parametrize("changed", ["issuer", "subject"])
+def test_reused_email_cannot_open_history_after_identity_change(account_site, tmp_path, provider, agent, changed):
+    import time
+    from test_account_decisions import account, decision, operator
+
+    # Both fictional pools use the same history store and loopback identity provider.
+    first = LabClient(account_site(cognito=CONFIG, llm_config=agent.config))
+    assert first.request(provider(first))[0] == 303
+    assert operator(tmp_path, "bootstrap", "stable-id", hosted=True).returncode == 0
+    claims = {"cognito:username": "second-user"}
+    if changed == "issuer":
+        second = LabClient(account_site(cognito=dict(CONFIG, pool_id="us-east-1_Other")))
+        claims["iss"] = "https://cognito-idp.us-east-1.amazonaws.com/us-east-1_Other"
+    else:
+        second = LabClient(first.url)
+        claims["sub"] = "replacement"
+    assert second.request(provider(second, **claims))[0] == 303
+    assert second.request("/api/account")[0] == 200
+    assert second.request("/api/request-access", {"reason": "Separate account"})[0] == 201
+    time.sleep(1)
+    assert first.request(provider(first))[0] == 303
+    assert first.request("/api/account")[1]["role"] == "admin"
+    agent.answer = {"simulator": "mujoco"}
+    ask(first, "Set up a MuJoCo test")
+    item, = first.request(LIST)[1]
+    path = LIST + "/" + item["id"]
+    assert first.request("/api/admin/accounts", decision(account(first, "second-user")))[0] == 200
+    time.sleep(1)
+    assert second.request(provider(second, **claims))[0] == 303
+    assert second.request("/api/account")[1]["role"] == "user"
+    assert second.request(LIST) == (200, [])
+    assert second.request(path)[0] == 404
+    assert second.request(path + "/open", {})[0] == 404
+    assert first.request(path)[0] == 200
+
+
 def test_sidebar_reopens_manual_setup_and_searches_renames_and_deletes(browser, account_site, tmp_path):
     base = account_site(offline_demo=True)
     first_admin(base, tmp_path)
@@ -324,6 +360,10 @@ def test_complete_transcript_survives_sign_out_even_when_the_provider_fails(acco
     assert follow_up["draft"] == {"simulator": "mujoco", "environments": ["long-arm"]}
     assert "What next?" in str(agent.received[-1]["messages"])
     assert "Plan a MuJoCo test" not in str(agent.received[-1]["messages"])
+    sent = agent.received[-1]["messages"]
+    assert sent[0]["role"] == "system"
+    assert sent[1:-1] == messages[4:16]
+    assert sent[-1] == {"role": "user", "content": "Try the long arm"}
 
 
 def test_chat_reply_returns_to_its_originating_tab_after_waiting(account_site, tmp_path, agent):
