@@ -132,15 +132,17 @@ def test_planning_reads_only_manifests_without_loading_plugin_code(tmp_path, age
     from test_plugin_models import upload
 
     repo = Path(__file__).resolve().parents[1]
+    # Keep the isolated provider state and empty secrets fixture outside this checkout.
+    checkout = tmp_path / "site"
     for folder in ("testbed", "model_types", "simulators", "test_plugins"):
-        shutil.copytree(repo / folder, tmp_path / folder)
-    (tmp_path / "scripts").mkdir()
-    shutil.copy(repo / "scripts/account_ui.py", tmp_path / "scripts")
+        shutil.copytree(repo / folder, checkout / folder)
+    (checkout / "scripts").mkdir()
+    shutil.copy(repo / "scripts/account_ui.py", checkout / "scripts")
     marker = tmp_path / "loaded-adapter"
-    (tmp_path / "model_types/vla/adapters.py").write_text(f"open({str(marker)!r}, 'w').close()")
+    (checkout / "model_types/vla/adapters.py").write_text(f"open({str(marker)!r}, 'w').close()")
     args = [sys.executable, "-u", "scripts/account_ui.py", "--offline-demo", "--state-dir", str(tmp_path),
             "--port", "0", "--llm-config", str(agent.config)]
-    with subprocess.Popen(args, cwd=tmp_path, stdout=subprocess.PIPE, text=True) as server:
+    with subprocess.Popen(args, cwd=checkout, stdout=subprocess.PIPE, text=True) as server:
         try:
             user = first_admin(server.stdout.readline().split()[3], tmp_path)
             ask(user, upload=upload(user)[1]["id"])
