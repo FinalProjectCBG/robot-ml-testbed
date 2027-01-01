@@ -183,6 +183,43 @@ def test_losing_access_preserves_completed_jobs_and_only_interrupts_the_rest(acc
         finish(client, next_job, **evidence(next_job))
 
 
+def test_preapproval_delete_confirmation_cannot_remove_a_new_run_and_its_evidence(lab):
+    from test_conversation_history import campaign
+    from test_plugin_models import upload
+    from test_pool_jobs import claim, finish, start
+    from testbed.worker_client import WorkerClient
+
+    base, admin, owner, identity = lab
+    check_in(base, identity, simulators=["mujoco"])
+    client = WorkerClient(base, identity["token"])
+    preview = owner.request("/api/campaign", campaign(upload(owner)[1]))[1]
+    other = demo_user(base)
+    item, = other.request(LIST)[1]
+    path = LIST + "/" + item["id"]
+    opened = other.request(path + "/open", {})[1]
+    assert opened["runs"] == []
+    confirmation = {"revision": opened["revision"], "confirm": True}
+
+    assert owner.request("/api/approve", approval(preview))[0] == 202
+    job = claim(client)
+    start(client, job)
+    assert finish(client, job, **evidence(job)) == {}
+    run, = owner.request(path)[1]["runs"]
+    assert run["id"] == preview["id"] and run["status"] == "complete"
+    row, = owner.request(run["url"])[1]["results"]
+    links = [path, run["url"], row["report_url"], row["replay_url"], row["report"]["baseline"]["log_url"]]
+    status, error = other.request(path + "/delete", confirmation)
+    assert status == 409 and "refresh" in error["error"].lower()
+    for url in links:
+        assert owner.request(url)[0] == 200
+        assert admin.request(url)[0] == 404
+
+    current = other.request(path + "/open", {})[1]
+    assert current["runs"] == [run]
+    assert other.request(path + "/delete", {"revision": current["revision"], "confirm": True})[0] == 200
+    assert all(owner.request(url)[0] == 404 for url in links)
+
+
 def test_delete_waits_for_cleanup_then_revokes_visit_and_account_links_on_every_listener(lab, account_site):
     from test_pool_jobs import claim, event, finish, start
     from test_pool_workspace import launch

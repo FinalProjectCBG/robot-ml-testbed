@@ -44,7 +44,7 @@ def approve(db, conversation, ticket, count):
         raise RequestError(409, "Review a fresh proposal.")
     db.executemany("INSERT INTO history_jobs (ticket, position) VALUES (?, ?)",
                    ((ticket, index) for index in range(count)))
-    db.execute("UPDATE conversations SET updated=? WHERE id=?", (time.time_ns(), conversation))
+    db.execute("UPDATE conversations SET updated=?, revision=revision+1 WHERE id=?", (time.time_ns(), conversation))
 
 
 def status(states):

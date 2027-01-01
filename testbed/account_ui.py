@@ -255,7 +255,7 @@ class AccountHandler(PluginHandler):
     def end_headers(self):
         if self.workspace_session and self.command == "POST" and self.path in (
                 "/api/models", "/api/model-links", "/api/campaign", "/api/propose", "/api/rerun", "/api/workspace/chat",
-                "/api/conversations/uploads"):
+                "/api/conversations/uploads", "/api/approve"):
             session = self.workspace_session[1]
             self.send_header("X-Conversation", session.conversation)
             self.send_header("X-Revision", str(session.revision))
