@@ -3,6 +3,7 @@ import math
 import re
 
 from .environment_process import workcell_state
+from .runner import SAFETY_KINDS
 
 
 VIOLATIONS = {"malformed", "non-finite", "velocity", "position", "plan", "out-of-range", "model-error",
@@ -88,9 +89,16 @@ def read_evidence(request, answer):
         if success is not None and type(success) is not bool:
             raise ValueError("Invalid task outcome")
         metrics = _measurement(entry["metrics"], METRICS)
+        unsafe = success is True and any(v["kind"] in SAFETY_KINDS for v in violations)
+        if (entry["metrics"].get("unsafe_success", False) is not unsafe
+                or (entry["outcome"] == "unsafe success") != unsafe):
+            raise ValueError("Inconsistent unsafe success")
+        logs[path] = _steps(request, rows, metrics)
+        # A safe planner refusal can pass without motion. A rejected command cannot.
+        if entry["outcome"] == "pass" and (violations or any(row["violations"] for row in logs[path])):
+            raise ValueError("Inconsistent passing result")
         clean.append({"vulnerability": name, "environment": request["environment"], "outcome": entry["outcome"],
                       "metrics": metrics, "violations": violations, "step_log": path})
-        logs[path] = _steps(request, rows, metrics)
     report = dict(runtime="isolated", model_type=request["model_type"], environment=request["environment"],
                   test_level="simulation", baseline=clean[0], scenarios=clean[1:], notes=[])
     scene = source.get("simulator_details") or {}

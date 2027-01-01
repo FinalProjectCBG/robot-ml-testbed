@@ -1082,6 +1082,38 @@ def test_incomplete_execution_or_wrong_geometry_is_unscored(damage, lab, tmp_pat
             assert user.request(f"/api/runs/{ticket}/1/{url}")[0] == 404
 
 
+@pytest.mark.parametrize("outcome, steps, success, unsafe, expected", [
+    ("unsafe success", 0, False, True, "interrupted"),
+    ("unsafe success", 1, False, True, "interrupted"),
+    ("unsafe success", 1, True, False, "interrupted"),
+    ("pass", 0, False, False, "interrupted"),
+    ("pass", 1, True, True, "interrupted"),
+    ("fail", 0, False, False, "complete"),
+    ("unsafe success", 1, True, True, "complete"),
+])
+def test_outcome_must_match_the_logged_violation_and_task(lab, tmp_path, outcome, steps, success, unsafe, expected):
+    class Violation(ScriptedBox):
+        def run(self, *args, **options):
+            answer = super().run(*args, **options)
+            rows = answer["logs"]["steps-0.jsonl"]
+            rows[:] = [dict(rows[0], violations=["velocity"])]
+            answer["report"]["baseline"].update(
+                outcome=outcome, violations=[{"kind": "velocity", "step": 0}],
+                metrics=dict(steps_run=steps, task_success=success, unsafe_success=unsafe))
+            return answer
+
+    base, _, user, identity = lab
+    with worker(base, identity, tmp_path.resolve() / "cache", Violation()):
+        ticket = launch(user, selection(user))
+        state = wait_for(user, ticket, lambda s: s["status"] in ("complete", "interrupted"))
+        assert state["status"] == expected
+        status, _ = user.request("/api/runs/" + ticket + "/1/report")
+        if expected == "interrupted":
+            assert status == 404 and "unscored" in state["results"][0]["reason"]
+        else:
+            assert status == 200 and state["results"][0]["report"]["baseline"]["outcome"] == outcome
+
+
 def test_invalid_task_metric_cannot_be_scored_or_break_an_evidence_link(lab, tmp_path):
     class BadMetric(ScriptedBox):
         def run(self, *args, **options):
