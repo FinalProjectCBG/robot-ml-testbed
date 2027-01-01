@@ -600,3 +600,54 @@ def test_worker_reported_occupancy_limits_new_starts_without_counting_managed_jo
     worker.check_in(report(busy=2))
     assert "executor" in start(worker, third)
     assert queue.availability(Needs(1, 512)) == "busy"
+
+
+def test_quick_service_restart_invalidates_only_its_own_assignments(site):
+    from testbed.pool_jobs import JobSpec, Needs
+    from testbed.worker_client import WorkerError
+
+    queue, worker = site.server.jobs, site.worker
+    other = machine(site, "spare")
+    queue.submit(site.visit, "restart", [JobSpec(Needs(1, 512), {"n": n}) for n in range(4)])
+    old, unaffected, preparing = claim(worker), claim(other), claim(worker)
+    start(worker, old)
+    start(other, unaffected)
+    site.now = 3  # the backend still considers the crashed process healthy
+    assert worker.check_in(report(restart=True, clean=True))["ready"]
+    with pytest.raises(WorkerError) as late:
+        finish(worker, old, stale=True)
+    assert late.value.status == 409
+    assert finish(other, unaffected, valid=True) == {}
+    assert [row["status"] for row in queue.status(site.visit, "restart")] == [
+        "interrupted", "complete", "queued", "queued"]
+    assert queue.result(site.visit, "restart", 0) is None
+    assert claim(worker)["payload"] == {"n": 3}
+    retry = claim(other)
+    assert retry["payload"] == {"n": 2}
+    assert retry["assignment"] != preparing["assignment"]
+    with pytest.raises(WorkerError):
+        start(worker, preparing)
+
+
+def test_restart_requires_confirmed_cleanup_and_cannot_override_revocation(site):
+    from testbed.pool_jobs import JobSpec, Needs
+    from testbed.worker_client import WorkerError
+    from test_machine_pool import manage
+
+    queue, worker = site.server.jobs, site.worker
+    queue.submit(site.visit, "pending", [JobSpec(Needs(1, 512), {})])
+    for invalid in ("false", 1, None):
+        with pytest.raises(WorkerError) as invalid_flag:
+            worker.check_in(report(restart=invalid, clean=True))
+        assert invalid_flag.value.status == 400
+    reply = worker.check_in(report(restart=True, clean=False))
+    assert reply["cleanup_required"] and not reply["ready"]
+    assert not claim(worker)
+    assert not worker.check_in(report())["ready"]
+    assert worker.check_in(report(clean=True))["ready"]
+    assert claim(worker)
+    registered, = site.admin.request("/api/admin/pool")[1]
+    assert manage(site.admin, registered, "revoke") == 200
+    with pytest.raises(WorkerError) as rejected:
+        worker.check_in(report(restart=True, clean=True))
+    assert rejected.value.status == 401

@@ -126,15 +126,19 @@ class MachinePool:
     def check_in(self, authorization, report, *, observe):
         with self.transaction() as db:
             worker = self.authenticate(db, authorization)
-            if not _valid_report(report):
+            report = report.copy()
+            restart = report.pop("restart", False)
+            if type(restart) is not bool or not _valid_report(report):
                 raise RequestError(400, "Invalid worker check-in.")
             # Remember a missed heartbeat even after contact resumes. A zero busy
             # count alone does not prove that the old processes have been stopped.
             failed = worker["health"] == "healthy" and not (report["isolation"] and report["offline"])
-            quarantine = (worker["cleanup_required"] or failed) and not report["clean"]
+            # A replacement process can arrive well before the heartbeat timeout.
+            lost = restart or failed or worker["health"] == "offline"
+            quarantine = (worker["cleanup_required"] or lost) and not report["clean"]
             db.execute("""UPDATE workers SET report=?, boot=?, last_seen=?, quarantine=?,
                           generation=generation+?, drained=? WHERE id=?""",
-                       (json.dumps(report), self.boot, self.clock(), quarantine, failed or worker["health"] == "offline",
+                       (json.dumps(report), self.boot, self.clock(), quarantine, lost,
                         worker["mode"] == "draining" and report["clean"], worker["id"]))
             updated = self.authenticate(db, authorization)
             observe(updated)
