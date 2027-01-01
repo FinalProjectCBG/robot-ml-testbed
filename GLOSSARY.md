@@ -242,7 +242,7 @@ The work scheduled for one approved **test request** in a **campaign**. It cover
 _Avoid_: scenario, test request, campaign
 
 **Model cache**:
-The bounded collection of verified public model files available for reuse by **executors** on one machine. Private uploads belong to their **browser session**.
+The bounded collection of verified public model files available for reuse by **executors** on one machine. Workspace keeps **private uploads** in the owner's **history storage**, outside the model cache.
 _Avoid_: model registry, upload history
 
 **Eligible machine**:
@@ -294,8 +294,24 @@ _Avoid_: wizard, questionnaire, onboarding
 ## Conversation
 
 **Conversation**:
-The exchange with the agent until the user chooses **New run**. In the original operator chat, it covers one model on one machine, including re-runs and fixes. In Workspace, it can cover several models in one campaign, corrections to the draft and questions about results. **New run** clears the Workspace draft and history while keeping the session’s models.
-_Avoid_: session, thread, chat (for the unit)
+The work around a test, including its setup, messages and results. In Workspace it can begin with a message or a manual setup and cover several models and runs. In the original operator chat it covers one model on one machine, including re-runs and fixes.
+Workspace uses **New chat** as the button label for starting a conversation.
+_Avoid_: session, thread, chat (for the saved unit)
+
+**Conversation history**:
+The private list of saved **conversations** that a person can reopen when they return to the same **account**. Each account has its own history on the shared installation.
+
+**Saved conversation**:
+A **conversation** that its owner can continue on a later visit. It keeps the messages, latest test setup and **run history** together. Starting a new conversation leaves the saved one intact.
+
+**Run history**:
+The record of past approvals, progress, outcomes, reports, logs and available replays in a **saved conversation**. An earlier approval records what was authorized at the time. A new run needs its own approval.
+
+**Private upload**:
+A model file an **account** owner provides for their tests. Several of the owner's **saved conversations** can refer to the same file. Deleting the last conversation that uses the file removes it from history.
+
+**History storage**:
+The space an account uses for its **saved conversations**, including reports, logs, replay data and **private uploads**. Public model downloads belong to the worker cache.
 
 **Phase**:
 Where the user is in a **Conversation**: setup, model selection, running or debugging. The testbed works it out from what has happened; it describes and never blocks.
@@ -332,7 +348,7 @@ A role with normal user access and permission to upload, review and enable attac
 A **role** that can upload supported models and run tests with enabled plugins. Direct machine access belongs to the local operator workflow.
 
 **Browser session**:
-The private workspace for one visit. A new **conversation** can reuse its uploaded models. Signing out ends the visit and access to its private work.
+One signed-in visit to Workspace. Signing out ends the visit. The **account** keeps its **conversation history** for a later visit.
 
 **Simulator**:
 The software that runs a simulated robot and its world. One simulator can offer several named environments.

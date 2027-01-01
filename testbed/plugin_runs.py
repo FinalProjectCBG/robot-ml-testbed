@@ -240,23 +240,60 @@ def propose(handler, session):
     handler.send(200, proposal)
 
 
-def preview(server, session, selection, *, legacy=False, metadata_only=False):
+def preview(server, session, selection, *, legacy=False, metadata_only=False, saved=None):
     """Require complete choices from chat and the Workspace controls."""
     session.pending = None
     if not legacy and (not {"simulator", "models", "environments"} <= selection.keys()
                        or not {"tasks", "one_run_task"} & selection.keys()
                        or not {"attacks", "attack_types"} & selection.keys()):
         raise RequestError(400, "Choose a simulator, models, environments, tasks and scenarios.")
-    summary, jobs = resolve_campaign(server, session, selection, metadata_only=metadata_only)
+    if metadata_only and not saved:
+        plugin_scenarios.normalize_scope(selection)
+        saved = server.history.previous(session, selection)
+    try:
+        summary, jobs = resolve_campaign(server, session, selection, metadata_only=metadata_only)
+    except RequestError as error:
+        if not saved:
+            raise
+        raise RequestError(error.status, f"{error} Choose a replacement in Advanced setup.") from None
     # The picker also sends defaults for models whose scenarios use no reference.
     references = selection.pop("references", {})
     used = {pair["model"]["id"] for pair in summary["pairs"] if pair.get("reference")}
     if references.keys() & used:
         selection["references"] = {key: name for key, name in references.items() if key in used}
+    if metadata_only:
+        if not saved and references.keys() - used:
+            saved = server.history.previous(session, selection)
+        if saved:
+            # Older approvals include the original spelling in their digest.
+            if selection.get("attacks") != saved["selection"].get("attacks"):
+                return preview(server, session, saved["selection"], legacy=legacy, metadata_only=True, saved=saved)
+            from . import pool_campaign
+            pool_campaign.check_models(server, session, saved["proposal"])
     ticket = secrets.token_hex(16)
     digest = campaign_digest(selection, summary, jobs)
+    if saved and not jobs:
+        reason = pool_campaign.NO_WORKER if session.role == "admin" else pool_campaign.TEST_UNAVAILABLE
+        raise RequestError(409, reason)
+    if saved and digest != saved["proposal"]["digest"]:
+        change = changed_input(saved["proposal"], summary)
+        if change == "worker requirements" and session.role != "admin":
+            change = "test requirements"
+        raise RequestError(409, f"The saved {change} changed. Choose a replacement in Advanced setup.")
     session.pending = ticket, digest, copy.deepcopy(selection), summary, jobs
     return dict(summary, id=ticket, digest=digest)
+
+
+def changed_input(previous, current):
+    if previous["simulator_revision"] != current["simulator_revision"]:
+        return "simulator revision"
+    for old, new in zip(previous["pairs"], current["pairs"]):
+        for field, label in (("task", "task"), ("preset", "environment"), ("reference", "reference"),
+                             ("matches", "scenario selection or plugin"), ("requirements", "worker requirements"),
+                             ("excluded", "scenario exclusions"), ("reason", "combination availability")):
+            if old.get(field) != new.get(field):
+                return label
+    return "test inputs"
 
 
 def campaign_digest(selection, summary, jobs):
@@ -448,6 +485,9 @@ def resolve_campaign(server, session, selection, *, metadata_only=False, coverag
     if coverage_only:
         return rows
     if not any("reason" not in row for row in rows):
+        if metadata_only and session.role != "admin":
+            from .pool_campaign import public_pair
+            rows = [public_pair(row) for row in rows]
         if len(rows) == 1:
             row = rows[0]
             reason = row["reason"]
@@ -634,7 +674,8 @@ def run_status(handler, session, ticket):
         return handler.error(404, "No such run in this session.")
     if run.get("pool"):
         from . import pool_campaign
-        pool_campaign.refresh(handler.server, session, key, run)
+        return pool_campaign.serve(handler, session, session.run_conversations[key], key,
+                                   ticket[len(key):], visit=True)
     if key == ticket:
         return handler.send(200, run)
     for index, child in enumerate(run["results"], 1):

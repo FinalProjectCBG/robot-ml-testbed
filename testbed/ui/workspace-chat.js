@@ -1,7 +1,6 @@
 "use strict";
 
 window.addEventListener("session-ready", () => {
-  if (!profile.chat) return;
   const log = byId("chat-log");
   const form = byId("chat-form");
   const input = byId("chat-input");
@@ -10,6 +9,20 @@ window.addEventListener("session-ready", () => {
   const approve = byId("approve-test");
   const advanced = byId("advanced-setup");
   const badge = byId("chat-agent");
+  let current = 0;
+  window.addEventListener("conversation-opened", ({detail}) => {
+    current++;
+    send.disabled = send.hidden = false;
+    stop.hidden = true;
+    log.replaceChildren();
+    for (const message of detail.messages) {
+      line(message.role === "user" ? "user" : "agent", message.content);
+    }
+  });
+
+  if (!profile.chat) return;
+  if (accountSite) log.querySelector("p").textContent =
+    "Describe your test in your own words. Give a model name, paste a public link or upload a control policy.";
   badge.textContent = profile.chat;
   badge.classList.toggle("scripted", profile.chat === "Scripted demo");
   byId("chat-unavailable").hidden = true;
@@ -24,10 +37,11 @@ window.addEventListener("session-ready", () => {
     log.scrollTop = log.scrollHeight;
   }
 
-  let current = 0;
   async function submit(body, text) {
     const turn = ++current;
-    if (text) line("user", text);
+    // Wait for validation before echoing a link that could contain credentials.
+    const checkLink = accountSite && body.message?.includes("://");
+    if (text && !checkLink) line("user", text);
     input.placeholder = "Reply or change the test…";
     send.disabled = send.hidden = approve.disabled = true;
     stop.hidden = false;
@@ -35,8 +49,10 @@ window.addEventListener("session-ready", () => {
     try {
       const result = await api("workspace/chat", {conversation: profile.conversation, ...body});
       if (turn !== current) return;
+      if (checkLink) line("user", text);
       line("agent", result.reply);
-      if (!body.cancel && !result.preserve && !result.fallback) {
+      if (!body.cancel && !result.preserve && (accountSite || !result.fallback)) {
+        if (accountSite) window.dispatchEvent(new CustomEvent("workspace-links", {detail: result}));
         window.dispatchEvent(new CustomEvent("workspace-draft", {detail: result.draft}));
       }
       if (result.proposal) {
@@ -47,13 +63,13 @@ window.addEventListener("session-ready", () => {
       if (result.fallback) advanced.open = true;
     } catch (error) {
       if (turn !== current) return;
-      window.dispatchEvent(new Event("workspace-reset"));
+      if (!error.preserve) window.dispatchEvent(new Event("workspace-reset"));
       line("agent", error.message);
     } finally {
       if (turn === current) {
         send.disabled = send.hidden = false;
         stop.hidden = true;
-        approve.disabled = !byId("cancel-test").hidden;
+        approve.disabled = !byId("cancel-test").hidden || (accountSite && !byId("approval-note").hidden);
         if (!body.cancel) input.focus({preventScroll: true});
       }
     }
@@ -70,9 +86,10 @@ window.addEventListener("session-ready", () => {
     const message = input.value.trim();
     if (!message || send.disabled) return;
     input.value = "";
-    submit({message}, message);
+    const run = accountSite && byId("run-history")?.value;
+    submit(run ? {message, run} : {message}, message);
   };
   window.addEventListener("workspace-upload", ({detail}) => {
-    if (!advanced.open) submit({upload: detail.id}, "Uploaded " + detail.name);
+    if (!advanced.open) submit({upload: detail.id}, (detail.manifest ? "Selected " : "Uploaded ") + detail.name);
   });
 });

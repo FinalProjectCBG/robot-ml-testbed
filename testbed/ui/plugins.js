@@ -4,6 +4,9 @@ const byId = id => document.getElementById(id);
 const changes = new BroadcastChannel("testbed-session");
 const accountSite = document.body.hasAttribute("data-account");
 let profile;
+const workspaceTab = accountSite && location.pathname === "/workspace"
+  ? history.state?.workspaceTab || crypto.randomUUID().replaceAll("-", "") : null;
+if (workspaceTab) history.replaceState({workspaceTab}, "");
 let blockedPairs = [];
 
 function feedback(message, error = false, target = "run-note") {
@@ -17,17 +20,29 @@ function ended() {
   location.reload();
 }
 
-async function api(path, body) {
+function api(path, body) {
+  if (window.workspaceHistory && ["propose", "campaign", "rerun", "model-links"].includes(path)) {
+    return window.workspaceHistory.edit(() => request(path, body));
+  }
+  return request(path, body);
+}
+
+async function request(path, body) {
   const options = body === undefined ? {} : {
     method: "POST",
     headers: {"Content-Type": "application/json", "X-CSRF-Token": profile?.csrf || ""},
     body: JSON.stringify(body),
   };
+  if (workspaceTab) options.headers = {...options.headers, "X-Workspace-Tab": workspaceTab};
+  if (accountSite && profile) {
+    options.headers = {...options.headers, "X-CSRF-Token": profile.csrf, ...window.workspaceHistory?.headers()};
+  }
   const response = await fetch("/api/" + path, options);
   if (response.ok && response.headers.get("Content-Type") === "application/zip") return response.blob();
   const result = await response.json();
   if (response.status === 401) ended();
-  if (!response.ok) throw Object.assign(new Error(result.error), {status: response.status});
+  if (!response.ok) throw Object.assign(new Error(result.error), {status: response.status, preserve: result.preserve});
+  window.workspaceHistory?.saved(response);
   return result;
 }
 
@@ -39,12 +54,14 @@ async function start() {
       byId("account").hidden = false;
       byId("demo").hidden = !profile.offline_demo;
       byId("end-session").textContent = "Sign out";
-      byId("chat-unavailable").hidden = true;
-      byId("worker-note").textContent = "You can upload models and review test settings. Running a test requires an isolated worker.";
-      byId("approval-note").textContent = profile.worker_block;
-      byId("worker-note").hidden = byId("approval-note").hidden = false;
+      byId("chat-unavailable").hidden = !!profile.chat;
+      byId("chat-unavailable").textContent =
+        "Planning chat is unavailable. Choose a model here and continue in Advanced setup.";
+      byId("worker-note").textContent = profile.role === "admin"
+        ? "Tests run on an isolated worker after your approval." : "Review and approve your test before it starts.";
+      byId("worker-note").hidden = false;
       byId("approve-test").disabled = true;
-      if (byId("plugin-help")) byId("plugin-help").textContent = "Review package contents here. An isolated worker is required to test or enable code.";
+      if (byId("plugin-help")) byId("plugin-help").textContent = "Review the contents and approve only code you trust. Plugins must pass a check before installation.";
     }
     feedback("", false, "session-note");
     sessionStorage.removeItem("testbed-ended");
@@ -61,7 +78,7 @@ byId("new-run").onclick = async () => {
     await api("new-run", {});
     location.reload();
   } catch (error) {
-    byId("workspace-chat").hidden = !profile.chat;
+    byId("workspace-chat").hidden = !accountSite && !profile.chat;
     feedback(error.message, true, "session-note");
   }
 };

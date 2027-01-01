@@ -214,6 +214,7 @@ window.addEventListener("session-ready", () => {
 
   let currentAttacks;
   async function refreshAttacks(selected, draft) {
+    if (draft) pairTasks.checked = !!draft.pairings;
     refreshPairings();
     if (draft?.pairings) {
       for (const box of pairings.querySelectorAll("input")) {
@@ -346,6 +347,17 @@ window.addEventListener("session-ready", () => {
     const scene = {simulator: simulator.value, environments: selectedNames("environment")};
     const oneRun = draft ? draft.one_run_task : taskSettings()?.one_run_task;
     jointControls(scene, oneRun?.success.goal);
+    const missing = scene.environments.filter(id => !choices[scene.simulator]?.some(item => item.id === id));
+    if (workspaceTab && missing.length) {
+      currentScene = scene;
+      currentAttacks = null;
+      const notice = byId("environment-conflict");
+      notice.textContent = "Environment unavailable · " + missing.join(", ") + ". Choose a replacement.";
+      notice.hidden = false;
+      task.disabled = attack.disabled = true;
+      updateAvailability();
+      return;
+    }
     if (draft?.one_run_task) {
       const {instruction, success} = draft.one_run_task;
       byId("one-run-instruction").value = instruction || "";
@@ -399,7 +411,15 @@ window.addEventListener("session-ready", () => {
     environment.disabled = custom.disabled = false;
     const presets = choices[simulator.value] || [];
     environment.replaceChildren(...presets.map(item => new Option(item.label, item.id)));
-    if (presets.some(item => item.id === previous)) environment.value = previous;
+    if (workspaceTab && draft?.environments) {
+      for (const id of draft.environments) {
+        if (presets.some(item => item.id === id)) continue;
+        const option = new Option(id + " (unavailable)", id);
+        option.disabled = true;
+        environment.add(option);
+      }
+    }
+    if ([...environment.options].some(option => option.value === previous)) environment.value = previous;
     extraChoices(environment, draft?.environments);
     if (!draft && byId("advanced-setup").open) byId("setup").dispatchEvent(new Event("change"));
     return refreshTasks(selected, draft);
@@ -463,6 +483,25 @@ window.addEventListener("session-ready", () => {
     reference.replaceChildren();
     reference.parentElement.hidden = true;
   }
+
+  // A partially saved setup starts with the same choices as a fresh visit.
+  const defaults = [simulator, environment, task, attack].map(field => [field, field.options[0]]);
+  window.addEventListener("conversation-opened", () => {
+    for (const [field, option] of defaults) field.replaceChildren(option);
+    for (const field of [model, environment, task, attack]) {
+      byId("extra-" + field.id + "s").replaceChildren();
+    }
+    delete byId("joint-goals").dataset.layout;
+    byId("joint-goals").replaceChildren();
+    byId("one-run-instruction").value = byId("joint-tolerance").value = "";
+    groups.replaceChildren();
+    byId("scenario-scope").selectedIndex = 0;
+    conflict.hidden = true;
+    byId("exclusions").hidden = true;
+    byId("environment-conflict").hidden = true;
+    blockedPairs = [];
+  });
+
   // Populate Advanced through its normal catalog checks. Loading a draft is not an edit.
   window.addEventListener("workspace-draft", ({detail: draft}) => {
     if (draft.models) model.value = draft.models[0];
@@ -471,7 +510,10 @@ window.addEventListener("session-ready", () => {
     custom.checked = !!draft.one_run_task;
     byId("one-run-fields").hidden = !custom.checked;
     task.hidden = custom.checked;
-    pairTasks.checked = !!draft.pairings;
+    // Wait for this draft's model and task choices before checking its pairings.
+    pairTasks.checked = false;
+    byId("pair-options").hidden = true;
+    pairings.replaceChildren();
     all.checked = typeof draft.attacks === "string";
     if (all.checked) byId("scenario-scope").value = draft.attacks === "all scenarios" ? "all" : draft.attacks;
     chosenAttacks = Array.isArray(draft.attacks) ? draft.attacks : draft.attack_types ? [""] : undefined;

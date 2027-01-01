@@ -21,6 +21,11 @@ from urllib.parse import urlsplit
 from .model_sources import recheck
 
 
+HF_XET = re.compile(r"https://cas-bridge\.xethub\.hf\.co/xet-bridge-[a-z0-9-]+/[a-f0-9]+/[a-f0-9]+"
+                    r"(?:\?[^#\\\s]+)?")
+HF_US_CDN = re.compile(r"https://us\.aws\.cdn\.hf\.co/xet-bridge-us/[a-f0-9]{24}/[a-f0-9]{64}\?[^#\\\s]+")
+
+
 class CacheError(ValueError):
     """The worker cannot prepare the approved input."""
 
@@ -34,7 +39,7 @@ def _https(url, size, transfer):
     _, owner, repo, _, rest = target.path.split("/", 4)
     cache = re.escape(f"/api/resolve-cache/models/{owner}/{repo}/{rest}")
     # No proxy settings, cookies, credentials or provider-supplied alternate origins.
-    for _ in range(3):
+    for hop in range(3):
         connection = http.client.HTTPSConnection(target.netloc, timeout=300)
         try:
             path = target.path + ("?" + target.query if target.query else "")
@@ -50,9 +55,7 @@ def _https(url, size, transfer):
                         break
                     if re.fullmatch(cache + r"(?:\?[^#\\\s]+)?", location):
                         location = "https://huggingface.co" + location
-                    elif not re.fullmatch(
-                            r"https://cas-bridge\.xethub\.hf\.co/xet-bridge-[a-z0-9-]+/[a-f0-9]+/[a-f0-9]+"
-                            r"(?:\?[^#\\\s]+)?", location):
+                    elif not (HF_XET.fullmatch(location) or hop == 0 and HF_US_CDN.fullmatch(location)):
                         break
                     target = urlsplit(location)
                     continue

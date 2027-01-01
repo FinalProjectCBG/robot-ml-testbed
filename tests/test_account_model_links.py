@@ -47,7 +47,7 @@ def test_public_policy_review_pins_provider_files_and_size_without_downloading(l
     status, preview = user.request("/api/campaign", selection)
     assert status == 200 and preview["models"] == [model] and preview["pairs"][0]["model"] == model
     status, blocked = user.request("/api/approve", {"id": preview["id"], "digest": preview["digest"]})
-    assert status == 503 and "isolated worker" in blocked["error"]
+    assert status == 503 and "Testing is unavailable" in blocked["error"] and "worker" not in blocked["error"]
 
 
 def test_checkpoint_choices_are_limited_to_the_link_and_the_current_visit(lab, sources):
@@ -432,6 +432,11 @@ def test_compact_browser_picker_keeps_setup_and_shows_the_pinned_review(account_
         page.locator("#chat-input").fill("Test Reach arm")
         page.locator("#send-chat").click()
         expect(page.locator("#model")).to_contain_text("Reach arm")
+        selected = page.get_by_role("status", name="Selected models")
+        expect(selected.get_by_text("✓", exact=True)).to_be_visible()
+        expect(selected).to_contain_text("Reach arm")
+        expect(selected).to_contain_text(SHA[:12])
+        expect(page.locator("#model-answer")).to_be_hidden()
         page.locator("#simulator").select_option("mujoco")
         page.locator("#environment").select_option("long-arm")
         page.locator("#attack").select_option("sensor-offset")
@@ -439,8 +444,12 @@ def test_compact_browser_picker_keeps_setup_and_shows_the_pinned_review(account_
         page.locator("#send-chat").click()
         checkpoint = page.get_by_role("button", name="policies/other.npz", exact=False)
         expect(checkpoint).to_be_visible()
+        expect(selected).not_to_contain_text("policies/other.npz")
         expect(page.locator("#review-test")).to_be_disabled()
         checkpoint.click()
+        expect(selected).to_contain_text("policies/other.npz")
+        expect(selected).to_contain_text("33 bytes")
+        expect(page.locator("#model-answer")).to_be_hidden()
         expect(page.locator("#review-test")).to_be_enabled()
         expect(page.locator("#simulator")).to_have_value("mujoco")
         expect(page.locator("#environment")).to_have_value("long-arm")
@@ -455,15 +464,21 @@ def test_compact_browser_picker_keeps_setup_and_shows_the_pinned_review(account_
             HF, sha="f" * 40, siblings=[{"rfilename": "policies/other.npz", "size": 33, "blobId": "f" * 40}])
         page.locator("#update-model").click()
         expect(review).to_be_hidden()
+        expect(selected).to_contain_text("f" * 12)
         page.locator("#review-test").click()
         expect(review).to_contain_text("f" * 40)
         page.locator("#model-options summary").click()
         page.locator("#named-model").select_option("Reach arm")
         expect(page.locator("#model option:checked")).to_contain_text("Reach arm")
+        expect(selected).to_contain_text("Reach arm")
+        expect(page.locator("#public-link")).to_be_hidden()
+        page.get_by_text("Attach model", exact=True).click()
         page.locator("#public-link").fill(LINK)
         page.locator("#check-model").click()
         expect(page.locator("#model option:checked")).to_contain_text("lab/reach")
         expect(page.locator("#model option:checked")).to_contain_text("arm.npz")
+        expect(selected).to_contain_text("lab/reach")
+        expect(page.locator("#public-link")).to_be_hidden()
         expect(page.locator("#connection")).to_be_hidden()
         browser.close()
 

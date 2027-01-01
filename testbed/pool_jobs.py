@@ -28,6 +28,7 @@ class JobSpec:
     kind: str = "run"
     timeout: int = 3600
     validate: object = None
+    evidence: object = None
 
 
 @dataclass
@@ -35,6 +36,7 @@ class _Job:
     session: object
     campaign: str
     spec: JobSpec
+    position: int = None
     status: str = "queued"
     assignment: str = None
     worker: str = None
@@ -74,8 +76,18 @@ def _eligible(worker, need, *, prior_matches=()):
 
 
 _WAIT = {"offline": "Compatible capacity is offline.", "busy": "Compatible capacity is busy.",
-         "ready": "Waiting for a worker.", "incompatible": "No eligible machine. Review again."}
+         "ready": "Waiting for a worker.", "incompatible": "No eligible machine. Review again.",
+         "cache": "Waiting for model cache space."}
 TRIAL_UNAVAILABLE = "No isolated worker is available. Review the ZIP again when one is ready."
+
+
+def public_wait(reason):
+    return {_WAIT["busy"]: "The queue is busy. Your request will start automatically.",
+            _WAIT["offline"]: "Testing is temporarily unavailable. Your place in the queue is saved.",
+            _WAIT["cache"]: "Waiting to prepare the model.",
+            _WAIT["incompatible"]: "This combination is unavailable. Review your setup.",
+            _WAIT["ready"]: "Waiting to start.",
+            TRIAL_UNAVAILABLE: "Plugin checks are unavailable. Review the ZIP again later."}.get(reason, reason)
 
 
 _FIELDS = {"start": {"reuse"}, "progress": {"completed", "total"}, "poll": set(),
@@ -123,7 +135,8 @@ class PoolJobs:
                 else:
                     job.compatible.discard(worker["id"])
 
-    def _release(self, job, status):
+    def _release(self, job, status, evidence=None):
+        self._record(job, status, evidence)
         job.status = status
         job.worker = job.assignment = job.executor = job.gpu = None
         session = job.session
@@ -132,11 +145,16 @@ class PoolJobs:
         if not any(j.session is session and j.campaign == job.campaign and
                    (j.assignment or j.status == "queued") for j in self.jobs):
             session.cancellations.pop(job.campaign, None)
+            self.server.history.release(session, job.campaign)
             session.idle_until = self.server.clock() + self.idle_timeout
 
     def _can_claim(self, worker, job, now):
         return (worker["id"] != job.previous and job.shortages.get(worker["id"], now) <= now
                 and self._slot(worker, job.spec.need) is not None)
+
+    def _stop(self, job, after):
+        self._record(job, "stopping")
+        job.status, job.after_stop = "stopping", after
 
     def _refresh(self, db):
         workers = self.pool.inventory(db)
@@ -152,7 +170,7 @@ class PoolJobs:
             if not job.assignment:
                 continue
             if job.status == "running" and self.server.clock() >= job.deadline:
-                job.status, job.after_stop = "stopping", "interrupted"
+                self._stop(job, "interrupted")
             worker = by_id.get(job.worker)
             if (worker and worker["health"] == "healthy" and not worker["cleanup_required"]
                     and worker["generation"] == job.generation):
@@ -160,7 +178,7 @@ class PoolJobs:
                         not _eligible(worker, job.spec.need)
                         or worker["mode"] == "paused" and any(
                             self._can_claim(other, job, self.server.clock()) for other in workers)):
-                    job.status, job.after_stop = "stopping", "queued"
+                    self._stop(job, "queued")
                 continue
             if job.status == "preparing" and job.previous is None:
                 job.previous = job.worker
@@ -222,7 +240,7 @@ class PoolJobs:
                 job.spec = JobSpec(job.spec.need, {})
         self.jobs = [job for job in self.jobs if job.session is not session]
 
-    def submit(self, session, campaign, specs):
+    def submit(self, session, campaign, specs, *, save_run=False):
         with self.pool.transaction() as db, self.server.session_lock:
             self._access(db, session)
             workers = self._refresh(db)
@@ -243,11 +261,22 @@ class PoolJobs:
                     raise RequestError(503, TRIAL_UNAVAILABLE)
                 if availability == "incompatible":
                     raise RequestError(409, _WAIT["incompatible"])
+            jobs = [_Job(session, campaign, replace(spec, payload=deepcopy(spec.payload)),
+                         position=i if save_run else None,
+                         compatible={w["id"] for w in workers if _eligible(w, spec.need)})
+                    for i, spec in enumerate(specs)]
+            # Pool transaction -> session lock -> history writer. Commit the
+            # approval and its reservation before the first claim is possible.
+            if save_run:
+                with self.server.history.approval(session, campaign, len(jobs), pool=True):
+                    pass
             session.cancellations[campaign] = threading.Event()
-            for spec in specs:
-                compatible = {w["id"] for w in workers if _eligible(w, spec.need)}
-                self.jobs.append(_Job(session, campaign, replace(spec, payload=deepcopy(spec.payload)),
-                                      compatible=compatible))
+            self.jobs.extend(jobs)
+
+    def _record(self, job, status=None, evidence=None):
+        if job.position is not None and job.session:
+            self.server.history.progress(job.campaign, job.position, status or job.status, job.completed,
+                                         job.total, job.reuse, evidence)
 
     def status(self, session, campaign):
         with self.pool.transaction() as db, self.server.session_lock:
@@ -263,7 +292,7 @@ class PoolJobs:
                         now = self.server.clock()
                         if (job.shortages and any(job.shortages.get(w["id"], now) > now for w in candidates)
                                 and not any(self._can_claim(w, job, now) for w in candidates)):
-                            reason = "Waiting for model cache space."
+                            reason = _WAIT["cache"]
                     if job.status == "invalid":
                         reason = "Approved inputs or requirements changed. Review again."
                     rows.append({"status": job.status, "reason": reason, "completed": job.completed,
@@ -307,6 +336,7 @@ class PoolJobs:
             job.worker = worker["id"]
             job.generation = worker["generation"]
             job.deadline = job.session.expires
+            self._record(job)
             return {"assignment": job.assignment, "kind": job.spec.kind, "payload": job.spec.payload,
                     "remaining": job.session.expires - now}
 
@@ -351,7 +381,7 @@ class PoolJobs:
                 raise RequestError(404, "Unknown job.")
             for job in jobs if index is None else [jobs[index]]:
                 if job.assignment:
-                    job.status, job.after_stop = "stopping", "cancelled"
+                    self._stop(job, "cancelled")
                 elif job.status == "queued":
                     self._release(job, "cancelled")
 
@@ -365,6 +395,13 @@ class PoolJobs:
 
     def event(self, authorization, data):
         _validate_event(data)
+        if data["action"] == "finish" and data["cleaned"]:
+            with self.pool.transaction() as db, self.server.session_lock:
+                _, job = self._assignment(db, authorization, data)
+                prepare = job.spec.evidence if job.status == "running" else None
+            # Validate the potentially large result outside both locks. Check
+            # the assignment and access again below before committing it.
+            evidence = prepare(data["result"]) if prepare else None
         if data["action"] == "start":
             with self.pool.transaction() as db, self.server.session_lock:
                 worker, job = self._assignment(db, authorization, data)
@@ -400,7 +437,7 @@ class PoolJobs:
                 return {}
             if action == "start" and job.status == "preparing":
                 if not valid:
-                    job.status, job.after_stop = "stopping", "invalid"
+                    self._stop(job, "invalid")
                     return {"stop": True}
                 slot = self._slot(worker, job.spec.need)
                 if not slot:
@@ -411,6 +448,7 @@ class PoolJobs:
                 job.reuse = data["reuse"]
                 now = self.server.clock()
                 job.deadline = min(job.deadline, now + job.spec.timeout)
+                self._record(job)
                 return dict(slot, remaining=job.deadline - now)
             if action == "progress" and job.status == "running":
                 done, total = data["completed"], data["total"]
@@ -418,8 +456,16 @@ class PoolJobs:
                         or not job.completed <= done <= total or job.total and job.total != total):
                     raise RequestError(400, "Invalid job progress.")
                 job.completed, job.total = done, total
+                self._record(job)
                 return {"stop": False, "remaining": job.deadline - self.server.clock()}
             if action == "finish" and job.status == "running" and data.get("cleaned") is True:
+                if job.spec.evidence:
+                    if evidence is None:
+                        self._release(job, "interrupted")
+                    else:
+                        job.completed = job.total = evidence[2]
+                        self._release(job, "complete", evidence)
+                    return {}
                 if job.spec.kind == "trial" and (set(data["result"]) != {"passed"}
                                                  or data["result"]["passed"] is not True):
                     self._release(job, "interrupted")

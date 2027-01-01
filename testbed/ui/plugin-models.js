@@ -9,6 +9,7 @@ window.addEventListener("session-ready", () => {
   const machine = byId("machine");
   const check = byId("check-machine");
   let pending = null, edits = 0;
+  let uploadError;
 
   function discard(proposal) {
     return api("campaign/discard", {id: proposal.id}).catch(failure);
@@ -29,10 +30,27 @@ window.addEventListener("session-ready", () => {
   }
 
   function addModel(item) {
+    if (workspaceTab) {
+      // A retry can use another picker. Keep unrelated run notices and pending checkpoint choices.
+      if (byId("run-note").textContent === uploadError) feedback("");
+      uploadError = undefined;
+      if (byId("model-feedback").classList.contains("error")) byId("model-answer").hidden = true;
+    }
+    if ([...model.options].some(option => option.value === item.id)) {
+      model.value = item.id;
+      return;
+    }
     const label = item.model_type ? modelLabel(item) : `${item.name} · ${item.sha256.slice(0, 8)}`;
     if (model.disabled) model.replaceChildren();
     const choice = new Option(label, item.id);
     choice.dataset.name = item.name;
+    if (workspaceTab) {
+      const pin = item.manifest;
+      if (pin) choice.dataset.checkpoint = pin.checkpoint;
+      choice.dataset.source = pin ? "Rev. " + pin.revision.slice(0, 12) + " · " + pin.size.toLocaleString() + " bytes"
+        : "Private upload · " + item.sha256.slice(0, 8);
+      choice.title = pin ? [pin.repository, pin.checkpoint, pin.revision].join(" · ") : "SHA-256 " + item.sha256;
+    }
     if (item.manifest) choice.dataset.linked = "yes";
     choice.dataset.family = item.model_type || "control-policy";
     model.add(choice);
@@ -49,22 +67,65 @@ window.addEventListener("session-ready", () => {
     feedback(error.message, true);
   }
 
+  function uploadFailure(error) {
+    uploadError = error.message;
+    failure(error);
+  }
+
   async function initialize() {
     const [catalog, machines] = await Promise.all([api("models"), accountSite ? {allowed: []} : api("machines")]);
-    catalog.forEach(addModel);
-    if (catalog.length) model.dispatchEvent(new Event("change"));
+    if (!workspaceTab) {
+      catalog.forEach(addModel);
+      if (catalog.length) model.dispatchEvent(new Event("change"));
+    }
     if (machine) {
       machines.allowed.forEach(name => machine.add(new Option(name, name)));
       if (machines.last) showCheck(machines.last);
       byId("connection").hidden = !machines.allowed.length;
     }
     if (accountSite) linkedModels(model, addModel, resetReview);
+    if (workspaceTab) {
+      const options = byId("model-options");
+      const saved = byId("saved-upload");
+      options.querySelector("summary").textContent = "Saved uploads & links";
+      options.addEventListener("toggle", async () => {
+        if (!options.open) return;
+        try {
+          const items = await api("conversations/uploads");
+          saved.replaceChildren(new Option("Choose an upload", ""),
+            ...items.map(item => new Option(modelLabel(item), item.id)));
+          byId("reuse-upload").hidden = !items.length;
+        } catch (error) { failure(error); }
+      });
+      byId("reuse-upload").onsubmit = async event => {
+        event.preventDefault();
+        const id = saved.value;
+        const current = profile.conversation;
+        resetReview();
+        byId("use-upload").disabled = true;
+        try {
+          const item = await window.workspaceHistory.edit(() => api("conversations/uploads", {id}));
+          if (current !== profile.conversation) return;
+          addModel(item);
+          model.dispatchEvent(new Event("change"));
+          window.dispatchEvent(new CustomEvent("workspace-upload", {detail: item}));
+        } catch (error) { if (current === profile.conversation) uploadFailure(error); }
+        finally { byId("use-upload").disabled = false; }
+      };
+      window.addEventListener("conversation-opened", ({detail}) => {
+        model.replaceChildren(new Option("Select a model above", ""));
+        model.disabled = true;
+        detail.models.forEach(addModel);
+      });
+    }
     upload.disabled = false;
+    window.dispatchEvent(new Event("models-ready"));
   }
 
   upload.onchange = async () => {
     const file = upload.files[0];
     if (!file) return;
+    const current = profile.conversation;
     resetReview();
     upload.disabled = true;
     feedback("");
@@ -72,16 +133,18 @@ window.addEventListener("session-ready", () => {
       if (file.size > 4 * 1024 * 1024) throw new Error("Choose a model up to 4 MiB.");
       const response = await fetch("/api/models", {
         method: "POST",
-        headers: {"X-CSRF-Token": profile.csrf, "X-Model-Name": file.name, "Content-Type": "application/octet-stream"},
+        headers: {...window.workspaceHistory?.headers(), "X-CSRF-Token": profile.csrf, "X-Model-Name": file.name, "Content-Type": "application/octet-stream"},
         body: file,
       });
       if (response.status === 401) return ended();
       const result = await response.json();
+      if (current !== profile.conversation) return;
       if (!response.ok) throw new Error(result.error);
+      window.workspaceHistory?.saved(response);
       addModel(result);
       model.dispatchEvent(new Event("change"));
       window.dispatchEvent(new CustomEvent("workspace-upload", {detail: result}));
-    } catch (error) { failure(error); }
+    } catch (error) { if (current === profile.conversation) uploadFailure(error); }
     finally { upload.disabled = false; upload.value = ""; }
   };
 
@@ -242,8 +305,9 @@ window.addEventListener("session-ready", () => {
   function showProposal(result) {
     approve.hidden = false;
     if (accountSite) {
-      approve.disabled = !result.pool;
-      byId("approval-note").hidden = !!result.pool;
+      approve.disabled = !(result.can_approve ?? result.pool);
+      byId("approval-note").textContent = approve.disabled ? result.approval_block ?? profile.worker_block : "";
+      byId("approval-note").hidden = !approve.disabled;
     }
     byId("review-reference").hidden = true;
     pending = {id: result.id, digest: result.digest};
@@ -345,6 +409,9 @@ window.addEventListener("session-ready", () => {
     a.textContent = label;
     a.target = "_blank";
     a.rel = "noopener";
+    if (url.startsWith("/api/conversations/")) {
+      a.download = label === "Report" ? "report.txt" : "steps.jsonl";
+    }
     return a;
   }
 
@@ -356,7 +423,7 @@ window.addEventListener("session-ready", () => {
       return [status, progress, source[part.reuse]].filter(Boolean).join(" · ");
     }
     if (part.status === "starting" || part.status === "running") {
-      const remote = {queued: "Queued on worker", uploading: "Sending test files", "copying back": "Reading results"};
+      const remote = {queued: accountSite ? "Queued" : "Queued on worker", uploading: "Sending test files", "copying back": "Reading results"};
       const stage = remote[part.stage] || (part.status === "starting" ? "Starting" : "Running");
       const scenario = part.current_scenario === "baseline" ? "Clean baseline" : part.current_scenario;
       return [stage, scene, scenario].filter(Boolean).join(" · ");
@@ -387,7 +454,7 @@ window.addEventListener("session-ready", () => {
       const pin = part.model.manifest;
       details.textContent = pin ? "Revision " + pin.revision : "SHA-256 " + part.model.sha256;
       card.append(details);
-      if (["queued", "preparing", "running", "stopping"].includes(part.status)) {
+      if (id && ["queued", "preparing", "running", "stopping"].includes(part.status)) {
         const remaining = document.createElement("span");
         remaining.className = "session-remaining";
         header.append(remaining);
@@ -483,6 +550,7 @@ window.addEventListener("session-ready", () => {
   }
 
   function showReport(state, id) {
+    if (state.can_cancel === false) id = null;
     byId("result-model").textContent = [...state.models.map(model => {
       const hash = model.weights_sha256 || model.sha256 || model.fingerprint;
       return [model.model_type ? modelLabel(model) : model.name, hash?.slice(0, 12)].filter(Boolean).join(" · ");
@@ -511,16 +579,91 @@ window.addEventListener("session-ready", () => {
     byId("test-results").hidden = false;
   }
 
-  async function followRun(id) {
+  const picker = byId("run-history");
+  const rerun = byId("review-rerun");
+  let runs = [], display = 0;
+
+  async function reviewRerun(state, view) {
+    resetReview();
+    const reviewed = edits;
+    rerun.disabled = true;
+    feedback("Checking saved inputs…");
+    try {
+      const result = await api("rerun", {id: state.id});
+      if (view !== display || edits !== reviewed) return discard(result);
+      result.models.forEach(addModel);
+      window.dispatchEvent(new CustomEvent("workspace-draft", {detail: state.selection}));
+      feedback("");
+      showProposal(result);
+    } catch (error) {
+      if (view !== display) return;
+      byId("advanced-setup").open = true;
+      failure(error);
+    } finally {
+      if (view === display) rerun.disabled = false;
+    }
+  }
+
+  function showApproval(state) {
+    const {proposal} = state;
+    const partial = proposal.partial ? "Partial selection" : "Full selection";
+    byId("approval-credit").textContent = "Approved by " + state.approved_by + " · " + partial;
+    const work = byId("approved-work");
+    work.replaceChildren();
+    function paragraph(...lines) {
+      const item = document.createElement("p");
+      item.textContent = lines.filter(Boolean).join("\n");
+      work.append(item);
+    }
+    paragraph(proposal.environment + " · " + proposal.simulator_revision, ...proposal.assumptions);
+    for (const pair of proposal.pairs) {
+      const model = pair.model;
+      paragraph(model.name + " · " + pair.preset.label, taskDescription(pair.task),
+        model.manifest ? model.manifest.checkpoint + " · " + model.manifest.revision : model.sha256,
+        pair.preset.scene_sha256, pair.reference && referenceDescription(pair.reference),
+        pair.reason || limitDescription(pair.limits),
+        ...(pair.matches || []).map(match => match.name + " · " + match.digest),
+        ...Object.entries(pair.excluded || {}).map(([name, reason]) => "Excluded " + name + " · " + reason));
+    }
+    paragraph("Proposal · " + proposal.digest);
+  }
+
+  function showRuns(selected) {
+    picker.replaceChildren(...runs.map((run, i) => new Option(
+      "Run " + (runs.length - i) + " · " + new Date(run.approved_at * 1000).toLocaleString() + " · " + run.status,
+      run.id)));
+    picker.value = selected;
+    byId("saved-runs").hidden = !runs.length;
+  }
+
+  if (picker) {
+    picker.onchange = () => followRun(picker.value, runs.find(run => run.id === picker.value));
+    window.addEventListener("conversation-opened", ({detail}) => {
+      display++;
+      runs = detail.runs;
+      showRuns(runs[0]?.id);
+      cancel.hidden = true;
+      delete review.dataset.busy;
+      if (runs.length) picker.onchange();
+    });
+  }
+
+  async function followRun(id, saved) {
+    const view = ++display;
+    if (rerun) rerun.hidden = true;
     review.dataset.busy = "yes";
     review.disabled = approve.disabled = true;
     try {
       if (!id) id = (await api("approve", pending)).id;
+      if (view !== display) return;
+      window.workspaceHistory?.refresh();
       pending = null;
       resetReview();
+      if (picker) byId("approval-info").open = false;
       byId("test-results").hidden = true;
       byId("comparison").replaceChildren();
-      cancel.disabled = cancel.hidden = false;
+      cancel.disabled = false;
+      cancel.hidden = !!saved;
       cancel.onclick = async () => {
         cancel.disabled = true;
         try { await api("runs/" + id + "/cancel", {}); }
@@ -529,24 +672,43 @@ window.addEventListener("session-ready", () => {
       let state;
       do {
         try {
-          state = await api("runs/" + id);
+          state = await api(saved ? saved.url.slice(5) : "runs/" + id);
         } catch (error) {
+          if (view !== display) return;
           if (error.status >= 400 && error.status < 500) throw error;
           feedback("Reconnecting to the current test…");
           await new Promise(resolve => setTimeout(resolve, 1000));
           continue;
         }
+        if (view !== display) return;
+        if (picker && state.proposal) {
+          cancel.hidden = !state.can_cancel;
+          const item = runs.find(run => run.id === id);
+          if (!item) runs.unshift({id, approved_at: state.approved_at, status: state.status,
+            url: "/api/conversations/" + profile.conversation + "/runs/" + id});
+          else item.status = state.status;
+          showRuns(id);
+          showApproval(state);
+        }
         if (["complete", "failed", "partial", "cancelled", "interrupted", "invalid"].includes(state.status)) break;
-        if (state.pool || state.pairs.length > 1) showReport(state, id);
+        if (accountSite || state.pairs.length > 1) showReport(state, id);
         if (state.status === "cancelling") feedback("Cancelling");
-        else if (state.pool || state.pairs.length > 1) feedback("");
+        else if (accountSite || state.pairs.length > 1) feedback("");
         else feedback(progressLabel(state.results[0], state.simulator + " · " + state.preset.label));
         await new Promise(resolve => setTimeout(resolve, 300));
       } while (true);
       feedback(state.error || (state.status === "cancelled" ? "Run cancelled" : ""), !!state.error);
       showReport(state, id);
-    } catch (error) { resetReview(); failure(error); }
+      if (rerun && state.proposal) {
+        rerun.disabled = rerun.hidden = false;
+        rerun.onclick = () => reviewRerun(state, view);
+      }
+    } catch (error) {
+      if (view === display) { resetReview(); failure(error); }
+    }
     finally {
+      if (view !== display) return;
+      window.workspaceHistory?.storage();
       cancel.hidden = true;
       approve.disabled = false;
       delete review.dataset.busy;
@@ -555,11 +717,11 @@ window.addEventListener("session-ready", () => {
   }
 
   approve.onclick = () => { if (pending) followRun(); };
-  if (profile.active_run || profile.last_run) followRun(profile.active_run || profile.last_run);
+  if (!workspaceTab && (profile.active_run || profile.last_run)) followRun(profile.active_run || profile.last_run);
   initialize().catch(failure);
 });
 
-// The shared site accepts model choices only. Operator chat and tools stay private.
+// Keep the model picker usable with or without Workspace chat.
 function linkedModels(model, addModel, resetReview) {
   const chat = byId("chat-input");
   const link = byId("public-link");
@@ -574,11 +736,6 @@ function linkedModels(model, addModel, resetReview) {
   for (const name of catalog) names.add(new Option(name, name));
   if (!catalog.length) byId("model-options").querySelector("summary").textContent = "Enter a public link";
   if (!model.value) model.options[0].textContent = "Select a model above";
-  byId("workspace-chat").hidden = false;
-  byId("chat-log").textContent = "Send a public Hugging Face or GitHub link" +
-    (catalog.length ? " or a model name" : "") + ". Weights download only after approval.";
-  chat.placeholder = catalog.length ? "Try " + catalog[0] : "Paste a public model link";
-  chat.setAttribute("aria-label", "Choose a model by chat");
   model.after(update);
 
   function showUpdate() {
@@ -610,6 +767,7 @@ function linkedModels(model, addModel, resetReview) {
   }
 
   async function choose(body) {
+    const current = profile.conversation;
     resetReview();
     review.dataset.choosing = "yes";
     review.disabled = true;
@@ -620,6 +778,7 @@ function linkedModels(model, addModel, resetReview) {
     answer.textContent = "Checking model metadata…";
     try {
       const result = await api("model-links", body);
+      if (current !== profile.conversation) return;
       if (body.discard) {
         ready();
         byId("model-answer").hidden = true;
@@ -628,14 +787,20 @@ function linkedModels(model, addModel, resetReview) {
       if (result.choices) return showCheckpoints(result.choices);
       if (body.update) {
         for (const option of [...model.options]) if (option.value === body.update) option.remove();
+        for (const box of byId("pairings").querySelectorAll("input")) {
+          if (box.dataset.model === body.update) box.dataset.model = result.model.id;
+        }
       }
       addModel(result.model);
       model.dispatchEvent(new Event("change"));
       const pin = result.model.manifest;
-      answer.textContent = [result.model.name, pin.checkpoint, "Revision " + pin.revision.slice(0, 12),
+      if (workspaceTab) byId("model-answer").hidden = true;
+      else answer.textContent = [result.model.name, pin.checkpoint, "Revision " + pin.revision.slice(0, 12),
         pin.size.toLocaleString() + " bytes"].join(" · ");
       ready();
+      if (profile.chat) window.dispatchEvent(new CustomEvent("workspace-upload", {detail: result.model}));
     } catch (error) {
+      if (current !== profile.conversation) return;
       ready();
       answer.classList.add("error");
       answer.textContent = error.message;
@@ -645,13 +810,33 @@ function linkedModels(model, addModel, resetReview) {
   }
 
   if (profile.checkpoints.length) showCheckpoints(profile.checkpoints);
+  window.addEventListener("conversation-opened", ready);
+  window.addEventListener("workspace-draft", showUpdate);
   model.addEventListener("change", showUpdate);
   showUpdate();
-  byId("chat-form").onsubmit = event => {
-    event.preventDefault();
-    choose({message: chat.value.trim()});
-    chat.value = "";
-  };
+  if (profile.chat) {
+    window.addEventListener("workspace-links", ({detail}) => {
+      if (detail.choices) {
+        choices.replaceChildren();
+        showCheckpoints(detail.choices);
+      }
+      for (const item of detail.linked) {
+        if (![...model.options].some(option => option.value === item.id)) addModel(item);
+      }
+      showUpdate();
+    });
+  } else {
+    byId("workspace-chat").hidden = false;
+    byId("chat-log").textContent = "Send a public Hugging Face or GitHub link" +
+      (catalog.length ? " or a model name" : "") + ". Weights download only after approval.";
+    chat.placeholder = catalog.length ? "Try " + catalog[0] : "Paste a public model link";
+    chat.setAttribute("aria-label", "Choose a model by chat");
+    byId("chat-form").onsubmit = event => {
+      event.preventDefault();
+      choose({message: chat.value.trim()});
+      chat.value = "";
+    };
+  }
   byId("model-link-form").onsubmit = event => {
     event.preventDefault();
     choose({link: link.value.trim()});

@@ -1,6 +1,7 @@
 """Wire format for the trusted worker's selected model files, never a repository tree."""
 import hashlib
 import inspect
+import json
 import re
 
 from .adapters import content_sha256
@@ -12,6 +13,17 @@ from .request import REQUEST_REQUIRED
 
 ADAPTERS = {"control-policy": "numpy-mlp", "llm-planner": "transformers", "vla": "smolvla"}
 SHARD = r"model-[0-9]{5}-of-[0-9]{5}\.safetensors"
+
+
+# One CPU smoke test, bound to the exact reviewed table and all seven public
+# files (wire names, sizes and digests). Never infer CPU support from file size.
+DEMO_TABLE = "bd7771380ba750432f884a8aa6fa18ef4e19eec4ffa996faa6f4479d64749b83"
+TINY_QWEN_FILES = "3b382202eddf585b8c8b6163c34d501a2b172b9f193c87fb31a3baf5b3f0d61d"
+
+
+def cpu_planner_bundle(files, simulator_digest):
+    return (simulator_digest == DEMO_TABLE
+            and hashlib.sha256(json.dumps(sorted(files)).encode()).hexdigest() == TINY_QWEN_FILES)
 
 
 def simulator_revision(catalog, name):
@@ -102,7 +114,7 @@ def _settings(path):
     return settings
 
 
-def _model(folder, adapter):
+def _model(folder, adapter, *, cpu_smoke=False):
     if adapter == "numpy-mlp":
         path = folder / "policy.npz"
         policy_inputs(path.read_bytes())
@@ -111,8 +123,6 @@ def _model(folder, adapter):
             raise ValueError("Unsupported checkpoint")
         path = folder
     else:
-        import json
-
         config = _settings(folder / "config.json")
         architectures = {"qwen2": "Qwen2ForCausalLM", "llama": "LlamaForCausalLM", "mistral": "MistralForCausalLM"}
         if (config["architectures"] != [architectures[config["model_type"]]]
@@ -126,8 +136,11 @@ def _model(folder, adapter):
                 raise ValueError("Invalid shard index")
         # The trusted config selects a local backend. No provider settings come from the link.
         path = folder.with_suffix(".json")
-        path.write_text(json.dumps({"backend": "transformers", "model": "local", "max_tokens": 1024,
-                                    "options": {"path": str(folder), "sha256": content_sha256(folder)}}))
+        options = {"path": str(folder), "sha256": content_sha256(folder)}
+        if cpu_smoke:
+            options["dtype"] = "float32"
+        path.write_text(json.dumps({"backend": "transformers", "model": "local",
+                                    "max_tokens": 64 if cpu_smoke else 1024, "options": options}))
         adapter = "api-planner"
     return {"adapter": adapter, "path": str(path), "sha256": content_sha256(path)}
 
@@ -139,7 +152,9 @@ def receive_models(header, source, directory):
     for name, size, expected in header["files"]:
         _receive(directory / name, size, expected, source)
     adapter = request["model"]["adapter"]
-    request["model"] = _model(directory / "model", adapter)
+    simulator = next((p["digest"] for p in header["plugins"] if p["kind"] == "simulator"), None)
+    request["model"] = _model(directory / "model", adapter,
+                              cpu_smoke=cpu_planner_bundle(header["files"], simulator))
     if "reference" in request:
         reference = _model(directory / "reference", adapter)
         if reference["sha256"] == request["model"]["sha256"]:

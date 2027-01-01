@@ -289,7 +289,7 @@ class PluginHandler(BaseHTTPRequestHandler):
         if self.path == "/api/session" and self.command == "GET":
             return self.send(200, session.profile())
         if self.path == "/api/new-run" and self.command == "POST":
-            if session.cancellations:
+            if session.cancellations and not self.worker_block:
                 return self.error(409, "Finish or cancel the current test before starting a new run.")
             session.pending = None
             session.chat_turn = None
@@ -335,7 +335,7 @@ class PluginHandler(BaseHTTPRequestHandler):
                     session.review = review(self.read_body(ZIP_LIMIT, "application/zip"), kind)
                     if self.worker_block:
                         from .plugin_trials import describe
-                        describe(self.server, session.review)
+                        describe(self.server, session.review, admin=session.role == "admin")
                 except ValueError:
                     return self.error(400, "Choose a valid plugin ZIP with a manifest and source.")
                 return self.send(200, session.review)

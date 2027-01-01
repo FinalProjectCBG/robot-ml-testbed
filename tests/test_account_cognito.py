@@ -85,15 +85,18 @@ def provider(monkeypatch):
             self.respond({"id_token": token})
 
         def do_GET(self):
-            assert self.path == "/us-east-1_Example/.well-known/jwks.json"
+            assert self.path == start.expected_jwks
             self.respond({"keys": [{"kid": "current", "alg": "RS256", "use": "sig", **key, **start.jwk}]})
 
-    def local(host, **options):
-        assert host in ("testbed.auth.us-east-1.amazoncognito.com", "cognito-idp.us-east-1.amazonaws.com")
-        return http.client.HTTPConnection(*site.server_address, timeout=5)
+    # urllib reads connection class attributes when it builds an opener, even for HTTP.
+    class LocalConnection(http.client.HTTPConnection):
+        def __init__(self, host, **options):
+            assert host in ("testbed.auth.us-east-1.amazoncognito.com", "cognito-idp.us-east-1.amazonaws.com")
+            super().__init__(*site.server_address, timeout=5)
 
-    def start(client, **changes):
+    def start(client, *, expected_pool=CONFIG["pool_id"], **changes):
         assert client.request("/auth/login")[0] == 303
+        start.expected_jwks = f"/{expected_pool}/.well-known/jwks.json"
         params.update(url.parse_qs(url.urlsplit(client.headers["Location"]).query))
         claims.clear()
         claims.update(changes)
@@ -102,7 +105,7 @@ def provider(monkeypatch):
     params = {}
     start.exchanges = exchanges
     start.jwk = {}
-    monkeypatch.setattr(http.client, "HTTPSConnection", local)
+    monkeypatch.setattr(http.client, "HTTPSConnection", LocalConnection)
     with ThreadingHTTPServer(("127.0.0.1", 0), HostedPage) as site:
         threading.Thread(target=site.serve_forever, args=(0.05,), daemon=True).start()
         yield start

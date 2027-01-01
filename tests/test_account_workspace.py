@@ -77,11 +77,14 @@ def test_review_is_private_and_neither_moderator_nor_admin_can_activate_code(lab
         for kind, files in (("attack", attack), ("simulator", grid())):
             status, review = preview(reviewer, archive(files)) if kind == "attack" else preview_simulator(reviewer, files)
             assert status == 200 and review["files"] == files and review["kind"] == kind
-            assert "isolated worker" in review["warning"]
+            expected = "isolated worker" if reviewer is admin else "Plugin checks are unavailable"
+            assert expected in review["warning"]
+            assert ("worker" in review["warning"]) == (reviewer is admin)
             approval = {"digest": review["digest"]}
             assert demo_user(base, "alex").request("/api/plugins/enable", approval)[0] == 409
             status, blocked = reviewer.request("/api/plugins/enable", approval)
-            assert status == 503 and "isolated worker" in blocked["error"]
+            assert status == 503 and expected in blocked["error"]
+            assert ("worker" in blocked["error"]) == (reviewer is admin)
             assert reviewer.request("/api/plugins/discard", approval)[0] == 200
             assert reviewer.request("/api/plugins/enable", approval)[0] == 409
     assert not sentinel.exists() and not list(catalog.iterdir()) and not list(simulators.iterdir())
@@ -229,7 +232,7 @@ def test_review_uses_real_choices_but_only_the_owner_can_reach_the_worker_block(
         assert admin.request("/api/approve", approval)[0] == 409
         assert user.request("/api/approve", dict(approval, role="admin"))[0] == 409
         status, blocked = user.request("/api/approve", approval)
-        assert status == 503 and "isolated worker" in blocked["error"]
+        assert status == 503 and "Testing is unavailable" in blocked["error"] and "worker" not in blocked["error"]
         for client in (admin, user):
             for link in ("", "/1/report", "/1/log-0", "/1/replay"):
                 assert client.request("/api/runs/" + proposal["id"] + link)[0] == 404
@@ -253,7 +256,8 @@ def test_chrome_shows_private_setup_and_worker_limits_for_each_role(lab, tmp_pat
         page.locator("#demo-continue").click()
         page.get_by_role("link", name="Open Workspace").click()
         expect(page.locator("#workspace")).to_be_visible()
-        expect(page.locator("#worker-note")).to_contain_text("isolated worker")
+        expected = "isolated worker" if name == "alex" else "Review and approve"
+        expect(page.locator("#worker-note")).to_contain_text(expected)
         expect(page.locator("#connection")).not_to_be_visible()
         expect(page.locator("#demo")).to_be_visible()
         return page
@@ -287,9 +291,12 @@ def test_chrome_shows_private_setup_and_worker_limits_for_each_role(lab, tmp_pat
         expect(reviewer.locator("#manage-plugins")).to_be_visible()
         expect(reviewer.locator("#open-catalog")).not_to_be_visible()
         expect(reviewer.locator("#upload-data")).not_to_be_visible()
+        guide = reviewer.locator("#simulator-guide").text_content()
+        assert "MuJoCo" in guide and "execution machine" not in guide
         reviewer.get_by_role("button", name="Attack manifest").click()
         expect(reviewer.locator("#attack-guide")).not_to_contain_text("host’s permissions")
-        expect(reviewer.locator("#attack-guide")).to_contain_text("isolated worker")
+        expect(reviewer.locator("#attack-guide")).to_contain_text("isolated check")
+        expect(reviewer.locator("#attack-guide")).not_to_contain_text("worker")
         with reviewer.expect_download() as download:
             reviewer.get_by_role("link", name="Download angle-offset.zip").click()
         package = tmp_path / "angle-offset.zip"
@@ -297,7 +304,8 @@ def test_chrome_shows_private_setup_and_worker_limits_for_each_role(lab, tmp_pat
         reviewer.locator("#attack-guide button").click()
         reviewer.locator("#upload-attack").set_input_files(package)
         expect(reviewer.locator("#review-heading")).to_have_text("Review attack")
-        expect(reviewer.locator("#plugin-warning")).to_contain_text("isolated worker")
+        expect(reviewer.locator("#plugin-warning")).to_contain_text("Plugin checks are unavailable")
+        expect(reviewer.locator("#plugin-warning")).not_to_contain_text("worker")
         expect(reviewer.locator("#enable-plugin")).to_be_disabled()
         reviewer.locator("#dismiss-plugin").click()
         reviewer.get_by_role("link", name="Workspace", exact=True).click()

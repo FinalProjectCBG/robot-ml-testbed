@@ -102,7 +102,8 @@ def test_offline_pool_walkthrough(offline_pool, page, chrome, transfers, uploads
         expect(rows).to_have_count(4)
         expect(rows.filter(has_text="1 of 2")).to_have_count(3, timeout=15000)
         expect(summary).to_have_text("3 running · 1 queued")
-        expect(rows.last).to_contain_text("Compatible capacity is busy")
+        expect(rows.last).to_contain_text("The queue is busy")
+        expect(rows.last).not_to_contain_text("capacity")
         expect(rows.filter(has_text="Fetched")).to_have_count(1)
         expect(rows.first).to_contain_text("Default")
         expect(rows.nth(1)).to_contain_text("Long arm")
@@ -128,9 +129,14 @@ def test_offline_pool_walkthrough(offline_pool, page, chrome, transfers, uploads
 
         # Select the same public link afresh and run only the default environment.
         tester.get_by_role("button", name="New run").click()
+        expect(tester.locator("#model")).to_be_disabled()
+        expect(tester.get_by_label("Upload model")).to_be_visible()
+        expect(tester.get_by_role("status", name="Selected models")).to_be_hidden()
         tester.locator("#chat-input").fill(LINK)
-        tester.locator("#send-chat").click()
-        expect(tester.locator("#model-feedback")).to_contain_text("arm.npz")
+        with tester.expect_response("**/api/model-links") as linked:
+            tester.locator("#send-chat").click()
+        assert linked.value.status == 200
+        expect(tester.get_by_role("status", name="Selected models")).to_contain_text("arm.npz")
         tester.locator("#simulator").select_option("mujoco")
         tester.locator("#attack").select_option("sensor-offset")
         tester.locator("#review-test").click()
