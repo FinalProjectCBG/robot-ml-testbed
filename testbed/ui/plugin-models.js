@@ -97,7 +97,6 @@ window.addEventListener("session-ready", () => {
         model.replaceChildren(new Option("Select a model above", ""));
         model.disabled = true;
         detail.models.forEach(addModel);
-        byId("update-model").hidden = !model.selectedOptions[0]?.dataset.linked;
       });
     }
     upload.disabled = false;
@@ -574,7 +573,6 @@ window.addEventListener("session-ready", () => {
       if (view !== display || edits !== reviewed) return discard(result);
       result.models.forEach(addModel);
       window.dispatchEvent(new CustomEvent("workspace-draft", {detail: state.selection}));
-      byId("update-model").hidden = !model.selectedOptions[0]?.dataset.linked;
       feedback("");
       showProposal(result);
     } catch (error) {
@@ -789,6 +787,7 @@ function linkedModels(model, addModel, resetReview) {
 
   if (profile.checkpoints.length) showCheckpoints(profile.checkpoints);
   window.addEventListener("conversation-opened", ready);
+  window.addEventListener("workspace-draft", showUpdate);
   model.addEventListener("change", showUpdate);
   showUpdate();
   if (profile.chat) {
