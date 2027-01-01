@@ -98,6 +98,8 @@ class AccountServer(ThreadingHTTPServer):
             session = self.sessions.pop(token, None)
             if session:
                 self.jobs.revoke(session)
+                for ticket in list(session.run_leases):
+                    self.history.release(session, ticket)
                 for cancel in session.cancellations.values():
                     cancel.set()
         if session is not None:
@@ -285,6 +287,7 @@ class AccountHandler(PluginHandler):
         session.identity = issuer, subject
         session.revision = 0
         session.run_conversations = {}
+        session.run_leases = {}
         session.tab = None
         session.tabs = {}
         session.version = account["version"]
@@ -506,7 +509,7 @@ class AccountHandler(PluginHandler):
             if action == "rename":
                 return self.send(200, self.server.history.rename(session, identity, data))
             if action == "delete":
-                self.server.history.delete(self.server, session, identity, data)
+                self.server.history.delete(session, identity, data)
                 if identity != session.conversation:
                     return self.send(200, {})
                 identity = secrets.token_urlsafe()
@@ -623,6 +626,7 @@ class AccountHandler(PluginHandler):
                 status = "failed"
             with server.session_lock:
                 session.cancellations.pop(ticket, None)
+                server.history.release(session, ticket)
                 session.idle_until = server.clock() + IDLE_TIMEOUT
                 state["status"] = "cancelled" if cancel.is_set() else status
 

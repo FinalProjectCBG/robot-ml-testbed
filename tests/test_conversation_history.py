@@ -273,3 +273,24 @@ def test_new_workspace_tabs_keep_independent_drafts_under_one_login(account_site
     assert owner.request("/api/approve", {"id": arm["id"], "digest": arm["digest"]}, **first)[0] == 503
     assert owner.request(LIST + "/" + first_id)[1]["draft"]["simulator"] == "mujoco"
     assert owner.request(LIST + "/" + second_id)[1]["draft"]["simulator"] == "mock-sim"
+
+
+def test_another_listener_cannot_remove_a_running_conversation(account_site, tmp_path):
+    from test_account_sessions import StalledWorker, proposal
+    worker = StalledWorker()
+    owner = first_admin(account_site(offline_demo=True, demo_worker=worker), tmp_path)
+    draft = proposal(owner)
+    other = demo_user(account_site(offline_demo=True), "alex")
+    item, = other.request(LIST)[1]
+    deletion = LIST + "/" + item["id"] + "/delete"
+    data = {"revision": item["revision"], "confirm": True}
+    try:
+        assert owner.request("/api/approve", draft)[0] == 202
+        assert worker.started.wait(2)
+        assert other.request(deletion, data)[0] == 409
+    finally:
+        worker.release.set()
+    for attempt in range(50):
+        if owner.request("/api/runs/" + draft["id"])[1]["status"] == "complete":
+            break
+    assert other.request(deletion, data)[0] == 200

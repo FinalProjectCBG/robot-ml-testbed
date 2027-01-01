@@ -1,5 +1,7 @@
 """Private, persistent Workspace history. The account audit lives in a separate store."""
+import fcntl
 import json
+import os
 import re
 import sqlite3
 import time
@@ -102,16 +104,34 @@ class Conversations:
             session.revision += 1
         return {"id": identity, "title": title.strip(), "revision": row["revision"] + 1}
 
+    def _lease_path(self, identity):
+        return self.path.with_name(f".{self.path.stem}-{identity}.lock")
+
     @contextmanager
     def approval(self, session, ticket):
         """Serialize the final revision check and dispatch with edits and deletion."""
         with self.connect() as db:
             db.execute("BEGIN IMMEDIATE")
             self.check_revision(self._find(db, session, session.conversation), session.revision)
-            yield
-            session.run_conversations[ticket] = session.conversation
+            # Hold a shared lease until cancellation or completion. A second
+            # listener also sees it, and a crashed listener cannot leave it held.
+            handle = os.open(self._lease_path(session.conversation), os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+            try:
+                fcntl.flock(handle, fcntl.LOCK_SH)
+                session.run_leases[ticket] = handle
+                yield
+                session.run_conversations[ticket] = session.conversation
+            except BaseException:
+                self.release(session, ticket)
+                raise
 
-    def delete(self, server, session, identity, data):
+    @staticmethod
+    def release(session, ticket):
+        handle = session.run_leases.pop(ticket, None)
+        if handle is not None:
+            os.close(handle)
+
+    def delete(self, session, identity, data):
         if set(data) != {"revision", "confirm"} or data["confirm"] is not True:
             raise RequestError(400, "Confirm deletion of this conversation.")
         with self.connect() as db:
@@ -119,10 +139,18 @@ class Conversations:
             db.execute("BEGIN IMMEDIATE")
             row = self._find(db, session, identity)
             self.check_revision(row, data["revision"])
-            with server.session_lock:
-                if any(visit.run_conversations.get(ticket) == identity
-                       for visit in server.sessions.values() for ticket in visit.cancellations):
+            try:
+                handle = os.open(self._lease_path(identity), os.O_RDWR | os.O_NOFOLLOW)
+            except FileNotFoundError:
+                pass
+            else:
+                try:
+                    fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    self._lease_path(identity).unlink()
+                except BlockingIOError:
                     raise RequestError(409, "Finish or cancel the active run before deleting this conversation.")
+                finally:
+                    os.close(handle)
             db.execute("DELETE FROM conversations WHERE id=?", (identity,))
 
     def save(self, session, title, *, message=None):

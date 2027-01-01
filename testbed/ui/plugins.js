@@ -20,7 +20,14 @@ function ended() {
   location.reload();
 }
 
-async function api(path, body) {
+function api(path, body) {
+  if (window.workspaceHistory && ["propose", "campaign", "model-links"].includes(path)) {
+    return window.workspaceHistory.edit(() => request(path, body));
+  }
+  return request(path, body);
+}
+
+async function request(path, body) {
   const options = body === undefined ? {} : {
     method: "POST",
     headers: {"Content-Type": "application/json", "X-CSRF-Token": profile?.csrf || ""},

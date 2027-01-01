@@ -83,7 +83,18 @@ window.addEventListener("session-ready", () => {
     if (!removing) title.select();
   }
 
+  let writes = Promise.resolve();
   window.workspaceHistory = {
+    // An edit made while the previous review is returning needs its new revision.
+    edit(operation) {
+      const conversation = profile.conversation;
+      const result = writes.then(() => {
+        if (profile.conversation !== conversation) throw new Error("Reopen the conversation to edit it.");
+        return operation();
+      });
+      writes = result.catch(() => {});
+      return result;
+    },
     headers: () => ({"X-Workspace-Tab": workspaceTab, "X-Conversation": profile.conversation, "X-Revision": profile.revision}),
     saved(response) {
       if (response.headers.get("X-Conversation") !== profile.conversation) return;
