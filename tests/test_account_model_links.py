@@ -167,6 +167,29 @@ CONFIG = LINK + "/raw/" + SHA + "/small/config.json"
 BUNDLE = [file("config.json", 348), file("model.safetensors", 1200), file("run.py", 546)]
 
 
+@pytest.mark.parametrize("damage", ["hash", "shards", "model_type"])
+def test_bad_sibling_does_not_hide_a_supported_policy(lab, sources, damage):
+    _, _, _, user = lab
+    if damage == "hash":
+        invalid = [{"rfilename": "small/bad.npz", "size": 16}]
+    elif damage == "model_type":
+        invalid = [file("config.json", 100)]
+        sources[CONFIG] = {"model_type": ["qwen2"]}
+    else:
+        invalid = [file(name, 100) for name in (
+            "config.json", "tokenizer.json", "tokenizer_config.json", "model.safetensors.index.json")]
+        sources[CONFIG] = {"model_type": "qwen2", "architectures": ["Qwen2ForCausalLM"]}
+        sources[CONFIG.replace("config.json", "tokenizer_config.json")] = {"chat_template": "Plan"}
+        sources[CONFIG.replace("config.json", "model.safetensors.index.json")] = {}
+    both = dict(HF, siblings=[*invalid, POLICY])
+    sources[METADATA + "?blobs=true"] = sources[METADATA + "/revision/main?blobs=true"] = both
+    direct = LINK + "/blob/main/" + invalid[0]["rfilename"]
+    assert user.request("/api/model-links", {"link": direct})[0] == 400
+    status, result = user.request("/api/model-links", {"link": LINK})
+    assert status == 200
+    assert result["model"]["manifest"]["checkpoint"] == "policies/arm.npz"
+
+
 def test_smolvla_file_review_includes_only_data_and_compatible_scenarios(lab, sources):
     _, _, _, user = lab
     sources[METADATA + "/revision/main?blobs=true"] = dict(HF, siblings=[

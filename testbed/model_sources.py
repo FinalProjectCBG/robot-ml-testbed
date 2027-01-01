@@ -53,11 +53,11 @@ def _file(item):
     if type(size) is not int or not 0 < size < 2 ** 53:
         raise SourceError("The provider did not supply a bounded download size.")
     if "lfs" in item:
-        if item["lfs"]["size"] != size:
+        if not isinstance(item["lfs"], dict) or item["lfs"].get("size") != size:
             raise SourceError("The provider reported conflicting file sizes.")
-        digest = "sha256:" + _hash(item["lfs"]["sha256"], 64)
+        digest = "sha256:" + _hash(item["lfs"].get("sha256"), 64)
     else:
-        digest = "git-sha1:" + _hash(item["blobId"], 40)
+        digest = "git-sha1:" + _hash(item.get("blobId"), 40)
     return {"path": path, "size": size, "digest": digest}
 
 
@@ -99,7 +99,7 @@ def _github(metadata, repository, ref):
     listing = metadata(f"{base}/git/trees/{tree}?recursive=1")
     if commit["sha"] != revision or listing["sha"] != tree or listing["truncated"] is not False:
         raise SourceError("A complete repository listing is required.")
-    files = [{"rfilename": entry["path"], "size": entry.get("size"), "blobId": entry["sha"]}
+    files = [{"rfilename": entry["path"], "size": entry.get("size"), "blobId": entry.get("sha")}
              for entry in listing["tree"] if entry["type"] == "blob" and entry["mode"] == "100644"]
     return revision, files
 
@@ -128,6 +128,8 @@ SHARD = r"model-[0-9]{5}-of-[0-9]{5}\.safetensors"
 def _bundle(metadata, source, folder, files):
     path = folder + "config.json"
     settings = _settings(metadata, source, path, files)
+    if "model_type" in settings and not isinstance(settings["model_type"], str):
+        raise SourceError("Expected a string model type.")
     names = {path}
     weights = folder + "model.safetensors"
     if settings.get("type") == "smolvla" and settings.get("model_type") in PLANNERS:
@@ -150,8 +152,9 @@ def _bundle(metadata, source, folder, files):
                      if folder + name in files)
         index = folder + "model.safetensors.index.json"
         if weights not in files and index in files:
-            mapping = _settings(metadata, source, index, files)["weight_map"]
-            if not mapping or not all(re.fullmatch(SHARD, name) for name in mapping.values()):
+            mapping = _settings(metadata, source, index, files).get("weight_map")
+            if (not isinstance(mapping, dict) or not mapping
+                    or not all(isinstance(name, str) and re.fullmatch(SHARD, name) for name in mapping.values())):
                 raise SourceError("The planner needs a valid safetensors shard index.")
             names.add(index)
             names.update(folder + name for name in mapping.values())
