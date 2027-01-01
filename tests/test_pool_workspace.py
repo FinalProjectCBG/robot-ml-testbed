@@ -315,6 +315,34 @@ def test_truncated_or_unexpected_evidence_is_unscored_even_on_a_direct_file_requ
     assert user.request(url + "/1/log-0")[0] == 404
 
 
+@pytest.mark.parametrize("passes", [True, False])
+def test_idle_gap_requires_new_worker_checks_before_readmission(account_site, tmp_path, passes):
+    now = [0]
+    base = account_site(offline_demo=True, clock=lambda: now[0])
+    admin = first_admin(base, tmp_path)
+    identity = enroll(base, admin)
+
+    class ReturningWorker(ScriptedBox):
+        def check(self):
+            checks.append(now[0])
+            return now[0] == 0 or passes
+
+    checks = []
+    with worker(base, identity, tmp_path.resolve() / "cache", ReturningWorker(), clock=lambda: now[0]):
+        assert admin.request("/api/admin/pool")[1][0]["ready"]
+        now[0] = 61
+        deadline = time.monotonic() + 14
+        while time.monotonic() < deadline:
+            entry, = admin.request("/api/admin/pool")[1]
+            if entry["age"] == 0:
+                break
+            assert not entry["ready"]
+            time.sleep(0.2)
+        assert checks == [0, 61]
+        assert entry["ready"] is passes and entry["report"]["clean"] is passes
+    assert admin.request("/api/admin/pool")[1][0]["ready"] is passes
+
+
 def test_host_heartbeat_reports_occupancy_and_campaign_stop_cleans_all_jobs(lab, tmp_path):
     base, admin, user, identity = lab
     box = ScriptedBox()

@@ -56,7 +56,19 @@ class Worker:
             self.changed.clear()
             if not stop.is_set():
                 try:
-                    self.heartbeat(True)
+                    passed = True
+                    if self.clock() - self.checked >= 60:
+                        # Recovery may remove this instance's old containers. Wait
+                        # for current assignments to acknowledge cancellation first.
+                        with self.lock:
+                            if self.active:
+                                for job in self.active:
+                                    job.cancel.set()
+                                continue
+                        passed = self.box.check()
+                        if not passed:
+                            self.fault.set()
+                    self.heartbeat(passed)
                 except WorkerError:
                     self.cancel_all()
                     stop.set()
@@ -79,8 +91,8 @@ class Worker:
                     # occupy a slot that could already run a ready private policy.
                     preparing = sum(job.fetching for job in self.active)
                     capacity = len(self.active) - min(preparing, self.downloads) < self.executors
-                if capacity:
-                    requested = self.clock()
+                requested = self.clock()
+                if capacity and requested - self.checked < 60:
                     claim = self.client.post("/api/worker/claim", {"cached": self.cache.revisions()})
                     if claim:
                         job = Assignment(self, claim, requested)
@@ -104,8 +116,9 @@ class Worker:
                 active = list(self.active)
             for job in active:
                 job.join()
-            with suppress(WorkerError):
-                self.heartbeat(True)
+            if self.clock() - self.checked < 60:
+                with suppress(WorkerError):
+                    self.heartbeat(True)
 
 
 class Assignment(threading.Thread):
