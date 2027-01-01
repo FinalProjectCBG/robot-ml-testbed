@@ -7,6 +7,7 @@ import pytest
 from test_account_access import demo_user
 from test_account_decisions import first_admin
 from test_machine_pool import enroll, report
+from test_pool_isolation import IMAGE, installation, runtime  # noqa: F401
 from testbed.account_ui import make_account_server
 from testbed.worker_client import WorkerClient
 
@@ -651,3 +652,33 @@ def test_restart_requires_confirmed_cleanup_and_cannot_override_revocation(site)
     with pytest.raises(WorkerError) as rejected:
         worker.check_in(report(restart=True, clean=True))
     assert rejected.value.status == 401
+
+
+def test_installed_worker_announces_one_restart_after_scope_check(site, installation, runtime):
+    import json
+    from testbed.model_cache import ModelCache
+    from testbed.pool_isolation import LinuxSandbox, worker_instance
+    from testbed.pool_jobs import JobSpec, Needs
+    from testbed.pool_worker import Worker
+    from testbed.worker_client import WorkerError
+
+    queue, worker = site.server.jobs, site.worker
+    queue.submit(site.visit, "before-crash", [JobSpec(Needs(1, 512), {})])
+    old = claim(worker)
+    start(worker, old)
+    before, = site.admin.request("/api/admin/pool")[1]
+    with worker_instance(installation) as instance:
+        (runtime / "containers").write_text(json.dumps({"a" * 64: {
+            "label": instance, "image": IMAGE, "name": f"robot-worker-{instance}-" + "1" * 32}}))
+        host = Worker(worker, ModelCache(runtime.resolve() / "cache"), LinuxSandbox(IMAGE, instance=instance),
+                      cpu=8, ram_mib=4096, gpu_mib=[])
+        stop = threading.Event()
+        stop.set()  # startup and shutdown check-ins only
+        host.serve(stop)
+    after, = site.admin.request("/api/admin/pool")[1]
+    assert after["generation"] == before["generation"] + 1
+    assert after["ready"] and after["report"]["clean"] and not after["cleanup_required"]
+    assert (runtime / "containers").read_text() == "{}"
+    with pytest.raises(WorkerError) as stale:
+        finish(worker, old, stale=True)
+    assert stale.value.status == 409

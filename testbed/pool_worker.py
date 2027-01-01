@@ -26,14 +26,17 @@ class Worker:
         self.changed = threading.Event()
         self.fault = threading.Event()
 
-    def heartbeat(self, passed):
+    def heartbeat(self, passed, *, restart=False):
         with self.lock:
             busy = sum(job.running for job in self.active)
             passed = passed and not self.fault.is_set() and bool(self.box.adapters and self.box.simulators)
             clean = passed and not self.active
+        report = dict(self.hardware, adapters=self.box.adapters, simulators=self.box.simulators,
+                      isolation=passed, offline=passed, busy=busy, clean=clean)
+        if restart:
+            report["restart"] = True
         sent = self.clock()
-        reply = self.client.check_in(dict(self.hardware, adapters=self.box.adapters, simulators=self.box.simulators,
-                                          isolation=passed, offline=passed, busy=busy, clean=clean))
+        reply = self.client.check_in(report)
         self.checked = sent
         if reply["cleanup_required"]:
             self.cancel_all()
@@ -61,7 +64,7 @@ class Worker:
     def serve(self, stop):
         self.stop = stop
         passed = self.box.check()
-        self.heartbeat(passed)
+        self.heartbeat(passed, restart=getattr(self.box, "instance", None) is not None)
         if not passed:
             return
         heartbeat = threading.Thread(target=self.check_in, args=(stop,))
