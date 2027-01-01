@@ -50,6 +50,25 @@ def test_one_approval_issues_one_pinned_job_with_all_scenarios(lab):
     assert client.post("/api/worker/claim", {"cached": []}) == {}
 
 
+def test_shared_single_model_proposal_requires_explicit_partial_approval(lab):
+    from test_plugin_models import upload
+
+    base, _, user, identity = lab
+    client = WorkerClient(base, identity["token"])
+    check_in(base, identity, simulators=["mujoco"])
+    code, preview = user.request("/api/propose", {
+        "model": upload(user)[1]["id"], "simulator": "mujoco", "attack": "sensor-noise",
+        "environments": ["default", "three-joint-arm"],
+    })
+    assert code == 200 and preview["pairs"][1]["reason"]
+    assert user.request("/api/approve", approval(preview))[0] == 409
+    assert client.post("/api/worker/claim", {"cached": []}) == {}
+    assert preview["partial"] is True
+    assert user.request("/api/approve", dict(approval(preview), partial=True))[0] == 202
+    assert client.post("/api/worker/claim", {"cached": []})["kind"] == "run"
+    assert client.post("/api/worker/claim", {"cached": []}) == {}
+
+
 def wait_for(user, ticket, predicate):
     until = time.monotonic() + 7
     while time.monotonic() < until:

@@ -458,7 +458,7 @@ def resolve_campaign(server, session, selection, *, metadata_only=False, coverag
         gate, proposal, model = jobs[0]
         launch = simulator_launch(proposal.request, gate.environments)
         thresholds = proposal.request["thresholds"]
-    partial = strict and any(row.get("reason") or row.get("excluded") for row in rows)
+    partial = (strict or metadata_only) and any(row.get("reason") or row.get("excluded") for row in rows)
     summary = dict(first, models=models, pairs=rows, partial=partial, environment=simulator, presets=chosen,
                    simulator_revision=metadata["simulator_revision"],
                    launch=launch, thresholds=thresholds)
