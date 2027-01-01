@@ -92,7 +92,7 @@ def interrupt(db, ticket):
                   AND status IN ('queued','preparing','running','stopping')""", (ticket,))
 
 
-def load(db, conversation, ticket, url):
+def load(db, conversation, ticket, url, *, limit=-1):
     row = db.execute("""SELECT snapshot, approved_at FROM history_runs
                         WHERE conversation=? AND ticket=? AND approved_at IS NOT NULL""",
                      (conversation, ticket)).fetchone()
@@ -103,7 +103,7 @@ def load(db, conversation, ticket, url):
     pairs = (pair for pair in proposal["pairs"] if not pair.get("reason"))
     results = []
     jobs = db.execute("""SELECT status, position AS 'index', completed, total, reuse, result FROM history_jobs
-                         WHERE ticket=? ORDER BY position""", (ticket,))
+                         WHERE ticket=? ORDER BY position LIMIT ?""", (ticket, limit))
     for job, pair in zip(jobs, pairs):
         result = dict(job, model=pair["model"], preset=pair["preset"],
                       task=pair.get("task"), scenarios=pair["scenarios"])

@@ -201,6 +201,23 @@ class Conversations:
             self._models(db, session, saved["selection"])
             return saved
 
+    def chat_context(self, session, ticket, limit):
+        """A visit can hold models and approvals from several different conversations."""
+        if not session.revision and not ticket:
+            return set(), []
+        with self.connect() as db:
+            db.execute("BEGIN")
+            self._find(db, session, session.conversation)
+            models = {row["input"] for row in db.execute(
+                "SELECT input FROM conversation_inputs WHERE conversation=?", (session.conversation,))}
+            if not ticket:
+                row = db.execute("""SELECT ticket FROM history_runs WHERE conversation=? AND approved_at IS NOT NULL
+                                    ORDER BY approved_at DESC LIMIT 1""", (session.conversation,)).fetchone()
+                if not row:
+                    return models, []
+                ticket = row["ticket"]
+            return models, run_history.load(db, session.conversation, ticket, "", limit=limit)["results"]
+
     def run(self, session, identity, ticket, url, suffix):
         with self.connect() as db:
             db.execute("BEGIN IMMEDIATE")
