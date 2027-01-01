@@ -1567,7 +1567,7 @@ def test_pinned_tiny_planner_reaches_cpu_worker_only_after_review(account_site, 
     code, proposal = admin.request("/api/campaign", settings)
     if changed:
         assert code == 400, proposal
-        expected = "GPU memory" if changed == "libero" else "admin-reviewed forbidden target"
+        expected = "3084 MiB GPU memory" if changed == "libero" else "admin-reviewed forbidden target"
         assert expected in proposal["error"]
         assert claim(client) == {}
         return
