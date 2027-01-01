@@ -29,6 +29,31 @@ def test_only_a_valid_upload_folds_the_picker_into_a_checked_attachment(lab, bro
     expect(page.get_by_label("Public link")).to_be_visible()
 
 
+def test_retrying_by_another_method_clears_the_previous_model_error(lab, browser_workspace):
+    from playwright.sync_api import expect
+
+    page = browser_workspace(lab[0])
+    selected = page.get_by_role("status", name="Selected models")
+    page.locator("#model-options > summary").click()
+    page.get_by_label("Public link").fill("https://invalid.test/model")
+    page.get_by_role("button", name="Check link").click()
+    expect(page.locator("#model-feedback")).to_contain_text("public Hugging Face or GitHub")
+    expect(selected).to_be_hidden()
+    upload = page.get_by_label("Upload model")
+    upload.set_input_files(POLICY)
+    expect(page.locator("#chat-log")).to_contain_text("Which simulator")
+    expect(selected).to_contain_text("bc_policy.npz")
+    expect(page.locator("#model-answer")).to_be_hidden()
+
+    page.get_by_text("Attach model", exact=True).click()
+    upload.set_input_files({"name": "bad.npz", "mimeType": "application/octet-stream", "buffer": b"broken"})
+    expect(page.locator("#run-note")).to_contain_text("numeric NumPy")
+    expect(selected).to_contain_text("bc_policy.npz")
+    page.get_by_label("Named model").select_option("Lab arm")
+    expect(selected).to_contain_text("Lab arm")
+    expect(page.locator("#run-note")).to_be_empty()
+
+
 def test_attachments_follow_manual_comparisons_and_conversation_changes(lab, browser_workspace):
     from playwright.sync_api import expect
 

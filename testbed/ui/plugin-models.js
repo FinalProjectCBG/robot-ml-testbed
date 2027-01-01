@@ -9,6 +9,7 @@ window.addEventListener("session-ready", () => {
   const machine = byId("machine");
   const check = byId("check-machine");
   let pending = null, edits = 0;
+  let uploadError;
 
   function discard(proposal) {
     return api("campaign/discard", {id: proposal.id}).catch(failure);
@@ -29,6 +30,12 @@ window.addEventListener("session-ready", () => {
   }
 
   function addModel(item) {
+    if (workspaceTab) {
+      // A retry can use another picker. Keep unrelated run notices and pending checkpoint choices.
+      if (byId("run-note").textContent === uploadError) feedback("");
+      uploadError = undefined;
+      if (byId("model-feedback").classList.contains("error")) byId("model-answer").hidden = true;
+    }
     if ([...model.options].some(option => option.value === item.id)) {
       model.value = item.id;
       return;
@@ -58,6 +65,11 @@ window.addEventListener("session-ready", () => {
 
   function failure(error) {
     feedback(error.message, true);
+  }
+
+  function uploadFailure(error) {
+    uploadError = error.message;
+    failure(error);
   }
 
   async function initialize() {
@@ -97,7 +109,7 @@ window.addEventListener("session-ready", () => {
           addModel(item);
           model.dispatchEvent(new Event("change"));
           window.dispatchEvent(new CustomEvent("workspace-upload", {detail: item}));
-        } catch (error) { failure(error); }
+        } catch (error) { if (current === profile.conversation) uploadFailure(error); }
         finally { byId("use-upload").disabled = false; }
       };
       window.addEventListener("conversation-opened", ({detail}) => {
@@ -132,7 +144,7 @@ window.addEventListener("session-ready", () => {
       addModel(result);
       model.dispatchEvent(new Event("change"));
       window.dispatchEvent(new CustomEvent("workspace-upload", {detail: result}));
-    } catch (error) { if (current === profile.conversation) failure(error); }
+    } catch (error) { if (current === profile.conversation) uploadFailure(error); }
     finally { upload.disabled = false; upload.value = ""; }
   };
 

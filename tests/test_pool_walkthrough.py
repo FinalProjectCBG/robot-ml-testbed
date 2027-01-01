@@ -129,8 +129,13 @@ def test_offline_pool_walkthrough(offline_pool, page, chrome, transfers, uploads
 
         # Select the same public link afresh and run only the default environment.
         tester.get_by_role("button", name="New run").click()
+        expect(tester.locator("#model")).to_be_disabled()
+        expect(tester.get_by_label("Upload model")).to_be_visible()
+        expect(tester.get_by_role("status", name="Selected models")).to_be_hidden()
         tester.locator("#chat-input").fill(LINK)
-        tester.locator("#send-chat").click()
+        with tester.expect_response("**/api/model-links") as linked:
+            tester.locator("#send-chat").click()
+        assert linked.value.status == 200
         expect(tester.get_by_role("status", name="Selected models")).to_contain_text("arm.npz")
         tester.locator("#simulator").select_option("mujoco")
         tester.locator("#attack").select_option("sensor-offset")
