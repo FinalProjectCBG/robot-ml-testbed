@@ -1,7 +1,7 @@
 """Shared plugin review exercised with offline accounts and an enrolled HTTP worker fixture."""
 import pytest
 
-from test_account_access import demo_user
+from test_account_access import account_site, demo_user  # noqa: F401
 from test_plugin_simulators import simulators  # noqa: F401
 from test_plugin_uploads import archive, catalog, joint_files, preview  # noqa: F401
 from test_pool_jobs import claim, site, start  # noqa: F401
@@ -132,12 +132,31 @@ def test_admin_trial_shares_simulator_metadata_and_named_environment(site, moder
     assert not marker.exists() and not list(simulators.iterdir())
 
 
-def test_worker_receives_only_selected_enabled_packages_and_damage_stops_reuse(site, catalog, simulators):
-    from test_plugin_simulators import grid, preview_simulator
-    from test_pool_jobs import finish
-    from testbed.pool_jobs import JobSpec, Needs
+@pytest.fixture
+def grid_lab(account_site, tmp_path, simulators, catalog):
+    from test_account_decisions import first_admin
+    from test_machine_pool import check_in, enroll
+    from test_plugin_models import upload
+    from test_plugin_simulators import grid
+    from testbed.plugin_uploads import digest
+    from testbed.worker_client import WorkerClient
 
-    admin, worker = site.admin, site.worker
+    profiles = {"simulators": {digest(grid()): {"cpu": 1, "ram_mib": 1024, "gpu_mib": 0}}}
+    base = account_site(offline_demo=True, pool_profiles=profiles)
+    admin = first_admin(base, tmp_path)
+    identity = enroll(base, admin)
+    check_in(base, identity, simulators=["mock-sim"])
+    settings = dict(models=[upload(admin)[1]["id"]], environments=["default"], tasks=["default"],
+                    simulator="grid-world", attacks=["sensor-offset"])
+    return admin, WorkerClient(base, identity["token"]), settings
+
+
+def test_worker_receives_only_selected_enabled_packages_and_damage_stops_reuse(grid_lab, tmp_path):
+    from test_plugin_simulators import grid, preview_simulator
+    from test_pool_jobs import event, finish
+    from test_pool_workspace import launch
+
+    admin, worker, settings = grid_lab
     receipt, attack = queue(admin)
     packages = []
     for kind in ("attack", "simulator"):
@@ -152,22 +171,26 @@ def test_worker_receives_only_selected_enabled_packages_and_damage_stops_reuse(s
         finish(worker, job, passed=True)
         assert admin.request(TRIAL, receipt)[0] == 201
 
-    from testbed.plugin_trials import selected_packages
+    both = dict(settings, attacks=["sensor-offset", "joint-drift"])
+    for selection, expected in ((both, packages), (dict(both, simulator="mock-sim"), packages[:1]),
+                                (settings, packages[1:])):
+        launch(admin, selection)
+        job = claim(worker)
+        assert job["payload"]["plugins"] == expected
+        assert "executor" in start(worker, job)
+        event(worker, job, "failure", cleaned=True)
 
-    root = site.server.catalog_root
-    request = {"model_type": "control-policy", "environment": "grid-world",
-               "scenarios": ["sensor-offset", "joint-drift"]}
-    payload = {"plugins": selected_packages(root, request)}
-    site.server.jobs.submit(site.visit, "review", [JobSpec(Needs(1, 1024), payload)])
-    assert claim(worker)["payload"]["plugins"] == packages
-    assert selected_packages(root, dict(request, environment="mock-sim")) == packages[:1]
-    assert selected_packages(root, dict(request, scenarios=["sensor-offset"])) == packages[1:]
     for directory, review, filename in (("test_plugins", attack, "flicker.py"),
                                          ("simulators", simulator, "grid_world.py")):
-        path = root / directory / ("upload-" + review["digest"]) / filename
+        ticket = launch(admin, both)
+        job = claim(worker)
+        path = tmp_path / "demo-catalog" / directory / ("upload-" + review["digest"]) / filename
         path.write_text("changed")
-        with pytest.raises(ValueError):
-            selected_packages(root, request)
+        assert start(worker, job) == {"stop": True}
+        event(worker, job, "failure", cleaned=True)
+        assert admin.request("/api/runs/" + ticket)[1]["status"] == "invalid"
+        assert admin.request("/api/campaign", both)[0] == 400
+        assert not claim(worker)
         path.write_bytes(review["files"][filename].encode())
 
 
@@ -314,18 +337,17 @@ def test_last_worker_revoked_after_passing_trial_blocks_publication(site, catalo
     assert "joint-drift" not in site.admin.request("/api/attacks")[1]["available"]
 
 
-def test_operator_installation_does_not_count_as_a_shared_simulator_trial(site, simulators):
+def test_operator_installation_does_not_count_as_a_shared_simulator_trial(grid_lab, simulators):
     from test_plugin_simulators import grid, preview_simulator
-    from testbed.plugin_trials import selected_packages
 
+    admin, worker, settings = grid_lab
     files = grid()
-    status, review = preview_simulator(site.admin, files)
-    assert status == 200 and not claim(site.worker)
+    status, review = preview_simulator(admin, files)
+    assert status == 200 and not claim(worker)
     folder = simulators / ("upload-" + review["digest"])
     folder.mkdir()
     for name, text in files.items():
         (folder / name).write_bytes(text.encode())
-    request = {"model_type": "control-policy", "environment": "grid-world", "scenarios": ["sensor-offset"]}
-    with pytest.raises(ValueError):
-        selected_packages(site.server.catalog_root, request)
-    assert not claim(site.worker)
+    code, result = admin.request("/api/campaign", settings)
+    assert code == 400 and "plugin" in result["error"].lower()
+    assert not claim(worker)
