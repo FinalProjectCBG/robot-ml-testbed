@@ -8,8 +8,8 @@ Let a tester provide the model and ask the agent to choose the rest using the [c
 
 **Blocked by** [118 · Connect signed-in Workspace to the test planner](118-signed-workspace-chat.md)
 
-**Status** ready-for-agent
+**Status** implemented
 
-- [ ] On explicit delegation let the provider select a compatible simulator, environment, measurable task and scenarios. Preserve supplied choices. Ask for a missing model or an unresolved choice.
-- [ ] Validate the provider’s selections and show assumptions, exclusions, controls and combinations in the proposal. Never invent a success rule or override safety limits.
-- [ ] Support corrections and cancellation. Invalidate a changed proposal. Only a separate explicit approval of the reviewed plan can start work.
+- [x] On explicit delegation let the provider select a compatible simulator, environment, measurable task and scenarios. Preserve supplied choices. Ask for a missing model or an unresolved choice.
+- [x] Validate the provider’s selections and show assumptions, exclusions, controls and combinations in the proposal. Never invent a success rule or override safety limits.
+- [x] Support corrections and cancellation. Invalidate a changed proposal. Only a separate explicit approval of the reviewed plan can start work.

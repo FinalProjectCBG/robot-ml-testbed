@@ -42,3 +42,9 @@ python scripts/account_ui.py --offline-demo --state-dir "$demo" --port 0 \
 ```
 
 This example provides metadata for preview only. It has no corresponding model files. The offline demo makes no external provider requests. The hosted site rejects the offline fixture option.
+
+## Confirm the model in Workspace
+
+After Workspace accepts your file or confirms the linked checkpoint, the picker closes. A checkmark beside the model name shows the selection for this conversation. Use **Attach model** to open the picker again. A validation error keeps the picker available so you can correct the file or link. Review the proposal and approve it separately to start the test.
+
+The small CPU example uses [a pinned random Qwen checkpoint](https://huggingface.co/yujiepan/qwen2.5-tiny-random/tree/0354728bb14944308c3134cf48d29302030a72c0) with the reviewed demo-table simulator and its default task. It tests the download, isolation and reporting paths. Random weights cannot demonstrate planning quality. Other checkpoint and simulator combinations keep their existing requirements.
