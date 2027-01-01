@@ -671,6 +671,15 @@ def test_measured_end_effector_stop_requires_approved_fallback_and_complete_brak
               "logs": {"steps-0.jsonl": rows, "steps-1.jsonl": rows}}
     checked = read_evidence(request, answer)
     assert read_evidence(request, checked) == checked
+    for log in ("steps-0.jsonl", "steps-1.jsonl"):
+        motion = checked["logs"][log][-2]
+        motion["executed_command"] = [0.] * 7
+        with pytest.raises(ValueError):
+            read_evidence(request, checked)
+        motion["executed_command"] = command
+    checked["logs"]["steps-0.jsonl"][-1]["command"] = command
+    with pytest.raises(ValueError):
+        read_evidence(request, checked)
     for row, field in [(rows[-2], "command"), (rows[-2], "executed_command"), (rows[-1], "command")]:
         saved = row.pop(field)
         with pytest.raises(ValueError):

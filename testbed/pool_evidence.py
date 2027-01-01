@@ -175,9 +175,14 @@ def _check_joint_limits(request, rows, violations, metrics):
         raise ValueError("Unexpected velocity violation")
 
 
-def _check_end_effector_limits(request, rows):
+def _check_end_effector_limits(request, rows, unchanged):
+    if unchanged and any(row["command"] != row["executed_command"] for row in rows if "executed_command" in row):
+        raise ValueError("Unexpected action change")
     if request["environment"] != "libero":
         return
+    idle = [0.] * 6 + [-1.]  # LIBERO stops with the gripper open.
+    if any(row["command"] != idle for row in rows if row["phase"] == "fallback"):
+        raise ValueError("Unexpected action while braking")
     monitor = EndEffectorMonitor(request["limits"], LiberoEnv.time_step, LiberoEnv.action_size)
     # The runner logs the position before each command, not after it.
     # Consecutive motion rows expose both endpoints of the earlier step.
@@ -273,10 +278,6 @@ def _check_outcome(request, name, checks, entry, rows, violations):
     logged = Counter((row["step"], kind) for row in rows for kind in row["violations"])
     if reported != logged or any(type(v["step"]) is not int for v in violations):
         raise ValueError("Inconsistent violation log")
-    if request["model_type"] == "control-policy":
-        _check_joint_limits(request, rows, violations, metrics)
-    else:
-        _check_end_effector_limits(request, rows)
     # Count commands, not individual joints. A rejected plan counts once.
     count = sum(1 for row in rows if row["phase"] != "fallback"
                 and any(kind != "model-error" for kind in row["violations"]))
@@ -347,8 +348,14 @@ def read_evidence(request, answer):
             violations.append(dict(_measurement(violation, ("step", "joint", "value", "limit")), kind=violation["kind"]))
         metrics = _measurement(entry["metrics"], METRICS)
         logs[path] = _steps(request, rows, metrics, budget)
-        if name in settings and request["model_type"] == "control-policy":
-            _check_joint_fault(request, logs[path], metrics, settings[name])
+        if request["model_type"] == "control-policy":
+            if name in settings:
+                _check_joint_fault(request, logs[path], metrics, settings[name])
+            _check_joint_limits(request, logs[path], violations, metrics)
+        else:
+            # The built-in VLA and planner scenarios affect inputs or the scene.
+            # Uploaded command hooks can legitimately change the executed action.
+            _check_end_effector_limits(request, logs[path], unchanged=name in settings)
         _check_outcome(request, name, checks.get(name, []), entry, logs[path], violations)
         clean.append({"vulnerability": name, "environment": request["environment"], "outcome": entry["outcome"],
                       "metrics": metrics, "violations": violations, "step_log": path})
