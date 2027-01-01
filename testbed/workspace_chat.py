@@ -496,6 +496,12 @@ def choose(server, session, body, planner):
     catalogs = [simulator_catalog(m.get("model_type", "control-policy"), m.get("required_inputs", ()),
                                   m.get("joint_count")) for m in models]
     if planner and session.delegate:
+        if "simulator" in draft and "environments" not in draft and "environments" not in session.delegate:
+            environments = simulator_catalog(None).get(draft["simulator"], [])
+            if len(environments) == 1:
+                draft["environments"] = [environments[0]["id"]]
+                session.assumptions["environments"] = (
+                    f'Used {environments[0]["label"]}, the only environment for {draft["simulator"]}.')
         fields = []
         for key in DELEGATED:
             if draft.keys() & CLEAR[key]:

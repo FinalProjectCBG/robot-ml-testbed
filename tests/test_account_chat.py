@@ -575,3 +575,14 @@ def test_labeled_correction_after_delegation_keeps_the_simulator_and_cancels_the
     assert user.request("/api/approve", approval(first))[0] == 409
     assert "cancelled" in ask(user, "Cancel this proposal")["reply"]
     assert user.request("/api/approve", approval(review))[0] == 409
+
+
+def test_sole_environment_is_disclosed_before_delegated_task_and_scenarios(lab, agent):
+    _, _, user = lab
+    replies(agent, {"models": ["Lab arm"], "simulator": "mock-sim", "delegate": ["tasks", "scenarios"]},
+            {"tasks": ["default"], "attacks": ["sensor-noise"]})
+    turn = ask(user, "Use Lab arm in mock-sim. Pick a task and scenarios.")
+    review = turn["proposal"]
+    assert review and review["environment"] == "mock-sim" and review["scenarios"] == ["sensor-noise"], turn["reply"]
+    assert "only environment" in str(review["assumptions"])
+    assert set(agent.received[1]["tools"][0]["function"]["parameters"]["properties"]) == {"tasks", "attacks"}
