@@ -248,6 +248,10 @@ window.addEventListener("session-ready", () => {
   }
 
   async function openChat(item) {
+    // Do not let the previous chat's approval or cancellation controls act
+    // between selecting a new conversation and receiving its saved state.
+    const workspace = byId("workspace");
+    workspace.inert = sidebar.inert = true;
     try {
       const saved = await api("conversations/" + item.id + "/open", {});
       window.dispatchEvent(new Event("workspace-reset"));
@@ -263,6 +267,7 @@ window.addEventListener("session-ready", () => {
       if (!saved.messages.length || !profile.chat) byId("advanced-setup").open = true;
       await refresh();
     } catch (error) { failure(error); }
+    finally { workspace.inert = sidebar.inert = false; }
   }
 
   function edit(removing) {
