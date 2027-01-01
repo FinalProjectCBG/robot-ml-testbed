@@ -111,7 +111,7 @@ def test_restart_expires_unused_code_but_preserves_enrolled_worker(lab, account_
     restarted = account_site(offline_demo=True)
     assert Client(restarted).request(ENROLL, ticket)[0] == 401
     assert check_in(restarted, identity)[1]["cleanup_required"]
-    assert check_in(restarted, identity, clean=True)[1]["ready"]
+    assert check_in(restarted, identity, clean=True, fresh=True)[1]["ready"]
 
 
 def test_authenticated_check_in_requires_both_checks_and_valid_capacity(lab):
@@ -157,14 +157,14 @@ def test_offline_and_restart_keep_capacity_quarantined_until_cleanup(account_sit
         recovering = check_in(base, worker)[1]
         assert recovering["cleanup_required"] and not recovering["ready"]
     assert check_in(base, worker, busy=1, clean=True)[0] == 400
-    assert check_in(base, worker, clean=True)[1]["ready"]
+    assert check_in(base, worker, clean=True, fresh=True)[1]["ready"]
 
     restarted = account_site(offline_demo=True, clock=lambda: now[0])
     saved, = demo_user(restarted, "alex").request(ADMIN)[1]
     assert saved["id"] == worker["id"] and saved["report"]["cpu"] == 8
     assert saved["cleanup_required"] and not saved["ready"]
     assert not check_in(restarted, worker)[1]["ready"]
-    assert check_in(restarted, worker, clean=True)[1]["ready"]
+    assert check_in(restarted, worker, clean=True, fresh=True)[1]["ready"]
 
 
 def manage(admin, worker, action, **changes):

@@ -128,9 +128,8 @@ class MachinePool:
             worker = self.authenticate(db, authorization)
             report = report.copy()
             restart = report.pop("restart", False)
-            # A regular idle heartbeat can carry the previous checks. A worker
-            # from a prior backend boot must explicitly confirm a fresh check.
-            fresh = report.pop("fresh", restart or worker["age"] is not None)
+            # Only an explicit recheck can release quarantined capacity.
+            fresh = report.pop("fresh", False)
             if type(restart) is not bool or type(fresh) is not bool or not _valid_report(report):
                 raise RequestError(400, "Invalid worker check-in.")
             # Remember a missed heartbeat even after contact resumes. A zero busy

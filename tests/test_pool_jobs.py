@@ -94,7 +94,7 @@ def test_worker_eligibility_includes_reference_profile_limits_and_health(site):
     queue.submit(site.visit, "waiting", [JobSpec(need, {})])
     assert "offline" in queue.status(site.visit, "waiting")[0]["reason"].lower()
     assert not claim(worker)
-    worker.check_in(report(clean=True))
+    worker.check_in(report(clean=True, fresh=True))
     assert claim(worker)
     worker.check_in(report(offline=False))
     assert queue.availability(need) == "incompatible"
@@ -248,7 +248,7 @@ def test_lost_preparation_can_retry_elsewhere_only_once_but_started_work_never_r
     assert late.value.status == 409
     assert worker.check_in(report())["cleanup_required"]
     assert not claim(worker)
-    assert worker.check_in(report(clean=True))["ready"]
+    assert worker.check_in(report(clean=True, fresh=True))["ready"]
     assert not claim(worker)
     retry = claim(second)
     assert retry["payload"] == {"n": 1}
@@ -256,12 +256,28 @@ def test_lost_preparation_can_retry_elsewhere_only_once_but_started_work_never_r
     with pytest.raises(WorkerError):
         start(worker, preparing)
     site.now = 119
-    second.check_in(report(clean=True))
-    third.check_in(report(clean=True))
+    second.check_in(report(clean=True, fresh=True))
+    third.check_in(report(clean=True, fresh=True))
     assert not claim(third)
     rows = queue.status(site.visit, "pair")
     assert [r["status"] for r in rows] == ["interrupted", "interrupted"]
     assert queue.result(site.visit, "pair", 0) is None
+
+
+@pytest.mark.parametrize("reconnect", ["gap", "restart"])
+def test_reconnect_requires_explicit_fresh_checks_before_another_claim(site, reconnect):
+    from test_plugin_trials import queue
+
+    worker = site.worker
+    queue(site.admin)
+    if reconnect == "gap":
+        site.now = 61
+    for changes in ({"restart": True} if reconnect == "restart" else {}, {}, {"fresh": False}):
+        reply = worker.check_in(report(clean=True, **changes))
+        assert reply["cleanup_required"] and not reply["ready"]
+        assert not claim(worker)
+    assert worker.check_in(report(clean=True, fresh=True))["ready"]
+    assert claim(worker)["kind"] == "trial"
 
 
 def test_failed_cleanup_or_lost_isolation_quarantines_all_executors_until_clean(site):
@@ -278,14 +294,14 @@ def test_failed_cleanup_or_lost_isolation_quarantines_all_executors_until_clean(
     assert not claim(worker)
     with pytest.raises(WorkerError):
         finish(worker, other)
-    assert worker.check_in(report(clean=True))["ready"]
+    assert worker.check_in(report(clean=True, fresh=True))["ready"]
     third = claim(worker)
     start(worker, third)
     worker.check_in(report(busy=1, isolation=False))
     assert worker.check_in(report())["cleanup_required"]
     with pytest.raises(WorkerError):
         finish(worker, third, invalid=True)
-    worker.check_in(report(clean=True))
+    worker.check_in(report(clean=True, fresh=True))
     assert claim(worker)
     assert all(row["status"] == "interrupted" for row in queue.status(site.visit, "four")[:3])
 
@@ -331,7 +347,7 @@ def test_queue_and_preparation_keep_visit_alive_until_absolute_deadline_then_req
     queue.submit(site.visit, "waiting", [JobSpec(Needs(8, 2048), {})])
     site.now = 2000
     assert site.admin.request("/api/session-time")[1]["remaining"] == 26800
-    worker.check_in(report(clean=True))
+    worker.check_in(report(clean=True, fresh=True))
     job = claim(worker)
     assert job["remaining"] == 26800
     for site.now in range(2050, 28800, 50):
@@ -519,7 +535,7 @@ def test_restart_discards_queue_and_old_assignments_even_after_worker_reconnects
         base = f"http://127.0.0.1:{restarted.server_port}"
         returning = WorkerClient(base, identity["token"])
         assert returning.check_in(report())["cleanup_required"]
-        assert returning.check_in(report(clean=True))["ready"]
+        assert returning.check_in(report(clean=True, fresh=True))["ready"]
         with pytest.raises(WorkerError):
             finish(returning, old, stale=True)
         assert not claim(returning)
@@ -619,7 +635,7 @@ def test_quick_service_restart_invalidates_only_its_own_assignments(site):
     start(worker, old)
     start(other, unaffected)
     site.now = 3  # the backend still considers the crashed process healthy
-    assert worker.check_in(report(restart=True, clean=True))["ready"]
+    assert worker.check_in(report(restart=True, clean=True, fresh=True))["ready"]
     with pytest.raises(WorkerError) as late:
         finish(worker, old, stale=True)
     assert late.value.status == 409
@@ -650,12 +666,12 @@ def test_restart_requires_confirmed_cleanup_and_cannot_override_revocation(site)
     assert reply["cleanup_required"] and not reply["ready"]
     assert not claim(worker)
     assert not worker.check_in(report())["ready"]
-    assert worker.check_in(report(clean=True))["ready"]
+    assert worker.check_in(report(clean=True, fresh=True))["ready"]
     assert claim(worker)
     registered, = site.admin.request("/api/admin/pool")[1]
     assert manage(site.admin, registered, "revoke") == 200
     with pytest.raises(WorkerError) as rejected:
-        worker.check_in(report(restart=True, clean=True))
+        worker.check_in(report(restart=True, clean=True, fresh=True))
     assert rejected.value.status == 401
 
 
