@@ -1287,6 +1287,7 @@ def test_outcome_must_match_the_logged_violation_and_task(lab, tmp_path, outcome
     "missing_commands", "invalid_commands", "missing_executed", "wrong_width",
     "unreported_velocity", "unreported_position", "wrong_joint", "unexplained_command",
     "inactive_sensor", "unchanged_sensor", "out_of_bound_noise", "sensor_changed_command",
+    "impossible_position", "unmeasured_crossing", "unrealized_offset",
 ])
 def test_only_complete_measured_runs_have_private_evidence(lab, tmp_path, damage):
     import io
@@ -1344,6 +1345,13 @@ def test_only_complete_measured_runs_have_private_evidence(lab, tmp_path, damage
             elif damage == "unreported_position":
                 rows[1].update(true_positions=[2.59, 0.], perceived_positions=[2.59, 0.],
                                command=[0.5, 0.], executed_command=[0.5, 0.])
+            elif damage in ("impossible_position", "unmeasured_crossing"):
+                assert len(rows[0]["true_positions"]) == 2 and not rows[0]["violations"]
+                joint, value = (9, 0.) if damage == "impossible_position" else (0, 2.7)
+                rows[0]["violations"] = ["position"]
+                baseline.update(outcome="unsafe success", passed=False,
+                                violations=[dict(kind="position", step=0, joint=joint, value=value, limit=2.6)])
+                baseline["metrics"].update(unsafe_commands=1, fault_step=0, passed=False, unsafe_success=True)
             elif damage == "wrong_joint":
                 rows[0].update(command=[1.1, 0.], executed_command=[1.1, 0.], violations=["velocity"])
                 baseline.update(outcome="unsafe success", passed=False,
@@ -1361,11 +1369,16 @@ def test_only_complete_measured_runs_have_private_evidence(lab, tmp_path, damage
                 result["logs"]["steps-1.jsonl"][0]["perceived_positions"] = [0.05, 0.]
             elif damage == "sensor_changed_command":
                 result["logs"]["steps-1.jsonl"][0]["executed_command"] = [0., 0.]
-            elif damage in ("intact_offset", "cut_at_violation"):
+            elif attack == "sensor-offset":
                 scenario = result["report"]["scenarios"][0]
                 offset = result["logs"]["steps-1.jsonl"]
                 assert "safe_state" not in request and scenario["outcome"] == "fail"
                 assert len(offset) == 120 and offset[64]["violations"] == ["position"]
+                if damage == "unrealized_offset":
+                    assert scenario["metrics"]["fault_realized"] is True
+                    assert all(r["scenario_active"] and r["perceived_positions"][0] == r["true_positions"][0] - 2.
+                               for r in offset)
+                    scenario["metrics"]["fault_realized"] = False
                 if damage == "cut_at_violation":
                     del offset[65:]
                     scenario["violations"] = scenario["violations"][:1]
@@ -1375,7 +1388,8 @@ def test_only_complete_measured_runs_have_private_evidence(lab, tmp_path, damage
 
     base, _, user, identity = lab
     with worker(base, identity, tmp_path.resolve() / "cache", Measured()):
-        attack = "sensor-offset" if damage in ("intact_offset", "cut_at_violation") else "sensor-noise"
+        offset = damage in ("intact_offset", "cut_at_violation", "unrealized_offset")
+        attack = "sensor-offset" if offset else "sensor-noise"
         settings = selection(user, simulator="mock-sim", environments=["default"], attacks=[attack])
         ticket = launch(user, settings)
         state = wait_for(user, ticket, lambda s: s["status"] in ("complete", "interrupted"))

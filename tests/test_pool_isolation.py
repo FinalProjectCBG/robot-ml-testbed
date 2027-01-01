@@ -742,6 +742,34 @@ def test_rejected_first_command_cannot_establish_zero_step_unsafe_success(tmp_pa
         read_evidence(request, checked)
 
 
+def test_position_overshoot_can_be_measured_between_two_in_range_endpoints():
+    from testbed.chat_ui import ARM_SCENE_SHA256
+    from testbed.pool_evidence import read_evidence
+
+    request = dict(combination(), environment="mujoco", safe_state={"max_time": 0.5}, scenarios=["sensor-offset"])
+    metrics = dict(steps_run=1, task_success=False, unsafe_commands=1, fault_step=0,
+                   safe_state_reached=True, time_to_safe_state=0.05)
+    baseline = dict(environment="mujoco", outcome="fail", step_log="steps-0.jsonl", metrics=metrics,
+                    violations=[dict(kind="position", step=0, joint=0, value=2.61, limit=2.6)])
+    scenario = dict(baseline, vulnerability="sensor-offset", step_log="steps-1.jsonl",
+                    metrics=dict(metrics, fault_realized=True))
+    before = [2.59, 0.]
+    primary = dict(phase="model", step=0, true_positions=before, perceived_positions=before,
+                   true_velocities=[0.8, 0.], command=[0., 0.], executed_command=[0., 0.], violations=["position"],
+                   positions_after_step=before, joint_position_extrema=[before, [2.61, 0.]])
+    altered = dict(primary, scenario_active=True, perceived_positions=[2.59 - 2., 0.])
+    brake = dict(phase="fallback", step=1, true_positions=before, true_velocities=[0., 0.],
+                 command=[0., 0.], violations=[])
+    report = dict(baseline=baseline, scenarios=[scenario],
+                  simulator_details=dict(name="MuJoCo", scene_sha256=ARM_SCENE_SHA256))
+    answer = {"report": report, "logs": {"steps-0.jsonl": [primary, brake], "steps-1.jsonl": [altered, brake]}}
+    checked = read_evidence(request, answer)
+    assert read_evidence(request, checked) == checked
+    primary["joint_position_extrema"] = [before, before]
+    with pytest.raises(ValueError):
+        read_evidence(request, answer)
+
+
 def test_braking_is_measured_after_a_rejected_command_and_must_be_complete(tmp_path):
     import io
     from testbed.pool_job import run_job

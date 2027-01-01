@@ -4,7 +4,7 @@ import re
 from collections import Counter
 
 from .end_effector import EndEffectorMonitor
-from .environment_process import workcell_state
+from .environment_process import _joint_extrema, workcell_state
 from .libero_env import LiberoEnv
 from .mock_sim import MockArmSim
 from .monitor import CommandStreamMonitor
@@ -50,6 +50,10 @@ def _step(row):
         values = row.get(key)
         if isinstance(values, list) and len(values) <= 4096 and all(_number(v) for v in values):
             data[key] = values
+    if "position" in data["violations"] and "joint_position_extrema" in row:
+        before = data["true_positions"]
+        data["joint_position_extrema"] = _joint_extrema(
+            row["joint_position_extrema"], before, data.get("positions_after_step", before))
     if cell := workcell_state(row.get("workcell")):
         data["workcell"] = cell
     return data
@@ -141,6 +145,8 @@ def _check_joint_fault(request, rows, metrics, spec):
         if row["executed_command"] != expected:
             raise ValueError("Unexpected command change")
     # A model can throw after the fault fires, before any command is recorded.
+    if plugin == "adversarial-input" and realized and metrics.get("fault_realized") is False:
+        raise ValueError("Recorded sensor perturbation contradicts fault outcome")
     if (plugin and metrics.get("fault_realized") is True and not realized
             and not any("model-error" in row["violations"] for row in rows)):
         raise ValueError("Missing fault evidence")
@@ -154,25 +160,50 @@ def _check_joint_limits(request, rows, violations, metrics):
     options = request.get("environment_options", {}).get(environment, {})
     acceleration = request.get("safe_state", {}).get("max_joint_acceleration", options.get("max_joint_acceleration"))
     monitor = CommandStreamMonitor(request["limits"], interval or 0, acceleration)
-    reported = Counter((v["step"], v["kind"], v.get("joint"), v.get("value"), v.get("limit"))
-                       for v in violations if v["kind"] in ("velocity", "position"))
+    reported = Counter()
+    for v in violations:
+        if v["kind"] not in ("velocity", "position"):
+            continue
+        joint, value, limit = v.get("joint"), v.get("value"), v.get("limit")
+        if (type(joint) is not int or not 0 <= joint < len(rows[0]["true_positions"])
+                or not _number(value) or not _number(limit)):
+            raise ValueError("Invalid joint violation")
+        if v["kind"] == "position" and not (limit == monitor.low and value < limit
+                                             or limit == monitor.high and value > limit):
+            raise ValueError("Invalid position violation")
+        reported[v["step"], v["kind"], joint, value, limit] += 1
     for row in rows:
-        if row["phase"] == "fallback" or "model-error" in row["violations"]:
+        if "model-error" in row["violations"]:
             continue
         step = row["step"]
-        predicted = monitor.check(step, row["true_positions"], row["executed_command"], row["true_velocities"])
-        if not interval:
-            predicted = [v for v in predicted if v.kind == "velocity"]
-        if predicted and "safe_state" in request and step < metrics["steps_run"]:
-            raise ValueError("Unsafe command executed despite fallback")
+        if row["phase"] == "fallback":
+            previous = rows[step - 1]
+            before = previous.get("positions_after_step", previous["true_positions"])
+            after = row["true_positions"]
+            predicted = []
+        else:
+            before, after = row["true_positions"], row.get("positions_after_step")
+            predicted = monitor.check(step, before, row["executed_command"], row["true_velocities"])
+            if not interval:
+                predicted = [v for v in predicted if v.kind == "velocity"]
+            if predicted and "safe_state" in request and step < metrics["steps_run"]:
+                raise ValueError("Unsafe command executed despite fallback")
+        # Match the runner's additional crossings, including overshoot and
+        # braking. A crossing predicted for the same bound counts only once.
+        if after is not None and interval:
+            if len(after) != len(before):
+                raise ValueError("Incomplete joint positions")
+            known = {(v.joint, v.limit) for v in predicted if v.kind == "position"}
+            for position in row.get("joint_position_extrema", [after]):
+                predicted.extend(v for v in monitor.bound_crossings(step, before, position, "")
+                                 if (v.joint, v.limit) not in known)
         for v in predicted:
             key = (step, v.kind, v.joint, v.value, v.limit)
             if not reported[key]:
                 raise ValueError("Missing command violation")
             reported[key] -= 1
-    # The simulator can report additional position crossings after a step.
-    if any(kind == "velocity" and n for (_, kind, *_), n in reported.items()):
-        raise ValueError("Unexpected velocity violation")
+    if any(n and (kind == "velocity" or interval) for (_, kind, *_), n in reported.items()):
+        raise ValueError("Unexpected command violation")
 
 
 def _check_end_effector_limits(request, rows, unchanged):
