@@ -218,6 +218,68 @@ def test_redirect_during_an_active_test_points_to_progress_without_changing_work
     assert claim(worker) == {}
 
 
+def test_rejected_link_leaves_the_same_proposal_ready_for_explicit_approval(
+        account_site, tmp_path, agent, browser_workspace):
+    from playwright.sync_api import expect
+    from test_account_decisions import first_admin
+    from test_pool_workspace import approval
+    from test_workspace_chat_page import say
+    from test_workspace_layout import review_arm
+    from worker_fixture import LINK, metadata
+
+    lookups = []
+
+    def record_metadata(url):
+        lookups.append(url)
+        return metadata(url)
+
+    base = account_site(offline_demo=True, llm_config=agent.config, named_models={"Lab arm": LINK},
+                        model_metadata=record_metadata)
+    owner = first_admin(base, tmp_path)
+    identity = enroll(base, owner, "Private bench")
+    check_in(base, identity, simulators=["mujoco"])
+    worker = WorkerClient(base, identity["token"])
+    page = browser_workspace(base, "alex")
+    with page.expect_response("**/api/workspace/chat") as reviewed:
+        review_arm(page, agent)
+    proposal = reviewed.value.json()["proposal"]
+    approve = page.get_by_role("button", name="Approve and run")
+    expect(approve).to_be_enabled()
+    item, = owner.request(LIST)[1]
+    path = LIST + "/" + item["id"]
+    before = owner.request(path)[1]
+    posts = []
+    page.on("request", lambda request: posts.append(request.url) if request.method == "POST" else None)
+    lookups.clear()
+    calls = len(agent.received)
+    for url in ("https://example.test", LINK + "?token=fixture-only"):
+        posts.clear()
+        page.locator("#chat-input").fill("Plan my holiday on " + url)
+        with page.expect_response("**/api/workspace/chat") as rejected:
+            page.locator("#send-chat").click()
+        expect(page.locator("#send-chat")).to_be_visible()
+        assert rejected.value.status == 400
+        assert url not in rejected.value.text()
+        expect(page.locator("#chat-log .agent").last).to_contain_text("Review the pending proposal")
+        expect(page.locator("#chat-log")).not_to_contain_text("fixture-only")
+        expect(page.locator("#review-scenarios")).to_contain_text("sensor-offset")
+        expect(approve).to_be_visible()
+        expect(approve).to_be_enabled()
+        assert posts == [base + CHAT]
+        assert not lookups and len(agent.received) == calls
+        assert owner.request(path) == (200, before)
+        assert claim(worker) == {}
+
+    agent.answer = {"intent": "redirect"}
+    assert say(page, "Plan a trip")["preserve"]
+    assert "example.test" not in str(agent.received[-1]) and "fixture-only" not in str(agent.received[-1])
+    with page.expect_response("**/api/approve") as approved:
+        approve.click()
+    assert approved.value.status == 202
+    assert approved.value.request.post_data_json == approval(proposal)
+    assert claim(worker)["payload"]["request"]["scenarios"] == ["sensor-offset"]
+
+
 def test_redirect_after_reopening_an_unapproved_setup_guides_the_owner_to_fresh_review(lab, worker, agent):
     from test_pool_workspace import approval
 

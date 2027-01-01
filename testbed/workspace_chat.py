@@ -316,17 +316,14 @@ def begin(session, body, *, named_models=(), history=None):
         model_ids, rows = session.models, session.runs.get(session.last_run, {}).get("results", [])
     choices = redact(catalog(session, model_ids))
     if shared_catalog_root.get() is not None:
-        from .model_sources import SourceError, location
+        from .model_sources import location
         names = {model["name"] for model in choices["models"]}
         choices["models"].extend(redact({"id": name, "name": name}) for name in named_models if name not in names)
         # Only the user may supply a URL. Reject credentials before contacting the provider.
         for word in body["message"].split():
             if "://" in word:
                 link = word.rstrip(".,)")
-                try:
-                    location(link)
-                except SourceError as error:
-                    raise RequestError(400, str(error)) from None
+                location(link)
                 identity = next((key for key, (url, _) in session.model_links.items()
                                  if key in model_ids and url == link), link)
                 choices["models"].append({"id": identity, "name": link})

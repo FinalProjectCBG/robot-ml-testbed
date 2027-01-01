@@ -590,7 +590,14 @@ class AccountHandler(PluginHandler):
             from .workspace_chat import begin, finish
             body = self.read_json()
             self.server.history.check_edit(session, self.headers)
-            pending = begin(session, body, named_models=self.server.named_models, history=self.server.history)
+            try:
+                pending = begin(session, body, named_models=self.server.named_models, history=self.server.history)
+            except model_sources.SourceError as error:
+                if not session.pending:
+                    raise RequestError(400, str(error)) from None
+                # The link failed validation before a chat turn or edit began.
+                message = f"{error} Review the pending proposal or tell me what to change."
+                return self.send(400, {"error": message, "preserve": True})
 
             def ask_agent(request):
                 # Neither interpretation nor delegated selection may block cancellation.
