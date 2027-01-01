@@ -311,22 +311,19 @@ def begin(session, body, *, named_models=(), history=None):
     redact = secrets.Redactor(values)
     body["message"] = redact(body["message"])
     if history:
-        model_ids, rows = history.chat_context(session, ticket, MAX_CHAT_JOBS + 1)
+        model_ids, rows, active = history.chat_context(session, ticket, MAX_CHAT_JOBS + 1)
     else:
         model_ids, rows = session.models, session.runs.get(session.last_run, {}).get("results", [])
     choices = redact(catalog(session, model_ids))
     if shared_catalog_root.get() is not None:
-        from .model_sources import SourceError, location
+        from .model_sources import location
         names = {model["name"] for model in choices["models"]}
         choices["models"].extend(redact({"id": name, "name": name}) for name in named_models if name not in names)
         # Only the user may supply a URL. Reject credentials before contacting the provider.
         for word in body["message"].split():
             if "://" in word:
                 link = word.rstrip(".,)")
-                try:
-                    location(link)
-                except SourceError as error:
-                    raise RequestError(400, str(error)) from None
+                location(link)
                 identity = next((key for key, (url, _) in session.model_links.items()
                                  if key in model_ids and url == link), link)
                 choices["models"].append({"id": identity, "name": link})
@@ -351,6 +348,7 @@ def begin(session, body, *, named_models=(), history=None):
         try:
             edit = validated(redact(response), signed_in=history is not None)
             if history is not None and edit.get("intent") == "redirect":
+                edit["active"] = active
                 edit["has_result"] = any("outcomes" in row for row in summary["results"])
                 return edit
             edit = normalize(edit, draft, choices, assumed_simulator=assumed_simulator)
@@ -699,6 +697,9 @@ def finish(server, session, body, edit, *, metadata_only=False, planner=None):
     intent = edit.pop("intent", "update") if edit else None
     if metadata_only and intent == "redirect" and session.pending:
         reply = "Let’s stay with the robot test. Review the pending proposal or tell me what to change."
+        return respond(session, body, reply, preserve=True)
+    if metadata_only and intent == "redirect" and edit.get("active"):
+        reply = "Let’s stay with the robot test. Follow its progress in Test results."
         return respond(session, body, reply, preserve=True)
     if intent in ("answer", "redirect"):
         reply = edit.get("answer", "I can help with robot tests here.")

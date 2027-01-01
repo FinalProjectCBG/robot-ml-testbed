@@ -39,7 +39,9 @@ window.addEventListener("session-ready", () => {
 
   async function submit(body, text) {
     const turn = ++current;
-    if (text) line("user", text);
+    // Wait for validation before echoing a link that could contain credentials.
+    const checkLink = accountSite && body.message?.includes("://");
+    if (text && !checkLink) line("user", text);
     input.placeholder = "Reply or change the test…";
     send.disabled = send.hidden = approve.disabled = true;
     stop.hidden = false;
@@ -47,6 +49,7 @@ window.addEventListener("session-ready", () => {
     try {
       const result = await api("workspace/chat", {conversation: profile.conversation, ...body});
       if (turn !== current) return;
+      if (checkLink) line("user", text);
       line("agent", result.reply);
       if (!body.cancel && !result.preserve && (accountSite || !result.fallback)) {
         if (accountSite) window.dispatchEvent(new CustomEvent("workspace-links", {detail: result}));
@@ -60,7 +63,7 @@ window.addEventListener("session-ready", () => {
       if (result.fallback) advanced.open = true;
     } catch (error) {
       if (turn !== current) return;
-      window.dispatchEvent(new Event("workspace-reset"));
+      if (!error.preserve) window.dispatchEvent(new Event("workspace-reset"));
       line("agent", error.message);
     } finally {
       if (turn === current) {

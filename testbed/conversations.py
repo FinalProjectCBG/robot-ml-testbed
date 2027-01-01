@@ -206,7 +206,7 @@ class Conversations:
     def chat_context(self, session, ticket, limit):
         """A visit can hold models and approvals from several different conversations."""
         if not session.revision and not ticket:
-            return set(), []
+            return set(), [], False
         with self.connect() as db:
             db.execute("BEGIN")
             self._find(db, session, session.conversation)
@@ -216,9 +216,14 @@ class Conversations:
                 row = db.execute("""SELECT ticket FROM history_runs WHERE conversation=? AND approved_at IS NOT NULL
                                     ORDER BY approved_at DESC LIMIT 1""", (session.conversation,)).fetchone()
                 if not row:
-                    return models, []
+                    return models, [], False
                 ticket = row["ticket"]
-            return models, run_history.load(db, session.conversation, ticket, "", limit=limit)["results"]
+            rows = run_history.load(db, session.conversation, ticket, "", limit=limit)["results"]
+            # The active job may be outside the provider's bounded result summary.
+            active = db.execute("""SELECT 1 FROM history_jobs WHERE ticket=?
+                                   AND status IN ('queued','preparing','running','stopping') LIMIT 1""",
+                                (ticket,)).fetchone()
+            return models, rows, active is not None
 
     def run(self, session, identity, ticket, url, suffix):
         with self.connect() as db:
