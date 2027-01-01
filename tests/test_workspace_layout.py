@@ -86,8 +86,14 @@ def test_new_chat_keeps_the_model_and_setup_actions_together_at_the_composer(
         log = visible_box(page, "#chat-log")
         assert log["height"] >= 360
         compose = visible_box(page, "#chat-input")
+        if state == "proposal":
+            selected = page.get_by_role("status", name="Selected models")
+            assert selected.get_by_text("✓", exact=True).is_visible()
+            assert "Lab arm" in selected.inner_text()
+            assert not page.locator("#upload-model").is_visible()
         controls = [visible_box(page, selector) for selector in
-                    ("#upload-model", "#model-options > summary", "#advanced-setup > summary")]
+                    ("#upload-model" if state == "empty" else "#model-attachments",
+                     "#model-options > summary", "#advanced-setup > summary")]
         assert max(c["y"] for c in controls) - min(c["y"] for c in controls) <= 12
         assert all(abs(c["y"] - compose["y"]) <= 88 for c in controls)
     page.locator("#model-options > summary").click()

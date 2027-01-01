@@ -131,7 +131,7 @@ def test_offline_pool_walkthrough(offline_pool, page, chrome, transfers, uploads
         tester.get_by_role("button", name="New run").click()
         tester.locator("#chat-input").fill(LINK)
         tester.locator("#send-chat").click()
-        expect(tester.locator("#model-feedback")).to_contain_text("arm.npz")
+        expect(tester.get_by_role("status", name="Selected models")).to_contain_text("arm.npz")
         tester.locator("#simulator").select_option("mujoco")
         tester.locator("#attack").select_option("sensor-offset")
         tester.locator("#review-test").click()

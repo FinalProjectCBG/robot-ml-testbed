@@ -37,6 +37,13 @@ window.addEventListener("session-ready", () => {
     if (model.disabled) model.replaceChildren();
     const choice = new Option(label, item.id);
     choice.dataset.name = item.name;
+    if (workspaceTab) {
+      const pin = item.manifest;
+      if (pin) choice.dataset.checkpoint = pin.checkpoint;
+      choice.dataset.source = pin ? "Rev. " + pin.revision.slice(0, 12) + " · " + pin.size.toLocaleString() + " bytes"
+        : "Private upload · " + item.sha256.slice(0, 8);
+      choice.title = pin ? [pin.repository, pin.checkpoint, pin.revision].join(" · ") : "SHA-256 " + item.sha256;
+    }
     if (item.manifest) choice.dataset.linked = "yes";
     choice.dataset.family = item.model_type || "control-policy";
     model.add(choice);
@@ -775,7 +782,8 @@ function linkedModels(model, addModel, resetReview) {
       addModel(result.model);
       model.dispatchEvent(new Event("change"));
       const pin = result.model.manifest;
-      answer.textContent = [result.model.name, pin.checkpoint, "Revision " + pin.revision.slice(0, 12),
+      if (workspaceTab) byId("model-answer").hidden = true;
+      else answer.textContent = [result.model.name, pin.checkpoint, "Revision " + pin.revision.slice(0, 12),
         pin.size.toLocaleString() + " bytes"].join(" · ");
       ready();
       if (profile.chat) window.dispatchEvent(new CustomEvent("workspace-upload", {detail: result.model}));

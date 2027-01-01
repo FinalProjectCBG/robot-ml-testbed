@@ -155,6 +155,41 @@ function setupPanels(pane) {
   checkContent();
 }
 
+function setupAttachments() {
+  const selected = byId("model-attachments");
+  const options = byId("model-options");
+  const summary = options.querySelector("summary");
+  const model = byId("model");
+  function attachment(choice) {
+    const card = document.createElement("div");
+    card.title = choice.title;
+    const tick = document.createElement("span");
+    tick.setAttribute("aria-hidden", "true");
+    tick.textContent = "✓";
+    const name = document.createElement("strong");
+    name.textContent = [choice.dataset.name, choice.dataset.checkpoint].filter(Boolean).join(" · ");
+    const source = document.createElement("small");
+    source.textContent = choice.dataset.source;
+    card.append(tick, name, source);
+    return card;
+  }
+
+  function render(ids) {
+    const choices = [...model.options].filter(choice => choice.value && ids.includes(choice.value));
+    selected.replaceChildren(...choices.map(attachment));
+    selected.hidden = !choices.length;
+    const icon = byId("attach-icon");
+    summary.textContent = selected.hidden ? "Saved uploads & links" : "Attach model";
+    summary.title = summary.textContent;
+    (selected.hidden ? byId("upload-model").labels[0] : summary).prepend(icon);
+    if (!selected.hidden) options.open = false;
+  }
+
+  model.addEventListener("change", () => render(selectedNames("model")));
+  byId("extra-models").addEventListener("change", () => render(selectedNames("model")));
+  window.addEventListener("workspace-draft", ({detail}) => render(detail.models || [detail.model]));
+}
+
 window.addEventListener("session-ready", () => {
   const pane = byId("test-pane");
   const review = byId("test-review");
@@ -174,6 +209,7 @@ window.addEventListener("session-ready", () => {
   upload.labels[0].prepend(byId("attach-icon"));
   tools.append(upload.parentElement, byId("model-options"), byId("advanced-setup"));
   byId("setup").append(tools);
+  setupAttachments();
 
   const sidebar = byId("conversations");
   const search = byId("search-chats");
