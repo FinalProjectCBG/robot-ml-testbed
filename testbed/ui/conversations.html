@@ -1,0 +1,30 @@
+<aside id="conversations" aria-label="Conversations" hidden>
+  <button id="new-chat">
+    <svg aria-hidden="true" viewBox="0 0 20 20"><path d="M10 3v14M3 10h14"/></svg>
+    New chat
+  </button>
+  <input id="search-chats" type="search" placeholder="Search conversations" aria-label="Search conversations" autocomplete="off">
+  <div class="history-heading">
+    <h2>Recent</h2>
+    <button id="reload-chats" aria-label="Refresh conversations" title="Refresh conversations">
+      <svg aria-hidden="true" viewBox="0 0 20 20"><path d="M17 3v5h-5M17 8a7 7 0 1 0 0 5"/></svg>
+    </button>
+  </div>
+  <div id="chat-list"></div>
+  <p id="history-note" role="status"></p>
+  <div class="actions" id="chat-actions" hidden>
+    <button id="rename-chat" class="secondary">Rename</button>
+    <button id="delete-chat" class="secondary">Delete</button>
+  </div>
+  <dialog id="edit-chat" aria-labelledby="edit-heading">
+    <form>
+      <h2 id="edit-heading"></h2>
+      <label>Conversation title<input id="chat-title" type="text" maxlength="100" required autocomplete="off"></label>
+      <p id="delete-warning"></p>
+      <div class="actions">
+        <button type="button" class="secondary" id="keep-chat"></button>
+        <button id="confirm-chat"></button>
+      </div>
+    </form>
+  </dialog>
+</aside>

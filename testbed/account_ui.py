@@ -15,10 +15,12 @@ from contextlib import ExitStack, contextmanager
 from http.cookies import SimpleCookie
 from http.server import ThreadingHTTPServer
 from pathlib import Path
+from urllib.parse import parse_qs
 
 from . import linked_models, model_sources
 from .accounts import Accounts
 from .cognito import Cognito
+from .conversations import Conversations, activate_tab
 from .machine_pool import MachinePool
 from .pool_jobs import PoolJobs
 from .plugin_ui import ASSETS, EXAMPLES, PLUGIN_ROLES, PluginHandler, RequestError, Session, UI, shared_catalog_root
@@ -96,6 +98,8 @@ class AccountServer(ThreadingHTTPServer):
             session = self.sessions.pop(token, None)
             if session:
                 self.jobs.revoke(session)
+                for ticket in list(session.run_leases):
+                    self.history.release(session, ticket)
                 for cancel in session.cancellations.values():
                     cancel.set()
         if session is not None:
@@ -206,8 +210,14 @@ def account_page(offline_demo, admin=False):
     return session_page(page.replace("{{welcome}}", welcome).replace("{{badge}}", badge).replace("{{profiles}}", profiles))
 
 
-def workspace_page(role):
+def workspace_page(role, *, history=False):
     page = (UI / "plugins.html").read_text().replace("<body>", "<body data-account>")
+    if history:
+        # Register the sidebar before plugins.js starts the asynchronous session.
+        init = '<script src="/plugins.js" defer></script>'
+        page = page.replace(init, '<link rel="stylesheet" href="/conversations.css">\n'
+                            '<script src="/conversations.js" defer></script>\n' + init)
+        page = page.replace("<main>", '<main class="with-history">' + (UI / "conversations.html").read_text())
     page = page.replace("<!-- model links -->", (UI / "linked-models.html").read_text())
     page = page.replace("<!-- account trial -->", "<p>You can review the source here. "
                         "Trials and installation require an isolated worker.</p>")
@@ -243,6 +253,11 @@ class AccountHandler(PluginHandler):
         return super().cookie_name if self.server.offline_demo else "__Host-testbed"
 
     def end_headers(self):
+        if self.workspace_session and self.command == "POST" and self.path in (
+                "/api/models", "/api/model-links", "/api/campaign", "/api/propose", "/api/workspace/chat"):
+            session = self.workspace_session[1]
+            self.send_header("X-Conversation", session.conversation)
+            self.send_header("X-Revision", str(session.revision))
         self.send_header("Referrer-Policy", "no-referrer")
         super().end_headers()
 
@@ -274,6 +289,11 @@ class AccountHandler(PluginHandler):
         session.account_id = account["id"]
         session.store = store
         session.identity = issuer, subject
+        session.revision = 0
+        session.run_conversations = {}
+        session.run_leases = {}
+        session.tab = None
+        session.tabs = {}
         session.version = account["version"]
         session.revoked_at = account["revoked_at"]
         token = secrets.token_urlsafe(32)
@@ -303,6 +323,18 @@ class AccountHandler(PluginHandler):
         visit = self.workspace_session or self.private_read
         if visit and status < 400:
             self.check_access(*visit)
+            if self.command == "POST":
+                session = visit[1]
+                if self.path == "/api/new-run":
+                    session.revision = 0
+                if self.path == "/api/models":
+                    session.draft["models"] = [result["id"]]
+                    self.server.history.save(session, result["name"])
+                if self.path in ("/api/campaign", "/api/propose"):
+                    session.draft = session.pending[2]
+                    task = result.get("task") or {}
+                    label = task.get("label") or task.get("instruction") or "Simulator task"
+                    self.server.history.save(session, result["models"][0]["name"] + " · " + label)
         return super().send(status, result, *args, **kwargs)
 
     def read_body(self, *args, **kwargs):
@@ -381,13 +413,14 @@ class AccountHandler(PluginHandler):
             return self.error(401, "Sign in first.")
         # Check the open page's session on polls too. Another tab may have
         # replaced the shared browser cookie with a different account.
-        if (self.command == "POST" or self.path == "/api/session-time") and not hmac.compare_digest(
+        history_request = self.path.startswith("/api/conversations")
+        if (self.command == "POST" or self.path == "/api/session-time" or history_request) and not hmac.compare_digest(
                 session.csrf.encode(), self.headers.get("X-CSRF-Token", "").encode()):
             return self.error(403, "Refresh this page to use the current session.")
         # Initial catalog requests and progress polling run without user input.
         passive = (self.path in ("/api/session-time", "/api/attacks", "/api/simulators", "/api/tasks", "/api/attack-types",
                                  "/api/plugins/trial")
-                   or self.command == "GET" and (self.path in ("/api/models", "/api/session", "/api/admin/pool")
+                   or self.command == "GET" and (history_request or self.path in ("/api/models", "/api/session", "/api/admin/pool")
                                                 or self.path.startswith("/api/runs/")))
         timing = server.check_session(cookie.value, session, active=not passive)
         # Local sign-out must still clear private work if the store is offline.
@@ -469,9 +502,40 @@ class AccountHandler(PluginHandler):
                         server.clear_private_data(session)
 
     def workspace(self, session):
+        activate_tab(session, self.headers.get("X-Workspace-Tab"))
+        if self.command == "POST" and self.path in (
+                "/api/models", "/api/model-links", "/api/campaign", "/api/propose", "/api/approve"):
+            self.server.history.check_edit(session, self.headers)
+        match = re.fullmatch(r"/api/conversations/([\w-]+)/(open|rename|delete)", self.path)
+        if match and self.command == "POST":
+            identity, action = match.groups()
+            data = self.read_json()
+            if action == "rename":
+                return self.send(200, self.server.history.rename(session, identity, data))
+            if action == "delete":
+                self.server.history.delete(session, identity, data)
+                if identity != session.conversation:
+                    return self.send(200, {})
+                identity = secrets.token_urlsafe()
+                saved = {"id": identity, "draft": {}, "messages": [], "revision": 0}
+            else:
+                if data:
+                    return self.error(400, "Open a saved conversation without changing it.")
+                saved = self.server.history.get(session, identity)
+            session.pending = session.chat_turn = session.last_run = None
+            session.checkpoints.clear()
+            session.assumptions.clear()
+            session.delegate.clear()
+            session.pending_link = False
+            session.conversation = identity
+            session.revision = saved["revision"]
+            session.draft = saved["draft"]
+            session.history = saved["messages"][-12:]
+            return self.send(200, saved)
         if self.path == "/api/workspace/chat" and self.command == "POST" and session.chat:
             from .workspace_chat import begin, finish
             body = self.read_json()
+            self.server.history.check_edit(session, self.headers)
             pending = begin(session, body, named_models=self.server.named_models)
             # A slow provider must not block cancellation, manual review or progress.
             session.lock.release()
@@ -480,38 +544,67 @@ class AccountHandler(PluginHandler):
             finally:
                 session.lock.acquire()
             self.check_access(*self.workspace_session)
+            activate_tab(session, self.headers.get("X-Workspace-Tab"))
             if session.chat_turn is not pending:
                 raise RequestError(409, "This message was superseded.")
             session.chat_turn = None
+            self.server.history.check_edit(session, self.headers)
             turn = finish(self.server, session, body, result, metadata_only=True)
+            if "message" in body:
+                self.server.history.save(session, "", message=body["message"], reply=turn["reply"])
+            elif "upload" in body:
+                model = session.models[body["upload"]]
+                action = "Selected " if "manifest" in model else "Uploaded "
+                self.server.history.save(session, model["name"], message=action + model["name"],
+                                         reply=turn["reply"], upload=True)
             turn["linked"] = [session.models[key] for key in session.draft.get("models", [])
                               if key in session.model_links]
             return self.send(200, turn)
         if self.command == "GET":
+            route, _, query = self.path.partition("?")
+            if route == "/api/conversations":
+                term = parse_qs(query).get("q", [""])[0]
+                return self.send(200, self.server.history.recent(session, term))
+            if self.path.startswith("/api/conversations/"):
+                return self.send(200, self.server.history.get(session, self.path.removeprefix("/api/conversations/")))
             if self.path == "/attack-catalog.js" and session.role != "admin":
                 return self.error(403, "Only an admin can do that.")
             if self.path in ("/plugins.html", "/plugin-zip.js", "/plugin-guides.js") and session.role == "user":
                 return self.error(403, "Only an admin or moderator can add plugins.")
             asset = "plugins.html" if self.path == "/workspace" else self.path.removeprefix("/")
             if asset == "plugins.html":
-                return self.send(200, workspace_page(session.role), kind=ASSETS[asset])
+                page = workspace_page(session.role, history=self.path == "/workspace")
+                return self.send(200, page, kind=ASSETS[asset])
+            if self.path in ("/conversations.js", "/conversations.css"):
+                kind = "text/css" if asset.endswith(".css") else "text/javascript"
+                return self.send(200, (UI / asset).read_bytes(), kind=kind)
             if asset in ASSETS:
                 return self.send(200, (UI / asset).read_bytes(), kind=ASSETS[asset])
         if self.path == "/api/session":
             if self.command == "POST" and self.read_json():
                 return self.error(400, "Session settings are controlled by the server.")
             profile = session.profile()
+            if session.tab:
+                profile["active_run"] = next((key for key in session.cancellations
+                                              if session.run_conversations.get(key) == session.conversation), None)
             if session.last_run in session.pool_requests:
                 profile["last_run"] = session.last_run
             if session.trial:
                 ticket, package = session.trial
                 profile["plugin_trial"] = {key: package[key] for key in ("kind", "name", "digest")}
                 profile["plugin_trial"]["id"] = ticket
-            return self.send(200, dict(profile, worker_block=self.worker_block,
+            return self.send(200, dict(profile, revision=session.revision, worker_block=self.worker_block,
                                        offline_demo=self.server.offline_demo, checkpoints=linked_models.checkpoints(session),
                                        named_models=list(self.server.named_models)))
         if self.path == "/api/model-links" and self.command == "POST":
-            return self.send(200, linked_models.select(self.server, session, self.read_json()))
+            data = self.read_json()
+            result = linked_models.select(self.server, session, data)
+            self.check_access(*self.workspace_session)
+            if "model" in result:
+                model = result["model"]
+                session.draft["models"] = [model["id"]]
+                self.server.history.save(session, model["name"], message=data.get("message"))
+            return self.send(200, result)
         # Never dispatch an unlisted operation to the private operator website.
         if self.path == "/api/new-run" and self.command == "POST":
             if self.read_json():
@@ -551,7 +644,7 @@ class AccountHandler(PluginHandler):
         except ValueError:
             session.pending = None
             return self.error(409, "A reviewed model changed or is no longer public. Review the selection again.")
-        with server.session_lock:
+        with server.history.approval(session, ticket), server.session_lock:
             self.check_access(*self.workspace_session)
             session.pending = None
             cancel = session.cancellations[ticket] = threading.Event()
@@ -565,6 +658,7 @@ class AccountHandler(PluginHandler):
                 status = "failed"
             with server.session_lock:
                 session.cancellations.pop(ticket, None)
+                server.history.release(session, ticket)
                 session.idle_until = server.clock() + IDLE_TIMEOUT
                 state["status"] = "cancelled" if cancel.is_set() else status
 
@@ -605,6 +699,7 @@ def make_account_server(state_dir, port=8765, *, offline_demo=False, cognito=Non
     server.accounts = accounts
     server.references = references
     try:
+        server.history = Conversations(state_dir, offline_demo)
         server.pool = MachinePool(accounts, clock)
         server.jobs = PoolJobs(server, IDLE_TIMEOUT)
         server.root = server.resources.enter_context(private_visits(Path(state_dir) / "sessions", offline_demo))

@@ -60,6 +60,7 @@ window.addEventListener("session-ready", () => {
     }
     if (accountSite) linkedModels(model, addModel, resetReview);
     upload.disabled = false;
+    window.dispatchEvent(new Event("models-ready"));
   }
 
   upload.onchange = async () => {
@@ -72,12 +73,13 @@ window.addEventListener("session-ready", () => {
       if (file.size > 4 * 1024 * 1024) throw new Error("Choose a model up to 4 MiB.");
       const response = await fetch("/api/models", {
         method: "POST",
-        headers: {"X-CSRF-Token": profile.csrf, "X-Model-Name": file.name, "Content-Type": "application/octet-stream"},
+        headers: {...window.workspaceHistory?.headers(), "X-CSRF-Token": profile.csrf, "X-Model-Name": file.name, "Content-Type": "application/octet-stream"},
         body: file,
       });
       if (response.status === 401) return ended();
       const result = await response.json();
       if (!response.ok) throw new Error(result.error);
+      window.workspaceHistory?.saved(response);
       addModel(result);
       model.dispatchEvent(new Event("change"));
       window.dispatchEvent(new CustomEvent("workspace-upload", {detail: result}));
