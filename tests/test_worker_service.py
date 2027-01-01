@@ -1,4 +1,5 @@
 """Exercise the worker CLI against a temporary host, fake HTTPS lab and fake systemd."""
+import configparser
 import getpass
 import http.client
 import json
@@ -140,6 +141,22 @@ def test_one_command_enrolls_once_and_enables_an_encrypted_boot_service(machine,
     assert "ProtectSystem=strict" in unit.splitlines()
     assert f"ReadWritePaths={host.state}" in unit.splitlines()
     assert "Restart=on-failure" in unit and "RestartSec=" in unit
+    # Comments and settings in the wrong section have no effect on the service.
+    active = configparser.ConfigParser(interpolation=None)
+    active.optionxform = str
+    active.read_string(unit)
+    assert active["Unit"]["Wants"] == "network-online.target"
+    assert active["Unit"]["After"] == "network-online.target docker.service"
+    service = active["Service"]
+    assert service["Type"] == "exec"
+    assert service["LoadCredentialEncrypted"] == f"identity:{host.cred}"
+    assert service["ExecStart"] == f"{host.python} -I -B {host.script} --service"
+    assert service["Restart"] == "on-failure" and service["RestartSec"] == "15s"
+    assert service["RestartPreventExitStatus"] == "77"
+    assert service["UMask"] == "0077" and service["LimitCORE"] == "0"
+    assert service["NoNewPrivileges"] == "yes" and service["PrivateTmp"] == "yes"
+    assert service["ProtectSystem"] == "strict" and service["ReadWritePaths"] == str(host.state)
+    assert active["Install"]["WantedBy"] == "multi-user.target"
     assert host.commands[-2:] == [["/usr/bin/systemctl", "daemon-reload"],
                                   ["/usr/bin/systemctl", "enable", "--now", UNIT]]
     captured = capsys.readouterr()
