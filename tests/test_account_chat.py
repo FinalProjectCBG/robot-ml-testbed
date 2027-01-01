@@ -352,3 +352,15 @@ def test_opening_a_signed_in_chat_in_chrome_offers_test_planning_and_model_links
     expect(page.locator("#chat-log")).to_contain_text("Describe")
     expect(page.locator("#chat-log")).to_contain_text("public link")
     expect(page.get_by_label("Describe your test")).to_be_editable()
+
+
+def test_manual_revision_update_keeps_the_selected_model_in_chat(lab, agent):
+    _, _, user = lab
+    agent.answer = {"models": ["Lab arm"], "simulator": "mujoco", "environments": ["long-arm"],
+                    "tasks": ["default"], "attacks": ["sensor-offset"]}
+    first = ask(user, "Test Lab arm on the long arm in MuJoCo using sensor-offset")["proposal"]
+    status, updated = user.request("/api/model-links", {"update": first["models"][0]["id"]})
+    assert status == 200
+    agent.answer = {"attacks": ["sensor-noise"]}
+    corrected = ask(user, "Try sensor-noise instead")
+    assert corrected["proposal"]["models"] == [updated["model"]]

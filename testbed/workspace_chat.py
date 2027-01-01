@@ -563,7 +563,7 @@ def finish(server, session, body, edit, *, metadata_only=False):
         return {"draft": session.draft, "proposal": None, "fallback": True,
                 "reply": "Chat couldn’t process this message. Try again or continue in Advanced setup."}
     if metadata_only and "models" in edit:
-        for index, name in enumerate(edit["models"]):
+        for name in edit["models"]:
             if name in session.models:
                 continue
             request = {"name": name} if name in server.named_models else {"link": name}
@@ -572,7 +572,7 @@ def finish(server, session, body, edit, *, metadata_only=False):
                 edit.pop("models")
                 edit.setdefault("clear", []).append("models")
                 break
-            edit["models"][index] = result["model"]["id"]
+            linked_models.bind_model(edit, name, result["model"]["id"])
     problem = edit.pop("problem", None)
     pending_link = edit.pop("pending_link", False)
     clear = edit.pop("clear", [])
