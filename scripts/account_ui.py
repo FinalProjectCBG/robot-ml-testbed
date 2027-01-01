@@ -8,6 +8,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from testbed.account_ui import make_account_server  # noqa: E402
+from testbed.conversations import ACCOUNT_LIMIT_BYTES, INSTALLATION_LIMIT_BYTES  # noqa: E402
 from testbed.plugin_uploads import record  # noqa: E402
 
 
@@ -19,6 +20,10 @@ def main():
     parser.add_argument("--llm-config", type=Path, help="Optional OpenAI-compatible provider for Workspace chat")
     parser.add_argument("--offline-model-metadata", type=Path, help="Recorded provider responses for --offline-demo")
     parser.add_argument("--pool-profiles", type=Path, help="Trusted simulator requirements and public reference pairings")
+    parser.add_argument("--account-limit-bytes", type=int, default=ACCOUNT_LIMIT_BYTES,
+                        help="Saved history limit per account in bytes (default 2 GiB)")
+    parser.add_argument("--installation-limit-bytes", type=int, default=INSTALLATION_LIMIT_BYTES,
+                        help="Total saved history limit in bytes (default 20 GiB)")
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--offline-demo", action="store_true", help="Use fictitious accounts in a local database")
     mode.add_argument("--cognito", type=Path, help="User pool settings for the lab HTTPS site")
@@ -30,7 +35,8 @@ def main():
         profiles = record(args.pool_profiles.read_text()) if args.pool_profiles else None
         server = make_account_server(args.state_dir, args.port, offline_demo=args.offline_demo, cognito=pool,
                                      named_models=names, model_metadata=metadata, pool_profiles=profiles,
-                                     llm_config=args.llm_config)
+                                     llm_config=args.llm_config, account_limit_bytes=args.account_limit_bytes,
+                                     installation_limit_bytes=args.installation_limit_bytes)
     except (OSError, ValueError, sqlite3.Error):
         parser.error("Cannot start the account website. Check the lab configuration and private state directory.")
     with server:

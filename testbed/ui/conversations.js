@@ -9,6 +9,24 @@ window.addEventListener("session-ready", () => {
   const confirm = byId("confirm-chat");
   let latest = 0;
   let selected;
+  let lastStorage = 0;
+
+  async function storage() {
+    const request = ++lastStorage;
+    const line = byId("history-storage");
+    const percent = ({used, limit}) => Math.floor(100 * used / limit) + "%";
+    try {
+      const info = await api("conversations/storage");
+      if (request !== lastStorage) return;
+      const parts = ["History storage · " + percent(info) + " used"];
+      if (info.installation) parts.push("Installation · " + percent(info.installation) + " used");
+      if (info.installation_warning) parts.push("Installation storage is low.");
+      if (info.warning || info.installation_warning) parts.push("Delete an unneeded conversation to free space.");
+      line.classList.toggle("warning", info.warning || info.installation_warning);
+      line.textContent = parts.join("\n");
+      line.title = info.used.toLocaleString() + " of " + info.limit.toLocaleString() + " bytes, including reservations";
+    } catch (error) { if (request === lastStorage) failure(error); }
+  }
 
   function failure(error) {
     if (error.status === 403) return ended();
@@ -17,6 +35,7 @@ window.addEventListener("session-ready", () => {
 
   async function refresh() {
     const request = ++latest;
+    storage();
     const query = search.value.trim();
     try {
       const rows = await api("conversations?q=" + encodeURIComponent(query));
@@ -85,6 +104,7 @@ window.addEventListener("session-ready", () => {
 
   let writes = Promise.resolve();
   window.workspaceHistory = {
+    storage,
     // An edit made while the previous review is returning needs its new revision.
     edit(operation) {
       const conversation = profile.conversation;

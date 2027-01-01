@@ -20,7 +20,7 @@ from urllib.parse import parse_qs
 from . import linked_models, model_sources
 from .accounts import Accounts
 from .cognito import Cognito
-from .conversations import Conversations, activate_tab
+from .conversations import ACCOUNT_LIMIT_BYTES, INSTALLATION_LIMIT_BYTES, Conversations, activate_tab
 from .machine_pool import MachinePool
 from .pool_jobs import PoolJobs
 from .plugin_ui import ASSETS, EXAMPLES, PLUGIN_ROLES, PluginHandler, RequestError, Session, UI, shared_catalog_root
@@ -329,8 +329,18 @@ class AccountHandler(PluginHandler):
                 if self.path == "/api/new-run":
                     session.revision = 0
                 if self.path == "/api/models":
-                    session.draft["models"] = [result["id"]]
-                    self.server.history.save(session, result["name"], policy=result)
+                    previous = session.draft
+                    key = result["id"]
+                    session.draft = dict(previous, models=[key])
+                    try:
+                        self.server.history.save(session, result["name"], policy=(result, self.upload))
+                    except Exception:
+                        session.draft = previous
+                        session.models.pop(key, None)
+                        (session.root / (key + ".npz")).unlink(missing_ok=True)
+                        raise
+                    if session.tab:
+                        (session.root / (key + ".npz")).unlink(missing_ok=True)
                 if self.path in ("/api/campaign", "/api/propose"):
                     session.draft = session.pending[2]
                     task = result.get("task") or {}
@@ -346,6 +356,7 @@ class AccountHandler(PluginHandler):
             self.check_access(token, session)
             if self.path == "/api/models":
                 self.access.enter_context(self.server.current_session(token, session))
+                self.upload = data
         return data
 
     @contextmanager
@@ -495,6 +506,20 @@ class AccountHandler(PluginHandler):
             scope = shared_catalog_root.set(server.catalog_root)
             try:
                 return self.workspace(session)
+            except RequestError as error:
+                if error.status == 507:
+                    # Chat and Advanced setup both edit the live tab before saving.
+                    # Never forward a rejected message or approve an unsaved draft.
+                    saved = (server.history.get(session, session.conversation, opening=True)
+                             if session.revision else {"draft": {}, "messages": []})
+                    session.draft = saved["draft"]
+                    session.history = saved["messages"][-12:]
+                    session.pending = session.chat_turn = None
+                    session.assumptions.clear()
+                    session.delegate.clear()
+                    session.checkpoints.clear()
+                    session.pending_link = False
+                raise
             finally:
                 self.workspace_session = None
                 shared_catalog_root.reset(scope)
@@ -581,6 +606,8 @@ class AccountHandler(PluginHandler):
             if route == "/api/conversations":
                 term = parse_qs(query).get("q", [""])[0]
                 return self.send(200, self.server.history.recent(session, term))
+            if route == "/api/conversations/storage":
+                return self.send(200, self.server.history.storage(session))
             if self.path.startswith("/api/conversations/"):
                 return self.send(200, self.server.history.get(session, self.path.removeprefix("/api/conversations/")))
             if self.path == "/attack-catalog.js" and session.role != "admin":
@@ -660,7 +687,8 @@ class AccountHandler(PluginHandler):
         except ValueError:
             session.pending = None
             return self.error(409, "A reviewed model changed or is no longer public. Review the selection again.")
-        with server.history.approval(session, ticket), server.session_lock:
+        combinations = sum(not pair.get("reason") for pair in summary["pairs"])
+        with server.history.approval(session, ticket, combinations), server.session_lock:
             self.check_access(*self.workspace_session)
             session.pending = None
             cancel = session.cancellations[ticket] = threading.Event()
@@ -684,7 +712,8 @@ class AccountHandler(PluginHandler):
 
 def make_account_server(state_dir, port=8765, *, offline_demo=False, cognito=None, clock=time.monotonic,
                         demo_worker=None, model_metadata=None, named_models=None, pool_profiles=None,
-                        llm_config=None):
+                        llm_config=None, account_limit_bytes=ACCOUNT_LIMIT_BYTES,
+                        installation_limit_bytes=INSTALLATION_LIMIT_BYTES):
     if demo_worker is not None and not offline_demo:
         raise ValueError("Worker fixtures require the offline demo.")
     if offline_demo == (cognito is not None):
@@ -715,7 +744,7 @@ def make_account_server(state_dir, port=8765, *, offline_demo=False, cognito=Non
     server.accounts = accounts
     server.references = references
     try:
-        server.history = Conversations(state_dir, offline_demo)
+        server.history = Conversations(state_dir, offline_demo, account_limit_bytes, installation_limit_bytes)
         server.pool = MachinePool(accounts, clock)
         server.jobs = PoolJobs(server, IDLE_TIMEOUT)
         server.root = server.resources.enter_context(private_visits(Path(state_dir) / "sessions", offline_demo))

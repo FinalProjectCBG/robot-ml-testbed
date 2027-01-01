@@ -211,7 +211,7 @@ def submit(handler, session):
         specs.append(JobSpec(Needs(**job["need"]), payload, validate=partial(_valid, server, session, job)))
         children.append(dict(status="queued", model=next(pairs)["model"], index=index, preset=request["metadata"]["preset"],
                              task=request["metadata"].get("task_definition"), scenarios=request["scenarios"]))
-    with server.history.approval(session, ticket):
+    with server.history.approval(session, ticket, len(specs)):
         server.jobs.submit(session, ticket, specs)
     session.pool_requests[ticket] = [job["request"] for job in jobs]
     session.last_run = ticket

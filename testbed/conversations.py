@@ -11,6 +11,12 @@ from pathlib import Path
 from .plugin_ui import RequestError, Session
 
 
+ACCOUNT_LIMIT_BYTES = 2 * 1024**3
+INSTALLATION_LIMIT_BYTES = 20 * 1024**3
+# One isolated worker can return up to 16 MiB plus the evidence envelope.
+EVIDENCE_BYTES = 17 * 1024**2
+
+
 # Keep one authenticated visit for worker control. Each Workspace tab has its
 # own editable state and proposal, including across a reload of that tab.
 TAB_FIELDS = ("conversation", "revision", "history", "draft", "delegate", "assumptions",
@@ -40,7 +46,11 @@ def activate_tab(session, tab):
 
 
 class Conversations:
-    def __init__(self, directory, offline_demo):
+    def __init__(self, directory, offline_demo, account_limit_bytes, installation_limit_bytes):
+        if any(type(limit) is not int or limit <= 0 for limit in (account_limit_bytes, installation_limit_bytes)):
+            raise ValueError("Choose a positive history limit in bytes.")
+        self.account_limit = account_limit_bytes
+        self.installation_limit = installation_limit_bytes
         self.path = Path(directory) / ("demo-history.sqlite3" if offline_demo else "history.sqlite3")
         if self.path.is_symlink():
             raise OSError("Choose a private history store without symbolic links.")
@@ -62,6 +72,10 @@ class Conversations:
                 input TEXT REFERENCES history_inputs(id), PRIMARY KEY (conversation, input)
             )""")
             db.execute("CREATE INDEX IF NOT EXISTS input_uses ON conversation_inputs (input)")
+            db.execute("""CREATE TABLE IF NOT EXISTS history_reservations (
+                ticket TEXT PRIMARY KEY, conversation TEXT NOT NULL REFERENCES conversations(id),
+                bytes INTEGER NOT NULL
+            )""")
 
     @contextmanager
     def connect(self):
@@ -79,6 +93,43 @@ class Conversations:
                                  WHERE issuer=? AND subject=? ORDER BY updated DESC""", session.identity)
             query = term.strip().casefold()
             return [dict(row) for row in rows if query in row["title"].casefold()]
+
+    def _usage(self, db, session):
+        self._reap(db)
+        # Count retained payload bytes, including UTF-8 titles, once per record.
+        # A shared file has one input row, independently of its conversation links.
+        return db.execute("""
+            WITH usage(issuer, subject, bytes) AS (
+                SELECT issuer, subject, length(CAST(title AS BLOB)) + length(draft) + length(messages)
+                FROM conversations
+                UNION ALL
+                SELECT issuer, subject, length(model) + coalesce(length(link), length(data))
+                FROM history_inputs
+                UNION ALL
+                SELECT issuer, subject, bytes FROM history_reservations
+                JOIN conversations ON conversations.id=conversation
+            )
+            SELECT coalesce(sum(CASE WHEN issuer=? AND subject=? THEN bytes ELSE 0 END), 0),
+                   coalesce(sum(bytes), 0) FROM usage""", session.identity).fetchone()
+
+    def storage(self, session):
+        with self.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            used, total = self._usage(db, session)
+        status = {"used": used, "limit": self.account_limit, "warning": used * 5 >= self.account_limit * 4,
+                  "installation_warning": total * 5 >= self.installation_limit * 4}
+        if session.role == "admin":
+            status["installation"] = {"used": total, "limit": self.installation_limit}
+        return status
+
+    def _check_space(self, db, session):
+        used, total = self._usage(db, session)
+        if used > self.account_limit:
+            raise RequestError(507, "Your account has insufficient history storage. "
+                               "Delete an unneeded conversation to free space.")
+        if total > self.installation_limit:
+            raise RequestError(507, "The installation has insufficient history storage. "
+                               "Delete an unneeded conversation or contact the operator.")
 
     @staticmethod
     def _find(db, session, identity):
@@ -172,29 +223,53 @@ class Conversations:
             self.check_revision(row, data["revision"])
             db.execute("""UPDATE conversations SET title=?, renamed=1, revision=revision+1, updated=?
                           WHERE id=?""", (title.strip(), time.time_ns(), identity))
+            self._check_space(db, session)
         if session.conversation == identity and session.revision == row["revision"]:
             session.revision += 1
         return {"id": identity, "title": title.strip(), "revision": row["revision"] + 1}
 
-    def _lease_path(self, identity):
-        return self.path.with_name(f".{self.path.stem}-{identity}.lock")
+    def _lease_path(self, ticket):
+        return self.path.with_name(f".{self.path.stem}-{ticket}.lock")
+
+    def _reap(self, db):
+        # Completion and sign-out release their locks without waiting on a
+        # history writer under the pool/session locks. The next writer also
+        # reclaims abandoned reservations after a listener crash.
+        for row in db.execute("SELECT ticket FROM history_reservations").fetchall():
+            path = self._lease_path(row["ticket"])
+            try:
+                handle = os.open(path, os.O_RDWR | os.O_NOFOLLOW)
+            except FileNotFoundError:
+                pass
+            else:
+                try:
+                    fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    path.unlink()
+                except BlockingIOError:
+                    continue
+                finally:
+                    os.close(handle)
+            db.execute("DELETE FROM history_reservations WHERE ticket=?", (row["ticket"],))
 
     @contextmanager
-    def approval(self, session, ticket):
+    def approval(self, session, ticket, combinations):
         """Serialize the final revision check and dispatch with edits and deletion."""
         with self.connect() as db:
             db.execute("BEGIN IMMEDIATE")
             self.check_revision(self._find(db, session, session.conversation), session.revision)
-            # Hold a shared lease until cancellation or completion. A second
-            # listener also sees it, and a crashed listener cannot leave it held.
-            handle = os.open(self._lease_path(session.conversation), os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+            path = self._lease_path(ticket)
+            handle = os.open(path, os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
             try:
                 fcntl.flock(handle, fcntl.LOCK_SH)
                 session.run_leases[ticket] = handle
+                db.execute("INSERT INTO history_reservations VALUES (?, ?, ?)",
+                           (ticket, session.conversation, combinations * EVIDENCE_BYTES))
+                self._check_space(db, session)
                 yield
                 session.run_conversations[ticket] = session.conversation
             except BaseException:
                 self.release(session, ticket)
+                path.unlink(missing_ok=True)
                 raise
 
     @staticmethod
@@ -211,18 +286,9 @@ class Conversations:
             db.execute("BEGIN IMMEDIATE")
             row = self._find(db, session, identity)
             self.check_revision(row, data["revision"])
-            try:
-                handle = os.open(self._lease_path(identity), os.O_RDWR | os.O_NOFOLLOW)
-            except FileNotFoundError:
-                pass
-            else:
-                try:
-                    fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                    self._lease_path(identity).unlink()
-                except BlockingIOError:
-                    raise RequestError(409, "Finish or cancel the active run before deleting this conversation.")
-                finally:
-                    os.close(handle)
+            self._reap(db)
+            if db.execute("SELECT 1 FROM history_reservations WHERE conversation=?", (identity,)).fetchone():
+                raise RequestError(409, "Finish or cancel the active run before deleting this conversation.")
             db.execute("DELETE FROM conversations WHERE id=?", (identity,))
             db.execute("""DELETE FROM history_inputs WHERE issuer=? AND subject=? AND NOT EXISTS
                           (SELECT 1 FROM conversation_inputs WHERE input=history_inputs.id)""", session.identity)
@@ -236,10 +302,9 @@ class Conversations:
                 self.check_revision(row, session.revision)
                 messages = json.loads(row["messages"])
             if policy:
-                key = policy["id"]
-                data = (session.root / (key + ".npz")).read_bytes()
+                model, data = policy
                 db.execute("INSERT INTO history_inputs VALUES (?, ?, ?, ?, ?, NULL)",
-                           (key, *session.identity, json.dumps(policy), data))
+                           (model["id"], *session.identity, json.dumps(model), data))
             for key in model_ids(session.draft):
                 if key in session.model_links:
                     db.execute("INSERT OR IGNORE INTO history_inputs VALUES (?, ?, ?, ?, NULL, ?)",
@@ -265,6 +330,7 @@ class Conversations:
                                   (key, *session.identity)).fetchone():
                     raise RequestError(404, "Saved model unavailable.")
                 db.execute("INSERT OR IGNORE INTO conversation_inputs VALUES (?, ?)", (session.conversation, key))
+            self._check_space(db, session)
         session.revision += 1
         if reply:
             session.history = messages[-12:]

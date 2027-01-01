@@ -560,6 +560,7 @@ window.addEventListener("session-ready", () => {
     review.disabled = approve.disabled = true;
     try {
       if (!id) id = (await api("approve", pending)).id;
+      window.workspaceHistory?.storage();
       pending = null;
       resetReview();
       byId("test-results").hidden = true;
@@ -591,6 +592,7 @@ window.addEventListener("session-ready", () => {
       showReport(state, id);
     } catch (error) { resetReview(); failure(error); }
     finally {
+      window.workspaceHistory?.storage();
       cancel.hidden = true;
       approve.disabled = false;
       delete review.dataset.busy;
