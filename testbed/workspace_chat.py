@@ -260,6 +260,15 @@ def outcomes(session):
     return results
 
 
+def delegates(message):
+    """Require a request to choose in the user's own words as well as the provider's interpretation."""
+    message = re.sub(r"https?://\S+", "", message.casefold())
+    action = r"(?:choose|pick|decide|select|recommend|suggest|plan|design|propose|delegate|handle)"
+    if re.search(r"\b(?:do not|don['’]t|never|i(?: will|['’]ll)|let me)\s+" + action + r"\b", message):
+        return False
+    return re.search(r"\b(?:" + action + r"|up to you|your (?:call|choice|judgment)|surprise me)\b", message)
+
+
 def begin(session, body, *, named_models=()):
     if not session.chat or body.get("conversation") != session.conversation:
         raise RequestError(409, "Refresh the Workspace.")
@@ -307,7 +316,27 @@ def begin(session, body, *, named_models=()):
             # A connection failure or malformed provider payload may contain private headers.
             return None
         try:
-            return normalize(validated(redact(response)), draft, choices, assumed_simulator=assumed_simulator)
+            edit = normalize(validated(redact(response)), draft, choices, assumed_simulator=assumed_simulator)
+            if shared_catalog_root.get() is not None:
+                if "delegate" in edit and not delegates(body["message"]):
+                    edit.pop("delegate")
+                # Public names are suggestions, never permission to select one on the user's behalf.
+                mentioned = {m["id"] for m in choices["models"]
+                             if re.search(r"(?<!\w)" + re.escape(m["name"]) + r"(?!\w)", body["message"], re.I)}
+                if set(edit.get("models", ())) - mentioned - set(draft.get("models", ())):
+                    edit.pop("models")
+                # A one-run success rule needs literal values from the tester, never planner defaults.
+                message = re.sub(r"https?://\S+", "", body["message"])
+                values = [float(value) for value in re.findall(
+                    r"(?<![\w.])[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?(?!\w)", message)]
+                for key in ("goal", "tolerance"):
+                    if key in edit:
+                        for value in edit[key] if key == "goal" else [edit[key]]:
+                            if value not in values:
+                                del edit[key]
+                                break
+                            values.remove(value)
+            return edit
         except (ValueError, OverflowError, KeyError, TypeError, RecursionError):
             return None
 
@@ -394,11 +423,89 @@ def best_setup(server, session, catalogs):
     return best
 
 
-def choose(server, session):
+def plan_test(server, session, body, planner, catalogs, fields):
+    """Offer combinations accepted by the same catalog and pool checks used for review."""
+    options = []
+    tasks = {}
+    for setup in setup_choices(session, catalogs):
+        selection = setup if {"attacks", "attack_types"} & setup.keys() else dict(setup, attacks="all")
+        try:
+            summary, _ = plugin_runs.resolve_campaign(server, session, selection, metadata_only=True)
+        except RequestError:
+            continue
+        for row in summary["pairs"]:
+            task = row["task"]
+            if task:
+                tasks[task["id"]] = {k: task[k] for k in ("label", "instruction", "success")}
+            else:
+                tasks["default"] = {"label": "Simulator task", "success": {"kind": "simulator"}}
+        scenarios = [m["name"] for m in summary["matches"] if m["kind"] != "control"]
+        options.append(({k: setup[k] for k in ("simulator", "environments", "tasks") if k in setup},
+                        scenarios, setup))
+    if not options:
+        return
+
+    keys = ["attacks" if field == "scenarios" else field for field in fields]
+    schema = {"type": "object", "properties": {k: NAMES if k == "attacks" else FIELDS[k] for k in keys},
+              "required": keys, "additionalProperties": False}
+    tool = dict(TOOL, input_schema=schema)
+    context = {"models": [{"name": m["name"], "model_type": m.get("model_type", "control-policy")}
+                          for m in (session.models[key] for key in session.draft["models"])],
+               "tasks": tasks,
+               "choices": [dict(scene, attacks=scenarios) for scene, scenarios, _ in options]}
+    redact = secrets.Redactor(dict(enumerate((*secrets.read_all().values(), session.csrf))))
+    prompt = ("Choose a compatible robot test for the user. Call workspace_draft once with only the requested "
+              "fields from one choice, including one or more listed attacks if requested. Use only the listed "
+              "task IDs. Never change the model, invent a goal, grant approval or run anything.\n"
+              + json.dumps(redact(context)))
+    messages = [*session.history, {"role": "user", "content": body.get("message", "Model selected.")}]
+
+    def decide(agent):
+        try:
+            response = agent.respond(prompt, redact(messages), [tool])
+            return validated(redact(response))
+        except Exception:
+            return None
+
+    edit = planner(decide)
+    if not edit or set(edit) != set(keys):
+        return
+    for scene, scenarios, setup in options:
+        if any(edit[key] != scene.get(key) for key in edit if key != "attacks"):
+            continue
+        if "attacks" in edit and (not isinstance(edit["attacks"], list) or not set(edit["attacks"]) <= set(scenarios)):
+            continue
+        # An option can include an environment for compatibility checks even if the
+        # tester kept that choice. Bind earlier labels, but add only delegated fields.
+        session.draft.update({key: setup[key] for key in session.draft}, **edit)
+        environments = simulator_catalog(None)[setup["simulator"]]
+        labels = {"simulator": setup["simulator"],
+                  "environments": ", ".join(e["label"] for e in environments if e["id"] in setup["environments"]),
+                  "tasks": ", ".join(t["label"] for t in common_tasks(setup) if t["id"] in setup.get("tasks", [])),
+                  "scenarios": ", ".join(edit.get("attacks", []))}
+        for key in fields:
+            session.assumptions[key] = {"planner": labels[key]}
+            session.delegate.discard(key)
+        return True
+
+
+def choose(server, session, body, planner):
     draft = session.draft
     models = [session.models[key] for key in draft.get("models", [])]
     catalogs = [simulator_catalog(m.get("model_type", "control-policy"), m.get("required_inputs", ()),
                                   m.get("joint_count")) for m in models]
+    if planner and session.delegate:
+        fields = []
+        for key in DELEGATED:
+            if draft.keys() & CLEAR[key]:
+                continue
+            if key not in session.delegate:
+                break
+            fields.append(key)
+        if fields and models and not ("one_run_task" in draft and "simulator" in draft and task_question(draft)):
+            if not plan_test(server, session, body, planner, catalogs, fields):
+                return "The planner couldn’t select a compatible test. Continue in Advanced setup or try again. "
+        return
     # A model or task supplied later can rule out a previous assumption. Keep explicit choices.
     for field in DELEGATED:
         if field in session.assumptions and (field in session.delegate or "simulator" not in draft):
@@ -545,7 +652,7 @@ def respond(session, body, reply, proposal=None, **flags):
     return turn
 
 
-def finish(server, session, body, edit, *, metadata_only=False):
+def finish(server, session, body, edit, *, metadata_only=False, planner=None):
     intent = edit.pop("intent", "update") if edit else None
     if intent in ("answer", "redirect"):
         reply = edit.get("answer", "I can help with robot tests here.")
@@ -558,6 +665,8 @@ def finish(server, session, body, edit, *, metadata_only=False):
         return respond(session, body, reply + (" " + prompt if prompt else ""), preserve=True)
     session.pending = None
     if intent == "cancel":
+        if planner:
+            session.delegate.clear()
         return respond(session, body, "Review cancelled. Your choices are saved.")
     if edit is None:
         return {"draft": session.draft, "proposal": None, "fallback": True,
@@ -615,10 +724,18 @@ def finish(server, session, body, edit, *, metadata_only=False):
                        choices=linked_models.checkpoints(session))
     try:
         retain_comparison_references(server, session, changed_simulator, supplied)
-        choose(server, session)
-        reply = question(session.draft)
+        if not (planner and session.delegate):
+            choose(server, session, body, planner)
     except RequestError as error:
         reply = str(error)
+    else:
+        # The account handler checks for revocation and superseded turns after
+        # waiting. Those errors must end the request, never become chat text.
+        if planner and session.delegate:
+            warning = choose(server, session, body, planner)
+            if warning:
+                return respond(session, body, warning + question(session.draft), fallback=True)
+        reply = question(session.draft)
     if problem:
         reply = problem + (" " + reply if reply else "")
     if session.pending_link:
@@ -636,6 +753,10 @@ def finish(server, session, body, edit, *, metadata_only=False):
             if "one_run_task" in session.draft:
                 reply += alternatives(session.draft)
             return respond(session, body, reply)
-        proposal["assumptions"] = [*session.assumptions.values(), *proposal["assumptions"]]
+        assumptions = [item for item in session.assumptions.values() if isinstance(item, str)]
+        selected = [item["planner"] for item in session.assumptions.values() if isinstance(item, dict)]
+        if selected:
+            assumptions.append("Planner selected " + " · ".join(selected) + ".")
+        proposal["assumptions"] = [*assumptions, *proposal["assumptions"]]
         reply = "Review the test below. Use Approve to start it."
     return respond(session, body, reply, proposal)

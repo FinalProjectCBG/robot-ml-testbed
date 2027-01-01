@@ -473,17 +473,24 @@ class AccountHandler(PluginHandler):
             from .workspace_chat import begin, finish
             body = self.read_json()
             pending = begin(session, body, named_models=self.server.named_models)
-            # A slow provider must not block cancellation, manual review or progress.
-            session.lock.release()
+
+            def ask_agent(request):
+                # Neither interpretation nor delegated selection may block cancellation.
+                session.lock.release()
+                try:
+                    result = request(self.server.chat_agent)
+                finally:
+                    session.lock.acquire()
+                self.check_access(*self.workspace_session)
+                if session.chat_turn is not pending:
+                    raise RequestError(409, "This message was superseded.")
+                return result
+
             try:
-                result = pending(self.server.chat_agent)
+                turn = finish(self.server, session, body, ask_agent(pending), metadata_only=True, planner=ask_agent)
             finally:
-                session.lock.acquire()
-            self.check_access(*self.workspace_session)
-            if session.chat_turn is not pending:
-                raise RequestError(409, "This message was superseded.")
-            session.chat_turn = None
-            turn = finish(self.server, session, body, result, metadata_only=True)
+                if session.chat_turn is pending:
+                    session.chat_turn = None
             turn["linked"] = [session.models[key] for key in session.draft.get("models", [])
                               if key in session.model_links]
             return self.send(200, turn)

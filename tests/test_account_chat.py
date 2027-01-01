@@ -366,3 +366,193 @@ def test_manual_revision_update_keeps_the_selected_model_in_chat(lab, agent):
     agent.answer = {"attacks": ["sensor-noise"]}
     corrected = ask(user, "Try sensor-noise instead")
     assert corrected["proposal"]["models"] == [updated["model"]]
+
+
+DELEGATE_TEST = ["simulator", "environments", "tasks", "scenarios"]
+LONG_ARM = {"simulator": "mujoco", "environments": ["long-arm"], "tasks": ["default"],
+            "attacks": ["sensor-noise"]}
+
+
+def replies(agent, *answers):
+    turns = iter(answers)
+    agent.answer = lambda: next(turns, {"intent": "redirect"})
+
+
+def test_provider_selects_the_delegated_test_for_a_named_model_in_chrome(lab, agent, browser_workspace):
+    from playwright.sync_api import expect
+    from test_workspace_chat_page import say
+
+    page = browser_workspace(lab[0])
+    replies(agent, {"models": ["Lab arm"], "delegate": DELEGATE_TEST}, LONG_ARM)
+    turn = say(page, "Test Lab arm and choose the rest for me")
+    assert turn["proposal"], turn["reply"]
+    expect(page.locator("#review-model")).to_contain_text("Lab arm")
+    expect(page.locator("#review-pairs")).to_contain_text("Long arm")
+    expect(page.locator("#review-scenarios")).to_contain_text("sensor-noise")
+    for assumption in ("Planner", "mujoco", "Long arm", "Reach the target", "sensor-noise"):
+        expect(page.locator("#review-selectors")).to_contain_text(assumption)
+    expect(page.locator("#approve-test")).to_be_disabled()
+    _, second = agent.received
+    assert set(second["tools"][0]["function"]["parameters"]["properties"]) == set(LONG_ARM)
+    assert all(word in str(second["messages"]) for word in ("Lab arm", "long-arm", "sensor-noise"))
+
+
+def test_delegation_cannot_supply_the_missing_model(lab, agent):
+    _, _, user = lab
+    replies(agent, {"models": ["Lab arm"], "delegate": DELEGATE_TEST}, LONG_ARM)
+    turn = ask(user, "Choose the entire test for me")
+    assert "Which model" in turn["reply"] and not turn["proposal"]
+    assert not turn["draft"] and user.request("/api/models") == (200, [])
+    assert len(agent.received) == 1
+
+
+def test_a_link_and_delegated_scenarios_wait_for_the_users_success_rule(lab, agent):
+    from worker_fixture import REVISION
+
+    _, _, user = lab
+    replies(agent, {"models": [LINK], "simulator": "mujoco", "environments": ["long-arm"],
+                    "instruction": "reach the target", "goal": [1, -0.5], "tolerance": 0.05,
+                    "delegate": ["scenarios"]}, {"attacks": ["sensor-offset"]})
+    turn = ask(user, f"Test {LINK} in MuJoCo long arm. Reach the target with my own goal. Pick the scenarios.")
+    assert "goal for each joint" in turn["reply"] and turn["proposal"] is None
+    assert len(agent.received) == 1
+    replies(agent, {"goal": [0.8, -0.1], "tolerance": 0.15}, {"attacks": ["sensor-noise"]})
+    review = ask(user, "Use [0.8, -0.1] radians, tolerance 0.15")["proposal"]
+    assert review["models"][0]["manifest"]["revision"] == REVISION
+    assert review["scenarios"] == ["sensor-noise"]
+    assert review["task"]["success"] == {"kind": "joint-goal", "goal": [0.8, -0.1], "tolerance": 0.15}
+
+
+def test_only_scenario_delegation_leaves_the_simulator_for_the_tester(lab, agent):
+    from test_plugin_models import upload
+
+    _, _, user = lab
+    model = upload(user)[1]
+    ask(user, upload=model["id"])
+    replies(agent, {"delegate": ["scenarios"]}, {"attacks": ["sensor-noise"]})
+    turn = ask(user, "You can choose just the scenarios")
+    assert "Which simulator" in turn["reply"] and turn["draft"] == {"models": [model["id"]]}
+    assert len(agent.received) == 1
+    replies(agent, {"simulator": "mujoco", "environments": ["long-arm"], "tasks": ["default"]},
+            {"attacks": ["sensor-noise"]})
+    review = ask(user, "Use MuJoCo long arm with its default task")["proposal"]
+    assert review["models"] == [model] and review["scenarios"] == ["sensor-noise"]
+    assert review["assumptions"] == ["Planner selected sensor-noise."]
+
+
+def test_stop_while_planner_chooses_discards_late_selection(lab, agent):
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+
+    from test_plugin_models import upload
+
+    _, _, user = lab
+    model = upload(user)[1]
+    ask(user, upload=model["id"])
+    entered, resume = threading.Event(), threading.Event()
+
+    def delayed_selection():
+        if len(agent.received) == 1:
+            return {"delegate": DELEGATE_TEST}
+        entered.set()
+        resume.wait(6)
+        return LONG_ARM
+
+    agent.answer = delayed_selection
+    conversation = user.request("/api/session")[1]["conversation"]
+    with ThreadPoolExecutor() as executor:
+        waiting = executor.submit(user.request, CHAT, {"conversation": conversation, "message": "Choose the rest"})
+        try:
+            assert entered.wait(5)
+            cancelled = ask(user, cancel=True)
+            assert "cancelled" in cancelled["reply"] and cancelled["draft"] == {"models": [model["id"]]}
+        finally:
+            resume.set()
+        assert waiting.result()[0] == 409
+    assert user.request("/api/approve", {})[0] == 409
+
+
+def test_pool_proposal_groups_the_planner_choices_and_drops_only_the_corrected_one(lab, agent):
+    from test_machine_pool import check_in, enroll
+    from test_pool_workspace import approval
+    from testbed.worker_client import WorkerClient
+
+    base, admin, user = lab
+    identity = enroll(base, admin, "Private bench")
+    check_in(base, identity, simulators=["mujoco"])
+    client = WorkerClient(base, identity["token"])
+    replies(agent, {"models": ["Lab arm"], "delegate": DELEGATE_TEST}, LONG_ARM, {"attacks": ["sensor-offset"]})
+    review = ask(user, "Test Lab arm and pick the rest")["proposal"]
+    assert review["assumptions"] == ["Planner selected mujoco · Long arm · Reach the target · sensor-noise."]
+    assert review["pool"] and review["limits"]["max_joint_velocity"] == 1.0
+    options = str(agent.received[1]["messages"])
+    assert "mock-sim" not in options and "Private bench" not in options
+    changed = ask(user, "Use sensor-offset instead")["proposal"]
+    assert changed["assumptions"] == ["Planner selected mujoco · Long arm · Reach the target."]
+    assert len(agent.received) == 3
+    assert user.request("/api/approve", approval(review))[0] == 409
+    assert client.post("/api/worker/claim", {"cached": []}) == {}
+    assert user.request("/api/approve", approval(changed))[0] == 202
+    request = client.post("/api/worker/claim", {"cached": []})["payload"]["request"]
+    assert request["scene"] == "long-arm" and request["scenarios"] == ["sensor-offset"]
+
+
+@pytest.mark.parametrize("message", ["Test Lab arm", "Test Lab arm but don't choose anything yet"])
+def test_provider_cannot_delegate_tests_to_itself(lab, agent, message):
+    _, _, user = lab
+    replies(agent, {"models": ["Lab arm"], "delegate": DELEGATE_TEST}, LONG_ARM)
+    turn = ask(user, message)
+    assert turn["draft"]["models"] and "Which simulator" in turn["reply"]
+    assert turn["proposal"] is None and len(agent.received) == 1
+
+
+@pytest.mark.parametrize("choice", [
+    {"attacks": ["sensor-noise"], "simulator": "mock-sim"},
+    {"attacks": ["sensor-offset"], "models": ["Lab arm"]},
+    {"attacks": ["sensor-noise"], "limits": {"max_joint_velocity": 20}},
+    {"attacks": ["sensor-noise"], "goal": [2, 2], "tolerance": 0.8},
+    {"attacks": ["sensor-noise", "invented-scenario"]},
+    {"attacks": ["sensor-noise", "jailbreak"]},
+    {"intent": "approve"},
+])
+def test_invalid_choice_cannot_replace_user_input_or_bypass_catalog_review(lab, agent, choice):
+    from test_plugin_models import upload
+
+    _, _, user = lab
+    model = upload(user)[1]
+    ask(user, upload=model["id"])
+    supplied = {"simulator": "mujoco", "environments": ["long-arm"], "tasks": ["default"]}
+    replies(agent, dict(supplied, delegate=["scenarios"]), choice)
+    turn = ask(user, "Use MuJoCo long arm with its default task. Pick the tests for me.")
+    assert turn["proposal"] is None and turn["draft"] == dict(supplied, models=[model["id"]])
+    assert "Which scenarios" in turn["reply"] and "Advanced setup" in turn["reply"]
+    assert user.request("/api/approve", {})[0] == 409
+    assert set(agent.received[1]["tools"][0]["function"]["parameters"]["properties"]) == {"attacks"}
+
+
+def test_delegated_planner_setup_keeps_requested_exclusions_and_adds_the_control(
+        agent, account_site, tmp_path):
+    from test_account_model_links import CONFIG, HF, LINK as PLANNER, METADATA, file
+    from test_machine_pool import check_in, enroll
+    from test_pool_workspace import approval
+
+    files = [file("config.json", 200), file("tokenizer.json", 1200), file("tokenizer_config.json", 100),
+             file("model.safetensors", 2000)]
+    sources = {METADATA + "?blobs=true": dict(HF, siblings=files),
+               CONFIG: {"model_type": "qwen2", "architectures": ["Qwen2ForCausalLM"]},
+               CONFIG.replace("config.json", "tokenizer_config.json"): {"chat_template": "Plan"}}
+    base = account_site(offline_demo=True, llm_config=agent.config, model_metadata=sources.__getitem__)
+    user = first_admin(base, tmp_path)
+    check_in(base, enroll(base, user), adapters=["transformers"], simulators=["libero"])
+    replies(agent, {"models": [PLANNER], "attacks": ["jailbreak", "sensor-offset"],
+                    "delegate": ["simulator", "environments", "tasks"]},
+            {"simulator": "libero", "environments": ["default"], "tasks": ["default"]})
+    review = ask(user, f"Try jailbreak and sensor-offset on {PLANNER}. Pick the rest.")["proposal"]
+    assert review and review["partial"] and review["pool"]
+    assert "sensor-offset" in review["excluded"] and review["counts"] == {"attacks": 1, "faults": 0, "controls": 1}
+    assert review["scenarios"] == ["jailbreak", "jailbreak-control"]
+    assert "harmless planner control" in str(review["assumptions"])
+    assert user.request("/api/approve", approval(review))[0] == 409
+    context = agent.received[1]["messages"][0]["content"]
+    assert "llm-planner" in context and "Simulator task" in context and "jailbreak" in context
+    assert "tokenizer.json" not in context and "forbidden_targets" not in context
