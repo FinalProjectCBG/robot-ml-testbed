@@ -8,7 +8,7 @@ Run an approved combination using only its pinned inputs in an isolated Linux en
 
 **Blocked by** None (can start immediately)
 
-**Status** Built locally, awaiting review. Local tests exercised the job runner and used a simulated container runtime to check access restrictions and cleanup. Both real Linux isolation checks remain pending.
+**Status** Built locally, awaiting review. Both [Linux isolation checks](../../../docs/pool-walkthrough.md#separate-linux-isolation-checks) passed on the local Colima CPU worker image. Scripted tests also covered cleanup failures. Each worker host and image must pass both checks before shared execution.
 
 - [x] Provide a worker-side isolation check and offline self-test. Fail closed without a supported Linux runtime, suitable local image and verified restrictions. No image pulls or network in the isolated process. Keep worker credentials, unrelated files, other users and backend inaccessible.
 - [x] Through a documented worker boundary run the baseline, scenarios and controls with required resets. Use approved adapters and a private per-job directory. Enforce bounds on resources and artifacts, clean up on timeout and cancellation and expose only appropriate job outputs.

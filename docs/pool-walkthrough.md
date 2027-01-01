@@ -26,4 +26,14 @@ For the complementary success path, run `python -m pytest -q -rs tests/test_plug
 
 The [browser test](../tests/test_pool_walkthrough.py) uses the actual HTTP protocol, scheduler, cache, private result links and replay viewer. The [worker fixture](../tests/worker_fixture.py) supplies the enrollment platform, check outcomes, capacity and synthetic step logs. It serves the bundled [control policy](../models/bc_policy.npz) as the public checkpoint. It does not run the model, MuJoCo, uploaded code or a Linux container. Treat the displayed outcomes as demonstration data.
 
-The ordinary [offline account CLI](account-access.md) has no worker attached. It can review settings but cannot complete this flow by itself. The macOS walkthrough had no approved Linux runtime and image. Neither [real Linux isolation check](worker-isolation.md#verification) ran. Leave real shared execution disabled until both pass. Real GPU execution, live provider downloads and hosted login also remain unverified by this walkthrough. See the [operator guide](machine-pool.md) for the approved image, enrollment, profiles, cache, cleanup and troubleshooting.
+The ordinary [offline account CLI](account-access.md) has no worker attached. It can review settings but cannot complete this flow by itself.
+
+## Separate Linux isolation checks
+
+Both [opt-in Linux checks](worker-isolation.md#verification) passed with no skips at commit `144450a` in a local Colima VM running Linux aarch64 and Docker 29.5.2. The CPU worker image `robot-testbed-worker:review-144450a` was built with the [project Dockerfile](../docker/pool/Dockerfile) from the cached base `robot-testbed-base:96a6ae002c64` without pulling any images.
+
+One check ran the bundled policy in an offline mock-arm simulation. The other ran an attack plugin trial and a job in containers. The plugin could not see the synthetic host, credential or session markers, access the Docker socket or connect to the local backend listener.
+
+These results cover only that VM and image. **Run both checks on each worker host with its approved image before enabling shared execution.** Repeat them after host or image changes. See the [operator guide](machine-pool.md) for the commands and prerequisites.
+
+The shared site was not deployed. Service installation under systemd, recovery after a host reboot, hosted login, GPU execution, robot hardware and live model downloads remain outside these checks.

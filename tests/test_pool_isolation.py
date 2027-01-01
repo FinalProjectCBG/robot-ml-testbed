@@ -38,7 +38,19 @@ with (root / "commands").open("a") as f:
 assert args.pop(0) == "--host=unix:///var/run/docker.sock"
 assert "SENTINEL_CREDENTIAL" not in os.environ
 if args[:2] == ["image", "inspect"]:
-    print("linux null", args[-1])
+    assert len(args) == 5 and args[2] == "--format"
+    info = root / "image-info.json"
+    image = json.loads(info.read_text()) if info.exists() else {"Os": "linux", "Config": {}, "Id": args[-1]}
+    config = image["Config"]
+    if args[3] == "{{.Os}} {{json .Config.Volumes}} {{.Id}}":
+        # Docker 29 rejects direct access to an absent key in the config map.
+        if "Volumes" not in config:
+            raise SystemExit('map has no entry for key "Volumes"')
+        volumes = config["Volumes"]
+    else:
+        assert args[3] == '{{.Os}} {{json (index .Config "Volumes")}} {{.Id}}'
+        volumes = config.get("Volumes")
+    print(image["Os"], json.dumps(volumes), image["Id"])
 elif args[0] == "ps":
     owner = (root / "owner").read_text()
     assert args[1:] == ["--all", "--quiet", "--no-trunc", "--filter", "label=org.robot-ml-testbed.worker=" + owner]
@@ -46,6 +58,7 @@ elif args[0] == "ps":
         if details["label"] == owner:
             print(cid)
 elif args[:2] == ["container", "inspect"]:
+    assert args[2:-1] == ["--format", '{{.Id}} {{.Image}} {{index .Config.Labels "org.robot-ml-testbed.worker"}} {{.Name}}']
     cid = args[-1]
     item = json.loads((root / "containers").read_text())[cid]
     assert item["label"] == (root / "owner").read_text()
@@ -74,6 +87,34 @@ else:
     (tmp_path / "result").write_text(
         '{"isolation":true,"offline":true,"adapters":["numpy-mlp"],"simulators":["mock-sim"]}')
     return tmp_path
+
+
+@pytest.mark.parametrize("config", [{}, {"Volumes": None}], ids=["omitted", "null"])
+def test_volume_free_linux_image_passes_strict_inspection(runtime, config):
+    import json
+    from testbed.pool_isolation import LinuxSandbox
+
+    (runtime / "image-info.json").write_text(json.dumps({"Os": "linux", "Config": config, "Id": IMAGE}))
+    assert LinuxSandbox(IMAGE).check()
+    assert (runtime / "commands").read_text().count(" create ") == 1
+
+
+@pytest.mark.parametrize("changes", [
+    {"Config": {"Volumes": {"/data": {}}}}, {"Config": {"Volumes": "null"}}, {"Config": None},
+    {"Os": "windows"}, {"Id": "sha256:" + "d" * 64}, {"Id": IMAGE + "\nunexpected"},
+], ids=["declared-volume", "string-null", "missing-config", "wrong-os", "wrong-image", "malformed-output"])
+def test_invalid_image_inspection_never_creates_a_container(runtime, changes):
+    import json
+    from testbed.pool_isolation import LinuxSandbox, IsolationError
+
+    image = {"Os": "linux", "Config": {"Volumes": None}, "Id": IMAGE, **changes}
+    (runtime / "image-info.json").write_text(json.dumps(image))
+    box = LinuxSandbox(IMAGE)
+    assert not box.check()
+    assert not box.adapters and not box.simulators
+    with pytest.raises(IsolationError, match="isolation"):
+        box.run({}, {})
+    assert " create " not in (runtime / "commands").read_text()
 
 
 def test_only_pinned_local_linux_image_passing_both_checks_can_be_ready(runtime):
