@@ -74,6 +74,18 @@ def test_codes_enroll_one_linux_worker_once_for_ten_minutes(account_site, tmp_pa
         assert raw.encode() not in stored
 
 
+def test_unused_code_expires_even_when_issuer_regains_admin_role(lab):
+    base, admin, _ = lab
+    path = "/api/admin/accounts"
+    assert admin.request(path, decision(account(admin), "role", role="admin"))[0] == 200
+    other = demo_user(base)
+    ticket = {"code": issue_code(admin), "platform": "linux"}
+    for role in ("user", "admin"):
+        assert other.request(path, decision(account(other, "alex"), "role", role=role))[0] == 200
+    assert Client(base).request(ENROLL, ticket)[0] == 401
+    assert other.request(ADMIN) == (200, [])
+
+
 def enroll(base, admin, name="Bench 1"):
     status, identity = Client(base).request(ENROLL, {"code": issue_code(admin, name), "platform": "linux"})
     assert status == 201
@@ -88,6 +100,18 @@ def report(**changes):
 
 def check_in(base, identity, **changes):
     return Client(base).request(CHECK_IN, report(**changes), Authorization="Bearer " + identity["token"])
+
+
+def test_restart_expires_unused_code_but_preserves_enrolled_worker(lab, account_site):
+    base, admin, _ = lab
+    identity = enroll(base, admin)
+    assert check_in(base, identity, clean=True)[1]["ready"]
+    ticket = {"code": issue_code(admin, "Bench 2"), "platform": "linux"}
+
+    restarted = account_site(offline_demo=True)
+    assert Client(restarted).request(ENROLL, ticket)[0] == 401
+    assert check_in(restarted, identity)[1]["cleanup_required"]
+    assert check_in(restarted, identity, clean=True)[1]["ready"]
 
 
 def test_authenticated_check_in_requires_both_checks_and_valid_capacity(lab):
