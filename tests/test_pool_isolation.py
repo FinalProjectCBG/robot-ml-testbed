@@ -556,3 +556,47 @@ def test_failed_restriction_check_revokes_running_worker_readiness(runtime, exec
     with pytest.raises(IsolationError, match="isolation"):
         executor.trial(package("attack"))
     assert (runtime / "commands").read_text().count(" start ") == 2
+
+
+def test_installed_worker_holds_one_stable_local_identity_per_service_directory(tmp_path):
+    from testbed.pool_isolation import worker_instance
+
+    state = tmp_path / "state"
+    state.mkdir(mode=0o700)
+    with worker_instance(state, initialize=True) as installed:
+        with pytest.raises(BlockingIOError), worker_instance(state):
+            pytest.fail("two workers acquired the same service state")
+    with worker_instance(state) as restarted:
+        assert restarted == installed
+        other = tmp_path / "other"
+        other.mkdir(mode=0o700)
+        with worker_instance(other, initialize=True) as independent:
+            assert independent != installed
+    with worker_instance(state, initialize=True) as retry:
+        assert retry == installed
+
+
+@pytest.mark.parametrize("unsafe", ["missing", "directory", "symbolic", "public", "hardlink", "corrupt"])
+def test_installed_worker_never_replaces_lost_or_untrusted_state(tmp_path, unsafe):
+    from testbed.pool_isolation import worker_instance
+
+    state = tmp_path / "state"
+    state.mkdir(mode=0o700)
+    marker = state / "instance-id"
+    if unsafe != "missing":
+        with worker_instance(state, initialize=True):
+            pass
+        if unsafe == "directory":
+            state.chmod(0o755)
+        elif unsafe == "symbolic":
+            marker.rename(tmp_path / "foreign")
+            marker.symlink_to(tmp_path / "foreign")
+        elif unsafe == "public":
+            marker.chmod(0o644)
+        elif unsafe == "hardlink":
+            import os
+            os.link(marker, tmp_path / "copy")
+        elif unsafe == "corrupt":
+            marker.write_bytes(b"!" * 32)
+    with pytest.raises((ValueError, OSError)), worker_instance(state):
+        pytest.fail("service accepted unsafe persistent state")

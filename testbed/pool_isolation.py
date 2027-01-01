@@ -3,12 +3,14 @@ import json
 import os
 import platform
 import re
+import secrets
 import selectors
 import shutil
 import stat
 import subprocess
 import tempfile
 import time
+from contextlib import contextmanager
 from pathlib import Path
 
 from .pool_evidence import read_evidence
@@ -16,6 +18,42 @@ from .pool_job import checked_package, selected_packages
 from .pool_inputs import ADAPTERS, execution_request, validate_files
 
 MAX_OUTPUT = 16 * 1024**2
+
+
+@contextmanager
+def worker_instance(state_dir, *, initialize=False):
+    """Hold the installed worker's exclusive lock through cleanup, service and shutdown."""
+    import fcntl
+
+    directory = os.open(state_dir, os.O_DIRECTORY | os.O_RDONLY | os.O_NOFOLLOW)
+    try:
+        info = os.fstat(directory)
+        if info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) != 0o700:
+            raise ValueError("Worker state must be private.")
+        fcntl.flock(directory, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        if initialize:
+            try:
+                fd = os.open("instance-id", os.O_CREAT | os.O_WRONLY | os.O_EXCL, 0o600, dir_fd=directory)
+            except FileExistsError:
+                pass
+            else:
+                with os.fdopen(fd, "wb") as marker:
+                    marker.write(secrets.token_hex(16).encode("ascii"))
+                    marker.flush()
+                    os.fsync(fd)
+                os.fsync(directory)
+        fd = os.open("instance-id", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
+        with os.fdopen(fd, "rb") as marker:
+            info = os.fstat(fd)
+            if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid()
+                    or stat.S_IMODE(info.st_mode) != 0o600 or info.st_nlink != 1):
+                raise ValueError("Invalid worker state.")
+            instance = marker.read(33).decode("ascii")
+            if not re.fullmatch("[a-f0-9]{32}", instance):
+                raise ValueError("Invalid worker instance.")
+        yield instance
+    finally:
+        os.close(directory)
 
 
 def _chunks(header, inputs):
