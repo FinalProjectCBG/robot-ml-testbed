@@ -110,7 +110,9 @@ window.addEventListener("session-ready", () => {
   }
 
   function referenceDescription(ref) {
-    return [`Clean reference · ${ref.name}`, `Tolerance ${ref.tolerance}`, ref.sha256].join(" · ");
+    const pin = ref.manifest;
+    const version = pin ? [pin.repository, pin.checkpoint, "Revision " + pin.revision, pin.size.toLocaleString() + " bytes"].join(" · ") : ref.sha256;
+    return [`Clean reference · ${ref.name}`, `Tolerance ${ref.tolerance}`, version].join(" · ");
   }
 
   function reviewPairs(pairs) {
@@ -119,7 +121,7 @@ window.addEventListener("session-ready", () => {
     const list = byId("review-pairs");
     list.replaceChildren();
     let group, previous;
-    for (const {model, task, preset, reason, scenarios, excluded, reference} of pairs) {
+    for (const {model, task, preset, reason, scenarios, excluded, reference, requirements} of pairs) {
       const key = [model?.id, task?.id].join("/");
       if (!group || key !== previous) {
         group = document.createElement("article");
@@ -143,6 +145,13 @@ window.addEventListener("session-ready", () => {
         if (preset.joint_names) options.push(jointDescription(preset, task));
         if (preset.scene_sha256) options.unshift("Scene SHA-256 " + preset.scene_sha256.slice(0, 12) + "…");
         line.append(" · " + (options.join(" · ") || "Default settings"));
+        if (requirements) {
+          const {cpu, ram_mib, gpu_mib, cache_bytes} = requirements;
+          const needs = [cpu + " CPU cores", ram_mib + " MiB RAM"];
+          if (gpu_mib) needs.push(gpu_mib + " MiB on one GPU");
+          if (cache_bytes) needs.push(cache_bytes.toLocaleString() + " bytes of model cache");
+          line.append(document.createElement("br"), needs.join(" · "));
+        }
         if (pairs.length > 1 && scenarios) {
           line.append(document.createElement("br"), "Clean baseline + " + scenarios.join(", "));
           if (reference) line.append(document.createElement("br"), referenceDescription(reference));
@@ -546,7 +555,7 @@ window.addEventListener("session-ready", () => {
   }
 
   approve.onclick = () => { if (pending) followRun(); };
-  if (profile.active_run) followRun(profile.active_run);
+  if (profile.active_run || profile.last_run) followRun(profile.active_run || profile.last_run);
   initialize().catch(failure);
 });
 

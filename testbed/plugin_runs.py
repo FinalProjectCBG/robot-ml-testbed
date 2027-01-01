@@ -434,7 +434,7 @@ def resolve_campaign(server, session, selection, *, metadata_only=False, coverag
                 else:
                     pair["limits"] = control_limits()
                 if enabled:
-                    pool_campaign.plan(server, gate, jobs, pair, request, catalog)
+                    pool_campaign.plan(server, gate, jobs, pair, request, catalog, reference)
                 continue
             proposal = propose_row(session, gate, simulator, model, request, catalog, metadata, reference)
             pair.update(plugins=revisions(gate, proposal), reference=request["metadata"].get("reference"),
@@ -465,7 +465,7 @@ def resolve_campaign(server, session, selection, *, metadata_only=False, coverag
     if metadata_only and jobs:
         summary["pool"] = True
     if strict:
-        summary["counts"] = {kind: sum(row.get("counts", {}).get(kind, 0) for row in rows)
+        summary["counts"] = {kind: sum(row.get("counts", {}).get(kind, 0) for row in rows if "reason" not in row)
                              for kind in first["counts"]}
         summary["assumptions"] = list(dict.fromkeys(item for row in rows for item in row.get("assumptions", ())))
     return summary, jobs

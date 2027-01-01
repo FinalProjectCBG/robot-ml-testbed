@@ -1,11 +1,14 @@
 """Shared Workspace through public account and worker HTTP requests."""
+import time
+
 import pytest
 
 from test_account_access import account_site, demo_user  # noqa: F401
 from test_account_decisions import account, decision, first_admin, pending
-from test_machine_pool import enroll, check_in
+from test_machine_pool import check_in, enroll
+from test_pool_jobs import site  # noqa: F401
 from testbed.worker_client import WorkerClient
-from worker_fixture import LINK, REVISION, metadata
+from worker_fixture import LINK, REVISION, ScriptedBox, metadata, worker
 
 
 @pytest.fixture
@@ -45,10 +48,6 @@ def test_one_approval_issues_one_pinned_job_with_all_scenarios(lab):
     assert payload["request"]["model"] == {"adapter": "numpy-mlp"}
     assert "Private bench" not in str(proposal) and "path" not in payload["request"]["model"]
     assert client.post("/api/worker/claim", {"cached": []}) == {}
-
-
-import time
-from worker_fixture import ScriptedBox, worker
 
 
 def wait_for(user, ticket, predicate):
@@ -294,9 +293,6 @@ def test_unconfirmed_cleanup_quarantines_host_and_later_idle_does_not_clear_it(l
     assert not entry["report"]["clean"]
 
 
-from test_pool_jobs import site  # noqa: F401
-
-
 def test_local_deadline_stops_trial_independently_of_backend_polling(site, tmp_path):
     from testbed.pool_jobs import JobSpec, Needs
     import threading
@@ -331,3 +327,440 @@ def test_revoke_worker_stops_the_host_cleanly_and_report_is_unscored(lab, tmp_pa
         state = wait_for(user, ticket, lambda s: s["status"] == "interrupted")
         assert "report" not in state["results"][0]
         time.sleep(0.5)
+
+
+def test_worker_cli_requires_private_linux_enrollment_and_an_immutable_image(tmp_path):
+    import subprocess
+    import sys
+
+    args = [sys.executable, "scripts/pool_worker.py"]
+    help_text = subprocess.run([*args, "--help"], capture_output=True, text=True)
+    assert help_text.returncode == 0
+    assert all(flag in help_text.stdout for flag in ("--origin", "--image", "--cache"))
+    assert "--token" not in help_text.stdout and "--code" not in help_text.stdout
+    for origin, image in (("http://127.0.0.1:1", "sha256:" + "1" * 64),
+                          ("https://lab.example", "latest"), ("https://lab.example", "sha256:" + "1" * 64)):
+        run = subprocess.run([*args, "--origin", origin, "--image", image, "--cache", str(tmp_path / "cache")],
+                             input="private-example\n", timeout=5, text=True, capture_output=True)
+        assert run.returncode and "private-example" not in run.stdout + run.stderr
+        assert "Traceback" not in run.stderr and not (tmp_path / "cache").exists()
+
+
+def test_start_rechecks_only_the_changed_preset_and_keeps_the_other_job_pinned(lab, tmp_path):
+    from test_plugin_simulators import preset
+    from test_pool_jobs import claim, event, start
+
+    base, admin, user, identity = lab
+    code, review = admin.request("/api/plugins/environment", preset(simulator="mock-sim"))
+    assert code == 200
+    assert admin.request("/api/plugins/enable", {"digest": review["digest"]})[0] == 201
+    client = WorkerClient(base, identity["token"])
+    check_in(base, identity, simulators=["mock-sim"])
+    settings = selection(user, simulator="mock-sim", environments=["east", "default"])
+    ticket = launch(user, settings)
+    first, second = claim(client), claim(client)
+    assert first["payload"]["request"]["environment_options"] == {"mock-sim": {"target": [1, -0.5]}}
+    (tmp_path / "demo-catalog" / "environment_presets" / (review["digest"] + ".json")).write_text("{}")
+    assert user.request("/api/model-links", {"update": settings["models"][0]})[0] == 200
+    assert start(client, first, "fetched") == {"stop": True}
+    event(client, first, "failure", cleaned=True)
+    assert start(client, second, "reused")["executor"] == 0
+    state = user.request("/api/runs/" + ticket)[1]
+    assert [r["status"] for r in state["results"]] == ["invalid", "running"]
+    assert "Review" in state["results"][0]["reason"]
+
+
+def test_linked_policy_with_wrong_joint_count_never_starts_execution(lab, tmp_path):
+    base, _, user, identity = lab
+    box = ScriptedBox()
+    with worker(base, identity, tmp_path.resolve() / "cache", box):
+        entries = user.request("/api/simulators")[1]["mujoco"]
+        larger = next(item["id"] for item in entries if item.get("joint_count") == 3)
+        ticket = launch(user, selection(user, environments=[larger, "long-arm"], attacks=["sensor-noise"]))
+        state = wait_for(user, ticket, lambda s: s["status"] in ("partial", "complete"))
+        assert [row["status"] for row in state["results"]] == ["invalid", "complete"]
+        assert len(box.calls) == 1 and box.calls[0][0]["scene"] == "long-arm"
+
+
+def test_temporary_disk_shortage_waits_for_another_host(lab, tmp_path, monkeypatch):
+    import shutil
+    import threading
+    from types import SimpleNamespace
+
+    base, admin, user, identity = lab
+    directory = tmp_path.resolve() / "cache"
+    limited, other = ScriptedBox(), ScriptedBox()
+    checked = threading.Event()
+    usage = shutil.disk_usage
+
+    def space(path):
+        if path == directory:
+            checked.set()
+            return SimpleNamespace(free=0)
+        return usage(path)
+
+    monkeypatch.setattr(shutil, "disk_usage", space)
+    with worker(base, identity, directory, limited):
+        ticket = launch(user, selection(user))
+        assert checked.wait(3)
+        second = enroll(base, admin, "Other bench")
+        with worker(base, second, tmp_path.resolve() / "other", other):
+            state = wait_for(user, ticket, lambda s: s["status"] in ("invalid", "complete"))
+            assert state["status"] == "complete"
+    assert not limited.calls and len(other.calls) == 1
+
+
+def test_gpu_profile_excludes_impossible_jobs_and_requires_explicit_partial_approval(account_site, tmp_path):
+    from test_account_model_links import HF, LINK as VLA_LINK, METADATA, SHA, file
+    from test_pool_jobs import claim, start
+
+    big = 2**30 + 1
+    first = [file("config.json", 100), file("model.safetensors", 1024)]
+    second = [dict(file("config.json", 100), rfilename="large/config.json"),
+              dict(file("model.safetensors", big), rfilename="large/model.safetensors", blobId="3" * 40)]
+    first[1]["blobId"] = "5" * 40
+    fixture = {METADATA + "/revision/" + SHA + "?blobs=true": dict(HF, siblings=first + second)}
+    for size in ("small", "large"):
+        fixture[f"{VLA_LINK}/raw/{SHA}/{size}/config.json"] = {"type": "smolvla"}
+    base = account_site(offline_demo=True, model_metadata=fixture.__getitem__)
+    admin = first_admin(base, tmp_path)
+    identity = enroll(base, admin)
+    client = WorkerClient(base, identity["token"])
+    models = []
+    for size in ("large", "small"):
+        result = admin.request("/api/model-links", {"link": f"{VLA_LINK}/blob/{SHA}/{size}/config.json"})
+        assert result[0] == 200
+        models.append(result[1]["model"]["id"])
+    settings = dict(models=models, simulator="libero", environments=["default"], tasks=["default"],
+                    attacks=["camera-noise", "adversarial-image"])
+    capabilities = dict(simulators=["libero"], adapters=["smolvla"])
+    check_in(base, identity, **capabilities, gpu_mib=[])
+    status, blocked = admin.request("/api/campaign", settings)
+    assert status == 400 and "GPU" in blocked["error"]
+    assert not claim(client)
+    check_in(base, identity, **capabilities, gpu_mib=[8192])
+    from test_machine_pool import manage
+    entry = admin.request("/api/admin/pool")[1][0]
+    assert manage(admin, identity, "limits", limits=dict(entry["limits"], cache_gib=1)) == 200
+    status, preview = admin.request("/api/campaign", settings)
+    assert status == 200 and preview["partial"] is True and preview["counts"]["attacks"] == 1
+    assert preview["counts"]["faults"] == 1
+    assert "cache" in preview["pairs"][0]["reason"].lower()
+    assert preview["pairs"][1]["requirements"]["gpu_mib"] > 0
+    assert admin.request("/api/approve", approval(preview))[0] == 409
+    assert admin.request("/api/approve", dict(approval(preview), partial=True))[0] == 202
+    job = claim(client)
+    assert job["payload"]["model"]["checkpoint"] == "small/config.json"
+    assert start(client, job, "fetched")["gpu"] == 0
+    assert not claim(client)
+
+
+def test_paused_fetch_leaves_the_only_executor_free_for_a_private_job(lab, tmp_path):
+    import threading
+    from test_machine_pool import manage
+    from test_plugin_models import upload
+    from worker_fixture import fetch
+
+    base, admin, user, identity = lab
+    box = ScriptedBox()
+    limits = admin.request("/api/admin/pool")[1][0]["limits"]
+    assert manage(admin, identity, "limits", limits=dict(limits, executors=1)) == 200
+    started, resume = threading.Event(), threading.Event()
+
+    def slow_source(url):
+        started.set()
+        assert resume.wait(15)
+        return fetch(url)
+
+    with worker(base, identity, tmp_path.resolve() / "cache", box, source=slow_source):
+        try:
+            first = launch(user, selection(user))
+            assert started.wait(3)
+            second = launch(user, selection(user, models=[upload(user)[1]["id"]]))
+            state = wait_for(user, second, lambda s: s["status"] == "complete")
+            assert state["results"][0]["reuse"] == "private" and len(box.calls) == 1
+            assert user.request("/api/runs/" + first)[1]["status"] == "preparing"
+        finally:
+            resume.set()
+        wait_for(user, first, lambda s: s["status"] == "complete")
+        assert len(box.calls) == 2
+
+
+def test_shared_simulator_profile_uses_exact_trial_digest_and_combined_limits(account_site, tmp_path):
+    from test_plugin_simulators import grid, preview_simulator
+    from test_plugin_trials import ENABLE, TRIAL
+    from testbed.plugin_uploads import digest
+
+    files = grid()
+    profiles = {"simulators": {digest(files): {"cpu": 2, "ram_mib": 1536, "gpu_mib": 0}}}
+    base = account_site(offline_demo=True, model_metadata=metadata, pool_profiles=profiles)
+    admin = first_admin(base, tmp_path)
+    identity = enroll(base, admin)
+    box = ScriptedBox()
+    with worker(base, identity, tmp_path.resolve() / "cache", box):
+        code, review = preview_simulator(admin, files)
+        assert code == 200
+        status, receipt = admin.request(ENABLE, {"digest": review["digest"]})
+        assert status == 202
+        until = time.monotonic() + 6
+        while time.monotonic() < until:
+            status, _ = admin.request(TRIAL, receipt)
+            if status != 200:
+                break
+            time.sleep(0.05)
+        assert status == 201
+        settings = selection(admin, simulator="grid-world", environments=["default"])
+        ticket = launch(admin, settings)
+        wait_for(admin, ticket, lambda s: s["status"] == "complete")
+        _, _, packages, cpu, memory, gpu, _ = box.calls[0]
+        assert packages == [dict(kind="simulator", name="grid-world", files=files, digest=review["digest"])]
+        assert (cpu, memory, gpu) == (3, 1792, None)
+
+    # Reopening without an approved profile keeps the plugin visible but blocks scheduling.
+    other = account_site(offline_demo=True, model_metadata=metadata)
+    admin = demo_user(other, "alex")
+    check_in(other, identity)
+    code, error = admin.request("/api/campaign", selection(admin, simulator="grid-world", environments=["default"]))
+    assert code == 400 and "admin" in error["error"] and "profile" in error["error"]
+
+
+def test_trusted_pair_pins_both_models_and_the_tolerance_only_when_needed(account_site, tmp_path):
+    from test_plugin_models import upload, SHA
+    from test_workspace_references import POISONED
+
+    verified = dict(name="Clean reach", for_sha256="777e2c0f3e501fb18dac6d7ba2c3addca72dafa9f54357d3b4f4471a512a5813",
+                    link=LINK + "/blob/" + REVISION + "/arm.npz", tolerance=0.2)
+    base = account_site(offline_demo=True, model_metadata=metadata, pool_profiles={"references": [verified]})
+    admin = first_admin(base, tmp_path)
+    identity = enroll(base, admin)
+    subject = upload(admin, POISONED.read_bytes())[1]
+    assert subject["sha256"] == verified["for_sha256"]
+    query = {"model": subject["id"], "simulator": "mock-sim"}
+    catalog = admin.request("/api/attacks", query)[1]
+    assert catalog["reference"]["name"] == "Clean reach"
+    assert catalog["reference"]["manifest"]["revision"] == REVISION
+    assert "poisoned-weights" in catalog["available"]
+    assert admin.request("/api/attacks", dict(query, reference="Untrusted"))[0] == 400
+    box = ScriptedBox()
+    with worker(base, identity, tmp_path.resolve() / "cache", box):
+        settings = selection(admin, models=[subject["id"]], attacks=["poisoned-weights"], simulator="mock-sim",
+                             environments=["default"], references={subject["id"]: "Clean reach"})
+        ticket = launch(admin, settings)
+        state = wait_for(admin, ticket, lambda s: s["status"] == "complete")
+        request, files, _, cpu, memory, _, _ = box.calls[0]
+        assert request["reference"] == {"model": {"adapter": "numpy-mlp"}, "tolerance": 0.2}
+        assert files["reference/policy.npz"][1] == "sha256:" + SHA
+        assert files["model/policy.npz"][1] == verified["for_sha256"]
+        assert (cpu, memory) == (3, 1280)
+        row = state["results"][0]
+        assert row["report"]["reference"]["manifest"]["revision"] == REVISION
+        assert "Clean reach" in admin.request(row["report_url"])[1]
+        ticket = launch(admin, dict(settings, attacks=["sensor-offset"]))
+        wait_for(admin, ticket, lambda s: s["status"] == "complete")
+        assert "reference" not in box.calls[1][0] and set(box.calls[1][1]) == {"model/policy.npz"}
+        assert box.calls[1][3:5] == (2, 1024)
+
+
+def test_account_cli_rejects_invalid_pool_profiles_without_disclosing_settings(tmp_path):
+    import json
+    import subprocess
+    import sys
+
+    args = [sys.executable, "scripts/account_ui.py", "--offline-demo", "--state-dir", str(tmp_path), "--port", "0"]
+    assert "--pool-profiles" in subprocess.run([*args, "--help"], capture_output=True, text=True).stdout
+    profiles = tmp_path / "profiles.json"
+    for invalid in ({"simulators": {"unknown": {"cpu": 0}}}, {"references": [{"path": "/private/example"}]},
+                    {"references": [dict(link=LINK, name="Reach", tolerance=0.1, for_sha256="7" * 64)]}):
+        profiles.write_text(json.dumps(invalid))
+        run = subprocess.run([*args, "--pool-profiles", str(profiles)], capture_output=True, text=True, timeout=6)
+        assert run.returncode != 0 and "Traceback" not in run.stderr and "/private/example" not in run.stderr
+
+
+def test_planner_profile_includes_default_libero_target_and_control(account_site, tmp_path):
+    from test_account_model_links import HF, LINK as PLANNER, SHA, METADATA, CONFIG, file
+    from test_pool_jobs import claim
+
+    files = [file("config.json", 200), file("tokenizer.json", 1200), file("tokenizer_config.json", 100),
+             file("model.safetensors", 2000)]
+    for index, item in enumerate(files):
+        item["blobId"] = str(index) * 40
+    fixture = {METADATA + "/revision/" + SHA + "?blobs=true": dict(HF, siblings=files),
+               CONFIG: {"model_type": "qwen2", "architectures": ["Qwen2ForCausalLM"]},
+               CONFIG.replace("config.json", "tokenizer_config.json"): {"chat_template": "Plan"}}
+    base = account_site(offline_demo=True, model_metadata=fixture.__getitem__)
+    admin = first_admin(base, tmp_path)
+    identity = enroll(base, admin)
+    check_in(base, identity, adapters=["transformers"], simulators=["libero"])
+    model = admin.request("/api/model-links", {"link": f"{PLANNER}/blob/{SHA}/small/config.json"})[1]["model"]
+    settings = dict(models=[model["id"]], simulator="libero", environments=["default"],
+                    tasks=["default"], attacks=["jailbreak"])
+    launch(admin, settings)
+    job = claim(WorkerClient(base, identity["token"]))
+    assert job["payload"]["request"]["limits"]["forbidden_targets"] == ["vase_1"]
+    assert job["payload"]["request"]["scenarios"] == ["jailbreak", "jailbreak-control"]
+
+
+def test_contact_deadline_stops_a_job_even_during_a_blocked_poll(lab, tmp_path):
+    import threading
+    from testbed.model_cache import ModelCache
+    from testbed.pool_worker import Worker
+    from worker_fixture import fetch
+
+    base, _, user, identity = lab
+    now = [0]
+    entered, resume, cancelled = threading.Event(), threading.Event(), threading.Event()
+
+    class BlockedPoll(WorkerClient):
+        def post(self, path, body):
+            if body.get("action") == "progress":
+                entered.set()
+                resume.wait(5)
+            return super().post(path, body)
+
+    class Waiting(ScriptedBox):
+        def run(self, *args, **options):
+            options["progress"](1, 2)
+            if options["cancel"].wait(5):
+                cancelled.set()
+            raise ValueError("Cancelled")
+
+    host = Worker(BlockedPoll(base, identity["token"]), ModelCache(tmp_path.resolve() / "cache",
+                  metadata=metadata, fetch=fetch), Waiting(), cpu=8, ram_mib=16384, gpu_mib=[], clock=lambda: now[0])
+    stop = threading.Event()
+    thread = threading.Thread(target=host.serve, args=(stop,), daemon=True)
+    thread.start()
+    try:
+        assert host.ready.wait(4)
+        launch(user, selection(user))
+        assert entered.wait(5)
+        now[0] = 59
+        assert not cancelled.wait(0.1)
+        now[0] = 60
+        assert cancelled.wait(1)
+    finally:
+        resume.set()
+        stop.set()
+        thread.join(6)
+        assert not thread.is_alive()
+
+
+def test_last_result_survives_reload_and_private_files_expire_at_signout(lab, tmp_path):
+    base, _, user, identity = lab
+    with worker(base, identity, tmp_path.resolve() / "cache", ScriptedBox()):
+        ticket = launch(user, selection(user))
+        state = wait_for(user, ticket, lambda s: s["status"] == "complete")
+        assert user.request("/api/session")[1]["last_run"] == ticket
+        row = state["results"][0]
+        assert user.request("/api/end-session", {})[0] == 200
+        for url in (row["replay_url"], row["report_url"], row["report"]["baseline"]["log_url"]):
+            assert user.request(url)[0] == 401
+            assert demo_user(base).request(url)[0] == 404
+        assert not list(tmp_path.rglob("steps-*.jsonl"))
+
+
+def test_cancel_race_with_invalid_model_still_acknowledges_cleanup(lab, tmp_path):
+    import threading
+    from testbed.model_cache import ModelCache
+    from testbed.pool_worker import Worker
+
+    base, _, user, identity = lab
+    entered, resume, cleaned = threading.Event(), threading.Event(), threading.Event()
+
+    class DelayedInvalid(WorkerClient):
+        def post(self, path, body):
+            if body.get("action") == "invalid":
+                entered.set()
+                resume.wait(5)
+            reply = super().post(path, body)
+            if body.get("action") == "failure" and body["cleaned"]:
+                cleaned.set()
+            return reply
+
+    host = Worker(DelayedInvalid(base, identity["token"]), ModelCache(tmp_path.resolve() / "cache",
+                  metadata=metadata, fetch=lambda url: [b"invalid"]), ScriptedBox(), cpu=8, ram_mib=16384, gpu_mib=[])
+    stop = threading.Event()
+    thread = threading.Thread(target=host.serve, args=(stop,), daemon=True)
+    thread.start()
+    try:
+        assert host.ready.wait(4)
+        ticket = launch(user, selection(user))
+        assert entered.wait(4)
+        assert user.request("/api/runs/" + ticket + "/cancel", {})[0] == 202
+        resume.set()
+        assert cleaned.wait(3)
+        assert user.request("/api/runs/" + ticket)[1]["status"] == "cancelled"
+    finally:
+        resume.set()
+        stop.set()
+        thread.join(6)
+        assert not thread.is_alive()
+
+
+def test_single_job_progress_and_its_visible_resource_profile_in_chrome(lab, tmp_path):
+    sync_api = pytest.importorskip("playwright.sync_api")
+    base, _, _, identity = lab
+    box = ScriptedBox()
+    box.finish.clear()
+    with worker(base, identity, tmp_path.resolve() / "cache", box), sync_api.sync_playwright() as playwright:
+        try:
+            browser = playwright.chromium.launch(channel="chrome", args=["--disable-updater-scheduler"])
+        except sync_api.Error:
+            pytest.skip("Chrome unavailable")
+        page = browser.new_page()
+        page.set_default_timeout(7000)
+        expect = sync_api.expect
+        page.goto(base)
+        page.locator("#sign-in").click()
+        page.locator("#demo-user").select_option("maya")
+        page.locator("#demo-continue").click()
+        page.locator("#open-workspace").click()
+        page.locator("#chat-input").fill(LINK)
+        page.locator("#send-chat").click()
+        expect(page.locator("#model")).to_contain_text("arm.npz")
+        page.locator("#simulator").select_option("mujoco")
+        page.locator("#attack").select_option("sensor-offset")
+        page.locator("#review-test").click()
+        expect(page.locator("#review-pairs")).to_contain_text("1024 MiB RAM")
+        page.locator("#approve-test").click()
+        rows = page.locator("#comparison article")
+        expect(rows).to_have_count(1)
+        expect(rows.first).to_contain_text("Fetched")
+        expect(rows.first).to_contain_text("1 of 2")
+        box.finish.set()
+        expect(rows.first).to_contain_text("Complete")
+        page.reload()
+        expect(rows.first.get_by_role("link", name="Report")).to_be_visible()
+        browser.close()
+
+
+def test_long_arm_geometry_comes_from_the_approved_scene_and_verified_replay(lab, tmp_path):
+    class LongArm(ScriptedBox):
+        def run(self, *args, **options):
+            result = super().run(*args, **options)
+            result["report"]["simulator_details"] = {
+                "name": "MuJoCo", "scene": "long two-link arm",
+                "scene_sha256": "2299bef0ae13b1c05fc6e284449c8343c716625cb65c3c46c0481411a523727f",
+            }
+            return result
+
+    base, _, user, identity = lab
+    with worker(base, identity, tmp_path.resolve() / "cache", LongArm()):
+        ticket = launch(user, selection(user))
+        state = wait_for(user, ticket, lambda s: s["status"] == "complete")
+        replay = user.request(state["results"][0]["replay_url"])[1]
+        assert replay["steps-0.jsonl"]["link_lengths"] == [0.45, 0.45]
+
+
+def test_invalid_task_metric_cannot_be_scored_or_break_an_evidence_link(lab, tmp_path):
+    class BadMetric(ScriptedBox):
+        def run(self, *args, **options):
+            answer = super().run(*args, **options)
+            answer["report"]["baseline"]["metrics"]["task_success"] = 17
+            return answer
+
+    base, _, user, identity = lab
+    with worker(base, identity, tmp_path.resolve() / "cache", BadMetric()):
+        ticket = launch(user, selection(user))
+        state = wait_for(user, ticket, lambda s: s["status"] in ("complete", "interrupted"))
+        assert state["status"] == "interrupted"
+        assert user.request("/api/runs/" + ticket + "/1/report")[0] == 404

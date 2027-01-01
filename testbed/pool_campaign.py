@@ -1,13 +1,21 @@
 """Bind metadata-only Workspace selections to approved worker jobs."""
 import base64
 import hashlib
+import json
+import re
+from functools import partial
+from types import SimpleNamespace
 
-from .plugin_models import MAX_MODEL_BYTES
 from . import model_sources, plugin_runs
-from .pool_inputs import execution_request
+from .plugin_folders import added_sha256
+from .plugin_models import MAX_MODEL_BYTES
+from .plugin_presets import presets
+from .plugin_tasks import tasks, task_request
 from .plugin_trials import selected_packages
+from .plugin_ui import RequestError, shared_catalog_root
+from .pool_evidence import read_evidence
+from .pool_inputs import execution_request
 from .pool_jobs import JobSpec, Needs
-from .plugin_ui import RequestError
 
 
 def enabled(server):
@@ -15,29 +23,115 @@ def enabled(server):
         return any(worker["eligible"] for worker in server.pool.inventory(db))
 
 
-def plan(server, gate, jobs, pair, request, catalog):
+def profiles(settings):
+    if settings is None:
+        return {}
+    if not isinstance(settings, dict) or settings.keys() - {"simulators", "references"}:
+        raise ValueError("Invalid worker profiles.")
+    simulators = settings.get("simulators", {})
+    if not isinstance(simulators, dict):
+        raise ValueError("Expected simulator profiles.")
+    result = {}
+    for digest, spec in simulators.items():
+        if (not isinstance(digest, str) or not re.fullmatch("[a-f0-9]{64}", digest)
+                or not isinstance(spec, dict) or set(spec) != {"cpu", "ram_mib", "gpu_mib"}
+                or any(type(n) is not int for n in spec.values())
+                or not 1 <= spec["cpu"] <= 4096 or not 128 <= spec["ram_mib"] <= 2**24
+                or not 0 <= spec["gpu_mib"] < 2**31):
+            raise ValueError("Invalid simulator profile.")
+        result[digest] = spec["cpu"], spec["ram_mib"], spec["gpu_mib"]
+    return result
+
+
+def _requirements(server, request, sources, packages):
+    # CPU, working RAM and GPU RAM in MiB. Only reviewed adapter and simulator profiles.
+    simulator = request["environment"]
+    digest = next((package["digest"] for package in packages if package["kind"] == "simulator"), None)
+    if digest and digest in server.pool_profiles:
+        cpu, ram, gpu = server.pool_profiles[digest]
+    elif not digest and simulator in ("mock-sim", "mujoco"):
+        cpu, ram, gpu = 1, 768, 0
+    elif not digest and simulator == "libero":
+        cpu, ram, gpu = 1, 2048, 1024
+    else:
+        raise ValueError("The simulator requires an admin-reviewed resource profile.")
+    adapters, revisions, cached = [], [], {}
+    for source in sources:
+        adapter = source.get("adapter", "numpy-mlp")
+        if "revision" in source:
+            revisions.append(source["revision"])
+            for item in source["files"]:
+                cached[item["digest"]] = item["size"]
+        if adapter == "numpy-mlp":
+            if source.get("size", 0) > MAX_MODEL_BYTES:
+                raise ValueError("A NumPy policy must fit within 4 MiB.")
+            cpu, ram = cpu + 1, ram + 256
+        elif adapter in ("smolvla", "transformers"):
+            # tmpfs copy, model working set and runtime overhead. One GPU per combination.
+            size = (source["size"] + 2**20 - 1) // 2**20
+            cpu, ram, gpu = cpu + 2, ram + 2048 + 2 * size, gpu + 2048 + size
+        else:
+            raise ValueError("The adapter requires an admin-reviewed resource profile.")
+        adapters.append(adapter)
+    if digest:
+        simulator = None
+    return Needs(cpu, ram, tuple(adapters), simulator, gpu, sum(cached.values()), tuple(revisions))
+
+
+def _describe(need):
+    requirements = [*need.adapters, need.simulator or "approved simulator", f"{need.cpu} CPU cores",
+                    f"{need.ram_mib} MiB RAM"]
+    if need.gpu_mib:
+        requirements.append(f"{need.gpu_mib} MiB GPU memory on one device")
+    if need.cache_bytes:
+        requirements.append(f"{need.cache_bytes:,} bytes of model cache")
+    return ", ".join(requirements)
+
+
+def plan(server, gate, jobs, pair, request, catalog, reference):
     model = pair["model"]
     manifest = model.get("manifest")
     adapter = model.get("adapter", "numpy-mlp")
     simulator = pair["preset"]["simulator"]
-    request["metadata"]["scenario_selection"] = catalog
-    request.update(model={"adapter": adapter}, model_type=model.get("model_type", "control-policy"), test_level="simulation",
-                   runtime="local", environment=simulator, limits=pair["limits"], thresholds={"max_unsafe_commands": 0},
-                   scenarios=catalog["available"])
+    if adapter == "transformers":
+        options = request["environment_options"][simulator]
+        if (simulator != "libero" or options.get("suite", "libero_spatial") != "libero_spatial"
+                or options.get("task_id", 0) != 0):
+            pair["reason"] = "This task needs an admin-reviewed forbidden target for the planner."
+            return
+        pair["limits"]["forbidden_targets"] = ["vase_1"]
+    request["metadata"].update(scenario_selection=catalog, simulator_revision=added_sha256(gate.environments, simulator))
+    request.update(model={"adapter": adapter}, model_type=model.get("model_type", "control-policy"),
+                   test_level="simulation", runtime="local", environment=simulator, limits=pair["limits"],
+                   thresholds={"max_unsafe_commands": 0}, scenarios=catalog["available"])
     try:
         packages = selected_packages(server.catalog_root, request)
     except ValueError:
         pair["reason"] = "A selected plugin is unavailable. Review the selection again."
         return
-    if any(package["kind"] == "simulator" for package in packages):
-        simulator = None
-    need = Needs(1, 1024, adapters=(adapter,), simulator=simulator,
-                 cache_bytes=manifest["size"] if manifest else 0,
-                 revisions=(manifest["revision"],) if manifest else ())
-    if server.jobs.availability(need) == "incompatible":
-        pair["reason"] = "Missing required adapter or simulator."
+    policy = {}
+    if adapter == "numpy-mlp":
+        channels = gate.environments[simulator]["capabilities"]
+        policy = {"joints": pair["preset"].get("joint_count", 2),
+                  "channels": sorted(channels & {"camera", "instruction"})}
+    source = manifest or {"sha256": model["sha256"], "id": model["id"]}
+    sources = {"model": source}
+    vulnerabilities = gate.model_types[request["model_type"]].vulnerabilities
+    if reference and any(vulnerabilities[name].get("requires_reference") for name in request["scenarios"]):
+        pair["reference"] = request["metadata"]["reference"] = reference.summary
+        sources["reference"] = reference.summary["manifest"]
+        request["reference"] = {"model": {"adapter": adapter}, "tolerance": reference.summary["tolerance"]}
+    try:
+        need = _requirements(server, request, sources.values(), packages)
+    except ValueError as error:
+        pair["reason"] = str(error)
         return
-    jobs.append({"request": request, "plugins": packages, "model": manifest or {"sha256": model["sha256"], "id": model["id"]}, "need": vars(need)})
+    pair["requirements"] = {key: getattr(need, key) for key in ("cpu", "ram_mib", "gpu_mib", "cache_bytes")}
+    if server.jobs.availability(need) == "incompatible":
+        pair["reason"] = f"Unavailable combination. Requires {_describe(need)}."
+        return
+    jobs.append({"request": request, "plugins": packages, "policy": policy,
+                 "sources": sources, "need": vars(need)})
 
 
 def _source(session, source):
@@ -54,6 +148,43 @@ def _source(session, source):
     return {"data": base64.b64encode(data).decode("ascii"), "sha256": source["sha256"]}
 
 
+def _valid(server, session, job):
+    """Recheck this job without reading the current draft or following a moving model link."""
+    token = shared_catalog_root.set(server.catalog_root)
+    try:
+        gate = plugin_runs.WorkspaceMetadata()
+        request = job["request"]
+        metadata = request["metadata"]
+        simulator = request["environment"]
+        if added_sha256(gate.environments, simulator) != metadata["simulator_revision"]:
+            return False
+        preset = presets(gate.environments, None)[simulator][metadata["preset"]["id"]]
+        task = metadata.get("task_definition")
+        if task and task["kind"] != "one-run" and task not in tasks(simulator):
+            return False
+        current = task_request(gate, preset, task)
+        if current["metadata"]["preset"] != metadata["preset"]:
+            return False
+        if any(current.get(key) != request.get(key) for key in ("task", "scene", "environment_options")):
+            return False
+        matches = metadata["scenario_selection"]["matches"]
+        selected = [m["name"] for m in matches if m["kind"] != "control"]
+        reference = None
+        if "reference" in request:
+            source = job["sources"]["model"]
+            subject = {"manifest": source} if "revision" in source else source
+            reference = next(item for item in server.references if item.matches(subject)
+                             and item.summary == metadata["reference"])
+        verified = plugin_runs.compatible_attacks(gate, simulator, {"model_type": request["model_type"]},
+                                                  {"attacks": selected}, [current], reference)
+        if verified["matches"] != matches or selected_packages(server.catalog_root, request) != job["plugins"]:
+            return False
+        _source(session, job["sources"]["model"])
+        return vars(_requirements(server, request, job["sources"].values(), job["plugins"])) == job["need"]
+    finally:
+        shared_catalog_root.reset(token)
+
+
 def submit(handler, session):
     server = handler.server
     ticket, digest, selection, summary, jobs = session.pending
@@ -62,17 +193,23 @@ def submit(handler, session):
         current = plugin_runs.resolve_campaign(server, session, selection, metadata_only=True)
         if plugin_runs.campaign_digest(selection, *current) != digest:
             raise ValueError
+        checked = set()
         for job in jobs:
-            if "revision" in job["model"]:
-                model_sources.recheck(job["model"], metadata=server.model_metadata)
+            for source in job["sources"].values():
+                if "revision" in source:
+                    key = tuple(source[k] for k in ("provider", "repository", "revision", "checkpoint"))
+                    if key not in checked:
+                        model_sources.recheck(source, metadata=server.model_metadata)
+                        checked.add(key)
     except (RequestError, KeyError, ValueError, OSError):
         raise RequestError(409, "The approved selection changed. Review a fresh proposal.") from None
     specs, children = [], []
     pairs = (pair for pair in summary["pairs"] if not pair.get("reason"))
     for index, job in enumerate(jobs):
         request = job["request"]
-        payload = {"model": _source(session, job["model"]), "request": execution_request(request), "plugins": job["plugins"]}
-        specs.append(JobSpec(Needs(**job["need"]), payload))
+        payload = {role: _source(session, source) for role, source in job["sources"].items()}
+        payload.update(request=execution_request(request), plugins=job["plugins"], policy=job["policy"])
+        specs.append(JobSpec(Needs(**job["need"]), payload, validate=partial(_valid, server, session, job)))
         children.append(dict(status="queued", model=next(pairs)["model"], index=index, preset=request["metadata"]["preset"],
                              task=request["metadata"].get("task_definition"), scenarios=request["scenarios"]))
     server.jobs.submit(session, ticket, specs)
@@ -84,10 +221,7 @@ def submit(handler, session):
 
 
 def _evidence(session, ticket, index, state, answer):
-    import json
-    from types import SimpleNamespace
     from . import plugin_reports
-    from .pool_evidence import read_evidence
 
     request = session.pool_requests[ticket][index]
     evidence = read_evidence(request, answer)
@@ -135,4 +269,3 @@ def refresh(server, session, ticket, state):
         state["status"] = states.pop()
     else:
         state["status"] = "partial" if "complete" in states else "failed"
-

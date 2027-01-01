@@ -478,6 +478,8 @@ class AccountHandler(PluginHandler):
             if self.command == "POST" and self.read_json():
                 return self.error(400, "Session settings are controlled by the server.")
             profile = session.profile()
+            if session.last_run in session.pool_requests:
+                profile["last_run"] = session.last_run
             if session.trial:
                 ticket, package = session.trial
                 profile["plugin_trial"] = {key: package[key] for key in ("kind", "name", "digest")}
@@ -548,7 +550,7 @@ class AccountHandler(PluginHandler):
 
 
 def make_account_server(state_dir, port=8765, *, offline_demo=False, cognito=None, clock=time.monotonic,
-                        demo_worker=None, model_metadata=None, named_models=None):
+                        demo_worker=None, model_metadata=None, named_models=None, pool_profiles=None):
     if demo_worker is not None and not offline_demo:
         raise ValueError("Worker fixtures require the offline demo.")
     if offline_demo == (cognito is not None):
@@ -557,6 +559,10 @@ def make_account_server(state_dir, port=8765, *, offline_demo=False, cognito=Non
         raise ValueError("Model fixtures require the offline demo.")
     if offline_demo and model_metadata is None:
         model_metadata = {}.__getitem__
+    from .pool_campaign import profiles
+    from .plugin_references import shared_references
+    approved = profiles(pool_profiles)
+    references = shared_references((pool_profiles or {}).get("references", []), model_metadata)
     catalog_links = linked_models.catalog(named_models)
     provider = None if offline_demo else Cognito(cognito)
     catalog = Path(state_dir) / ("demo-catalog" if offline_demo else "lab-catalog")
@@ -567,10 +573,11 @@ def make_account_server(state_dir, port=8765, *, offline_demo=False, cognito=Non
     server.clock = clock
     server.demo_worker = demo_worker
     server.model_metadata = model_metadata
+    server.pool_profiles = approved
     server.named_models = catalog_links
     server.cognito = provider
     server.accounts = accounts
-    server.references = ()
+    server.references = references
     try:
         server.pool = MachinePool(accounts, clock)
         server.jobs = PoolJobs(server, IDLE_TIMEOUT)

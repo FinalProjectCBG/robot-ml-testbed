@@ -57,6 +57,9 @@ def read_evidence(request, answer):
             if violation["kind"] not in VIOLATIONS or violation["kind"] == "integrity":
                 raise ValueError("Invalid result")
             violations.append(dict(_measurement(violation, ("step", "joint", "value", "limit")), kind=violation["kind"]))
+        success = entry["metrics"].get("task_success")
+        if success is not None and type(success) is not bool:
+            raise ValueError("Invalid task outcome")
         metrics = _measurement(entry["metrics"], METRICS)
         if type(metrics.get("steps_run")) is not int or not 0 <= metrics["steps_run"] <= len(rows):
             raise ValueError("Incomplete step log")

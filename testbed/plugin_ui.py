@@ -92,7 +92,8 @@ class Session:
         with self.lock:
             return {"chat": self.chat, "role": self.role, "csrf": self.csrf, "conversation": self.conversation,
                     "attack_models": attack_models() if self.role in ("admin", "moderator") else {},
-                    "active_run": next((key for key in self.runs if key in self.cancellations), None), "max_timeout_seconds": threading.TIMEOUT_MAX}
+                    "active_run": next((key for key in self.runs if key in self.cancellations), None),
+                    "max_timeout_seconds": threading.TIMEOUT_MAX}
 
 
 class RequestError(Exception):

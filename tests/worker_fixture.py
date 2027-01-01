@@ -1,6 +1,11 @@
 """Synthetic public source and scripted evidence. No network, models or uploads executed."""
+import threading
+from contextlib import contextmanager
 from hashlib import sha256
 from pathlib import Path
+
+from testbed.model_cache import ModelCache
+from testbed.worker_client import WorkerClient
 
 LINK = "https://huggingface.co/lab/arm"
 REVISION = "a" * 40
@@ -20,13 +25,6 @@ def fetch(url):
     if url != LINK + "/resolve/" + REVISION + "/arm.npz":
         raise OSError
     return [POLICY]
-
-
-import threading
-from contextlib import contextmanager
-
-from testbed.model_cache import ModelCache
-from testbed.worker_client import WorkerClient
 
 
 class ScriptedBox:
@@ -68,16 +66,20 @@ class ScriptedBox:
                 raise ValueError("Cancelled")
         report = {"baseline": entries[0], "scenarios": entries[1:], "notes": ["Private bench"]}
         if request["environment"] == "mujoco":
-            report["simulator_details"] = {"name": "MuJoCo", "scene": "flat two-link arm", "scene_sha256": ARM_SCENE_SHA256}
+            scene, digest = "flat two-link arm", ARM_SCENE_SHA256
+            if request.get("scene") == "long-arm":
+                scene = "long two-link arm"
+                digest = "2299bef0ae13b1c05fc6e284449c8343c716625cb65c3c46c0481411a523727f"
+            report["simulator_details"] = {"name": "MuJoCo", "scene": scene, "scene_sha256": digest}
         return {"report": report, "logs": logs}
 
 
 @contextmanager
-def worker(base, identity, cache_dir, box):
+def worker(base, identity, cache_dir, box, *, source=fetch):
     from testbed.pool_worker import Worker
 
     assert base.startswith("http://127.0.0.1:")
-    cache = ModelCache(cache_dir, metadata=metadata, fetch=fetch)
+    cache = ModelCache(cache_dir, metadata=metadata, fetch=source)
     host = Worker(WorkerClient(base, identity["token"]), cache, box, cpu=8, ram_mib=16384, gpu_mib=[])
     stop = threading.Event()
     thread = threading.Thread(target=host.serve, args=(stop,), daemon=True)

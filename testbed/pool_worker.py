@@ -6,13 +6,16 @@ import threading
 import time
 from contextlib import ExitStack, suppress
 
+from .model_cache import CacheBusy, CacheError
+from .plugin_models import MAX_MODEL_BYTES, policy_inputs
 from .pool_isolation import IsolationError
 from .worker_client import WorkerError
 
 
 class Worker:
-    def __init__(self, client, cache, box, *, cpu, ram_mib, gpu_mib):
+    def __init__(self, client, cache, box, *, cpu, ram_mib, gpu_mib, clock=time.monotonic):
         self.client = client
+        self.clock = clock
         self.cache = cache
         self.box = box
         self.hardware = dict(cpu=cpu, ram_mib=ram_mib, gpu_mib=gpu_mib)
@@ -28,13 +31,16 @@ class Worker:
             busy = sum(job.running for job in self.active)
             passed = passed and not self.fault.is_set() and bool(self.box.adapters and self.box.simulators)
             clean = passed and not self.active
+        sent = self.clock()
         reply = self.client.check_in(dict(self.hardware, adapters=self.box.adapters, simulators=self.box.simulators,
                                           isolation=passed, offline=passed, busy=busy, clean=clean))
+        self.checked = sent
         if reply["cleanup_required"]:
             self.cancel_all()
         limits = reply["limits"]
         self.cache.configure(budget=limits["cache_gib"] * 2**30, downloads=limits["downloads"])
         self.executors = limits["executors"]
+        self.downloads = limits["downloads"]
 
     def cancel_all(self):
         with self.lock:
@@ -66,16 +72,21 @@ class Worker:
                 if self.fault.is_set():
                     break
                 with self.lock:
-                    capacity = len(self.active) < self.executors
+                    # Bound preparation threads separately. A slow public fetch does not
+                    # occupy a slot that could already run a ready private policy.
+                    preparing = sum(job.fetching for job in self.active)
+                    capacity = len(self.active) - min(preparing, self.downloads) < self.executors
                 if capacity:
-                    requested = time.monotonic()
+                    requested = self.clock()
                     claim = self.client.post("/api/worker/claim", {"cached": self.cache.revisions()})
                     if claim:
                         job = Assignment(self, claim, requested)
                         with self.lock:
                             self.active.add(job)
                         job.start()
-                        continue
+                        with self.lock:
+                            if len(self.active) < self.executors:
+                                continue
                 stop.wait(0.2)
         except WorkerError:
             # A lost claim response could leave an unknown preparation on this identity.
@@ -100,22 +111,24 @@ class Assignment(threading.Thread):
         self.host = host
         self.claim = claim
         self.running = False
+        self.fetching = False
         self.cancel = threading.Event()
         self.progress = queue.Queue()
+        self.contacted = requested
         self.deadline = requested + claim["remaining"]
         self.done = threading.Event()
 
     def watchdog(self):
         # A blocked cache fill, progress report or poll must not extend authorization.
         while not self.done.is_set():
-            remaining = self.deadline - time.monotonic()
+            remaining = min(self.deadline, self.contacted + 60, self.host.checked + 60) - self.host.clock()
             if remaining <= 0:
                 self.cancel.set()
                 return
             self.done.wait(min(remaining, 0.05))
 
     def event(self, action, **fields):
-        sent = time.monotonic()
+        sent = self.host.clock()
         body = dict(fields, action=action, assignment=self.claim["assignment"])
         try:
             reply = self.host.client.post("/api/worker/job", body)
@@ -124,6 +137,7 @@ class Assignment(threading.Thread):
                 self.host.cancel_all()
                 self.host.stop.set()
             raise
+        self.contacted = max(self.contacted, sent)
         if "remaining" in reply:
             self.deadline = min(self.deadline, sent + reply["remaining"])
         return reply
@@ -143,29 +157,60 @@ class Assignment(threading.Thread):
             except WorkerError:
                 self.cancel.set()
 
+    def prepare(self, stack, payload):
+        files, public = {}, []
+        for role in ("model", "reference"):
+            if role not in payload:
+                continue
+            model = payload[role]
+            if "data" in model:
+                data = base64.b64decode(model["data"], validate=True)
+                if hashlib.sha256(data).hexdigest() != model["sha256"]:
+                    raise CacheError("Invalid policy")
+                files[role + "/policy.npz"] = data, model["sha256"]
+            else:
+                self.fetching = True
+                try:
+                    prepared = stack.enter_context(self.host.cache.prepare(model, role=role, cancel=self.cancel))
+                    public.append(prepared)
+                    files.update(prepared.files)
+                finally:
+                    self.fetching = False
+        if policy := payload.get("policy"):
+            digests = set()
+            for source, _ in files.values():
+                if isinstance(source, bytes):
+                    data = source
+                else:
+                    with source.open("rb") as stream:
+                        data = stream.read(MAX_MODEL_BYTES + 1)
+                if len(data) > MAX_MODEL_BYTES or hashlib.sha256(data).digest() in digests:
+                    raise CacheError("Invalid policy")
+                digests.add(hashlib.sha256(data).digest())
+                try:
+                    joints, channels = policy_inputs(data)
+                except ValueError:
+                    raise CacheError("Invalid policy") from None
+                if joints != policy["joints"] or not set(channels) <= set(policy["channels"]):
+                    raise CacheError("Incompatible policy")
+        return files, public
+
     def execute(self, stack):
         payload = self.claim["payload"]
-        model = payload.get("model")
-        if self.claim["kind"] == "trial":
-            reuse = "private"
-        elif "data" in model:
-            data = base64.b64decode(model["data"], validate=True)
-            if hashlib.sha256(data).hexdigest() != model["sha256"]:
-                raise ValueError
-            files, reuse = {"model/policy.npz": (data, model["sha256"])}, "private"
-        else:
-            prepared = stack.enter_context(self.host.cache.prepare(model, cancel=self.cancel))
-            files, reuse = prepared.files, prepared.reuse
+        files, public = ({}, []) if self.claim["kind"] == "trial" else self.prepare(stack, payload)
+        reuse = "private"
+        if public:
+            reuse = "fetched" if any(item.reuse == "fetched" for item in public) else "reused"
         while not self.cancel.is_set():
             grant = self.event("start", reuse=reuse)
             if grant.get("stop"):
                 break
             if grant.get("wait"):
                 self.cancel.wait(0.25)
-                if reuse != "private":
-                    prepared.verify()
+                for item in public:
+                    item.verify()
                 continue
-            remaining = self.deadline - time.monotonic()
+            remaining = self.deadline - self.host.clock()
             if remaining <= 0 or self.cancel.is_set():
                 break
             self.running = True
@@ -195,6 +240,7 @@ class Assignment(threading.Thread):
         monitor = threading.Thread(target=self.monitor)
         monitor.start()
         cleaned = True
+        action = "failure"
         try:
             try:
                 with ExitStack() as stack:
@@ -205,6 +251,12 @@ class Assignment(threading.Thread):
             if not self.cancel.is_set():
                 self.event("finish", result=answer, cleaned=True)
                 return
+        except CacheBusy:
+            if not self.cancel.is_set():
+                action = "unavailable"
+        except CacheError:
+            if not self.cancel.is_set():
+                action = "invalid"
         except IsolationError as error:
             cleaned = error.cleaned
             if not cleaned or not self.host.box.adapters or not self.host.box.simulators:
@@ -212,7 +264,16 @@ class Assignment(threading.Thread):
                 self.host.cancel_all()
         except (WorkerError, ValueError):
             pass
+        if action != "failure":
+            # Cancellation may have changed a preparing job to stopping while
+            # we were releasing a cache pin. Confirm cleanup in that state too.
+            try:
+                self.event(action, cleaned=cleaned)
+                return
+            except WorkerError:
+                pass
         try:
             self.event("failure", cleaned=cleaned)
-        except WorkerError:
-            pass
+        except WorkerError as error:
+            if error.status != 409:
+                self.host.stop.set()
