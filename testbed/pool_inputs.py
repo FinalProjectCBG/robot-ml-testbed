@@ -1,8 +1,10 @@
 """Wire format for the trusted worker's selected model files, never a repository tree."""
 import hashlib
+import inspect
 import re
 
 from .adapters import content_sha256
+from .plugin_folders import added_sha256
 from .plugin_models import policy_inputs, MAX_MODEL_BYTES
 from .plugin_uploads import record
 from .request import REQUEST_REQUIRED
@@ -12,9 +14,15 @@ ADAPTERS = {"control-policy": "numpy-mlp", "llm-planner": "transformers", "vla":
 SHARD = r"model-[0-9]{5}-of-[0-9]{5}\.safetensors"
 
 
+def simulator_revision(catalog, name):
+    if name in ("mock-sim", "libero"):
+        return content_sha256(inspect.getsourcefile(catalog[name]["adapter"]))
+    return added_sha256(catalog, name)
+
+
 def validate_job(request):
     adapter = ADAPTERS.get(request["model_type"])
-    optional = {"runtime", "metadata", "reference", "overrides", "analysis", "safe_state",
+    optional = {"runtime", "metadata", "revisions", "reference", "overrides", "analysis", "safe_state",
                 "environment", "environment_options", "task", "scene"}
     if (set(request) - optional != set(REQUEST_REQUIRED)
             or request.get("runtime", "local") != "local" or request["test_level"] != "simulation"
@@ -29,7 +37,15 @@ def validate_job(request):
 def execution_request(request):
     validate_job(request)
     payload = dict(request)
-    task = payload.pop("metadata", {}).get("task_definition") or {}
+    metadata = payload.pop("metadata", {})
+    if "simulator_revision" in metadata:
+        # A dedicated field also makes an old image reject a pinned job it cannot verify.
+        payload["revisions"] = {
+            "simulator": metadata["simulator_revision"],
+            "scene": metadata["preset"].get("scene_sha256"),
+            "scenarios": {m["name"]: m["digest"] for m in metadata["scenario_selection"]["matches"]},
+        }
+    task = metadata.get("task_definition") or {}
     if "instruction" in task:
         payload["metadata"] = {"task_definition": {"instruction": task["instruction"]}}
     return payload

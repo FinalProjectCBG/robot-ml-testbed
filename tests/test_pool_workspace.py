@@ -50,6 +50,56 @@ def test_one_approval_issues_one_pinned_job_with_all_scenarios(lab):
     assert client.post("/api/worker/claim", {"cached": []}) == {}
 
 
+@pytest.mark.parametrize("simulator, scene", [("mock-sim", "default"), ("mujoco", "long-arm")])
+def test_shared_worker_receives_the_reviewed_builtin_revisions(lab, simulator, scene):
+    from test_pool_jobs import claim
+
+    base, _, user, identity = lab
+    check_in(base, identity, simulators=[simulator])
+    setup = selection(user, simulator=simulator, environments=[scene], attacks=["sensor-offset", "sensor-noise"])
+    code, review = user.request("/api/campaign", setup)
+    assert code == 200
+    assert user.request("/api/approve", approval(review))[0] == 202
+    request = claim(WorkerClient(base, identity["token"]))["payload"]["request"]
+    assert review["simulator_revision"] and "revisions" in request
+    assert request["revisions"] == {
+        "simulator": review["simulator_revision"],
+        "scene": review["preset"].get("scene_sha256"),
+        "scenarios": {match["name"]: match["digest"] for match in review["matches"]},
+    }
+
+
+@pytest.mark.parametrize("changed", ["simulator", "scene", "scenarios", None])
+def test_image_checks_approved_revisions_before_reading_model_bytes(lab, tmp_path, changed):
+    import io
+    from test_pool_jobs import claim
+    from testbed.pool_job import run_job
+    from worker_fixture import POLICY
+
+    base, _, user, identity = lab
+    simulator, scene = ("mujoco", "long-arm") if changed == "scene" else ("mock-sim", "default")
+    check_in(base, identity, simulators=[simulator])
+    launch(user, selection(user, simulator=simulator, environments=[scene]))
+    payload = claim(WorkerClient(base, identity["token"]))["payload"]
+    request = payload["request"]
+    digest = payload["model"]["files"][0]["digest"]
+    header = {"request": request, "plugins": [], "files": [["model/policy.npz", len(POLICY), digest]]}
+    data = io.BytesIO(POLICY)
+    directory = tmp_path / "image"
+    if changed:
+        # Stand in for a review made with a different built-in version.
+        stale = "0" * 64
+        request["revisions"][changed] = {"sensor-offset": stale} if changed == "scenarios" else stale
+        with pytest.raises(ValueError, match="revision"):
+            run_job(header, data, directory, lambda *_: None)
+        assert data.tell() == 0
+        assert not (directory / "results").exists()
+    else:
+        answer = run_job(header, data, directory, lambda *_: None)
+        assert answer["report"]["baseline"]["outcome"] == "pass"
+        assert answer["report"]["scenarios"][0]["outcome"] == "fail"
+
+
 def test_shared_single_model_proposal_requires_explicit_partial_approval(lab):
     from test_plugin_models import upload
 

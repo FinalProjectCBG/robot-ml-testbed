@@ -6,7 +6,7 @@ import re
 from . import plugin_uploads, plugins
 from .environments import load_environments
 from .plugin_folders import files_sha256, folder_files
-from .pool_inputs import receive_models
+from .pool_inputs import receive_models, simulator_revision, validate_job
 from .request import run_request
 
 
@@ -54,9 +54,25 @@ def selected_packages(request, reviewed):
     return packages
 
 
+def _check_revisions(request, catalog):
+    from .attack_catalog import catalog as attack_catalog
+
+    simulator = request["environment"]
+    scene = None
+    if "scene" in request:
+        filename = catalog[simulator]["scenes"][request["scene"]]["file"]
+        scene = catalog.added[simulator][1][filename]
+    scenarios = {item["name"]: item["digest"] for item in attack_catalog()
+                 if item["model_type"] == request["model_type"] and item["name"] in request["scenarios"]}
+    if (set(scenarios) != set(request["scenarios"]) or request["revisions"] != {
+            "simulator": simulator_revision(catalog, simulator), "scene": scene, "scenarios": scenarios}):
+        raise ValueError("Approved revision unavailable in this image")
+
+
 def run_job(header, source, directory, progress):
     """Consume an approved request and its concatenated input stream in a fresh directory."""
-    request = receive_models(header, source, directory)
+    request = header["request"]
+    validate_job(request)
     completed = 0
 
     def event(kind, info):
@@ -73,6 +89,10 @@ def run_job(header, source, directory, progress):
     plugins.TEST_PLUGINS_DIR = directory / "attack"
     try:
         catalog = load_environments(simulators if simulators.exists() else None)
+        if "revisions" in request:
+            _check_revisions(request, catalog)
+        request = receive_models(header, source, directory)
+        request.pop("revisions", None)
         report = run_request(request, output, progress=event, environments=catalog)
     finally:
         plugins.TEST_PLUGINS_DIR = previous

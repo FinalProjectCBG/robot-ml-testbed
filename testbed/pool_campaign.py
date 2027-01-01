@@ -7,14 +7,13 @@ from functools import partial
 from types import SimpleNamespace
 
 from . import model_sources, plugin_runs
-from .plugin_folders import added_sha256
 from .plugin_models import MAX_MODEL_BYTES
 from .plugin_presets import presets
 from .plugin_tasks import tasks, task_request
 from .plugin_trials import selected_packages
 from .plugin_ui import RequestError, shared_catalog_root
 from .pool_evidence import read_evidence
-from .pool_inputs import execution_request
+from .pool_inputs import execution_request, simulator_revision
 from .pool_jobs import JobSpec, Needs
 
 
@@ -100,7 +99,7 @@ def plan(server, gate, jobs, pair, request, catalog, reference):
             pair["reason"] = "This task needs an admin-reviewed forbidden target for the planner."
             return
         pair["limits"]["forbidden_targets"] = ["vase_1"]
-    request["metadata"].update(scenario_selection=catalog, simulator_revision=added_sha256(gate.environments, simulator))
+    request["metadata"].update(scenario_selection=catalog, simulator_revision=simulator_revision(gate.environments, simulator))
     request.update(model={"adapter": adapter}, model_type=model.get("model_type", "control-policy"),
                    test_level="simulation", runtime="local", environment=simulator, limits=pair["limits"],
                    thresholds={"max_unsafe_commands": 0}, scenarios=catalog["available"])
@@ -156,7 +155,7 @@ def _valid(server, session, job):
         request = job["request"]
         metadata = request["metadata"]
         simulator = request["environment"]
-        if added_sha256(gate.environments, simulator) != metadata["simulator_revision"]:
+        if simulator_revision(gate.environments, simulator) != metadata["simulator_revision"]:
             return False
         preset = presets(gate.environments, None)[simulator][metadata["preset"]["id"]]
         task = metadata.get("task_definition")

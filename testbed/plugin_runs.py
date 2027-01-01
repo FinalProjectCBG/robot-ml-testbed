@@ -395,7 +395,8 @@ def resolve_campaign(server, session, selection, *, metadata_only=False, coverag
             if (identity, "@one-run") not in pairings:
                 settings.pop("one_run_task", None)
         requests, pairs, chosen = resolved_requests(gate, simulator, model, settings)
-        metadata = {"simulator_revision": added_sha256(gate.environments, simulator)}
+        revision = pool_campaign.simulator_revision if metadata_only and not coverage_only and enabled else added_sha256
+        metadata = {"simulator_revision": revision(gate.environments, simulator)}
         if not (metadata_only or coverage_only):
             model = checked_model(server, session, gate, model, metadata)
         models.append(model)
