@@ -767,6 +767,9 @@ function linkedModels(model, addModel, resetReview) {
       if (result.choices) return showCheckpoints(result.choices);
       if (body.update) {
         for (const option of [...model.options]) if (option.value === body.update) option.remove();
+        for (const box of byId("pairings").querySelectorAll("input")) {
+          if (box.dataset.model === body.update) box.dataset.model = result.model.id;
+        }
       }
       addModel(result.model);
       model.dispatchEvent(new Event("change"));

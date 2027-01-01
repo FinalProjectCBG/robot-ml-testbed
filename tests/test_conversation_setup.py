@@ -2,7 +2,7 @@
 from test_account_access import account_site  # noqa: F401
 from test_account_chat import browser_workspace  # noqa: F401
 from test_account_decisions import first_admin
-from test_account_model_links import LINK, sources  # noqa: F401
+from test_account_model_links import HF, LINK, METADATA, sources  # noqa: F401
 from test_conversation_history import campaign
 from test_plugin_models import upload
 from test_workspace_tasks import one_run
@@ -97,7 +97,8 @@ def test_update_revision_follows_the_primary_model_when_switching_saved_setups(
     expect(page.locator("#update-model")).to_be_hidden()
 
 
-def test_reopening_paired_models_restores_only_their_selected_tasks(account_site, tmp_path, browser_workspace, sources):
+def test_reopening_and_updating_a_revision_preserves_the_selected_tasks(
+        account_site, tmp_path, browser_workspace, sources):
     from playwright.sync_api import expect
 
     base = account_site(offline_demo=True, model_metadata=sources.__getitem__)
@@ -119,3 +120,24 @@ def test_reopening_paired_models_restores_only_their_selected_tasks(account_site
     expect(pairings.get_by_label("lab/reach · One-run task")).to_be_checked()
     expect(pairings.get_by_label("Reach.npz · Simulator task")).to_be_checked()
     expect(pairings.locator("input:checked")).to_have_count(2)
+
+    sources[METADATA + "?blobs=true"] = dict(HF, sha="e" * 40)
+    with page.expect_response("**/api/model-links") as updated:
+        page.locator("#update-model").click()
+    revised = updated.value.json()["model"]
+    assert revised["id"] != linked["id"] and revised["manifest"]["revision"] == "e" * 40
+    expect(page.locator("#model")).to_have_value(revised["id"])
+    expect(page.locator("#attack")).to_be_enabled()
+    expect(pairings.get_by_label("lab/reach · One-run task")).to_be_checked()
+    expect(pairings.get_by_label("Reach.npz · Simulator task")).to_be_checked()
+    expect(pairings.locator("input:checked")).to_have_count(2)
+    expect(page.locator("#review-test")).to_be_enabled()
+    with page.expect_response("**/api/propose") as reviewed:
+        page.locator("#review-test").click()
+    assert reviewed.value.status == 200
+    assert reviewed.value.request.post_data_json["pairings"] == [
+        {"model": revised["id"], "task": "@one-run"}, {"model": private["id"], "task": "default"}]
+    first, second = reviewed.value.json()["pairs"]
+    assert first["model"] == revised and first["task"]["label"] == "One-run task"
+    assert second["model"] == private and second["task"] is None
+    assert not errors
