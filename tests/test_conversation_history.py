@@ -209,6 +209,42 @@ def test_linked_model_message_belongs_to_the_issuer_and_subject_not_reused_email
     assert replacement.request(LIST + "/" + item["id"])[0] == 404
 
 
+@pytest.mark.parametrize("changed", ["issuer", "subject"])
+def test_reused_email_cannot_open_history_after_identity_change(account_site, tmp_path, provider, agent, changed):
+    import time
+    from test_account_decisions import account, decision, operator
+
+    # Both fictional pools use the same history store and loopback identity provider.
+    first = LabClient(account_site(cognito=CONFIG, llm_config=agent.config))
+    assert first.request(provider(first))[0] == 303
+    assert operator(tmp_path, "bootstrap", "stable-id", hosted=True).returncode == 0
+    claims = {"cognito:username": "second-user"}
+    if changed == "issuer":
+        second = LabClient(account_site(cognito=dict(CONFIG, pool_id="us-east-1_Other")))
+        claims["iss"] = "https://cognito-idp.us-east-1.amazonaws.com/us-east-1_Other"
+    else:
+        second = LabClient(first.url)
+        claims["sub"] = "replacement"
+    assert second.request(provider(second, **claims))[0] == 303
+    assert second.request("/api/account")[0] == 200
+    assert second.request("/api/request-access", {"reason": "Separate account"})[0] == 201
+    time.sleep(1)
+    assert first.request(provider(first))[0] == 303
+    assert first.request("/api/account")[1]["role"] == "admin"
+    agent.answer = {"simulator": "mujoco"}
+    ask(first, "Set up a MuJoCo test")
+    item, = first.request(LIST)[1]
+    path = LIST + "/" + item["id"]
+    assert first.request("/api/admin/accounts", decision(account(first, "second-user")))[0] == 200
+    time.sleep(1)
+    assert second.request(provider(second, **claims))[0] == 303
+    assert second.request("/api/account")[1]["role"] == "user"
+    assert second.request(LIST) == (200, [])
+    assert second.request(path)[0] == 404
+    assert second.request(path + "/open", {})[0] == 404
+    assert first.request(path)[0] == 200
+
+
 def test_sidebar_reopens_manual_setup_and_searches_renames_and_deletes(browser, account_site, tmp_path):
     base = account_site(offline_demo=True)
     first_admin(base, tmp_path)
@@ -324,6 +360,10 @@ def test_complete_transcript_survives_sign_out_even_when_the_provider_fails(acco
     assert follow_up["draft"] == {"simulator": "mujoco", "environments": ["long-arm"]}
     assert "What next?" in str(agent.received[-1]["messages"])
     assert "Plan a MuJoCo test" not in str(agent.received[-1]["messages"])
+    sent = agent.received[-1]["messages"]
+    assert sent[0]["role"] == "system"
+    assert sent[1:-1] == messages[4:16]
+    assert sent[-1] == {"role": "user", "content": "Try the long arm"}
 
 
 def test_chat_reply_returns_to_its_originating_tab_after_waiting(account_site, tmp_path, agent):
@@ -401,3 +441,158 @@ def test_upload_reply_survives_reopening_without_replacing_the_first_request_tit
     agent.answer = {"simulator": "mujoco"}
     ask(owner, "Test this arm")
     assert owner.request(path)[1]["title"] == "Test this arm"
+
+
+@pytest.mark.parametrize("source", ["models", "model-links"])
+def test_late_model_response_cannot_edit_the_next_conversation(
+        account_site, tmp_path, agent, browser_workspace, source):
+    from playwright.sync_api import expect
+    from test_workspace_chat_page import say
+    from worker_fixture import LINK, metadata
+
+    base = account_site(offline_demo=True, llm_config=agent.config, named_models={"Lab arm": LINK},
+                        model_metadata=metadata)
+    owner = first_admin(base, tmp_path)
+    agent.answer = {"simulator": "mujoco"}
+    ask(owner, "Original experiment")
+    item, = owner.request(LIST)[1]
+    path = LIST + "/" + item["id"]
+    before = owner.request(path)[1]
+    page = browser_workspace(base, "alex")
+    say(page, "Separate experiment")
+    delayed = []
+
+    def hold(route):
+        response = route.fetch()
+        assert response.ok
+        delayed.append((route, response))
+
+    page.route("**/api/" + source, hold, times=1)
+    if source == "models":
+        page.locator("#upload-model").set_input_files(POLICY)
+    else:
+        page.locator("#model-options summary").click()
+        page.locator("#named-model").select_option("Lab arm")
+    for _ in range(100):
+        if delayed:
+            break
+        page.wait_for_timeout(25)
+    route, response = delayed[0]
+    page.locator("#chat-list").get_by_role("button", name="Original experiment").click()
+    expect(page.locator("#chat-log")).to_contain_text("Original experiment")
+    route.fulfill(response=response)
+    expect(page.locator("#upload-model")).to_be_enabled()
+    assert page.locator("#chat-log .user").all_text_contents() == ["Original experiment"]
+    assert not page.locator("#model").input_value()
+    assert owner.request(path)[1] == before
+
+
+def test_suspension_during_model_lookup_prevents_a_late_saved_turn(account_site, tmp_path, agent):
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+
+    from test_account_decisions import account, decision, pending
+    from worker_fixture import LINK, metadata
+
+    entered, resume = threading.Event(), threading.Event()
+
+    def slow_source(url):
+        entered.set()
+        assert resume.wait(10)
+        return metadata(url)
+
+    base = account_site(offline_demo=True, llm_config=agent.config,
+                        named_models={"Lab arm": LINK}, model_metadata=slow_source)
+    admin = first_admin(base, tmp_path)
+    pending(base)
+    assert admin.request("/api/admin/accounts", decision(account(admin)))[0] == 200
+    owner = demo_user(base)
+    agent.answer = {"simulator": "mujoco"}
+    ask(owner, "Set up MuJoCo")
+    item, = owner.request(LIST)[1]
+    path = LIST + "/" + item["id"]
+    before = owner.request(path)[1]
+    agent.answer = {"models": ["Lab arm"]}
+    body = {"conversation": item["id"], "message": "Switch to Lab arm"}
+    with ThreadPoolExecutor() as executor:
+        request = executor.submit(owner.request, CHAT, body)
+        try:
+            assert entered.wait(5)
+            assert admin.request("/api/admin/accounts", decision(account(admin), "suspend"))[0] == 200
+            assert owner.request(path)[0] == 401
+        finally:
+            resume.set()
+        assert request.result()[0] == 401
+    assert admin.request("/api/admin/accounts", decision(account(admin), "reinstate"))[0] == 200
+    assert demo_user(base).request(path) == (200, before)
+
+
+def test_reload_restores_the_conversation_while_following_a_queued_second_run(
+        account_site, tmp_path, agent, browser_workspace):
+    from playwright.sync_api import expect
+    from test_conversation_runs import evidence
+    from test_machine_pool import check_in, enroll
+    from test_pool_jobs import claim, finish, start
+    from test_workspace_chat_page import say
+    from test_workspace_layout import review_arm
+    from testbed.worker_client import WorkerClient
+    from worker_fixture import LINK, metadata
+
+    base = account_site(offline_demo=True, llm_config=agent.config, named_models={"Lab arm": LINK},
+                        model_metadata=metadata)
+    owner = first_admin(base, tmp_path)
+    identity = enroll(base, owner)
+    check_in(base, identity, simulators=["mujoco"])
+    worker = WorkerClient(base, identity["token"])
+    page = browser_workspace(base, "alex")
+    review_arm(page, agent)
+    page.locator("#approve-test").click()
+    expect(page.locator("#comparison")).to_contain_text("Queued")
+    job = claim(worker)
+    start(worker, job, "fetched")
+    assert finish(worker, job, **evidence(job)) == {}
+    expect(page.locator("#comparison")).to_contain_text("Complete")
+    first = page.locator("#run-history").input_value()
+    agent.answer = {"attacks": ["sensor-noise"]}
+    say(page, "Use sensor-noise instead")
+    expect(page.locator("#review-scenarios")).to_contain_text("sensor-noise")
+    page.locator("#approve-test").click()
+    expect(page.locator("#comparison")).to_contain_text("Queued")
+    second = page.locator("#run-history").input_value()
+    assert first != second
+
+    page.reload()
+    expect(page.locator("#comparison")).to_contain_text("Queued")
+    expect(page.locator("#run-history option")).to_have_count(2)
+    expect(page.locator("#run-history")).to_have_value(second)
+    expect(page.locator("#cancel-test")).to_be_visible()
+    expect(page.locator("#chat-log .user")).to_have_count(2)
+    expect(page.locator("#chat-log")).to_contain_text("Use sensor-noise instead")
+    expect(page.locator("#environment")).to_have_value("long-arm")
+    expect(page.locator("#attack")).to_have_value("sensor-noise")
+    page.locator("#run-history").select_option(first)
+    expect(page.locator("#comparison")).to_contain_text("Complete")
+
+
+def test_unfinished_checkpoint_selection_does_not_block_another_manual_review(
+        account_site, tmp_path, browser_workspace):
+    from playwright.sync_api import expect
+    from test_account_model_links import HF, LINK, METADATA, POLICY as model
+
+    sources = {METADATA + "?blobs=true": dict(HF, siblings=[model, dict(model, rfilename="second.npz")])}
+    base = account_site(offline_demo=True, model_metadata=sources.__getitem__)
+    owner = first_admin(base, tmp_path)
+    assert owner.request("/api/campaign", campaign(upload(owner)[1]))[0] == 200
+    page = browser_workspace(base, "alex")
+    page.locator("#model-options summary").click()
+    page.locator("#public-link").fill(LINK)
+    page.locator("#check-model").click()
+    expect(page.locator("#model-answer")).to_contain_text("Which checkpoint")
+    page.locator("#chat-list").get_by_role("button", name="Reach.npz").click()
+    expect(page.locator("#model-answer")).to_be_hidden()
+    expect(page.locator("#model option:checked")).to_contain_text("Reach.npz")
+    expect(page.locator("#attack")).to_be_enabled()
+    page.locator("#attack").select_option("sensor-noise")
+    expect(page.locator("#review-test")).to_be_enabled()
+    page.locator("#review-test").click()
+    expect(page.locator("#review-scenarios")).to_contain_text("sensor-noise")

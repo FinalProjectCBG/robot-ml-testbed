@@ -79,6 +79,8 @@ def test_saved_upload_is_private_and_disappears_only_after_the_last_chat(account
     third = demo_user(base)
     assert third.request(LIST + "/" + last["id"] + "/delete",
                          {"revision": last["revision"], "confirm": True})[0] == 200
+    # Neither uploading client has made another request since deletion.
+    assert not list(tmp_path.rglob("*.npz"))
     for owner in (original, second, third):
         assert owner.request(uploads) == (200, [])
         assert owner.request("/api/models") == (200, [])
@@ -113,6 +115,27 @@ def test_browser_reopens_a_saved_upload_and_reuses_it_in_a_new_chat(browser_work
 
 
 STORAGE = LIST + "/storage"
+
+
+def test_both_storage_warnings_start_at_exactly_eighty_percent(account_site, tmp_path):
+    owner = first_admin(account_site(offline_demo=True), tmp_path)
+    assert upload(owner)[0] == 201
+    row, = owner.request(LIST)[1]
+    used = owner.request(STORAGE)[1]["used"]
+    # Align to four bytes so 80% of an integral byte limit is exact.
+    if used % 4:
+        rename = LIST + "/" + row["id"] + "/rename"
+        title = row["title"] + "A" * (4 - used % 4)
+        assert owner.request(rename, {"title": title, "revision": row["revision"]})[0] == 200
+        used = owner.request(STORAGE)[1]["used"]
+    assert used % 4 == 0
+    boundary = used * 5 // 4
+    for limit, expected in [(boundary + 1, False), (boundary, True), (boundary - 1, True)]:
+        base = account_site(offline_demo=True, account_limit_bytes=limit, installation_limit_bytes=limit)
+        status, storage = demo_user(base, "alex").request(STORAGE)
+        assert status == 200 and storage["used"] == used
+        assert storage["warning"] is expected
+        assert storage["installation_warning"] is expected
 
 
 def test_usage_counts_a_shared_file_once_and_shows_admin_only_the_total(account_site, tmp_path):
@@ -292,3 +315,29 @@ def test_pool_reserves_only_runnable_combinations_before_dispatch(account_site, 
     assert active["installation_warning"] and active["used"] == usage["used"] + 17_825_792
     assert owner.request("/api/runs/" + proposal["id"] + "/cancel", {})[0] == 202
     assert owner.request(STORAGE)[1] == usage
+
+
+def test_updating_a_linked_revision_keeps_the_other_model_and_task_pairings(account_site, tmp_path):
+    from test_account_model_links import HF, LINK, METADATA
+    from test_pool_workspace import approval
+
+    sources = {METADATA + "?blobs=true": HF}
+    base = account_site(offline_demo=True, model_metadata=sources.__getitem__)
+    owner = first_admin(base, tmp_path)
+    private = upload(owner)[1]
+    linked = owner.request("/api/model-links", {"link": LINK})[1]["model"]
+    setup = dict(campaign(private), models=[private["id"], linked["id"]],
+                 pairings=[{"model": private["id"], "task": "default"},
+                           {"model": linked["id"], "task": "default"}])
+    status, review = owner.request("/api/campaign", setup)
+    assert status == 200
+    sources[METADATA + "?blobs=true"] = dict(HF, sha="e" * 40)
+    revised = owner.request("/api/model-links", {"update": linked["id"]})[1]["model"]
+    assert owner.request("/api/approve", approval(review))[0] == 409
+    item, = owner.request(LIST)[1]
+    returning = demo_user(base, "alex")
+    reopened = returning.request(LIST + "/" + item["id"] + "/open", {})[1]
+    assert reopened["models"] == [private, revised]
+    assert reopened["draft"]["pairings"] == [{"model": private["id"], "task": "default"},
+                                             {"model": revised["id"], "task": "default"}]
+    assert returning.request("/api/campaign", reopened["draft"])[0] == 200

@@ -78,6 +78,10 @@ def test_repeated_changes_of_subject_keep_the_experiment_in_chrome(lab, worker, 
             # workspace_draft is the response schema. No planner or testbed tools.
             request, = agent.received[calls:]
             assert request["messages"][-1] == {"role": "user", "content": message}
+            system = request["messages"][0]
+            assert system["role"] == "system"
+            guidance = system["content"].rsplit("\n", 1)[0].lower()
+            assert "role" in guidance and "repeat" in guidance and "redirect" in guidance
             assert context(agent)["draft"] == before["draft"]
             assert [tool["function"]["name"] for tool in request["tools"]] == ["workspace_draft"]
             assert all(msg["role"] != "tool" for msg in request["messages"])

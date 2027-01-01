@@ -353,6 +353,7 @@ def test_opening_a_signed_in_chat_in_chrome_offers_test_planning_and_model_links
     page = browser_workspace(lab[0])
     expect(page.locator("#chat-log")).to_contain_text("Describe")
     expect(page.locator("#chat-log")).to_contain_text("public link")
+    expect(page.locator("#chat-log")).to_contain_text("control policy")
     expect(page.get_by_label("Describe your test")).to_be_editable()
 
 

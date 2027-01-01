@@ -247,11 +247,8 @@ def preview(server, session, selection, *, legacy=False, metadata_only=False, sa
                        or not {"tasks", "one_run_task"} & selection.keys()
                        or not {"attacks", "attack_types"} & selection.keys()):
         raise RequestError(400, "Choose a simulator, models, environments, tasks and scenarios.")
-    if metadata_only:
-        saved = saved or server.history.previous(session, selection)
-        if saved:
-            from . import pool_campaign
-            pool_campaign.check_models(server, session, saved["proposal"])
+    if metadata_only and not saved:
+        saved = server.history.previous(session, selection)
     try:
         summary, jobs = resolve_campaign(server, session, selection, metadata_only=metadata_only)
     except RequestError as error:
@@ -263,6 +260,12 @@ def preview(server, session, selection, *, legacy=False, metadata_only=False, sa
     used = {pair["model"]["id"] for pair in summary["pairs"] if pair.get("reference")}
     if references.keys() & used:
         selection["references"] = {key: name for key, name in references.items() if key in used}
+    if metadata_only:
+        if not saved and references.keys() - used:
+            saved = server.history.previous(session, selection)
+        if saved:
+            from . import pool_campaign
+            pool_campaign.check_models(server, session, saved["proposal"])
     ticket = secrets.token_hex(16)
     digest = campaign_digest(selection, summary, jobs)
     if saved and not jobs:

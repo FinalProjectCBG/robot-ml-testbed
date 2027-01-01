@@ -159,6 +159,9 @@ def test_losing_access_preserves_completed_jobs_and_only_interrupts_the_rest(acc
     next_job = claim(client)
     start(client, next_job)
     event(client, next_job, "progress", completed=1, total=2)
+    progress, = owner.request(LIST)[1]
+    assert progress["status"] == "running"
+    assert (progress["completed"], progress["total"]) == (3, 4)
     if cause == "signout":
         assert owner.request("/api/end-session", {})[0] == 200
     elif cause == "expiry":

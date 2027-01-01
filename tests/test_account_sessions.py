@@ -375,12 +375,22 @@ def proposal(user):
     return {"id": review["id"], "digest": review["digest"]}
 
 
-def test_sign_out_discards_the_private_upload_and_draft_but_keeps_another_visit(lab, tmp_path):
+def leave_unfinished_uploads(tmp_path):
+    # Account history owns successful uploads. Simulate interrupted writes to
+    # keep testing the separate cleanup of temporary files in each visit.
+    assert not list(tmp_path.rglob("*.npz"))
+    for visit in tmp_path.glob("sessions/demo-visits-*/*"):
+        if visit.is_dir():
+            (visit / "unfinished.npz").write_bytes(b"partial upload")
+
+
+def test_sign_out_discards_the_temporary_upload_and_draft_but_keeps_another_visit(lab, tmp_path):
     base, _, _ = lab
     maya, other = demo_user(base), demo_user(base)
     cookie = maya.cookie
     draft = proposal(maya)
     other_draft = proposal(other)
+    leave_unfinished_uploads(tmp_path)
     assert len(list(tmp_path.rglob("*.npz"))) == 2
     assert maya.request("/api/end-session", {})[0] == 200
     assert maya.request("/api/approve", draft, Cookie=cookie)[0] == 401
@@ -413,6 +423,7 @@ def test_closing_a_listener_ends_only_its_own_visits(account_site, tmp_path):
     with listener(tmp_path) as other:
         closing_admin = demo_user(other, "alex")
         assert upload(closing_admin)[0] == 201
+        leave_unfinished_uploads(tmp_path)
         assert len(list(tmp_path.rglob("*.npz"))) == 2
     assert len(list(tmp_path.rglob("*.npz"))) == 1
     assert live.request("/api/models") == (200, [model])
@@ -431,6 +442,7 @@ def test_restart_reclaims_abandoned_uploads_and_keeps_live_visits_and_shared_dat
     with listener(tmp_path) as live:
         visitor = demo_user(live, "alex")
         status, model = upload(visitor)
+        leave_unfinished_uploads(tmp_path)
         assert status == 201 and len(list(tmp_path.rglob("*.npz"))) == 2
         fresh = demo_user(start_demo(), "alex")
         assert len(list(tmp_path.rglob("*.npz"))) == 1
@@ -503,6 +515,7 @@ def test_abandoned_workspace_expires_and_cleans_uploads_without_another_request(
     base = account_site(offline_demo=True, clock=lambda: now[0])
     alex = first_admin(base, tmp_path)
     draft = proposal(alex)
+    leave_unfinished_uploads(tmp_path)
     assert list(tmp_path.rglob("*.npz"))
     now[0] = 1800
     deadline = time.monotonic() + 2

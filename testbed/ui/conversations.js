@@ -328,7 +328,7 @@ window.addEventListener("session-ready", () => {
   byId("delete-chat").onclick = () => edit(true);
   window.addEventListener("models-ready", () => {
     sidebar.hidden = false;
-    if (profile.revision && !profile.active_run && !profile.last_run) openChat({id: profile.conversation});
+    if (profile.revision) openChat({id: profile.conversation});
     else refresh();
   });
 });

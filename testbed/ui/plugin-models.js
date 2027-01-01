@@ -55,7 +55,7 @@ window.addEventListener("session-ready", () => {
 
   async function initialize() {
     const [catalog, machines] = await Promise.all([api("models"), accountSite ? {allowed: []} : api("machines")]);
-    if (!workspaceTab || profile.revision) {
+    if (!workspaceTab) {
       catalog.forEach(addModel);
       if (catalog.length) model.dispatchEvent(new Event("change"));
     }
@@ -107,6 +107,7 @@ window.addEventListener("session-ready", () => {
   upload.onchange = async () => {
     const file = upload.files[0];
     if (!file) return;
+    const current = profile.conversation;
     resetReview();
     upload.disabled = true;
     feedback("");
@@ -119,12 +120,13 @@ window.addEventListener("session-ready", () => {
       });
       if (response.status === 401) return ended();
       const result = await response.json();
+      if (current !== profile.conversation) return;
       if (!response.ok) throw new Error(result.error);
       window.workspaceHistory?.saved(response);
       addModel(result);
       model.dispatchEvent(new Event("change"));
       window.dispatchEvent(new CustomEvent("workspace-upload", {detail: result}));
-    } catch (error) { failure(error); }
+    } catch (error) { if (current === profile.conversation) failure(error); }
     finally { upload.disabled = false; upload.value = ""; }
   };
 
@@ -697,7 +699,7 @@ window.addEventListener("session-ready", () => {
   }
 
   approve.onclick = () => { if (pending) followRun(); };
-  if (profile.active_run || profile.last_run) followRun(profile.active_run || profile.last_run);
+  if (!workspaceTab && (profile.active_run || profile.last_run)) followRun(profile.active_run || profile.last_run);
   initialize().catch(failure);
 });
 
@@ -747,6 +749,7 @@ function linkedModels(model, addModel, resetReview) {
   }
 
   async function choose(body) {
+    const current = profile.conversation;
     resetReview();
     review.dataset.choosing = "yes";
     review.disabled = true;
@@ -757,6 +760,7 @@ function linkedModels(model, addModel, resetReview) {
     answer.textContent = "Checking model metadata…";
     try {
       const result = await api("model-links", body);
+      if (current !== profile.conversation) return;
       if (body.discard) {
         ready();
         byId("model-answer").hidden = true;
@@ -774,6 +778,7 @@ function linkedModels(model, addModel, resetReview) {
       ready();
       if (profile.chat) window.dispatchEvent(new CustomEvent("workspace-upload", {detail: result.model}));
     } catch (error) {
+      if (current !== profile.conversation) return;
       ready();
       answer.classList.add("error");
       answer.textContent = error.message;
@@ -783,6 +788,7 @@ function linkedModels(model, addModel, resetReview) {
   }
 
   if (profile.checkpoints.length) showCheckpoints(profile.checkpoints);
+  window.addEventListener("conversation-opened", ready);
   model.addEventListener("change", showUpdate);
   showUpdate();
   if (profile.chat) {

@@ -338,9 +338,8 @@ class AccountHandler(PluginHandler):
                     except Exception:
                         session.draft = previous
                         session.models.pop(key, None)
-                        (session.root / (key + ".npz")).unlink(missing_ok=True)
                         raise
-                    if session.tab:
+                    finally:
                         (session.root / (key + ".npz")).unlink(missing_ok=True)
                 if self.path in ("/api/campaign", "/api/propose", "/api/rerun"):
                     session.draft = session.pending[2]
@@ -612,6 +611,8 @@ class AccountHandler(PluginHandler):
             finally:
                 if session.chat_turn is pending:
                     session.chat_turn = None
+            # Resolving a linked model in finish can outlast this visit.
+            self.check_access(*self.workspace_session)
             if "message" in body:
                 self.server.history.save(session, "", message=body["message"], reply=turn["reply"],
                                          proposal=turn.get("proposal"))
@@ -671,7 +672,9 @@ class AccountHandler(PluginHandler):
             self.check_access(*self.workspace_session)
             if "model" in result:
                 model = result["model"]
-                session.draft["models"] = [model["id"]]
+                # An update already rebound this model and its task pairings in place.
+                if model["id"] not in session.draft.get("models", []):
+                    session.draft["models"] = [model["id"]]
                 self.server.history.save(session, model["name"], message=data.get("message"))
             return self.send(200, result)
         # Never dispatch an unlisted operation to the private operator website.

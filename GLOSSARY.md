@@ -242,7 +242,7 @@ The work scheduled for one approved **test request** in a **campaign**. It cover
 _Avoid_: scenario, test request, campaign
 
 **Model cache**:
-The bounded collection of verified public model files available for reuse by **executors** on one machine. Private uploads belong to their **browser session**.
+The bounded collection of verified public model files available for reuse by **executors** on one machine. Workspace keeps **private uploads** in the owner's **history storage**, outside the model cache.
 _Avoid_: model registry, upload history
 
 **Eligible machine**:
@@ -295,7 +295,8 @@ _Avoid_: wizard, questionnaire, onboarding
 
 **Conversation**:
 The work around a test, including its setup, messages and results. In Workspace it can begin with a message or a manual setup and cover several models and runs. In the original operator chat it covers one model on one machine, including re-runs and fixes.
-_Avoid_: session, thread, chat (for the unit)
+Workspace uses **New chat** as the button label for starting a conversation.
+_Avoid_: session, thread, chat (for the saved unit)
 
 **Conversation history**:
 The private list of saved **conversations** that a person can reopen when they return to the same **account**. Each account has its own history on the shared installation.

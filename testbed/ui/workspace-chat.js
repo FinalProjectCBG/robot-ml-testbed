@@ -22,7 +22,7 @@ window.addEventListener("session-ready", () => {
 
   if (!profile.chat) return;
   if (accountSite) log.querySelector("p").textContent =
-    "Describe your test in your own words. Give a model name, paste a public link or upload a policy.";
+    "Describe your test in your own words. Give a model name, paste a public link or upload a control policy.";
   badge.textContent = profile.chat;
   badge.classList.toggle("scripted", profile.chat === "Scripted demo");
   byId("chat-unavailable").hidden = true;
