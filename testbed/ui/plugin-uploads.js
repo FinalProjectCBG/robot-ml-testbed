@@ -214,6 +214,7 @@ window.addEventListener("session-ready", () => {
 
   let currentAttacks;
   async function refreshAttacks(selected, draft) {
+    if (draft) pairTasks.checked = !!draft.pairings;
     refreshPairings();
     if (draft?.pairings) {
       for (const box of pairings.querySelectorAll("input")) {
@@ -509,7 +510,10 @@ window.addEventListener("session-ready", () => {
     custom.checked = !!draft.one_run_task;
     byId("one-run-fields").hidden = !custom.checked;
     task.hidden = custom.checked;
-    pairTasks.checked = !!draft.pairings;
+    // Wait for this draft's model and task choices before checking its pairings.
+    pairTasks.checked = false;
+    byId("pair-options").hidden = true;
+    pairings.replaceChildren();
     all.checked = typeof draft.attacks === "string";
     if (all.checked) byId("scenario-scope").value = draft.attacks === "all scenarios" ? "all" : draft.attacks;
     chosenAttacks = Array.isArray(draft.attacks) ? draft.attacks : draft.attack_types ? [""] : undefined;

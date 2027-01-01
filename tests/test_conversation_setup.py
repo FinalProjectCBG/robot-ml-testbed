@@ -95,3 +95,27 @@ def test_update_revision_follows_the_primary_model_when_switching_saved_setups(
     expect(page.locator("#model")).to_have_value(private["id"])
     expect(page.locator("#review-test")).to_be_enabled()
     expect(page.locator("#update-model")).to_be_hidden()
+
+
+def test_reopening_paired_models_restores_only_their_selected_tasks(account_site, tmp_path, browser_workspace, sources):
+    from playwright.sync_api import expect
+
+    base = account_site(offline_demo=True, model_metadata=sources.__getitem__)
+    owner = first_admin(base, tmp_path)
+    private = upload(owner)[1]
+    linked = owner.request("/api/model-links", {"link": LINK})[1]["model"]
+    setup = dict(campaign(private, "mock-sim"), models=[linked["id"], private["id"]], one_run_task=one_run(),
+                 pairings=[{"model": private["id"], "task": "default"}, {"model": linked["id"], "task": "@one-run"}])
+    assert owner.request("/api/campaign", setup)[0] == 200
+    page = browser_workspace(base, "alex")
+    errors = []
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    page.locator("#chat-list").get_by_role("button", name="lab/reach").click()
+    expect(page.locator("#model")).to_have_value(linked["id"])
+    assert not errors
+    assert page.locator("#run-note").inner_text() == ""
+    expect(page.locator("#review-test")).to_be_enabled()
+    pairings = page.locator("#pairings")
+    expect(pairings.get_by_label("lab/reach · One-run task")).to_be_checked()
+    expect(pairings.get_by_label("Reach.npz · Simulator task")).to_be_checked()
+    expect(pairings.locator("input:checked")).to_have_count(2)
