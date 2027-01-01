@@ -600,3 +600,35 @@ def test_installed_worker_never_replaces_lost_or_untrusted_state(tmp_path, unsaf
             marker.write_bytes(b"!" * 32)
     with pytest.raises((ValueError, OSError)), worker_instance(state):
         pytest.fail("service accepted unsafe persistent state")
+
+
+@pytest.fixture
+def installation(runtime):
+    from testbed.pool_isolation import worker_instance
+
+    state = runtime / "state"
+    state.mkdir(mode=0o700)
+    with worker_instance(state, initialize=True) as instance:
+        (runtime / "owner").write_text(instance)
+    return state
+
+
+def test_service_marks_every_container_for_recovery_without_exposing_host_state(runtime, installation):
+    from testbed.pool_isolation import IsolationError, LinuxSandbox, worker_instance
+
+    cli = runtime / "docker"
+    cli.write_text(cli.read_text().replace('print((root / "result").read_text())', '''
+    header = sys.stdin.buffer.read()
+    assert (root / "owner").read_bytes() not in header
+    print((root / "result").read_text())'''))
+    with worker_instance(installation) as instance:
+        box = LinuxSandbox(IMAGE, instance=instance)
+        assert box.check()
+        with pytest.raises(IsolationError):  # scripted response contains no evidence
+            box.run(combination(), approved_files())
+        with pytest.raises(IsolationError):
+            box.trial(package("attack"))
+    launches = [line for line in (runtime / "commands").read_text().splitlines() if " create " in line]
+    assert len(launches) == 3
+    assert all(f"--label=org.robot-ml-testbed.worker={instance} " in line for line in launches)
+    assert all(instance not in line.split(IMAGE)[1] for line in launches)

@@ -18,6 +18,7 @@ from .pool_job import checked_package, selected_packages
 from .pool_inputs import ADAPTERS, execution_request, validate_files
 
 MAX_OUTPUT = 16 * 1024**2
+WORKER_LABEL = "org.robot-ml-testbed.worker"
 
 
 @contextmanager
@@ -136,7 +137,10 @@ class IsolationError(Exception):
 
 class LinuxSandbox:
     """One local image per enrolled worker. A check never pulls or builds an image."""
-    def __init__(self, image):
+    def __init__(self, image, *, instance=None):
+        if instance is not None and (not isinstance(instance, str) or not re.fullmatch("[a-f0-9]{32}", instance)):
+            raise ValueError("Invalid worker instance.")
+        self.instance = instance
         self._image = image
         self._quarantined = False
         self._ready = False
@@ -188,10 +192,11 @@ class LinuxSandbox:
             raise IsolationError("Invalid execution limit.")
         devices = (["--runtime=runc"] if gpu is None else
                    [f"--gpus=device={gpu}", "--env=NVIDIA_DRIVER_CAPABILITIES=compute,graphics"])
+        labels = [f"--label={WORKER_LABEL}={self.instance}"] if self.instance else []
         deadline = time.monotonic() + timeout
         _running(deadline, cancel)
         cid = self._command(
-            home, "create", "--interactive", "--pull=never", "--network=none", "--read-only",
+            home, "create", *labels, "--interactive", "--pull=never", "--network=none", "--read-only",
             "--user=65534:65534", "--cap-drop=ALL", "--security-opt=no-new-privileges", "--log-driver=none",
             "--hostname=isolated", "--cgroupns=private", "--ipc=private", "--pids-limit=128",
             "--ulimit=nofile=256:256", "--ulimit=core=0:0", "--no-healthcheck", *devices,
