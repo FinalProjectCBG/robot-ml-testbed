@@ -672,7 +672,9 @@ class AccountHandler(PluginHandler):
             self.check_access(*self.workspace_session)
             if "model" in result:
                 model = result["model"]
-                session.draft["models"] = [model["id"]]
+                # An update already rebound this model and its task pairings in place.
+                if model["id"] not in session.draft.get("models", []):
+                    session.draft["models"] = [model["id"]]
                 self.server.history.save(session, model["name"], message=data.get("message"))
             return self.send(200, result)
         # Never dispatch an unlisted operation to the private operator website.

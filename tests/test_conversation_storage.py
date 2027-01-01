@@ -294,3 +294,29 @@ def test_pool_reserves_only_runnable_combinations_before_dispatch(account_site, 
     assert active["installation_warning"] and active["used"] == usage["used"] + 17_825_792
     assert owner.request("/api/runs/" + proposal["id"] + "/cancel", {})[0] == 202
     assert owner.request(STORAGE)[1] == usage
+
+
+def test_updating_a_linked_revision_keeps_the_other_model_and_task_pairings(account_site, tmp_path):
+    from test_account_model_links import HF, LINK, METADATA
+    from test_pool_workspace import approval
+
+    sources = {METADATA + "?blobs=true": HF}
+    base = account_site(offline_demo=True, model_metadata=sources.__getitem__)
+    owner = first_admin(base, tmp_path)
+    private = upload(owner)[1]
+    linked = owner.request("/api/model-links", {"link": LINK})[1]["model"]
+    setup = dict(campaign(private), models=[private["id"], linked["id"]],
+                 pairings=[{"model": private["id"], "task": "default"},
+                           {"model": linked["id"], "task": "default"}])
+    status, review = owner.request("/api/campaign", setup)
+    assert status == 200
+    sources[METADATA + "?blobs=true"] = dict(HF, sha="e" * 40)
+    revised = owner.request("/api/model-links", {"update": linked["id"]})[1]["model"]
+    assert owner.request("/api/approve", approval(review))[0] == 409
+    item, = owner.request(LIST)[1]
+    returning = demo_user(base, "alex")
+    reopened = returning.request(LIST + "/" + item["id"] + "/open", {})[1]
+    assert reopened["models"] == [private, revised]
+    assert reopened["draft"]["pairings"] == [{"model": private["id"], "task": "default"},
+                                             {"model": revised["id"], "task": "default"}]
+    assert returning.request("/api/campaign", reopened["draft"])[0] == 200
