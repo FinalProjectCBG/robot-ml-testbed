@@ -368,6 +368,32 @@ def test_quarantine_cannot_keep_work_after_the_last_compatible_worker_is_lost(si
     assert queue.status(site.visit, "waiting")[0]["status"] == "invalid"
 
 
+@pytest.mark.parametrize("preparing", [False, True])
+@pytest.mark.parametrize("last_match", [False, True])
+def test_recovery_uses_the_last_verified_adapter_report_between_queue_polls(site, preparing, last_match):
+    from test_machine_pool import manage
+    from testbed.pool_jobs import JobSpec, Needs
+
+    queue, worker = site.server.jobs, site.worker
+    first, = site.admin.request("/api/admin/pool")[1]
+    spare = machine(site, "other", adapters=["smolvla"] if last_match else ["numpy-mlp"])
+    need = Needs(2, 1024, ("numpy-mlp",), "grid")
+    queue.submit(site.visit, "waiting", [JobSpec(need, {})])
+    if preparing:
+        assert claim(worker)
+
+    # Two check-ins with no intervening queue poll change the last known match.
+    adapters = ["numpy-mlp"] if last_match else ["smolvla"]
+    assert spare.check_in(report(clean=True, fresh=True, adapters=adapters))["ready"]
+    assert spare.check_in(report(isolation=False, adapters=[], simulators=[]))["cleanup_required"]
+    assert manage(site.admin, first, "revoke") == 200
+    assert not claim(spare)
+    row, = queue.status(site.visit, "waiting")
+    assert row["status"] == ("queued" if last_match else "invalid")
+    assert spare.check_in(report(clean=True, fresh=True))["ready"]
+    assert bool(claim(spare)) is last_match
+
+
 def test_sign_out_during_start_check_cancels_only_that_visit_and_rejects_stale_access(site):
     from concurrent.futures import ThreadPoolExecutor
     from testbed.pool_jobs import JobSpec, Needs

@@ -111,6 +111,17 @@ class PoolJobs:
             managed = sum(j.worker == worker["id"] and j.generation == worker["generation"]
                           and j.executor is not None for j in self.jobs)
             self.other_busy[worker["id"]] = max(0, worker["report"]["busy"] - managed)
+            # A failed check can clear the inventory before the next queue poll.
+            # Remember each verified change even while another worker prepares.
+            if worker["health"] != "healthy":
+                return
+            for job in self.jobs:
+                if job.status not in ("queued", "preparing", "stopping"):
+                    continue
+                if _eligible(worker, job.spec.need):
+                    job.compatible.add(worker["id"])
+                else:
+                    job.compatible.discard(worker["id"])
 
     def _release(self, job, status):
         job.status = status
@@ -162,11 +173,10 @@ class PoolJobs:
                 self._release(job, "interrupted")
         for job in self.jobs:
             if job.status == "queued":
-                job.compatible = {w["id"] for w in workers
-                                  if _eligible(w, job.spec.need, prior_matches=job.compatible)}
-                if not job.compatible:
+                eligible = {w["id"] for w in workers if _eligible(w, job.spec.need, prior_matches=job.compatible)}
+                if not eligible:
                     self._release(job, "invalid")
-                elif job.compatible == {job.previous}:
+                elif eligible == {job.previous}:
                     self._release(job, "interrupted")
         return workers
 
