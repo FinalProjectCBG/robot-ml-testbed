@@ -1,8 +1,10 @@
 """Read-only scenario packages. Do not discover or execute third-party code here."""
+import ast
 from collections import Counter
-import inspect
+from functools import lru_cache
 import io
 import json
+from pathlib import Path
 import re
 import zipfile
 
@@ -12,11 +14,20 @@ from .plugin_ui import shared_catalog_root
 from .plugin_uploads import ZIP_LIMIT, attack_models, digest as files_digest, record, validate_attack_contents
 
 
-def _module(plugin, name):
+@lru_cache(maxsize=1)
+def _builtin_sources(source):
+    # Concurrent starts recheck the same built-ins. Parse once per exact source,
+    # even when a replacement preserves the file's size and modification time.
+    lines = source.splitlines(keepends=True)
+    return {node.name: "".join(lines[node.lineno - 1:node.end_lineno])
+            for node in ast.parse(source).body if isinstance(node, ast.ClassDef)}
+
+
+def _module(plugin, name, sources):
     # Export the real implementation, without registering it again when the ZIP is enabled.
     if plugin.__module__ != plugins.__name__:
         raise ValueError("Only built-in implementations can be exported as source")
-    source = inspect.getsource(plugin).removeprefix("@register_test_plugin\n")
+    source = sources[plugin.__name__]
     return ("import math\nimport random\n"
             "from testbed.plugins import TestPlugin, _copy_observation, _image_keys, _in_window, _int\n\n\n"
             + source.replace("from .runner import", "from testbed.runner import")
@@ -49,7 +60,7 @@ def _requirements(binding, plugin, contract):
     return needs + _pairing(binding)
 
 
-def _bundled(binding, contract, metadata):
+def _bundled(binding, contract, metadata, sources):
     name = binding["name"]
     text = [name, binding["failure"], *binding["sources"]]
     if "source_note" in binding:
@@ -77,7 +88,7 @@ def _bundled(binding, contract, metadata):
         manifest["class"] = "Scenario"
         # ZIPs use one name throughout, even if several scenarios call the same built-in hook.
         exported = dict(binding, test_plugins=[dict(settings, plugin=name)])
-        files["scenario.py"] = _module(plugin, name)
+        files["scenario.py"] = _module(plugin, name, sources)
     manifest["requirements"] = _requirements(binding, plugin, contract)
     files["manifest.json"] = json.dumps(manifest, indent=2)
     files["vulnerability.json"] = json.dumps(exported, indent=2, allow_nan=False)
@@ -166,6 +177,10 @@ def _packages():
     if request.MODEL_TYPES_DIR.is_symlink():
         return
     contracts = attack_models(manifest_reader=_catalog_manifest)
+    try:
+        sources = _builtin_sources(Path(plugins.__file__).read_text(encoding="utf-8"))
+    except (OSError, SyntaxError, UnicodeError):
+        sources = {}  # Omit unavailable built-ins just like missing plugin classes.
     reserved = set()
     declared = Plugins(plugins.TEST_PLUGINS)
     for family in request.BUILT_IN_MODEL_TYPES:
@@ -188,7 +203,7 @@ def _packages():
                 if request._check_vulnerability(binding, family, folder, declared) is None:
                     binding.pop("attack_type", None)
                     fields = metadata.get(binding["name"]) if isinstance(metadata, dict) else None
-                    yield binding, "built-in", _bundled(binding, contracts.get(family), fields)
+                    yield binding, "built-in", _bundled(binding, contracts.get(family), fields, sources)
             except (ValueError, KeyError, TypeError, OSError):
                 continue
     for root in _upload_roots():
