@@ -225,7 +225,14 @@ class PoolJobs:
             rows = []
             for job in self.jobs:
                 if job.session is session and job.campaign == campaign:
-                    reason = _WAIT[self._availability(workers, job.spec.need)] if job.status == "queued" else ""
+                    reason = ""
+                    if job.status == "queued":
+                        candidates = [w for w in workers if w["id"] != job.previous]
+                        reason = _WAIT[self._availability(candidates, job.spec.need)]
+                        now = self.server.clock()
+                        if (job.shortages and any(job.shortages.get(w["id"], now) > now for w in candidates)
+                                and not any(self._can_claim(w, job, now) for w in candidates)):
+                            reason = "Waiting for model cache space."
                     if job.status == "invalid":
                         reason = "Approved inputs or requirements changed. Review again."
                     rows.append({"status": job.status, "reason": reason, "completed": job.completed,

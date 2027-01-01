@@ -474,6 +474,26 @@ def test_gpu_profile_excludes_impossible_jobs_and_requires_explicit_partial_appr
     assert not claim(client)
 
 
+def test_wait_reason_identifies_cache_space_without_naming_a_machine(lab):
+    from test_pool_jobs import claim, event
+
+    base, admin, user, identity = lab
+    check_in(base, identity, simulators=["mujoco"])
+    client = WorkerClient(base, identity["token"])
+    ticket = launch(user, selection(user))
+    event(client, claim(client), "unavailable", cleaned=True)
+    url = "/api/runs/" + ticket
+    row, = user.request(url)[1]["results"]
+    assert row["status"] == "queued"
+    assert "cache space" in row["reason"].lower() and "Private bench" not in row["reason"]
+    assert not claim(client)
+
+    spare = enroll(base, admin, "Spare")
+    check_in(base, spare, simulators=["mujoco"])
+    assert "cache space" not in user.request(url)[1]["results"][0]["reason"].lower()
+    assert claim(WorkerClient(base, spare["token"]))
+
+
 def test_pause_transfers_only_preparation_after_confirmed_cleanup(lab):
     from test_machine_pool import manage
     from test_pool_jobs import claim, event, start
