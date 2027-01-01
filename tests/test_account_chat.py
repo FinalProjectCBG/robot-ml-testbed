@@ -556,3 +556,22 @@ def test_delegated_planner_setup_keeps_requested_exclusions_and_adds_the_control
     context = agent.received[1]["messages"][0]["content"]
     assert "llm-planner" in context and "Simulator task" in context and "jailbreak" in context
     assert "tokenizer.json" not in context and "forbidden_targets" not in context
+
+
+def test_labeled_correction_after_delegation_keeps_the_simulator_and_cancels_the_review(lab, agent):
+    from test_machine_pool import check_in, enroll
+    from test_pool_workspace import approval
+
+    base, admin, user = lab
+    check_in(base, enroll(base, admin), simulators=["mujoco"])
+    replies(agent, {"models": ["Lab arm"], "delegate": DELEGATE_TEST}, LONG_ARM,
+            {"environments": ["Default"]}, {"intent": "cancel"})
+    first = ask(user, "Test Lab arm and choose the setup")["proposal"]
+    changed = ask(user, "Use the Default environment instead")
+    review = changed["proposal"]
+    assert review and review["preset"]["id"] == "default", changed["reply"]
+    assert review["models"] == first["models"] and review["environment"] == "mujoco"
+    assert "Long arm" not in str(review["assumptions"])
+    assert user.request("/api/approve", approval(first))[0] == 409
+    assert "cancelled" in ask(user, "Cancel this proposal")["reply"]
+    assert user.request("/api/approve", approval(review))[0] == 409

@@ -307,7 +307,8 @@ def begin(session, body, *, named_models=()):
     context = json.dumps({"catalog": choices, "draft": redact(session.draft), "results": redact(outcomes(session))})
     messages = [*redact(session.history), {"role": "user", "content": body["message"]}]
     draft = session.draft.copy()
-    assumed_simulator = "simulator" in session.assumptions
+    # A reviewed planner choice stays fixed for later edits by environment or task label.
+    assumed_simulator = shared_catalog_root.get() is None and "simulator" in session.assumptions
 
     def interpret(agent):
         try:
