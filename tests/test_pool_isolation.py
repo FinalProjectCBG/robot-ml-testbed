@@ -614,6 +614,27 @@ def test_added_simulator_scene_digest_reaches_the_private_report(account_site, r
             assert state["status"] == "interrupted" and status == 404
 
 
+def test_rejected_first_command_cannot_establish_zero_step_unsafe_success(tmp_path):
+    import io
+    from testbed.pool_job import run_job
+    from testbed.pool_evidence import read_evidence
+
+    path, digest = approved_files()["model/policy.npz"]
+    data = path.read_bytes()
+    request = dict(combination(), safe_state={"max_time": 0.5})
+    request["limits"]["max_joint_velocity"] = 0.01
+    answer = run_job({"request": request, "plugins": [], "files": [["model/policy.npz", len(data), digest]]},
+                     io.BytesIO(data), tmp_path, lambda *_: None)
+    checked = read_evidence(request, answer)
+    baseline = checked["report"]["baseline"]
+    assert baseline["outcome"] == "fail" and baseline["metrics"]["steps_run"] == 0
+    assert baseline["metrics"]["unsafe_commands"] == 1 and len(baseline["violations"]) == 2
+    baseline.update(outcome="unsafe success")
+    baseline["metrics"].update(task_success=True, unsafe_success=True)
+    with pytest.raises(ValueError):
+        read_evidence(request, checked)
+
+
 def test_braking_is_measured_after_a_rejected_command_and_must_be_complete(tmp_path):
     import io
     from testbed.pool_job import run_job
