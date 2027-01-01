@@ -213,8 +213,10 @@ def account_page(offline_demo, admin=False):
 def workspace_page(role, *, history=False):
     page = (UI / "plugins.html").read_text().replace("<body>", "<body data-account>")
     if history:
-        page = page.replace("</head>", '<link rel="stylesheet" href="/conversations.css">\n'
-                            '<script src="/conversations.js" defer></script>\n</head>')
+        # Register the sidebar before plugins.js starts the asynchronous session.
+        init = '<script src="/plugins.js" defer></script>'
+        page = page.replace(init, '<link rel="stylesheet" href="/conversations.css">\n'
+                            '<script src="/conversations.js" defer></script>\n' + init)
         page = page.replace("<main>", '<main class="with-history">' + (UI / "conversations.html").read_text())
     page = page.replace("<!-- model links -->", (UI / "linked-models.html").read_text())
     page = page.replace("<!-- account trial -->", "<p>You can review the source here. "
@@ -550,6 +552,11 @@ class AccountHandler(PluginHandler):
             turn = finish(self.server, session, body, result, metadata_only=True)
             if "message" in body:
                 self.server.history.save(session, "", message=body["message"], reply=turn["reply"])
+            elif "upload" in body:
+                model = session.models[body["upload"]]
+                action = "Selected " if "manifest" in model else "Uploaded "
+                self.server.history.save(session, model["name"], message=action + model["name"],
+                                         reply=turn["reply"], upload=True)
             turn["linked"] = [session.models[key] for key in session.draft.get("models", [])
                               if key in session.model_links]
             return self.send(200, turn)

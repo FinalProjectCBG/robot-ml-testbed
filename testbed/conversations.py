@@ -153,7 +153,7 @@ class Conversations:
                     os.close(handle)
             db.execute("DELETE FROM conversations WHERE id=?", (identity,))
 
-    def save(self, session, title, *, message=None, reply=None):
+    def save(self, session, title, *, message=None, reply=None, upload=False):
         with self.connect() as db:
             db.execute("BEGIN IMMEDIATE")
             messages = []
@@ -161,20 +161,22 @@ class Conversations:
                 row = self._find(db, session, session.conversation)
                 self.check_revision(row, session.revision)
                 messages = json.loads(row["messages"])
-                if messages:
-                    title = row["title"]
+            # The first request fixes the suggested title. An upload event
+            # alone leaves room for a more useful model and task label.
+            requested = bool(message) and not upload
+            if requested:
+                title = " ".join(message.split())[:100]
             if message:
-                if not messages:
-                    title = " ".join(message.split())[:100]
                 messages.append({"role": "user", "content": message})
             if reply:
                 messages.append({"role": "assistant", "content": reply})
-            db.execute("""INSERT INTO conversations (id, issuer, subject, title, updated, draft, messages)
-                          VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET updated=excluded.updated,
-                          title=CASE WHEN renamed THEN title ELSE excluded.title END,
+            db.execute("""INSERT INTO conversations (id, issuer, subject, title, updated, draft, messages, renamed)
+                          VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET updated=excluded.updated,
+                          title=CASE WHEN renamed THEN title ELSE excluded.title END, renamed=renamed OR excluded.renamed,
                           revision=revision+1, draft=excluded.draft, messages=excluded.messages
                           WHERE issuer=excluded.issuer AND subject=excluded.subject""",
-                       (session.conversation, *session.identity, title, time.time_ns(), json.dumps(session.draft), json.dumps(messages)))
+                       (session.conversation, *session.identity, title, time.time_ns(), json.dumps(session.draft),
+                        json.dumps(messages), requested))
         session.revision += 1
         if reply:
             session.history = messages[-12:]

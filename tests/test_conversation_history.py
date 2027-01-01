@@ -385,3 +385,19 @@ def test_reopening_the_conversation_in_chrome_restores_both_sides_of_the_chat(
     expect(offline.locator("#chat-log")).to_contain_text("Try long-arm")
     expect(offline.locator("#chat-log")).to_contain_text("Which model")
     expect(offline.locator("#advanced-setup")).to_be_visible()
+
+
+def test_upload_reply_survives_reopening_without_replacing_the_first_request_title(
+        account_site, tmp_path, agent):
+    owner = first_admin(account_site(offline_demo=True, llm_config=agent.config), tmp_path)
+    model = upload(owner)[1]
+    ask(owner, upload=model["id"])
+    item, = owner.request(LIST)[1]
+    assert item["title"] == "Reach.npz"
+    path = LIST + "/" + item["id"]
+    messages = owner.request(path)[1]["messages"]
+    assert messages[0] == {"role": "user", "content": "Uploaded Reach.npz"}
+    assert messages[1]["role"] == "assistant" and "Which simulator" in messages[1]["content"]
+    agent.answer = {"simulator": "mujoco"}
+    ask(owner, "Test this arm")
+    assert owner.request(path)[1]["title"] == "Test this arm"
