@@ -257,7 +257,7 @@ def preview(server, session, selection, *, legacy=False, metadata_only=False, sa
     except RequestError as error:
         if not saved:
             raise
-        raise RequestError(409, f"{error} Choose a replacement in Advanced setup.") from None
+        raise RequestError(error.status, f"{error} Choose a replacement in Advanced setup.") from None
     # The picker also sends defaults for models whose scenarios use no reference.
     references = selection.pop("references", {})
     used = {pair["model"]["id"] for pair in summary["pairs"] if pair.get("reference")}

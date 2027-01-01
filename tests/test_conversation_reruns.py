@@ -57,6 +57,7 @@ def test_sidebar_tracks_the_other_chat_and_switching_restores_its_controls(lab, 
     panel = page.get_by_role("region", name="Test details")
 
     def run(name, attack):
+        expect(page.locator("#upload-model")).to_be_enabled()
         page.locator("#upload-model").set_input_files(
             {"name": name, "mimeType": "application/octet-stream", "buffer": POLICY.read_bytes()})
         expect(page.locator("#review-test")).to_be_enabled()
@@ -68,7 +69,8 @@ def test_sidebar_tracks_the_other_chat_and_switching_restores_its_controls(lab, 
         return sidebar.get_by_role("button", name=name)
 
     first = run("First.npz", "sensor-offset")
-    sidebar.get_by_role("button", name="New chat").click()
+    with page.expect_navigation():
+        sidebar.get_by_role("button", name="New chat").click()
     expect(panel).not_to_be_visible()
     second = run("Second.npz", "sensor-noise")
     expect(second).to_contain_text("Queued")
@@ -80,7 +82,17 @@ def test_sidebar_tracks_the_other_chat_and_switching_restores_its_controls(lab, 
     first.click()
     expect(panel).to_contain_text("1 of 2")
     expect(panel.get_by_role("button", name="Cancel run")).to_be_visible()
-    second.click()
+    # The previous run's cancel controls must become inaccessible on click,
+    # even while the next conversation is still loading over a slow connection.
+    waiting = []
+    page.route("**/api/conversations/*/open", lambda route: waiting.append(route), times=1)
+    with page.expect_request("**/api/conversations/*/open"):
+        second.click()
+    try:
+        expect(page.get_by_role("button", name="Cancel run")).not_to_be_visible()
+        expect(page.get_by_role("button", name="Cancel job")).not_to_be_visible()
+    finally:
+        waiting[0].continue_()
     panel.get_by_role("button", name="Cancel run").click()
     expect(panel).to_contain_text("Cancelled")
     assert not event(worker, job, "poll")["stop"]
