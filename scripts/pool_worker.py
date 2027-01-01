@@ -3,18 +3,29 @@ import argparse
 import getpass
 import os
 import signal
+import stat
 import sys
 import threading
 import warnings
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from testbed.model_cache import ModelCache  # noqa: E402
-from testbed.pool_isolation import LinuxSandbox  # noqa: E402
-from testbed.pool_worker import Worker  # noqa: E402
-from testbed import worker_service  # noqa: E402
-from testbed.worker_client import WorkerClient, WorkerError  # noqa: E402
+def project_path(installed):
+    """In installed modes inspect the checkout before importing any project code."""
+    script = Path(__file__).absolute()
+    root = script.parent.parent
+    if installed:
+        package = root / "testbed"
+        try:
+            for path in (root, script.parent, script, package, *package.rglob("*")):
+                info = path.lstat()
+                if (info.st_uid != os.geteuid() or info.st_mode & 0o022
+                        or not (stat.S_ISDIR(info.st_mode) or stat.S_ISREG(info.st_mode))):
+                    raise ValueError
+        except (OSError, ValueError):
+            raise SystemExit("Untrusted worker source. Check checkout ownership and permissions.") from None
+    if str(root) not in sys.path:
+        sys.path.insert(0, str(root))
 
 
 class WorkerParser(argparse.ArgumentParser):
@@ -30,6 +41,10 @@ def enrollment_code():
 
 
 def serve(client, cache, box, gpu_mib, *, service=False):
+    from testbed.model_cache import ModelCache
+    from testbed.pool_worker import Worker
+    from testbed.worker_client import WorkerError
+
     host = Worker(client, ModelCache(cache), box, cpu=len(os.sched_getaffinity(0)),
                   ram_mib=os.sysconf("SC_PHYS_PAGES") * os.sysconf("SC_PAGE_SIZE") // 2**20,
                   gpu_mib=gpu_mib)
@@ -59,6 +74,10 @@ def serve(client, cache, box, gpu_mib, *, service=False):
 
 
 def service_main():
+    from testbed import worker_service
+    from testbed.pool_isolation import LinuxSandbox
+    from testbed.worker_client import WorkerClient, WorkerError
+
     try:
         with worker_service.installed() as (config, instance, cache):
             client = WorkerClient(config["origin"], config["token"])
@@ -71,6 +90,7 @@ def service_main():
 
 def main():
     if sys.argv[1:] == ["--service"]:
+        project_path(installed=True)
         return service_main()
     parser = WorkerParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--origin", required=True, help="Lab HTTPS origin")
@@ -81,6 +101,11 @@ def main():
     parser.add_argument("--gpu-mib", type=int, nargs="+", default=[],
                         help="Usable MiB per GPU in device index order. Omit for CPU only.")
     args = parser.parse_args()
+    project_path(installed=args.install)
+    from testbed import worker_service
+    from testbed.pool_isolation import LinuxSandbox
+    from testbed.worker_client import WorkerClient, WorkerError
+
     try:
         worker_service.validate_settings(args.origin, args.image, args.gpu_mib)
     except ValueError as error:

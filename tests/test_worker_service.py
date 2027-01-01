@@ -31,6 +31,7 @@ def machine(tmp_path, monkeypatch, runtime):
     (root / "var/lib").mkdir(parents=True)
     python = root / "opt/worker/.venv/bin/python"
     script = root / "opt/worker/scripts/pool_worker.py"
+    (script.parent.parent / "testbed").mkdir(parents=True)
     for executable in python, script:
         executable.parent.mkdir(parents=True, exist_ok=True)
         executable.touch(0o755)
@@ -202,6 +203,36 @@ def test_install_refuses_untrusted_paths_before_consuming_a_code(machine, monkey
     assert not (other / "new").exists()
     if conflict == "unit":
         assert host.unit.read_bytes() == b"unrelated"
+
+
+@pytest.mark.parametrize("mode", [INSTALL, ["--service"]], ids=["install", "service"])
+def test_installed_modes_reject_writable_worker_source_before_project_import(tmp_path, mode):
+    from pathlib import Path
+
+    script = tmp_path / "scripts" / "pool_worker.py"
+    script.parent.mkdir()
+    script.write_bytes(Path(pool_worker.__file__).read_bytes())
+    package = tmp_path / "testbed"
+    package.mkdir()
+    imported = tmp_path / "imported"
+    (package / "__init__.py").write_text(f"open({str(imported)!r}, 'w').close()\n")
+    unsafe = package / "worker_service.py"
+    unsafe.write_text("# untrusted\n")
+    unsafe.chmod(0o666)
+    run = subprocess.run([sys.executable, "-I", "-B", str(script), *mode], capture_output=True, timeout=5)
+    assert run.returncode != 0
+    assert not imported.exists()
+    assert b"Untrusted worker source" in run.stderr and b"Traceback" not in run.stderr
+
+
+def test_installer_rejects_writable_module_before_consuming_a_code(machine):
+    package = machine.script.parent.parent / "testbed"
+    package.mkdir(exist_ok=True)
+    module = package / "worker_service.py"
+    module.write_text("# untrusted\n")
+    module.chmod(0o666)
+    assert machine.invoke(INSTALL) != 0
+    assert not machine.prompts and not machine.requests and not machine.commands
 
 
 def test_setup_checks_host_encryption_before_prompting_and_blocks_ambiguous_reenrollment(machine):
