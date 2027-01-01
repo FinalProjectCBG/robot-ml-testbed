@@ -299,6 +299,21 @@ def test_late_or_disqualified_worker_cannot_activate_and_reviewer_gets_recovery_
         assert moderator.request(ENABLE, {"digest": retry["digest"]})[0] == 503
 
 
+def test_last_worker_revoked_after_passing_trial_blocks_publication(site, catalog):
+    from test_machine_pool import manage
+    from test_pool_jobs import finish
+
+    receipt, _ = queue(site.admin)
+    job = claim(site.worker)
+    start(site.worker, job)
+    finish(site.worker, job, passed=True)
+    registered, = site.admin.request("/api/admin/pool")[1]
+    assert manage(site.admin, registered, "revoke") == 200
+    code, reply = site.admin.request(TRIAL, receipt)
+    assert code == 409 and "worker" in reply["error"].lower()
+    assert "joint-drift" not in site.admin.request("/api/attacks")[1]["available"]
+
+
 def test_operator_installation_does_not_count_as_a_shared_simulator_trial(site, simulators):
     from test_plugin_simulators import grid, preview_simulator
     from testbed.plugin_trials import selected_packages
