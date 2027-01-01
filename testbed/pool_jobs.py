@@ -70,6 +70,7 @@ def _eligible(worker, need):
 
 _WAIT = {"offline": "Compatible capacity is offline.", "busy": "Compatible capacity is busy.",
          "ready": "Waiting for a worker.", "incompatible": "No eligible machine. Review again."}
+TRIAL_UNAVAILABLE = "No isolated worker is available. Review the ZIP again when one is ready."
 
 
 _FIELDS = {"start": {"reuse"}, "progress": {"completed", "total"}, "poll": set(),
@@ -185,7 +186,9 @@ class PoolJobs:
             return "incompatible"
         if any(self._slot(worker, need) for worker in matches):
             return "ready"
-        return "busy" if any(worker["health"] == "healthy" for worker in matches) else "offline"
+        # Temporarily lost capacity can still match a campaign, but it cannot
+        # qualify as an online worker for a plugin trial.
+        return "busy" if any(not worker["cleanup_required"] for worker in matches) else "offline"
 
     def _access(self, db, session):
         token = next((key for key, visit in self.server.sessions.items() if visit is session), None)
@@ -216,8 +219,14 @@ class PoolJobs:
                 raise RequestError(400, "Invalid job profile.")
             if session.role not in ("admin", "moderator") and any(spec.kind == "trial" for spec in specs):
                 raise RequestError(403, "Only a reviewer can request a plugin trial.")
-            if not specs or any(self._availability(workers, spec.need) == "incompatible" for spec in specs):
+            if not specs:
                 raise RequestError(409, _WAIT["incompatible"])
+            for spec in specs:
+                availability = self._availability(workers, spec.need)
+                if spec.kind == "trial" and availability not in ("ready", "busy"):
+                    raise RequestError(503, TRIAL_UNAVAILABLE)
+                if availability == "incompatible":
+                    raise RequestError(409, _WAIT["incompatible"])
             session.cancellations[campaign] = threading.Event()
             for spec in specs:
                 self.jobs.append(_Job(session, campaign, replace(spec, payload=deepcopy(spec.payload))))

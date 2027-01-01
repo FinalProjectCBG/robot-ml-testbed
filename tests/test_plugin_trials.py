@@ -344,6 +344,45 @@ def test_no_capable_worker_after_passing_trial_blocks_publication(site, catalog,
     assert "joint-drift" not in site.admin.request("/api/attacks")[1]["available"]
 
 
+@pytest.mark.parametrize("stage", ["admission", "publication"])
+@pytest.mark.parametrize("condition", ["failed cleanup", "reconnected", "busy"])
+def test_quarantined_workers_do_not_count_as_busy_for_plugin_trials(site, moderator, catalog, stage, condition):
+    from test_machine_pool import report
+    from test_pool_jobs import event, finish
+
+    admin, worker = site.admin, site.worker
+    if stage == "publication":
+        receipt, _ = queue(admin)
+        job = claim(worker)
+        start(worker, job)
+        finish(worker, job, passed=True)
+    else:
+        status, review = preview(admin, archive(joint_files()))
+        assert status == 200 and review["can_trial"]
+
+    if condition == "failed cleanup":
+        queue(moderator)
+        other = claim(worker)
+        start(worker, other)
+        event(worker, other, "failure", cleaned=False)
+    elif condition == "reconnected":
+        site.now = 61
+        worker.check_in(report(clean=False, fresh=False))
+    else:
+        worker.check_in(report(busy=3))
+    busy = condition == "busy"
+    inventory, = admin.request("/api/admin/pool")[1]
+    assert not inventory["ready"] and inventory["cleanup_required"] is not busy
+    if stage == "publication":
+        assert admin.request(TRIAL, receipt)[0] == (201 if busy else 409)
+    else:
+        assert admin.request(ENABLE, {"digest": review["digest"]})[0] == (202 if busy else 503)
+        if not busy:
+            assert not preview(admin, archive(joint_files()))[1]["can_trial"]
+    enabled = "joint-drift" in admin.request("/api/attacks")[1]["available"]
+    assert enabled == (stage == "publication" and busy)
+
+
 def test_operator_installation_does_not_count_as_a_shared_simulator_trial(grid_lab, simulators):
     from test_plugin_simulators import grid, preview_simulator
 

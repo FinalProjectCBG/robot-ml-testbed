@@ -7,11 +7,10 @@ from pathlib import Path
 from . import plugin_uploads
 from .plugin_folders import files_sha256, folder_files
 from .plugin_ui import RequestError, shared_catalog_root
-from .pool_jobs import JobSpec, Needs
+from .pool_jobs import JobSpec, Needs, TRIAL_UNAVAILABLE
 
 
 TRIAL = Needs(1, 1024)
-UNAVAILABLE = "No isolated worker is available. Review the ZIP again when one is ready."
 
 
 def selected_packages(root, request):
@@ -49,7 +48,7 @@ def describe(server, review):
     available = server.jobs.availability(TRIAL) in ("ready", "busy")
     review["can_trial"] = available
     review["warning"] = ("Only approve code you trust. An isolated worker will check this version. "
-                         "If it passes, everyone can use it." if available else UNAVAILABLE)
+                         "If it passes, everyone can use it." if available else TRIAL_UNAVAILABLE)
 
 
 def _validate(catalog, package, groups):
@@ -71,8 +70,6 @@ def _validate(catalog, package, groups):
 def submit(server, session):
     if session.trial:
         raise RequestError(409, "A trial is already in progress.")
-    if server.jobs.availability(TRIAL) not in ("ready", "busy"):
-        raise RequestError(503, UNAVAILABLE)
     package = {key: session.review[key] for key in ("kind", "name", "digest", "files")}
     groups = session.review.get("attack_types")
     catalog = server.catalog_root
