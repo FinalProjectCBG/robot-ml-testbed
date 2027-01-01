@@ -434,6 +434,34 @@ def test_reopening_the_conversation_in_chrome_restores_both_sides_of_the_chat(
     expect(offline.locator("#advanced-setup")).to_be_visible()
 
 
+def test_reopened_conversation_accepts_a_follow_up_while_the_sidebar_refreshes(
+        account_site, tmp_path, agent, browser_workspace):
+    from playwright.sync_api import expect
+
+    base = account_site(offline_demo=True, llm_config=agent.config)
+    owner = first_admin(base, tmp_path)
+    agent.answer = {"simulator": "mujoco"}
+    ask(owner, "Compare the arms")
+    page = browser_workspace(base, "alex")
+    entry = page.locator("#chat-list").get_by_role("button", name="Compare the arms")
+    expect(entry).to_be_visible()
+    delayed = []
+    page.route("**/api/conversations?q=*", lambda route: delayed.append(route), times=1)
+    with page.expect_request("**/api/conversations?q=*"):
+        entry.click()
+    try:
+        expect(page.locator("#chat-log .agent")).to_contain_text("Which model")
+        agent.answer = {"environments": ["long-arm"]}
+        page.locator("#chat-input").fill("Try long-arm")
+        assert page.locator("#chat-input").input_value() == "Try long-arm"
+        with page.expect_response("**/api/workspace/chat") as reply:
+            page.locator("#send-chat").click()
+        assert reply.value.json()["draft"] == {"simulator": "mujoco", "environments": ["long-arm"]}
+    finally:
+        delayed[0].continue_()
+    expect(page.locator("#chat-log .user")).to_have_text(["Compare the arms", "Try long-arm"])
+
+
 def test_upload_reply_survives_reopening_without_replacing_the_first_request_title(
         account_site, tmp_path, agent):
     owner = first_admin(account_site(offline_demo=True, llm_config=agent.config), tmp_path)
