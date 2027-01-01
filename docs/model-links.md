@@ -1,6 +1,6 @@
 # Review a public model in Workspace
 
-Sign in to the shared site and open **Workspace**. Send one public Hugging Face or GitHub link in the model chat, or open **Choose by name or link**. You can also send the name of a model that the lab offers, such as `Try Reach arm`. This chat selects a model. Configure the simulator, tasks and attacks in **Advanced setup**.
+Sign in to the shared site and open **Workspace**. Send one public Hugging Face or GitHub link, or open **Choose by name or link**. You can also send the name of a model that the lab offers, such as `Try Reach arm`. When **Workspace chat** is available, describe the test in ordinary language. For example, ask “Test Reach arm in MuJoCo on the long arm with the default task and sensor-offset.” You can correct a choice before approving. When planning chat is unavailable, the model input still works and **Advanced setup** lets you choose the simulator, task and scenarios.
 
 Use an HTTPS repository link or the provider’s `tree/<revision>/<folder>` or `blob/<revision>/<file>` page. Hugging Face `resolve` links also work. Use simple names without URL parameters, fragments or credentials. The lab site checks public metadata and small JSON configuration files. The offline demo uses only the responses supplied at startup.
 
