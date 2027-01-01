@@ -139,3 +139,31 @@ def test_empty_workspace_centres_the_prompt_and_makes_room_for_the_first_reply(
     say(page, "Try MuJoCo")
     assert not page.get_by_role("heading", name="What would you like to test?").is_visible()
     assert visible_box(page, "#chat-log .user")["y"] < 250
+
+
+def test_phone_shows_the_prompt_and_composer_together_on_first_entry(lab, browser_workspace):
+    page = browser_workspace(lab[0])
+    page.set_viewport_size({"width": 390, "height": 844})
+    prompt = visible_box(page, "#chat-log p")
+    log = visible_box(page, "#chat-log")
+    assert prompt["y"] + prompt["height"] <= log["y"] + log["height"]
+    assert visible_box(page, "#chat-input")["y"] > 600
+
+
+def test_manual_review_stays_in_reach_without_a_chat_provider(account_site, tmp_path, browser_workspace):
+    from playwright.sync_api import expect
+    from test_account_decisions import first_admin
+    from test_plugin_models import POLICY
+
+    base = account_site(offline_demo=True)
+    first_admin(base, tmp_path)
+    page = browser_workspace(base, "alex")
+    page.set_viewport_size({"width": 1280, "height": 720})
+    page.get_by_label("Upload model").set_input_files(POLICY)
+    review = page.get_by_role("button", name="Review test", exact=True)
+    expect(review).to_be_enabled()
+    expect(review).to_be_in_viewport(ratio=1)
+    review.click()
+    page.locator("#test-review").wait_for()
+    visible_box(page, "#chat-input")
+    visible_box(page, "#cancel-proposal")

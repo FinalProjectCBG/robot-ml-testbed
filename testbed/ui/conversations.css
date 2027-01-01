@@ -99,13 +99,19 @@ main.with-history {
   order: 1; width: 100%; background: var(--panel); padding: 10px; border: 1px solid var(--line); border-radius: 12px;
 }
 #setup-tools > details[open] > summary { position: sticky; top: 0; z-index: 1; }
+#setup-tools { scroll-padding: 40px 0 80px; }
+#setup-tools #advanced-setup > .actions {
+  position: sticky; bottom: 0; padding: 10px 0; border-top: 1px solid var(--line);
+  background: var(--panel); gap: 8px;
+}
+#setup-tools #review-test { margin-left: auto; }
 #setup-tools #model-link-form, #setup-tools #model-options > label { grid-template-columns: minmax(0, 1fr); }
 #setup-tools .selectors { grid-template-columns: repeat(auto-fit, minmax(min(100%, 170px), 1fr)); }
 #setup-tools .selectors > div { min-width: 0; }
 #setup-tools select { min-width: 0; }
 .with-history #model-answer { max-height: 128px; overflow: auto; }
-.with-history #setup:has(#setup-tools details[open]) #chat-log { flex-basis: 72px; padding: 6px 0; }
-.with-history #setup:has(#setup-tools details[open]) { gap: 8px; }
+.with-history #setup:has(#setup-tools > details[open]) #chat-log { flex-basis: 72px; padding: 6px 0; }
+.with-history #setup:has(#setup-tools > details[open]) { gap: 8px; }
 #test-pane {
   min-width: 0; min-height: 0; border: 1px solid var(--line); border-radius: 15px;
   background: var(--panel); overflow: auto;
@@ -141,6 +147,7 @@ main.with-history {
   .with-history #workspace { display: flex; flex-direction: column; }
   .with-history #setup { padding: 0 4px; width: 100%; max-height: none; }
   .with-history #chat-log { flex: 0 1 auto; max-height: 36dvh; min-height: 100px; }
+  .with-history #chat-log:has(#chat-welcome):not(:has(.msg)) { min-height: min(34dvh, 340px); }
   .with-history #chat-log:has(.msg) { min-height: 148px; }
   #test-pane { max-height: 80dvh; }
   #test-pane #test-review { padding-inline: 14px; }
