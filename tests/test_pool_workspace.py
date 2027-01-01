@@ -505,6 +505,55 @@ def test_paused_fetch_leaves_the_only_executor_free_for_a_private_job(lab, tmp_p
         assert len(box.calls) == 2
 
 
+def test_waiting_gpu_preparations_leave_both_cpu_executors_available(account_site, tmp_path):
+    import threading
+    from test_plugin_simulators import grid, preview_simulator
+    from test_plugin_trials import ENABLE, TRIAL
+    from testbed.plugin_uploads import digest
+    from worker_fixture import fetch
+
+    files = grid()
+    profiles = {"simulators": {digest(files): {"cpu": 1, "ram_mib": 1024, "gpu_mib": 4096}}}
+    base = account_site(offline_demo=True, model_metadata=metadata, pool_profiles=profiles)
+    user = first_admin(base, tmp_path)
+    identity = enroll(base, user)
+    hold = threading.Event()
+    box = ScriptedBox()
+    box.finish.clear()
+
+    def slow_source(url):
+        assert hold.wait(20)
+        return fetch(url)
+
+    with worker(base, identity, tmp_path.resolve() / "cache", box, source=slow_source, gpu_mib=[4096]):
+        try:
+            review = preview_simulator(user, files)[1]
+            code, receipt = user.request(ENABLE, {"digest": review["digest"]})
+            assert code == 202
+            deadline = time.monotonic() + 5
+            while time.monotonic() < deadline:
+                code, _ = user.request(TRIAL, receipt)
+                if code != 200:
+                    break
+                time.sleep(.05)
+            assert code == 201
+            gpu = selection(user, simulator="grid-world", environments=["default"])
+            jobs = [launch(user, gpu) for _ in range(4)]
+            for job in jobs:
+                wait_for(user, job, lambda s: s["status"] == "preparing")
+            cpu = launch(user, selection(user, environments=["long-arm", "default"]))
+            hold.set()
+            deadline = time.monotonic() + 4
+            while len(box.calls) < 3 and time.monotonic() < deadline:
+                time.sleep(.05)
+            rows = user.request("/api/runs/" + cpu)[1]["results"]
+            assert [row["status"] for row in rows] == ["running", "running"]
+            assert [call[5] for call in box.calls].count(0) == 1
+        finally:
+            hold.set()
+            box.finish.set()
+
+
 def test_shared_simulator_profile_uses_exact_trial_digest_and_combined_limits(account_site, tmp_path):
     from test_plugin_simulators import grid, preview_simulator
     from test_plugin_trials import ENABLE, TRIAL

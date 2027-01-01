@@ -211,8 +211,9 @@ class Assignment(threading.Thread):
             if grant.get("stop"):
                 break
             if grant.get("wait"):
-                self.cancel.wait(0.25)
-                continue
+                # Another job took the last compatible resource during preparation.
+                # Drop pins before returning this unstarted job to the queue.
+                return None
             remaining = self.deadline - self.host.clock()
             if remaining <= 0 or self.cancel.is_set():
                 break
@@ -252,8 +253,11 @@ class Assignment(threading.Thread):
                 self.progress.put(None)
                 monitor.join()
             if not self.cancel.is_set():
-                self.event("finish", result=answer, cleaned=True)
-                return
+                if answer is None:
+                    action = "defer"
+                else:
+                    self.event("finish", result=answer, cleaned=True)
+                    return
         except CacheBusy:
             if not self.cancel.is_set():
                 action = "unavailable"

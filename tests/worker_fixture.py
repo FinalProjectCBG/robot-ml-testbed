@@ -75,12 +75,12 @@ class ScriptedBox:
 
 
 @contextmanager
-def worker(base, identity, cache_dir, box, *, source=fetch, metadata=metadata):
+def worker(base, identity, cache_dir, box, *, source=fetch, metadata=metadata, gpu_mib=()):
     from testbed.pool_worker import Worker
 
     assert base.startswith("http://127.0.0.1:")
     cache = ModelCache(cache_dir, metadata=metadata, fetch=source)
-    host = Worker(WorkerClient(base, identity["token"]), cache, box, cpu=8, ram_mib=16384, gpu_mib=[])
+    host = Worker(WorkerClient(base, identity["token"]), cache, box, cpu=8, ram_mib=16384, gpu_mib=list(gpu_mib))
     stop = threading.Event()
     thread = threading.Thread(target=host.serve, args=(stop,), daemon=True)
     thread.start()

@@ -72,7 +72,7 @@ _WAIT = {"offline": "Compatible capacity is offline.", "busy": "Compatible capac
 
 
 _FIELDS = {"start": {"reuse"}, "progress": {"completed", "total"}, "poll": set(),
-           "unavailable": {"cleaned"}, "invalid": {"cleaned"}, "failure": {"cleaned"},
+           "unavailable": {"cleaned"}, "defer": {"cleaned"}, "invalid": {"cleaned"}, "failure": {"cleaned"},
            "finish": {"cleaned", "result"}}
 
 
@@ -337,8 +337,9 @@ class PoolJobs:
             if action == "failure" and data.get("cleaned") is True:
                 self._release(job, job.after_stop if job.status == "stopping" else "interrupted")
                 return {}
-            if action == "unavailable" and job.status == "preparing" and data.get("cleaned") is True:
-                job.shortages[worker["id"]] = self.server.clock() + 10
+            if action in ("unavailable", "defer") and job.status == "preparing" and data["cleaned"]:
+                if action == "unavailable":
+                    job.shortages[worker["id"]] = self.server.clock() + 10
                 self._release(job, "queued")
                 return {}
             if action == "invalid" and job.status == "preparing" and data.get("cleaned") is True:
