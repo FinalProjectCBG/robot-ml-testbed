@@ -482,6 +482,22 @@ window.addEventListener("session-ready", () => {
     reference.replaceChildren();
     reference.parentElement.hidden = true;
   }
+
+  // A partially saved setup starts with the same choices as a fresh visit.
+  const defaults = [simulator, environment, task, attack].map(field => [field, field.options[0]]);
+  window.addEventListener("conversation-opened", () => {
+    for (const [field, option] of defaults) field.replaceChildren(option);
+    for (const field of [model, environment, task, attack]) {
+      byId("extra-" + field.id + "s").replaceChildren();
+    }
+    groups.replaceChildren();
+    byId("scenario-scope").selectedIndex = 0;
+    conflict.hidden = true;
+    byId("exclusions").hidden = true;
+    byId("environment-conflict").hidden = true;
+    blockedPairs = [];
+  });
+
   // Populate Advanced through its normal catalog checks. Loading a draft is not an edit.
   window.addEventListener("workspace-draft", ({detail: draft}) => {
     if (draft.models) model.value = draft.models[0];
