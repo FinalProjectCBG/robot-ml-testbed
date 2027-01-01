@@ -55,7 +55,7 @@ window.addEventListener("session-ready", () => {
 
   async function initialize() {
     const [catalog, machines] = await Promise.all([api("models"), accountSite ? {allowed: []} : api("machines")]);
-    if (!workspaceTab || profile.revision) {
+    if (!workspaceTab) {
       catalog.forEach(addModel);
       if (catalog.length) model.dispatchEvent(new Event("change"));
     }
@@ -699,7 +699,7 @@ window.addEventListener("session-ready", () => {
   }
 
   approve.onclick = () => { if (pending) followRun(); };
-  if (profile.active_run || profile.last_run) followRun(profile.active_run || profile.last_run);
+  if (!workspaceTab && (profile.active_run || profile.last_run)) followRun(profile.active_run || profile.last_run);
   initialize().catch(failure);
 });
 

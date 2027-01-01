@@ -485,3 +485,50 @@ def test_suspension_during_model_lookup_prevents_a_late_saved_turn(account_site,
         assert request.result()[0] == 401
     assert admin.request("/api/admin/accounts", decision(account(admin), "reinstate"))[0] == 200
     assert demo_user(base).request(path) == (200, before)
+
+
+def test_reload_restores_the_conversation_while_following_a_queued_second_run(
+        account_site, tmp_path, agent, browser_workspace):
+    from playwright.sync_api import expect
+    from test_conversation_runs import evidence
+    from test_machine_pool import check_in, enroll
+    from test_pool_jobs import claim, finish, start
+    from test_workspace_chat_page import say
+    from test_workspace_layout import review_arm
+    from testbed.worker_client import WorkerClient
+    from worker_fixture import LINK, metadata
+
+    base = account_site(offline_demo=True, llm_config=agent.config, named_models={"Lab arm": LINK},
+                        model_metadata=metadata)
+    owner = first_admin(base, tmp_path)
+    identity = enroll(base, owner)
+    check_in(base, identity, simulators=["mujoco"])
+    worker = WorkerClient(base, identity["token"])
+    page = browser_workspace(base, "alex")
+    review_arm(page, agent)
+    page.locator("#approve-test").click()
+    expect(page.locator("#comparison")).to_contain_text("Queued")
+    job = claim(worker)
+    start(worker, job, "fetched")
+    assert finish(worker, job, **evidence(job)) == {}
+    expect(page.locator("#comparison")).to_contain_text("Complete")
+    first = page.locator("#run-history").input_value()
+    agent.answer = {"attacks": ["sensor-noise"]}
+    say(page, "Use sensor-noise instead")
+    expect(page.locator("#review-scenarios")).to_contain_text("sensor-noise")
+    page.locator("#approve-test").click()
+    expect(page.locator("#comparison")).to_contain_text("Queued")
+    second = page.locator("#run-history").input_value()
+    assert first != second
+
+    page.reload()
+    expect(page.locator("#comparison")).to_contain_text("Queued")
+    expect(page.locator("#run-history option")).to_have_count(2)
+    expect(page.locator("#run-history")).to_have_value(second)
+    expect(page.locator("#cancel-test")).to_be_visible()
+    expect(page.locator("#chat-log .user")).to_have_count(2)
+    expect(page.locator("#chat-log")).to_contain_text("Use sensor-noise instead")
+    expect(page.locator("#environment")).to_have_value("long-arm")
+    expect(page.locator("#attack")).to_have_value("sensor-noise")
+    page.locator("#run-history").select_option(first)
+    expect(page.locator("#comparison")).to_contain_text("Complete")
