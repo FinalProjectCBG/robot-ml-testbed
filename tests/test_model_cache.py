@@ -4,6 +4,7 @@ from threading import Event
 
 import pytest
 
+from test_pool_jobs import claim, site  # noqa: F401
 from testbed.model_cache import CacheBusy, CacheError, ModelCache
 from testbed.model_sources import resolve
 
@@ -589,6 +590,22 @@ def test_claim_hints_stay_within_worker_message_bound_and_keep_recent_commits(tm
         use(cache, source.manifest(revision))
     assert set(cache.revisions()) == set(hints[1:])
     assert len(source.requests) == 1
+
+
+def test_many_distinct_cached_digests_fit_a_worker_claim(tmp_path, source, site):
+    from hashlib import sha256
+
+    cache = source.cache(tmp_path / "cache")
+    original = source.metadata[META + A + "?blobs=true"]
+    for number in range(171):
+        revision = f"{number:040x}"
+        data = number.to_bytes(3, "big")
+        entry = dict(original["siblings"][0], lfs={"size": 3, "sha256": sha256(data).hexdigest()})
+        source.metadata[META + revision + "?blobs=true"] = dict(original, sha=revision, siblings=[entry])
+        source.responses[f"{HF}/resolve/{revision}/{POLICY}"] = [data]
+        use(cache, source.manifest(revision))
+    hints = cache.cached_files()
+    assert hints and claim(site.worker, *hints) == {}
 
 
 def test_inflight_replacement_cannot_be_published_after_verified_bytes(tmp_path, source):
